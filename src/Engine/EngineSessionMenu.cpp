@@ -84,7 +84,8 @@ gameui::WorldCatalog listLocalWorlds(const fs::path &root)
 	}
 	catch (const fs::filesystem_error &)
 	{
-		catalog.notice = "Could not read the saves folder. Check access and refresh.";
+		catalog.notice = "Check access to the saves folder, then refresh.";
+		catalog.state = gameui::WorldCatalog::State::Error;
 	}
 	return catalog;
 }
@@ -177,7 +178,8 @@ void Engine::failPlayerSession(std::string message, bool retryable)
 	m_retryablePlayerFailure = retryable && !m_hostExitFailed;
 	m_playerUi->finishSessionScreen();
 	m_playerUi->openScreen(Screen::SessionError);
-	m_playerUi->setSessionStatus(std::move(message), m_retryablePlayerFailure, false, m_hostExitFailed);
+	m_playerUi->setSessionStatus(std::move(message), m_retryablePlayerFailure, false, m_hostExitFailed,
+		m_failedPlayerSession ? std::optional{m_failedPlayerSession->action} : std::nullopt);
 	syncUiInput();
 }
 
@@ -220,7 +222,7 @@ void Engine::pumpPlayerSession()
 		case List:
 			if (!m_worldCatalog.valid())
 			{
-				m_playerUi->setWorldCatalog({{}, "Reading saved worlds..."});
+				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading});
 				m_worldCatalog = std::async(std::launch::async, listLocalWorlds, m_savesRoot);
 			}
 			break;

@@ -500,6 +500,9 @@ Linux and macOS/MoltenVK graphics, UNORM swapchain output, high-DPI monitor tran
 
 ## Main menu and local sessions (#305)
 
+Phase C applies the Slate presentation to this flow. See the current
+[navigation captures and verification](game-ui-navigation-verification.md).
+
 A graphical launch without a world, seed, remote endpoint, benchmark, inspection
 or UI proof starts at the native main menu. It has no simulation or terrain
 projection, and displaying the menu does not create a world. The developer

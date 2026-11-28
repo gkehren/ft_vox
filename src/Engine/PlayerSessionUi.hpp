@@ -20,7 +20,9 @@ struct SessionRequest
 
 struct WorldCatalog
 {
+	enum class State { Ready, Loading, Error };
 	std::vector<std::string> names;
 	std::string notice;
+	State state{State::Ready};
 };
 } // namespace gameui

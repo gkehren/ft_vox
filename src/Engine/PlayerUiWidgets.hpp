@@ -153,6 +153,7 @@ struct ListBox
 	std::span<const std::string_view> items;
 	int visibleRows{3};
 	ListSelection selection{};
+	bool labelSelection{};
 };
 using Control = std::variant<Label, Button, TextField *, Toggle *, Slider *, ListBox *>;
 

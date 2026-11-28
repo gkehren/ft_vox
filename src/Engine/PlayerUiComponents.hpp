@@ -250,7 +250,8 @@ public:
 	void backdrop(Clip bounds, glm::vec4 color) const;
 	void card(Clip rect, bool raised = false) const;
 	Clip cardContent(Clip rect) const;
-	void sectionHeader(Clip rect, std::string_view title) const;
+	void sectionHeader(Clip rect, std::string_view title,
+		style::TextRole role = style::TextRole::Heading) const;
 	void divider(Clip rect) const;
 
 	// Controls
@@ -269,7 +270,7 @@ public:
 	/// controls the screen places at `layout.cancel` / `layout.confirm`, so the
 	/// focus ring and activation come from the one input owner.
 	void confirmation(const ConfirmationLayout &layout, std::string_view title,
-					  std::string_view body) const;
+					  std::string_view body, int bodyLines = 1) const;
 
 	// Inventory
 	void slot(Clip rect, const SlotView &slot) const;

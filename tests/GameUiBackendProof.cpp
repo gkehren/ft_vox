@@ -199,16 +199,17 @@ struct GameUiBackendProbe
 		resize(int(extent.width), int(extent.height));
 		windowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
 		present();
-		const auto clickControl = [&](std::string_view label) {
+		const auto control = [&](std::string_view label) -> const gameui::Widget & {
 			for (const auto &widget : sample.m_widgets.widgets())
 				if (widget.label == label)
-				{
-					const auto rect = sample.m_widgets.bounds(widget).rect;
-					clickAt({(rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f});
-					return;
-				}
+					return widget;
 			throw std::runtime_error("missing native control: " + std::string(label));
 		};
+		const auto center = [&](std::string_view label) {
+			const auto rect = sample.m_widgets.bounds(control(label)).rect;
+			return glm::vec2{(rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f};
+		};
+		const auto clickControl = [&](std::string_view label) { clickAt(center(label)); };
 		tap(SDLK_TAB);
 		tap(SDLK_TAB);
 		tap(SDLK_RETURN);
@@ -263,6 +264,54 @@ struct GameUiBackendProbe
 			// The rest of this proof interacts with the completed offscreen composition.
 			engine.noteUiFramePresented();
 		};
+		const auto scaledShot = [&](const char *name, VkExtent2D dimensions, float scale) {
+			resize(int(dimensions.width), int(dimensions.height));
+			engine.handleEvents();
+			sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, scale});
+			engine.worldRenderer->resizeOutput(dimensions, format, kColorSpace);
+			engine.syncUiInput();
+			sample.prepare(engine.window, 0, dimensions, {}, engine.worldRenderer->getTextureManager(),
+				engine.m_atlasVersion);
+			Readback evidence{device};
+			evidence.output = createImage2D(allocator, device.getDevice(), dimensions.width, dimensions.height,
+				format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+			evidence.buffer = createBuffer(allocator, VkDeviceSize(dimensions.width) * dimensions.height * 4,
+				VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+				VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+			checked(visual::writePng((out / name).string(), capture(evidence, &sample.renderer())),
+				"write scaled session screenshot");
+			resize(int(extent.width), int(extent.height));
+			engine.handleEvents();
+			sample.m_scale.setPolicy({gameui::ScaleMode::Auto, 1.f});
+			engine.worldRenderer->resizeOutput(extent, format, kColorSpace);
+		};
+		const auto verifyLayouts = [&] {
+			const auto &theme = gameui::style::baseline();
+			for (const auto dimensions : {glm::vec2{960, 540}, glm::vec2{1920, 1080}, glm::vec2{2520, 1080}})
+				for (float scale : {1.f, 1.5f, 2.f})
+				{
+					const auto scene = gameui::rectangle({}, dimensions);
+					sample.buildScreen(scene, scale);
+					const auto &view = sample.m_widgets.viewport();
+					CHECK(view.contentHeight <= gameui::size(view.clip).y + 0.001f &&
+						sample.m_panel.intersect(scene) == sample.m_panel, "session controls fit the viewport");
+					for (const auto &widget : sample.m_widgets.widgets())
+					{
+						const auto rect = sample.m_widgets.bounds(widget);
+						CHECK(!rect.empty() && rect.intersect(view.clip) == rect, "widget stays fully actionable");
+						if (!std::holds_alternative<gameui::Button>(widget.control))
+							continue;
+						const auto role = widget.variant == gameui::style::ButtonVariant::Primary ||
+							widget.variant == gameui::style::ButtonVariant::Danger ||
+							widget.variant == gameui::style::ButtonVariant::DangerOutline
+							? gameui::style::TextRole::Action : gameui::style::TextRole::Body;
+						const auto glyphScale = gameui::textStyle(role, scale, sample.m_fontScale).glyphScale();
+						CHECK(sample.font().forRole(role).measure(widget.label, glyphScale) +
+							2.f * theme.space.md * scale <= gameui::size(rect).x, "button label fits in full");
+					}
+				}
+			sample.invalidateLayout();
+		};
 		const auto request = [&](gameui::SessionAction action, std::string name = {}, std::string seed = {}) {
 			sample.m_sessionRequest = gameui::SessionRequest{action, std::move(name), std::move(seed)};
 			engine.pumpPlayerSession();
@@ -282,10 +331,45 @@ struct GameUiBackendProbe
 			until([&] { return !engine.m_playerSessionRequest; });
 		};
 
+		verifyLayouts();
+		shot("launch.png");
+		clickControl("Exit to desktop");
+		engine.handleEvents();
+		verifyLayouts();
+		shot("confirm-exit.png");
+		CHECK(sample.screens().focus() == control("Cancel").id && engine.suppressDeveloperUi(),
+			"Exit confirmation defaults to Cancel under native modal ownership");
+		tap(SDLK_RETURN);
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::MainMenu && !engine.m_deferredQuit,
+			"Enter on default Cancel returns to the menu");
 		shot("launch.png");
 		clickControl("Exit to desktop");
 		engine.handleEvents();
 		shot("confirm-exit.png");
+		tap(SDLK_TAB);
+		engine.handleEvents();
+		CHECK(sample.screens().focus() == control("Exit").id, "Tab advances from Cancel to Exit");
+		tap(SDLK_ESCAPE);
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::MainMenu && !engine.m_deferredQuit,
+			"Escape cancels a dialog even with its destructive action focused");
+		shot("launch.png");
+		const auto worldsBehindModal = center("Local worlds");
+		clickControl("Exit to desktop");
+		engine.handleEvents();
+		shot("confirm-exit.png");
+		clickAt(worldsBehindModal);
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::ConfirmExit && !sample.m_sessionRequest,
+			"the scrim blocks the main menu's Local worlds button");
+		const auto exit = center("Exit");
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, 20.f, 20.f);
+		motion(exit.x, exit.y);
+		button(SDL_EVENT_MOUSE_BUTTON_UP, exit.x, exit.y);
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::ConfirmExit && !engine.m_deferredQuit &&
+			!sample.hasArmedPress(), "outside press released on Exit cannot activate the modal or its background");
 		tap(SDLK_ESCAPE);
 		engine.handleEvents();
 		shot("launch.png");
@@ -301,15 +385,61 @@ struct GameUiBackendProbe
 		engine.handleEvents();
 		engine.pumpPlayerSession();
 		until([&] { return !engine.m_worldCatalog.valid(); });
+		verifyLayouts();
 		shot("worlds-empty.png");
+		CHECK(!control("Open selected world").enabled && control("Create world").enabled,
+			"empty catalog can create or refresh while Open is unavailable");
+		using CatalogState = gameui::WorldCatalog::State;
+		const auto invalidRoot = out / "saves-is-a-file";
+		std::ofstream(invalidRoot) << "fixture";
+		engine.setSavesRootForTests(invalidRoot);
+		clickControl("Refresh");
+		engine.handleEvents();
+		engine.pumpPlayerSession();
+		shot("worlds-reading.png");
+		CHECK(sample.m_worldCatalog.state == CatalogState::Loading &&
+			sample.m_sessionPage.statusKind == gameui::style::Status::Pending &&
+			!control("Open selected world").enabled, "catalog enumeration exposes pending state");
+		until([&] { return !engine.m_worldCatalog.valid(); });
+		shot("worlds-unavailable.png");
+		CHECK(sample.m_worldCatalog.state == CatalogState::Error &&
+			sample.m_sessionPage.statusKind == gameui::style::Status::Error && control("Refresh").enabled,
+			"catalog failure exposes recovery");
+		engine.setSavesRootForTests(out / "saves");
 		sample.setWorldCatalog({{"Birch-Valley-at-the-edge-of-the-northern-ridge",
 			"Coast-42", "Mesa-27", "Snowfield"}});
 		shot("worlds-long-name.png");
+		const std::string longest(gameui::TextField::kMaxBytes, 'W');
+		sample.setWorldCatalog({{longest, "Coast-42", "Mesa-27", "Snowfield"}});
+		verifyLayouts();
+		scaledShot("worlds-ultrawide-150.png", {2520, 1080}, 1.5f);
+		shot("worlds-legacy-name.png");
+		CHECK(sample.m_sessionPage.selectedName.text == longest && control("Open selected world").enabled,
+			"a truncated row keeps the full selected name and remains actionable");
+		const auto list = gameui::listGeometry(sample.m_widgets.bounds(control("Saved worlds")),
+			sample.m_worldList, gameui::style::baseline(), sample.m_screenScale);
+		const auto firstRow = gameui::listRowRect(list, 0);
+		clickAt(glm::vec2(firstRow.rect) + gameui::size(firstRow) * 0.5f);
+		engine.handleEvents();
+		tap(SDLK_DOWN);
+		engine.handleEvents();
+		CHECK(sample.m_worldList.selection.selected == 1, "keyboard moves to the next world");
 		sample.setWorldCatalog({});
-		sample.openScreen(Screen::CreateWorld);
-		sample.m_worldName.insert("birch-valley");
-		sample.m_worldSeed.insert("2147483647");
+		shot("worlds-empty.png");
+		clickControl("Create world");
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::CreateWorld, "empty catalog creates through the native button");
+		verifyLayouts();
 		shot("create-world.png");
+		engine.syncUiInput();
+		commitText("birch-valley");
+		tap(SDLK_TAB);
+		engine.handleEvents();
+		commitText("2147483647");
+		engine.handleEvents();
+		shot("create-world.png");
+		CHECK(sample.m_worldName.value() == "birch-valley" && sample.m_worldSeed.value() == "2147483647",
+			"native text input and Tab edit the full seed");
 		sample.m_worldName = {};
 		sample.m_worldSeed = {};
 		request(Create, "../escape", "42");
@@ -344,28 +474,42 @@ struct GameUiBackendProbe
 		CHECK(engine.sim.get() == authority && engine.renderBridge.get() == projection &&
 			!engine.m_playerSessionRequest, "invalid local start preserves the active authority and projection");
 		engine.tickStreaming(0.);
+		engine.setMouseCaptured(true);
 		sample.openPause();
 		engine.syncUiInput();
 		engine.pumpPlayerSession();
+		verifyLayouts();
+		scaledShot("pause-compact-200.png", extent, 2.f);
 		shot("pause.png");
 		CHECK(engine.simulationSuspended() && !engine.mouseCaptured, "native pause suspends solo steps");
-		sample.back();
+		tap(SDLK_RETURN);
+		engine.handleEvents();
 		engine.syncUiInput();
-		CHECK(!engine.nativePause(), "resume releases native suspension");
+		CHECK(!engine.nativePause() && engine.mouseCaptured, "Resume releases native suspension and restores capture");
 		sample.openPause();
 		shot("pause.png");
 		clickControl("Save and return to menu");
 		engine.handleEvents();
+		verifyLayouts();
 		shot("confirm-leave.png");
-		sample.back();
+		CHECK(sample.screens().top() == Screen::ConfirmLeave && sample.screens().focus() == control("Cancel").id,
+			"leave confirmation opens with Cancel focused");
 		engine.sim->world()->worldPersistence()->setCheckpointFaultForTests(worldsave::CheckpointFaultPoint::BeforeStaging);
-		request(Leave);
+		tap(SDLK_TAB);
+		tap(SDLK_RETURN);
+		engine.handleEvents();
+		engine.pumpPlayerSession();
 		complete();
 		CHECK(sample.screens().top() == Screen::SessionError && engine.sim && engine.sim->isWorldOpen(),
 			"checkpoint failure refuses leave and retains the authoritative world");
+		verifyLayouts();
 		shot("recoverable-error.png");
+		CHECK(sample.screens().focus() == control("Back").id && control("Retry").enabled,
+			"checkpoint failure gives Back safe focus and exposes Retry");
 		engine.sim->world()->worldPersistence()->setCheckpointFaultForTests(worldsave::CheckpointFaultPoint::None);
-		request(Retry);
+		clickControl("Retry");
+		engine.handleEvents();
+		engine.pumpPlayerSession();
 		complete();
 		CHECK(!engine.sim && !engine.renderBridge && sample.screens().top() == Screen::MainMenu,
 			"retry closes the saved session and returns to the menu");
@@ -1401,7 +1545,7 @@ struct GameUiBackendProbe
 		CHECK(sample.screens().focus() == widget("Resume").id,
 			"new Pause focuses Resume (focus=" << sample.screens().focus() << ", layout revision=" <<
 			sample.m_layoutRevision << ", screen revision=" << sample.screens().revision() << ")");
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < 5; ++i)
 			tap(SDLK_TAB);
 		engine.handleEvents();
 		CHECK(sample.screens().focus() == widget("Widget showcase").id,
@@ -1722,7 +1866,7 @@ struct GameUiBackendProbe
 		CHECK(sample.screens().top() == Screen::Pause && sample.screens().focus() == widget("Widget showcase").id &&
 			!sample.m_sdlEditor && sample.m_field.composition().empty() && sample.m_field.value() == expected,
 			"back cancels preedit and restores focus to the showcase opener");
-		tap(SDLK_TAB);
+		tap(SDLK_TAB, SDL_KMOD_SHIFT);
 		tap(SDLK_RETURN);
 		present();
 		CHECK(sample.screens().top() == Screen::ConfirmExit && engine.suppressDeveloperUi(),
@@ -1787,7 +1931,7 @@ struct GameUiBackendProbe
 		};
 		tap(SDLK_ESCAPE);
 		present(developer);
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < 5; ++i)
 			tap(SDLK_TAB);
 		tap(SDLK_RETURN);
 		present(developer);
