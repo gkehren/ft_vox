@@ -654,7 +654,8 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 					continue;
 				const bool selected = first + i == list->selection.selected;
 				const bool rowHovered = hit(row.intersect(rowsClip), pointer);
-				surface.listRow(row.intersect(rowsClip), list->items[static_cast<size_t>(first + i)], {},
+				const auto trailing = list->labelSelection && selected ? "Selected" : "";
+				surface.listRow(row.intersect(rowsClip), list->items[static_cast<size_t>(first + i)], trailing,
 					style::interactiveState(widget.enabled, rowHovered, false, false, selected));
 			}
 			if (focused)

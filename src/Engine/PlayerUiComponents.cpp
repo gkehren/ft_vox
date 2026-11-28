@@ -404,13 +404,13 @@ Clip Surface::cardContent(Clip rect) const
 	return inset(rect, px(m_theme.space.xl));
 }
 
-void Surface::sectionHeader(Clip rect, std::string_view title) const
+void Surface::sectionHeader(Clip rect, std::string_view title, style::TextRole role) const
 {
 	if (size(rect).y < px(m_theme.space.xs))
 		return;
 	Clip line = {{rect.rect.x, rect.rect.y, rect.rect.z,
-		std::min(rect.rect.w, rect.rect.y + style::lineHeight(style::TextRole::Heading) * m_scale)}};
-	fittedLabel(line, title, style::TextRole::Heading, m_theme.palette.ink, 0.f);
+		std::min(rect.rect.w, rect.rect.y + style::lineHeight(role) * m_scale)}};
+	fittedLabel(line, title, role, m_theme.palette.ink, 0.f);
 	const float ruleWidth = px(m_theme.size.borderWidth);
 	const float rule = std::min(rect.rect.w - ruleWidth, line.rect.w + px(m_theme.space.xs));
 	if (rule >= rect.rect.y)
@@ -600,14 +600,17 @@ void Surface::tooltip(Clip bounds, glm::vec2 pointer, std::string_view text) con
 }
 
 void Surface::confirmation(const ConfirmationLayout &layout, std::string_view title,
-						   std::string_view body) const
+						   std::string_view body, int bodyLines) const
 {
 	glm::vec4 face = m_theme.palette.surface;
 	face.a = m_theme.overlay.card;
 	frame(layout.panel, face, m_theme.palette.borderStrong, px(m_theme.size.borderStrongWidth),
 		px(m_theme.size.radiusLarge));
 	fittedLabel(layout.title, title, style::TextRole::Heading, m_theme.palette.ink, 0.f);
-	fittedLabel(layout.body, body, style::TextRole::Body, m_theme.palette.inkMuted, 0.f);
+	if (bodyLines == 1)
+		fittedLabel(layout.body, body, style::TextRole::Body, m_theme.palette.inkMuted, 0.f);
+	else
+		wrappedLabel(layout.body, body, style::TextRole::Body, m_theme.palette.inkMuted, bodyLines);
 }
 
 SlotGeometry resolveSlotGeometry(Clip bounds, const style::Theme &theme, const SlotView &slot)

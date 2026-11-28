@@ -60,7 +60,7 @@ bool removeEmptyDirectory(const fs::path &path)
 #endif
 }
 
-gameui::WorldCatalog listLocalWorlds(const fs::path &root)
+gameui::WorldCatalog listLocalWorlds(const fs::path &root, const std::function<void()> &afterWorldFound)
 {
 	gameui::WorldCatalog catalog;
 	try
@@ -78,13 +78,19 @@ gameui::WorldCatalog listLocalWorlds(const fs::path &root)
 			const auto name = entry.path().filename().string();
 			if (safeWorldName(name) && directWorldDirectory(root, entry.path()) &&
 				fs::is_regular_file(fs::symlink_status(entry.path() / "world.meta")))
+			{
 				catalog.names.push_back(name);
+				if (afterWorldFound)
+					afterWorldFound();
+			}
 		}
 		std::ranges::sort(catalog.names);
 	}
 	catch (const fs::filesystem_error &)
 	{
-		catalog.notice = "Could not read the saves folder. Check access and refresh.";
+		catalog.names.clear();
+		catalog.notice = "Check access to the saves folder, then refresh.";
+		catalog.state = gameui::WorldCatalog::State::Error;
 	}
 	return catalog;
 }
@@ -177,7 +183,9 @@ void Engine::failPlayerSession(std::string message, bool retryable)
 	m_retryablePlayerFailure = retryable && !m_hostExitFailed;
 	m_playerUi->finishSessionScreen();
 	m_playerUi->openScreen(Screen::SessionError);
-	m_playerUi->setSessionStatus(std::move(message), m_retryablePlayerFailure, false, m_hostExitFailed);
+	m_playerUi->setSessionContext(bool(m_remote), sim && sim->isWorldOpen(), m_hostSnapshot.active());
+	m_playerUi->setSessionStatus(std::move(message), m_retryablePlayerFailure, false, m_hostExitFailed,
+		m_failedPlayerSession ? std::optional{m_failedPlayerSession->action} : std::nullopt);
 	syncUiInput();
 }
 
@@ -220,8 +228,9 @@ void Engine::pumpPlayerSession()
 		case List:
 			if (!m_worldCatalog.valid())
 			{
-				m_playerUi->setWorldCatalog({{}, "Reading saved worlds..."});
-				m_worldCatalog = std::async(std::launch::async, listLocalWorlds, m_savesRoot);
+				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading});
+				m_worldCatalog = std::async(std::launch::async, listLocalWorlds, m_savesRoot,
+					m_afterCatalogWorldFoundForTests);
 			}
 			break;
 		case Retry: case Cancel: case ConfirmFailedQuit:

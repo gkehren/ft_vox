@@ -175,7 +175,7 @@ indistinguishable by construction.
 | Component | API | Notes |
 | --- | --- | --- |
 | Panel / card | `card`, `cardContent`, `backdrop` | card face at `overlay.card`, modal scrim from `scrim` |
-| Section / header | `sectionHeader`, `divider`, `galleryHeaderHeight` | heading line + rule; sections reserve the band so content never overlaps a title |
+| Section / header | `sectionHeader`, `divider`, `galleryHeaderHeight` | heading or page title with a rule; reserve the band above page copy and controls |
 | Button | `button(rect, label, ButtonVariant, State)` | `Primary`, `Secondary`, `Quiet`, `Danger` |
 | List row | `listRow(rect, title, trailing, State)` | selection marker, hover face, trailing value |
 | Form field | `formField(rect, label, value, Validation, State, message)` + `formFieldHeight` | sunk well, validation border + message; the height helper reserves the label band, the control well and the message line, and a squeezed rect drops the message instead of drawing it over the well border |
@@ -184,12 +184,33 @@ indistinguishable by construction.
 | Progress / loading | `progress(rect, value, pending, phase)` | determinate fill, deterministic indeterminate band |
 | Notification / toast | `ToastQueue` + `toast(rect, Toast)` | bounded (4) newest-first queue, age-based expiry, sticky entries |
 | Tooltip | `tooltipLayout` + `tooltip` | prefers above-right, flips at edges, clamps inside the viewport |
-| Confirmation | `confirmationLayout` + `confirmation` | centered panel, title/body, cancel left + primary right (the buttons are real controls); destructive dialogs focus Cancel |
+| Confirmation | `confirmationLayout` + `confirmation` | centered panel, title and optional wrapped body, Cancel left and confirmation right; real controls keep safe initial focus and the danger variant |
 | Inventory slot / grid | `SlotView`, `SlotGrid`, `slot`, `slotGrid`, `slotCell`, `slotIndexAt`, `centeredSlotStrip` | see below |
 
 Corner treatment: `DrawList` only emits quads, so `Surface::fill` approximates
 the radius token with a two-step octagon and `ring` with four edge bands. A true
 rounded/SDF primitive is a renderer follow-up (recorded in §7).
+
+### Player navigation
+
+The main menu, local worlds, create form and pause menu compose a shared
+page title, description, primary action and quieter return actions. The
+panel height follows its content. Compact windows tighten spacing and
+reduce the number of visible saved-world rows. The selected row has a
+text marker alongside its accent rail. A stable summary below the list
+names the world that Open will use, even when the wheel has scrolled the
+row out of view. The summary reserves enough lines for the catalog's
+longest wrapped name at the current width. A new keyboard or pointer
+selection is revealed after reflow. Wheel browsing keeps its own offset.
+
+Session progress, catalog errors and checkpoint failures have distinct
+titles or status copy. Loading and unavailable catalogs expose Refresh,
+and a successful scan publishes the complete result. In a failure panel,
+player guidance precedes a muted, bounded Details block. The Engine
+supplies the original diagnostic and determines which recovery actions
+are available. Leave, exit and force-stop dialogs reserve room for their
+consequences above the action pair. Cancel or Keep waiting appears first
+in the focus order. [Navigation captures and proof](game-ui-navigation-verification.md)
 
 ### Inventory-slot contract
 

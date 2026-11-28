@@ -44,7 +44,7 @@ public:
 	void resetScreens(gameui::Screen root = gameui::Screen::Hud);
 	void setWorldCatalog(gameui::WorldCatalog catalog);
 	void setSessionStatus(std::string message, bool retry = false, bool force = false,
-		bool failedQuit = false);
+		bool failedQuit = false, std::optional<gameui::SessionAction> failure = {});
 	void setSessionContext(bool remote, bool persistent, bool hosted);
 	std::optional<gameui::SessionRequest> takeSessionRequest();
 	bool holdingForSession() const;
@@ -123,6 +123,7 @@ private:
 	gameui::FontView font() const { return {m_face.glyphs, m_face.semibold}; }
 	gameui::Surface surface(gameui::Clip clip);
 	void buildScreen(gameui::Clip scene, float scale);
+	void buildAuxiliaryScreen(gameui::Screen screen, gameui::Clip scene, float offset);
 	void buildGallery(gameui::Clip scene, float scale);
 	void buildHudMock(gameui::Clip scene, float scale);
 	void paintInventory(gameui::Clip scene, glm::vec2 pointer, std::optional<uint64_t> atlasGeneration);
@@ -132,7 +133,8 @@ private:
 	InputResult applyWidgetEvent(gameui::WidgetEvent event);
 	InputResult applyGalleryActivate(gameui::ControlId id);
 
-	bool buildSessionScreen(gameui::Screen screen, gameui::StackLayout &column);
+	bool buildSessionScreen(gameui::Screen screen, gameui::Clip scene, float offset);
+	void paintSessionScreen();
 	void buildSettingsScreen(gameui::Screen screen, gameui::StackLayout &column);
 	void paintSettingsNotice();
 	bool activateSettingsControl(gameui::ControlId id);
@@ -202,12 +204,31 @@ private:
 	/// the player leaves the host screens (correction F06).
 	bool m_mpErrorOnHost{}, m_mpInitialized{};
 	bool activateSessionControl(gameui::ControlId id);
+	std::string_view selectedWorldName() const;
 	gameui::WorldCatalog m_worldCatalog;
 	std::vector<std::string_view> m_worldNames;
 	gameui::ListBox m_worldList;
+	// The tallest catalog name reserves the same summary band for every row.
+	struct WorldSummaryMeasure
+	{
+		float width{}, scale{}, height{};
+	} m_worldSummary;
+	bool m_revealWorldSelection{};
 	gameui::TextField m_worldName, m_worldSeed;
 	std::string m_sessionStatus;
-	gameui::Clip m_sessionMessage{};
+	std::optional<gameui::SessionAction> m_failedSessionAction;
+	struct SessionPage
+	{
+		struct Copy
+		{
+			gameui::Clip bounds{};
+			std::string_view text;
+		};
+		Copy title, description, status, detail, selectedName, diagnostic;
+		gameui::style::Status statusKind{gameui::style::Status::Info};
+		gameui::Clip divider{}, progress{}, selectedCaption{}, diagnosticCaption{};
+		std::optional<gameui::ConfirmationLayout> confirmation;
+	} m_sessionPage;
 	std::optional<gameui::SessionRequest> m_sessionRequest;
 	bool m_retrySession{}, m_forceStop{}, m_failedQuit{}, m_remoteSession{}, m_persistentSession{}, m_hostedSession{};
 
