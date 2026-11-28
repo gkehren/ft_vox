@@ -197,6 +197,22 @@ void WidgetSet::reset(Clip clip, float height, float offset)
 	m_viewport.setOffset(offset);
 }
 
+void WidgetSet::placeViewport(Clip clip, float height)
+{
+	const glm::vec2 delta = glm::vec2(clip.rect) - glm::vec2(m_viewport.clip.rect);
+	for (size_t i = 0; i < m_count; ++i)
+		m_items[i].bounds.rect += glm::vec4(delta, delta);
+	m_viewport.clip = clip;
+	m_viewport.contentHeight = height;
+	m_viewport.setOffset(m_viewport.offset);
+}
+
+Clip WidgetSet::pressedBounds() const
+{
+	const auto *widget = find(m_pressed);
+	return widget ? bounds(*widget) : Clip{};
+}
+
 void WidgetSet::add(Widget widget)
 {
 	if (m_count < m_items.size() && (!widget.id || !find(widget.id)))
@@ -531,14 +547,24 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		const bool focused = eligible(&widget) && widget.id == focus;
 		const auto state = style::interactiveState(widget.enabled, hover == &widget,
 			m_pressed == widget.id, focused, false);
-		if (std::holds_alternative<Label>(widget.control))
+		if (const auto *label = std::get_if<Label>(&widget.control))
 		{
-			surface.fittedLabel(rect, widget.label, style::TextRole::Heading, p.ink, 0.f);
+			using enum LabelStyle;
+			switch (label->presentation)
+			{
+			case Heading: surface.fittedLabel(rect, widget.label, style::TextRole::Heading, p.ink, 0.f); break;
+			case PageTitle: surface.sectionHeader(rect, widget.label, style::TextRole::Title); break;
+			case Section: surface.sectionHeader(rect, widget.label); break;
+			case Paragraph:
+				surface.wrappedLabel(rect, widget.label, style::TextRole::Body, p.inkMuted, kMaxWrappedLines);
+				break;
+			case Notice: surface.notice(rect, label->status, widget.label); break;
+			}
 			continue;
 		}
-		if (std::holds_alternative<Button>(widget.control))
+		if (const auto *button = std::get_if<Button>(&widget.control))
 		{
-			surface.button(rect, widget.label, widget.variant, state);
+			surface.button(rect, widget.label, widget.variant, state, button->value);
 			continue;
 		}
 		if (const auto *field = binding<TextField>(widget))
@@ -654,9 +680,13 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 					continue;
 				const bool selected = first + i == list->selection.selected;
 				const bool rowHovered = hit(row.intersect(rowsClip), pointer);
-				const auto trailing = list->labelSelection && selected ? "Selected" : "";
-				surface.listRow(row.intersect(rowsClip), list->items[static_cast<size_t>(first + i)], trailing,
-					style::interactiveState(widget.enabled, rowHovered, false, false, selected));
+				const auto index = size_t(first + i);
+				const auto *detail = index < list->details.size() ? &list->details[index] : nullptr;
+				const std::string_view trailing = detail ? std::string_view(detail->text) :
+					(list->labelSelection && selected ? "Selected" : "");
+				surface.listRow(row.intersect(rowsClip), list->items[index], trailing,
+					style::interactiveState(widget.enabled, rowHovered, false, false, selected),
+					detail ? detail->status : std::nullopt);
 			}
 			if (focused)
 				surface.ring(rect, p.focus, theme.size.borderWidth * s, theme.size.radiusSmall * s);

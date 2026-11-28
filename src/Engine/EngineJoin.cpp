@@ -109,7 +109,12 @@ MultiplayerActions Engine::multiplayerActions()
 		if (m_remote->canReconnect())
 			frame.joinServer = [this] {
 				if (m_remote && !switchingSession() && !blocksNetworkSessionRequests())
+				{
+					// Reconnect uses the existing transport endpoint. An error
+					// from an earlier edited address belongs to that attempt.
+					m_joinError.clear();
 					m_remote->joinRequested = true;
+				}
 			};
 		else if (m_remote->transport.status() != net::udp::ClientStatus::Leaving)
 			frame.leaveServer = [this] {

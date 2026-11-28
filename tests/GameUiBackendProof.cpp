@@ -906,6 +906,65 @@ struct GameUiBackendProbe
 	}
 
 
+	void verifyOperationalLayout(GameUiSample &sample)
+	{
+		using namespace gameui;
+		using enum LabelStyle;
+		using style::TextRole;
+		for (const auto extent : {glm::vec2{960, 540}, glm::vec2{1920, 1080}, glm::vec2{2520, 1080}})
+			for (float scale : {1.f, 1.5f, 2.f})
+			{
+				const auto scene = rectangle({}, extent);
+				sample.buildScreen(scene, scale);
+				const auto paint = sample.surface(scene);
+				const auto &view = sample.m_widgets.viewport();
+				CHECK(sample.m_panel.intersect(scene) == sample.m_panel &&
+					sample.m_widgets.widgets().size() < WidgetSet::kMaxWidgets, "composition stays bounded");
+				for (const auto &widget : sample.m_widgets.widgets())
+				{
+					auto reveal = view;
+					reveal.reveal(widget.bounds);
+					const auto placed = reveal.place(widget.bounds);
+					CHECK(!placed.empty() && placed.intersect(view.clip) == placed,
+						"the entire row can be revealed at scale " << scale << " for " << widget.label);
+					const auto *label = std::get_if<Label>(&widget.control);
+					if (const auto *button = std::get_if<Button>(&widget.control))
+					{
+						const auto role = widget.enabled && (widget.variant == style::ButtonVariant::Primary ||
+							widget.variant == style::ButtonVariant::Danger ||
+							widget.variant == style::ButtonVariant::DangerOutline) ? TextRole::Action : TextRole::Body;
+						const float pad = paint.px(paint.theme().space.md);
+						const float labelWidth = paint.font().forRole(role).measure(widget.label, paint.glyphScale(role));
+						const float available = size(placed).x - 2.f * pad;
+						float reserved = 0.f;
+						if (!button->value.empty())
+						{
+							const float valueWidth = paint.font().forRole(TextRole::Action).measure(button->value,
+								paint.glyphScale(TextRole::Action));
+							CHECK(valueWidth <= available * 0.52f, "operational value fits for " << widget.label);
+							reserved = valueWidth + paint.px(paint.theme().space.xxs) + pad;
+						}
+						CHECK(labelWidth <= available - reserved, "operational action fits for " << widget.label);
+					}
+					if (!label || widget.label.empty())
+						continue;
+					if (label->presentation == Notice || label->presentation == Paragraph)
+					{
+						const auto bounds = label->presentation == Notice ? paint.noticeTextBounds(placed) : placed;
+						CHECK(paint.layoutTextBlock(bounds, widget.label, TextRole::Body, kMaxWrappedLines, false).page.next ==
+							widget.label.size(), "full operational message fits at scale " << scale << " for " << widget.label);
+					}
+					else
+					{
+						const auto role = label->presentation == PageTitle ? TextRole::Title : TextRole::Heading;
+						CHECK(paint.font().forRole(role).measure(widget.label, paint.glyphScale(role)) <= size(placed).x,
+							"full page or section title fits at scale " << scale << " for " << widget.label);
+					}
+				}
+			}
+		sample.invalidateLayout();
+	}
+
 	void multiplayerMenuProof(const std::filesystem::path &evidence, const std::filesystem::path &server)
 	{
 		namespace fs = std::filesystem;
@@ -971,8 +1030,11 @@ struct GameUiBackendProbe
 		const auto press = [&](std::string_view label, int row = -1) {
 			if (!widget(label).enabled)
 				throw std::runtime_error("disabled multiplayer control: " + std::string(label));
-			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets &&
-				sample.m_widgets.bounds(widget(label)).intersect(sample.m_widgets.viewport().clip).empty(); ++i)
+			const auto visible = [&] {
+				const auto bounds = sample.m_widgets.bounds(widget(label));
+				return bounds.intersect(sample.m_widgets.viewport().clip) == bounds;
+			};
+			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets && !visible(); ++i)
 			{
 				tap(SDLK_TAB);
 				frame();
@@ -1038,6 +1100,8 @@ struct GameUiBackendProbe
 		{
 			CHECK(sample.m_joinEndpoint.value() == "127.0.0.1:7777",
 				"the join draft starts at the automatic default (F10)");
+			verifyOperationalLayout(sample);
+			frame();
 			// UI scale sweep (manual validation item): the native multiplayer
 			// screens stay reachable at 100%, 150% and 200% on a large
 			// window, with screenshots as evidence.
@@ -1137,6 +1201,8 @@ struct GameUiBackendProbe
 			type("New or existing server world", "native-menu-proof");
 			type("Port (0 assigns a free port)", "0");
 			shot("host.png");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Private network and streaming options");
 			shot("host-options.png");
 			tap(SDLK_ESCAPE);
@@ -1204,6 +1270,9 @@ struct GameUiBackendProbe
 			}, "wrong seed did not reach native rejection state");
 			CHECK(std::string_view(sample.m_multiplayer.connection->detail) == "World seed mismatch",
 				"native Join uses the real seed rejection");
+			shot("join-rejected.png");
+			verifyOperationalLayout(sample);
+			frame();
 			type("Expected world seed (optional)", "42");
 			shot("join.png");
 			press("Connect");
@@ -1227,6 +1296,23 @@ struct GameUiBackendProbe
 			press("Players");
 		}
 		shot(host ? "owner-roster.png" : "guest-roster.png");
+		CHECK(std::ranges::any_of(sample.m_widgets.widgets(), [](const auto &widget) {
+			return widget.label == "Live hosted roster";
+		}) == host, "only the owner client presents the available hosted roster");
+		verifyOperationalLayout(sample);
+		frame();
+		if (!host)
+		{
+			resize(2520, 1080);
+			sample.setScalePolicy({gameui::ScaleMode::Fixed, 1.5f});
+			frame();
+			frame();
+			shot("guest-roster-ultrawide.png", {2520, 1080});
+			resize(int(size.width), int(size.height));
+			sample.setScalePolicy({});
+			frame();
+			frame();
+		}
 		tap(SDLK_ESCAPE);
 		frame();
 
@@ -1293,6 +1379,9 @@ struct GameUiBackendProbe
 			CHECK(!gameui::eligibleAdministration(stale, sample.m_multiplayer.launch,
 				*sample.m_multiplayer.administration, sample.m_multiplayer.monitor.get()), "obsolete permission epoch is refused");
 			shot("owner-confirmation.png");
+			CHECK(sample.screens().focus() == widget("Cancel").id, "moderation focuses Cancel by default");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Confirm");
 			until([&] {
 				const auto &admin = sample.m_multiplayer.administration;
@@ -1331,6 +1420,8 @@ struct GameUiBackendProbe
 				sample.m_multiplayerConfirm->administration->subject->id == guest,
 				"the kick confirmation captures the operation and identity");
 			shot("owner-kick-confirmation.png");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Confirm");
 			until([&] { return fs::exists(evidence / "guest-kicked"); }, "the kicked guest did not observe it");
 			until([&] { return fs::exists(evidence / "guest-kick-refused"); },
@@ -1543,7 +1634,14 @@ struct GameUiBackendProbe
 					sample.m_multiplayer.connection->detail &&
 					std::string_view(sample.m_multiplayer.connection->detail) == "Server refused the connection";
 			}, "the kicked profile was not refused reconnection");
+			CHECK(sample.m_multiplayer.joinError.empty() && sample.m_mpDetail.empty(),
+				"reconnecting to the retained endpoint shows the rejection without the obsolete draft error");
 			publish("guest-kick-refused", "yes");
+			shot("guest-lockout.png");
+			verifyOperationalLayout(sample);
+			sample.setScalePolicy({gameui::ScaleMode::Fixed, 2.f});
+			frame();
+			shot("guest-lockout-compact.png");
 		}
 		CHECK(!engine.developerWorkspaceVisible(), "all actions use the native workspace");
 		CHECK(device.validationErrorCount() - device.rtssValidationErrorCount() == errors,
@@ -3024,15 +3122,26 @@ struct GameUiBackendProbe
 		present();
 
 		const auto click = [&](std::string_view label) {
-			for (const auto &widget : sample.m_widgets.widgets())
-				if (widget.enabled && widget.label.starts_with(label))
+			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets; ++i)
+			{
+				const auto widgets = sample.m_widgets.widgets();
+				const auto target = std::ranges::find_if(widgets, [&](const auto &widget) {
+					return widget.enabled && widget.label.starts_with(label);
+				});
+				if (target == widgets.end())
+					break;
+				const auto bounds = sample.m_widgets.bounds(*target);
+				if (bounds.intersect(sample.m_widgets.viewport().clip) == bounds)
 				{
-					const auto rect = sample.m_widgets.bounds(widget).rect;
+					const auto rect = bounds.rect;
 					clickAt({(rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f});
 					present();
 					return;
 				}
-			throw std::runtime_error("missing enabled Settings control: " + std::string(label));
+				tap(SDLK_TAB);
+				present();
+			}
+			throw std::runtime_error("missing reachable Settings control: " + std::string(label));
 		};
 		const auto shot = [&](const char *name) {
 			device.waitIdle();
@@ -3079,6 +3188,8 @@ struct GameUiBackendProbe
 		CHECK(sample.screens().top() == Screen::Settings && engine.suppressDeveloperUi(),
 			"keyboard opens Settings from the world-free menu");
 		shot("settings.png");
+		verifyOperationalLayout(sample);
+		present();
 		click("Controls reference");
 		CHECK(sample.screens().top() == Screen::Controls, "the controls reference opens natively");
 		tap(SDLK_ESCAPE);
@@ -3091,6 +3202,11 @@ struct GameUiBackendProbe
 		CHECK(engine.imgui->uiScale() == 1.5f && !engine.developerWorkspaceVisible(),
 			"resizing and previewing the player scale preserve developer scale and workspace visibility");
 		shot("resize-preview.png");
+		const auto *previewFocus = sample.m_widgets.find(sample.screens().focus());
+		CHECK(previewFocus && previewFocus->label == "Revert changes",
+			"display confirmation keeps the safe Revert focus");
+		verifyOperationalLayout(sample);
+		present();
 		tap(SDLK_ESCAPE);
 		present();
 		SDL_SyncWindow(engine.window);
@@ -3388,6 +3504,9 @@ struct GameUiBackendProbe
 		CHECK(sample.m_settingsView.vsync && sample.m_settingsView.fxaa && sample.m_settingsView.vsyncOverridden &&
 				sample.m_settingsView.fxaaOverridden && afterOverrides.load(record) == LoadStatus::Ok &&
 				afterOverrides == saved, "CLI overrides win over a developer preset, post reset and the saved preferences");
+		shot("settings-overrides.png");
+		verifyOperationalLayout(sample);
+		present();
 		engine.setPlayerSettingsOverrides(true, GraphicsQualityPreset::Low);
 		engine.setGraphicsQualityPreset(GraphicsQualityPreset::High);
 		engine.handlePlayerSettingsRequest(SetFxaa{true});
@@ -3475,13 +3594,14 @@ struct GameUiBackendProbe
 		CHECK(engine.sim.get() == solo && restored.slots == inventory.slots &&
 				engine.camera.getMouseSensitivity() == cameraSensitivity(125),
 			"returning to solo preserves player preferences and the suspended world's inventory");
-		playerSettingsWriteProtection(out / "locked-settings");
+		playerSettingsWriteProtection(out / "locked-settings", [&] { shot("settings-session-only.png"); });
 		device.waitIdle();
 		CHECK(device.validationErrorCount() - errorsBefore == device.rtssValidationErrorCount() - rtssBefore,
 			"the Settings proof has no unexpected Vulkan validation errors");
 	}
 
-	void playerSettingsWriteProtection(const std::filesystem::path &root)
+	void playerSettingsWriteProtection(const std::filesystem::path &root,
+		[[maybe_unused]] const std::function<void()> &captureSessionOnly)
 	{
 		using namespace gameui;
 		namespace fs = std::filesystem;
@@ -3526,10 +3646,13 @@ struct GameUiBackendProbe
 			frames(2);
 			CHECK(engine.m_playerUiSettings.sensitivity == 150 && sample.m_settingsView.sensitivity == 150 &&
 				!sample.m_settingsView.fxaa && sample.m_settingsView.invertY &&
-				!sample.m_settingsView.vsync && !sample.m_settingsView.saveFailed &&
+				!sample.m_settingsView.vsync && !sample.m_settingsView.saveFailed && sample.m_settingsView.sessionOnly &&
 				sample.m_settingsView.notice.find("only to this session") != std::string::npos &&
 				readText(record) == lockedSettings.serialize(),
 				"input and graphics changes apply for the session and keep the original record and notice");
+			captureSessionOnly();
+			verifyOperationalLayout(sample);
+			present();
 
 			const ScalePolicy sessionScale{ScaleMode::Fixed, 1.25f};
 			engine.handlePlayerSettingsRequest(PreviewDisplay{std::nullopt, sessionScale});

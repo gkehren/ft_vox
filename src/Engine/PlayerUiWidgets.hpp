@@ -144,16 +144,27 @@ struct FontView
 			   float scale, Clip clip, std::optional<Clip> bounds = std::nullopt) const;
 };
 
-struct Label {};
-struct Button {};
+enum class LabelStyle { Heading, PageTitle, Section, Paragraph, Notice };
+struct Label
+{
+	LabelStyle presentation{LabelStyle::Heading};
+	style::Status status{style::Status::Info};
+};
+struct Button { std::string_view value{}; };
 struct Toggle { bool value{}; };
 struct Slider { float value{}; };
 struct ListBox
 {
+	struct Detail
+	{
+		std::string text;
+		std::optional<style::Status> status;
+	};
 	std::span<const std::string_view> items;
 	int visibleRows{3};
 	ListSelection selection{};
 	bool labelSelection{};
+	std::span<const Detail> details{};
 };
 using Control = std::variant<Label, Button, TextField *, Toggle *, Slider *, ListBox *>;
 
@@ -233,18 +244,16 @@ class WidgetSet
 {
 public:
 	/// Bounded control count per screen (design-system gallery included).
-	static constexpr size_t kMaxWidgets = 24;
+	static constexpr size_t kMaxWidgets = 32;
 
 	void reset(Clip clip, float height, float offset);
 	void add(Widget widget);
 	void setEnabled(ControlId id, bool enabled, ControlId &focus);
 	std::span<const Widget> widgets() const { return {m_items.data(), m_count}; }
 	const ScrollViewport &viewport() const { return m_viewport; }
-	void fitContent(float height)
-	{
-		m_viewport.contentHeight = height;
-		m_viewport.setOffset(m_viewport.offset);
-	}
+	/// Place a measured composition in its final viewport, keeping scroll in content units.
+	void placeViewport(Clip clip, float height);
+	Clip pressedBounds() const;
 	Clip bounds(const Widget &widget) const { return m_viewport.place(widget.bounds); }
 	const Widget *find(ControlId id) const;
 	const Widget *at(glm::vec2 point) const;

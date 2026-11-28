@@ -212,6 +212,22 @@ are available. Leave, exit and force-stop dialogs reserve room for their
 consequences above the action pair. Cancel or Keep waiting appears first
 in the focus order. [Navigation captures and proof](game-ui-navigation-verification.md)
 
+### Settings and multiplayer
+
+Operational panels measure their content and scroll when it exceeds the
+available height. The scroll marker follows the same viewport as Tab,
+wheel navigation and hit testing. Page titles and sections use
+`sectionHeader`. Settings controls align their names and values in the
+same button. The display preview gives Revert safe focus and shows the
+actual confirmation phase and countdown.
+
+Use the shared wrapped notice for persistent state, validation and
+operation feedback. Each notice pairs a semantic marker with text and
+reserves its measured lines at the current scale. Player rows use
+separate name and metadata lanes. The hosted roster labels known roles
+and presence. Ping describes the client's connection.
+[Operational screen captures and proof](game-ui-operational-verification.md)
+
 ### Inventory-slot contract
 
 ```cpp

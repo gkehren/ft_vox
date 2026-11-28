@@ -874,6 +874,47 @@ void fractionalValueAndPagedText()
 		"paging exposes the complete unbroken word and final message");
 }
 
+void operationalRows()
+{
+	DrawList draws;
+	draws.reset({640.f, 480.f}, 1);
+	const Clip original{{0.f, 0.f, 300.f, 130.f}};
+	WidgetSet widgets;
+	widgets.reset(original, 110.f, 0.f);
+	constexpr std::string_view message =
+		"The server refused the connection. Review the private address and the active profile.";
+	widgets.add({0, {{0.f, 0.f, 300.f, 66.f}}, message, {},
+		Label{LabelStyle::Notice, style::Status::Error}});
+	widgets.add({1, {{0.f, 70.f, 300.f, 98.f}}, "VSync", {}, Button{"Off"}});
+	const Clip clip{{60.f, 80.f, 360.f, 190.f}};
+	widgets.placeViewport(clip, 110.f);
+	ControlId focus{};
+	const glm::vec2 point{100.f, 164.f};
+	widgets.press(point, focus, kFont, 1.f);
+	CHECK(focus == 1 && widgets.pressedBounds() == (Clip{{60.f, 150.f, 360.f, 178.f}}),
+		"measured placement moves the painted control and hitbox together");
+	CHECK(widgets.release(point, 1.f).action == WidgetAction::Activate, "a button value has no separate input action");
+	widgets.paint(draws, kFont, 1.f, focus, point);
+	CHECK(countColor(draws, theme().palette.error) == 1, "wrapped feedback has a single semantic error marker");
+	const Surface paint(draws, kFont, theme(), 1.f, clip);
+	const auto block = paint.layoutTextBlock(paint.noticeTextBounds(widgets.widgets().front().bounds),
+		message, style::TextRole::Body, kMaxWrappedLines, false);
+	size_t paintedBytes = 8; // VSync and Off
+	for (int i = 0; i < block.page.count; ++i)
+		paintedBytes += block.lines[size_t(i)].end - block.lines[size_t(i)].begin;
+	CHECK(block.page.next == message.size() && countLayer(draws, -2) == paintedBytes,
+		"the wrapped notice and both button lanes paint in full");
+	for (const auto &batch : draws.batches())
+		CHECK(inside(batch.clip, clip), "operational controls obey the final viewport");
+
+	draws.reset({640.f, 480.f}, 1);
+	const Surface surface(draws, kFont, theme(), 1.f, draws.bounds());
+	surface.listRow({{20.f, 20.f, 380.f, 46.f}}, "Player #2", "Connected / Owner",
+		style::State::Selected, style::Status::Ok);
+	CHECK(countColor(draws, theme().palette.ok) == 1 && countLayer(draws, -2) == 26,
+		"semantic roster row retains its identity, state and role text, glyphs=" << countLayer(draws, -2));
+}
+
 void sharedSlotGeometry()
 {
 	using namespace style;
@@ -1464,6 +1505,7 @@ int main()
 	painting();
 	sharedSlotGeometry();
 	fractionalValueAndPagedText();
+	operationalRows();
 	slotPaintingAndFallbacks();
 	hudMock();
 	liveHud();
