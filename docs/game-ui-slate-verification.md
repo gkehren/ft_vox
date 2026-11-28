@@ -91,15 +91,18 @@ replacement keeps both working glyph tables and GPU image.
 | Environment | Result |
 | --- | --- |
 | Windows MSVC Release, graphics off | `GameUiStyle`, `GameUiComponents`, `GameUiInteraction`, `GameUiDrawList`, `MultiplayerUi`, `CoreIncludeGuard`, and `HeadlessDeps` passed. The layout test checks all twelve extent/scale combinations and all 36 slot identities in each. |
-| Debian WSL2, GCC Debug, ASan/UBSan | `GameUiStyle`, `GameUiComponents`, `GameUiInteraction`, and `GameUiDrawList` passed. |
+| Debian WSL2, GCC Debug, ASan/UBSan | `GameUiStyle`, `GameUiComponents`, `GameUiInteraction`, and `GameUiDrawList` passed. The isolated `ServerRoles` rerun passed in 43.22 seconds. |
 | Windows MSVC Release, RTX 4070 Ti/621.24, Vulkan 1.4.357, SDK validation layer 1.3.290 | Game, server and engine proof compiled. Inventory (74 checks), HUD (87), gallery (104), typography (5), inline IME showcase (115), Settings (58), WSI (39) and offscreen compositing (25) passed. The native inventory proof checks all twelve combinations, actual held-stack and drop gestures, atlas reload, compact feedback paging and tooltip precedence. Gallery checks both face weights in one image plus failed and repeated density replacements. |
-| Two native clients and dedicated server | The initial Slate revision passed `test_hosted_closure_native.py --full-ui` through checkpoint restart. The first correction run timed out at the owner ban step while the GPU was saturated. A quiet rerun is pending. |
+| Two native clients and dedicated server | `test_hosted_closure_native.py --full-ui` passed on the final correction through checkpoint restart. The initial contended run timed out at the owner ban step. |
 | Font startup and deployment | The game and native fixture outputs contained the two matching TTFs and the OFL notice. The typography probe rejected missing, truncated and same-size damaged assets. A separate no-font package logged the missing Regular path, started with embedded ProggyClean and passed the 114-check showcase. |
-| Vulkan validation | The passing native runs reported only known RTSS swapchain/image-view VUIDs `01778` and `02275`. With synchronization validation enabled, the injected overlay's `vkCmdEndRenderPass` produced present-after-write reports on both the pre-correction and corrected binaries. The local pass therefore used standard validation with synchronization validation off. [Environment notes](vulkan-validation.md) |
+| Vulkan validation | The passing native runs reported only known RTSS swapchain/image-view VUIDs `01778` and `02275`. During the contended runs, synchronization validation reported present-after-write in the injected overlay on the pre-correction and corrected binaries. The quiet inventory rerun passed with synchronization validation enabled and reported only the known RTSS VUIDs. The other final proofs used standard validation. [Environment notes](vulkan-validation.md) |
 
 The visual inspection used fixture output from the physical GPU. A fresh
 full CPU-suite run, graphical Linux and macOS device runs, interactive
 OS IME and different-DPI monitor transitions were outside the local pass.
+The correction's full GitHub sanitizer job completed 53 of 54 tests.
+`ServerRoles` reached its 120-second limit on that runner.
+[GitHub sanitizer run](https://github.com/gkehren/ft_vox/actions/runs/46097210032/job/140831205321)
 
 ## Renderer budgets
 
@@ -107,33 +110,28 @@ The comparison uses the [#322 baseline](game-ui-closure.md#release-timing-on-the
 and the same Release timing fixture at 1920×1080 with seed 42, Low graphics
 and VSync off. Each measured mode has 600 tagged GPU samples after warmup.
 Each active player mode supplied 300 samples per renderer slot. p95 values
-are in milliseconds. The initial Slate column shows the range across two runs before the review corrections.
-Each HUD value uses the highest attributed p95 across HUD with and without
-the developer workspace in that run.
+are in milliseconds. The initial Slate column shows the two pre-correction
+runs. Each HUD value uses the highest attributed p95 across HUD with and
+without the developer workspace in that run.
 
-| Mode | #322 p95 CPU / GPU | Initial Slate p95 CPU / GPU | Initial Slate draws / vertices / dropped | ADR ceiling CPU / GPU / draws |
-| --- | --- | --- | --- | --- |
-| HUD | 0.0130 / 0.0041 | 0.0096–0.0186 / 0.0041–0.0061 | 1 / 618 / 0 | 0.25 / 0.20 / 8 |
-| Inventory | 0.0234 / 0.0236 | 0.0156–0.0284 / 0.0236 | 1 / 2,142 / 0 | 0.50 / 0.35 / 32 |
+| Mode | #322 p95 CPU / GPU | Initial Slate p95 CPU / GPU | Corrected Slate p95 CPU / GPU | Corrected draws / vertices / dropped | ADR ceiling CPU / GPU / draws |
+| --- | --- | --- | --- | --- | --- |
+| HUD | 0.0130 / 0.0041 | 0.0096–0.0186 / 0.0041–0.0061 | 0.0106 / 0.0041 | 1 / 618 / 0 | 0.25 / 0.20 / 8 |
+| Inventory | 0.0234 / 0.0236 | 0.0156–0.0284 / 0.0236 | 0.0199 / 0.0236 | 1 / 2,172 / 0 | 0.50 / 0.35 / 32 |
 
-HUD and inventory p95 CPU varied across the two runs, with the higher
-values 5–6 microseconds above #322. Both runs were within the budgets.
-Peak vertices fell from 936 to 618
-in the HUD and from 3,072 to 2,142 in inventory. Four descriptor sets and
-208 KiB of instance storage matched the baseline. The 1× font image used
-16 KiB compared with 32 KiB in #322. Native density replacement returned to
-the initial allocation. sRGB composition used zero intermediate bytes.
-Whole-frame p95 varied between the two scene-only samples. The corrected
-1× atlas measurement above comes from the isolated typography test.
-The first corrected frame-timing run had 68.5 ms scene-only GPU p95 under
-external contention and was stopped after the budget check failed. It
-needs a quiet rerun for a comparable correction measurement.
+The corrected quiet run met every ADR ceiling. Its scene-only GPU p95
+brackets were 0.804 and 0.913 ms. An earlier contended attempt had a
+68.5 ms scene-only GPU p95 and failed the budget check. Four descriptor
+sets and 208 KiB of instance storage matched the baseline. The 1× font
+image used 64 KiB in the final run, up from 16 KiB in initial Slate and
+32 KiB in #322. Native density replacement returned to the initial
+allocation. sRGB composition used zero intermediate bytes.
 
 ## Reproduce
 
 Build the Release game and `test_engine_reload`. From the game's output
-directory set `FT_VOX_VALIDATION=1`. The local run used
-`FT_VOX_SYNC_VALIDATION=0` for the overlay environment above.
+directory set `FT_VOX_VALIDATION=1`. The local inventory rerun also used
+`FT_VOX_SYNC_VALIDATION=1` on the quiet desktop.
 Use the [native fixture setup](game-ui-closure.md#reproduce).
 
 ```powershell
@@ -146,6 +144,7 @@ Use the [native fixture setup](game-ui-closure.md#reproduce).
 The inventory readback files correspond to standard, ultrawide held,
 and compact after reload. The fixture also renders the compact reader.
 Use an isolated output for the typography probe, which writes malformed
-font fixtures alongside its PNGs. For timing unset the capture layer, set `FT_VOX_VALIDATION=0`,
-`FT_VOX_SYNC_VALIDATION=0` and `FT_VOX_GPU_PROFILING=1`, then run
+font fixtures alongside its PNGs. For timing, clear the capture layer and
+set `FT_VOX_VALIDATION=0`, `FT_VOX_SYNC_VALIDATION=0` and
+`FT_VOX_GPU_PROFILING=1`, then run
 `test_engine_reload --game-ui-performance`.
