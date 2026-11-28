@@ -283,6 +283,12 @@ struct GameUiBackendProbe
 		};
 
 		shot("launch.png");
+		clickControl("Exit to desktop");
+		engine.handleEvents();
+		shot("confirm-exit.png");
+		tap(SDLK_ESCAPE);
+		engine.handleEvents();
+		shot("launch.png");
 		CHECK(!engine.viewWorld() && !engine.renderBridge && !std::filesystem::exists(out / "saves"),
 			"launch has no active world or saves folder");
 		request(Save);
@@ -295,7 +301,17 @@ struct GameUiBackendProbe
 		engine.handleEvents();
 		engine.pumpPlayerSession();
 		until([&] { return !engine.m_worldCatalog.valid(); });
+		shot("worlds-empty.png");
+		sample.setWorldCatalog({{"Birch-Valley-at-the-edge-of-the-northern-ridge",
+			"Coast-42", "Mesa-27", "Snowfield"}});
+		shot("worlds-long-name.png");
+		sample.setWorldCatalog({});
 		sample.openScreen(Screen::CreateWorld);
+		sample.m_worldName.insert("birch-valley");
+		sample.m_worldSeed.insert("2147483647");
+		shot("create-world.png");
+		sample.m_worldName = {};
+		sample.m_worldSeed = {};
 		request(Create, "../escape", "42");
 		complete();
 		CHECK(sample.screens().top() == Screen::SessionError, "unsafe world name is rejected");
@@ -337,6 +353,11 @@ struct GameUiBackendProbe
 		engine.syncUiInput();
 		CHECK(!engine.nativePause(), "resume releases native suspension");
 		sample.openPause();
+		shot("pause.png");
+		clickControl("Save and return to menu");
+		engine.handleEvents();
+		shot("confirm-leave.png");
+		sample.back();
 		engine.sim->world()->worldPersistence()->setCheckpointFaultForTests(worldsave::CheckpointFaultPoint::BeforeStaging);
 		request(Leave);
 		complete();
