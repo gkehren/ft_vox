@@ -1,5 +1,6 @@
 #include <Engine/GameUiSample.hpp>
 
+#include <cassert>
 #include <initializer_list>
 #include <limits>
 #include <utility>
@@ -18,6 +19,7 @@ constexpr std::array<std::string_view, 8> kBiomes{
 	"Grassland", "Forest", "Desert", "Tundra", "Swamp", "Savanna", "Taiga", "Ocean"};
 constexpr std::array<std::string_view, 6> kMaterials{
 	"Stone", "Sand", "Dirt", "Snow", "Gravel", "Clay"};
+constexpr int kDiagnosticLines = 3;
 
 NavKey navKey(SDL_Keycode code)
 {
@@ -81,6 +83,7 @@ void GameUiSample::resetScreens(Screen root)
 	m_worldName = {};
 	m_worldSeed = {};
 	m_worldList.selection = {};
+	m_revealWorldSelection = false;
 	m_field = {};
 	m_secondaryField = {};
 	m_list.selection = {};
@@ -402,9 +405,14 @@ GameUiSample::InputResult GameUiSample::handleScreenEvent(SDL_Window *window, co
 				style::baseline());
 		break;
 	case SDL_EVENT_MOUSE_WHEEL:
+	{
+		const int first = m_worldList.selection.first;
 		m_widgets.scroll({event.wheel.mouse_x, event.wheel.mouse_y},
 			event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y, m_screenScale, focus);
+		if (m_screens.top() == Screen::Worlds && m_worldList.selection.first != first)
+			m_revealWorldSelection = false;
 		break;
+	}
 	case SDL_EVENT_KEY_DOWN:
 	{
 		const auto key = navKey(event.key.key);
@@ -418,6 +426,11 @@ GameUiSample::InputResult GameUiSample::handleScreenEvent(SDL_Window *window, co
 	default: break;
 	}
 	m_screens.focus(focus);
+	if (m_screens.top() == Screen::Worlds && result.id == WorldList && result.action == WidgetAction::Change)
+	{
+		m_revealWorldSelection = true;
+		m_widgets.cancelPress();
+	}
 	return applyWidgetEvent(result);
 }
 
@@ -425,11 +438,21 @@ void GameUiSample::setWorldCatalog(WorldCatalog catalog)
 {
 	m_worldCatalog = std::move(catalog);
 	m_worldNames.clear();
-	for (const auto &name : m_worldCatalog.names)
-		m_worldNames.emplace_back(name);
+	if (m_worldCatalog.state == WorldCatalog::State::Ready)
+		for (const auto &name : m_worldCatalog.names)
+			m_worldNames.emplace_back(name);
 	m_worldList.items = m_worldNames;
 	m_worldList.selection = {};
+	m_worldSummary = {};
+	m_revealWorldSelection = false;
 	invalidateLayout();
+}
+
+std::string_view GameUiSample::selectedWorldName() const
+{
+	const auto index = size_t(m_worldList.selection.selected);
+	return m_worldCatalog.state == WorldCatalog::State::Ready && index < m_worldNames.size()
+		? m_worldNames[index] : std::string_view{};
 }
 
 void GameUiSample::setSessionStatus(std::string message, bool retry, bool force, bool failedQuit,
@@ -492,6 +515,7 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	}
 	const float width = std::min(size(bounds).x, px(preferredWidth));
 	const float bodyWidth = std::max(0.f, width - 2.f * padding);
+	const bool stackPairs = bodyWidth < px(318.f);
 	const auto textHeight = [&](std::string_view text, style::TextRole role, int maxLines) {
 		const float advance = paint.wrappedLineHeight(role);
 		const Clip measure = rectangle({}, {bodyWidth, advance * float(maxLines)});
@@ -559,7 +583,11 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	};
 	std::array<Widget, WidgetSet::kMaxWidgets> widgets;
 	size_t count = 0;
-	const auto add = [&](Widget widget) { widgets[count++] = widget; };
+	const auto add = [&](Widget widget) {
+		assert(count < widgets.size());
+		if (count < widgets.size())
+			widgets[count++] = widget;
+	};
 	struct PageButton
 	{
 		ControlId id;
@@ -575,7 +603,7 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 				item.text, {}, Button{}, item.enabled, item.variant});
 	};
 	const auto pair = [&](PageButton left, PageButton right) {
-		if (bodyWidth < px(318.f))
+		if (stackPairs)
 		{
 			actions({left});
 			actions({right});
@@ -626,8 +654,10 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		break;
 	case Screen::Worlds:
 	{
-		const bool populated = !m_worldNames.empty();
-		const bool singleFooter = bodyWidth >= px(340.f);
+		const bool populated = m_worldCatalog.state == WorldCatalog::State::Ready && !m_worldNames.empty();
+		const bool groupedSecondary = bodyWidth >= px(340.f);
+		const bool compactFooter = compact && bodyWidth >= px(420.f);
+		const int footerRows = compactFooter ? 1 : groupedSecondary ? 2 : 3 + int(stackPairs);
 		header("Local worlds", "Open a save on this device or create a world.");
 		switch (m_worldCatalog.state)
 		{
@@ -646,38 +676,47 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		}
 		if (populated)
 		{
-			const size_t index = size_t(m_worldList.selection.selected);
-			const auto selected = index < m_worldNames.size() ? m_worldNames[index] : std::string_view{};
-			const auto labelWidth = [&](std::string_view text, style::TextRole role) {
-				return font().forRole(role).measure(text, paint.glyphScale(role));
-			};
-			const float trailing = labelWidth("Selected", Caption) + px(theme.space.xxs);
-			const float nameWidth = bodyWidth - trailing -
-				px(theme.size.borderStrongWidth + theme.space.xs + 2.f * theme.space.sm);
-			const bool showFullName = !selected.empty() && labelWidth(selected, Body) > nameWidth;
-			const float nameHeight = showFullName ? textHeight(selected, Body, kMaxWrappedLines) : 0.f;
+			if (m_worldSummary.width != bodyWidth || m_worldSummary.scale != scale)
+			{
+				m_worldSummary = {bodyWidth, scale, 0.f};
+				for (const auto name : m_worldNames)
+					m_worldSummary.height = std::max(m_worldSummary.height, textHeight(name, Body, kMaxWrappedLines));
+			}
+			const float summaryCaption = px(style::lineHeight(Caption));
 			const float captionHeight = px(style::lineHeight(Caption) + theme.space.xxs);
 			const float rowHeight = px(theme.size.rowHeight);
-			const float footer = float(singleFooter ? 2 : 3) * (buttonHeight + gap);
+			const float footer = float(footerRows) * (buttonHeight + gap);
 			const float available = size(bounds).y - 2.f * padding - contentHeight - gap - footer -
-				captionHeight - (showFullName ? nameHeight + gap : 0.f);
+				captionHeight - summaryCaption - m_worldSummary.height - 2.f * gap;
 			const int maxRows = std::clamp(int(std::floor(available / rowHeight)), 1, 4);
 			m_worldList.visibleRows = std::min(maxRows, int(m_worldNames.size()));
 			m_worldList.selection.reconcile(int(m_worldNames.size()), m_worldList.visibleRows);
+			// Only a click or keyboard selection requests reveal. A wheel
+			// browse or ordinary layout rebuild retains the scroll window.
+			if (std::exchange(m_revealWorldSelection, false) && m_worldList.selection.any())
+				m_worldList.selection.select(m_worldList.selection.selected, int(m_worldNames.size()),
+					m_worldList.visibleRows);
 			m_worldList.labelSelection = true;
 			add({WorldList, row(captionHeight + rowHeight * float(m_worldList.visibleRows)),
 				"Saved worlds", {}, &m_worldList});
-			if (showFullName)
-				m_sessionPage.selectedName = {row(nameHeight), selected};
+			m_sessionPage.selectedCaption = row(summaryCaption);
+			m_sessionPage.selectedName = {row(m_worldSummary.height), selectedWorldName()};
 		}
-		actions({{OpenWorld, "Open selected world", populated ? Primary : Secondary, populated}});
+		const bool canOpen = !selectedWorldName().empty();
+		const PageButton open{OpenWorld, "Open world", canOpen ? Primary : Secondary, canOpen};
 		const PageButton create{NewWorld, "Create world", populated ? Secondary : Primary};
-		if (singleFooter)
-			actions({create, {Refresh, "Refresh"}, {Return, "Back", Quiet}});
+		if (compactFooter)
+			actions({open, create, {Refresh, "Refresh"}, {Return, "Back", Quiet}});
 		else
 		{
-			actions({create});
-			pair({Refresh, "Refresh"}, {Return, "Back", Quiet});
+			actions({open});
+			if (groupedSecondary)
+				actions({create, {Refresh, "Refresh"}, {Return, "Back", Quiet}});
+			else
+			{
+				actions({create});
+				pair({Refresh, "Refresh"}, {Return, "Back", Quiet});
+			}
 		}
 		break;
 	}
@@ -708,11 +747,28 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		else if (m_failedSessionAction == SessionAction::Save || retrySave)
 			title = "World save incomplete";
 		header(title);
-		if (retrySave)
+		if (retrySave && m_persistentSession)
 			status(style::Status::Error, "Your world is still open");
 		else if (m_failedQuit)
 			status(style::Status::Error, "Server checkpoint unconfirmed");
-		detail(m_sessionStatus, 7);
+		if (m_failedQuit)
+			detail("You can stay in game or exit without confirmation that the server saved.", 3);
+		else if (retrySave)
+			detail(m_persistentSession ? "The world could not be saved. Retry saving or return to the game."
+				: "The world could not be saved. Retry saving or go back.", 3);
+		else if (m_failedSessionAction == SessionAction::Create)
+			detail(m_retrySession ? "Retry creating the world or go back to change its name or seed."
+				: "Go back to review the name and seed before creating the world again.", 3);
+		else if (m_failedSessionAction == SessionAction::Open)
+			detail(m_retrySession ? "Retry opening the save or go back to Local worlds."
+				: "Go back to Local worlds and refresh the list before opening the save again.", 3);
+		else
+			detail("Go back to the previous screen to continue.", 3);
+		if (!m_sessionStatus.empty())
+		{
+			m_sessionPage.diagnosticCaption = row(px(style::lineHeight(Caption)));
+			m_sessionPage.diagnostic = {row(textHeight(m_sessionStatus, Caption, kDiagnosticLines)), m_sessionStatus};
+		}
 		if (m_failedQuit)
 			pair({CancelFailure, "Stay in game"}, {FailedQuit, "Exit after server failure", Danger});
 		else if (m_retrySession)
@@ -735,10 +791,12 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		m_widgets.add(widget);
 	}
 	for (auto *copy : {&m_sessionPage.title, &m_sessionPage.description, &m_sessionPage.status,
-		&m_sessionPage.detail, &m_sessionPage.selectedName})
+		&m_sessionPage.detail, &m_sessionPage.selectedName, &m_sessionPage.diagnostic})
 		translate(copy->bounds);
 	translate(m_sessionPage.divider);
 	translate(m_sessionPage.progress);
+	translate(m_sessionPage.selectedCaption);
+	translate(m_sessionPage.diagnosticCaption);
 	return true;
 }
 
@@ -762,9 +820,20 @@ void GameUiSample::paintSessionScreen()
 	if (!page.detail.text.empty())
 		paint.wrappedLabel(viewport.place(page.detail.bounds), page.detail.text,
 			style::TextRole::Body, palette.ink, kMaxWrappedLines);
+	if (!page.selectedCaption.empty())
+		paint.fittedLabel(viewport.place(page.selectedCaption),
+			page.selectedName.text.empty() ? "No world selected" : "Selected world",
+			style::TextRole::Caption, palette.inkMuted, 0.f);
 	if (!page.selectedName.text.empty())
 		paint.wrappedLabel(viewport.place(page.selectedName.bounds), page.selectedName.text,
 			style::TextRole::Body, palette.ink, kMaxWrappedLines);
+	if (!page.diagnosticCaption.empty())
+	{
+		paint.fittedLabel(viewport.place(page.diagnosticCaption), "Details", style::TextRole::Caption,
+			palette.inkMuted, 0.f);
+		paint.wrappedLabel(viewport.place(page.diagnostic.bounds), page.diagnostic.text,
+			style::TextRole::Caption, palette.inkMuted, kDiagnosticLines);
+	}
 	paint.divider(viewport.place(page.divider));
 	if (!page.progress.empty())
 		paint.progress(viewport.place(page.progress), 0.f, true, m_uiPhase);
@@ -783,8 +852,8 @@ bool GameUiSample::activateSessionControl(ControlId id)
 	case Refresh: request(SessionAction::List); break;
 	case NewWorld: m_worldName = {}; m_worldSeed = {}; openScreen(Screen::CreateWorld); break;
 	case OpenWorld:
-		if (const auto row = static_cast<size_t>(m_worldList.selection.selected); row < m_worldNames.size())
-			request(SessionAction::Open, std::string(m_worldNames[row]));
+		if (const auto selected = selectedWorldName(); !selected.empty())
+			request(SessionAction::Open, std::string(selected));
 		break;
 	case CreateWorld: request(SessionAction::Create, m_worldName.value(), m_worldSeed.value()); break;
 	case Save: request(SessionAction::Save); break;

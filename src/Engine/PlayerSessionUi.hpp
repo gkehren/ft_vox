@@ -21,6 +21,8 @@ struct SessionRequest
 struct WorldCatalog
 {
 	enum class State { Ready, Loading, Error };
+	// Loading and Error publish no names. A bounded but successful scan is
+	// Ready, with its limit explained in notice.
 	std::vector<std::string> names;
 	std::string notice;
 	State state{State::Ready};

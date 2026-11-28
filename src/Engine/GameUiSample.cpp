@@ -113,6 +113,7 @@ bool GameUiSample::refreshFaceForDensity(float pixels)
 	m_face = std::move(next);
 	m_facePixels = pixels;
 	m_fontScale = m_face.fontScale;
+	m_worldSummary = {};
 	// Glyph metrics changed with the density: rebuild the geometry, keep state.
 	invalidateLayout();
 	return true;

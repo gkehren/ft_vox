@@ -256,9 +256,12 @@ struct GameUiBackendProbe
 			format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 		target.buffer = createBuffer(allocator, extent.width * extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-		const auto shot = [&](const char *name) {
+		const auto prepareSession = [&] {
 			engine.syncUiInput();
 			sample.prepare(engine.window, 0, extent, {}, engine.worldRenderer->getTextureManager(), engine.m_atlasVersion);
+		};
+		const auto shot = [&](const char *name) {
+			prepareSession();
 			const auto image = capture(target, &sample.renderer());
 			checked(visual::writePng((out / name).string(), image), "write session screenshot");
 			// The rest of this proof interacts with the completed offscreen composition.
@@ -295,6 +298,24 @@ struct GameUiBackendProbe
 					const auto &view = sample.m_widgets.viewport();
 					CHECK(view.contentHeight <= gameui::size(view.clip).y + 0.001f &&
 						sample.m_panel.intersect(scene) == sample.m_panel, "session controls fit the viewport");
+					const auto &page = sample.m_sessionPage;
+					const auto paint = sample.surface(scene);
+					using enum gameui::style::TextRole;
+					if (page.confirmation)
+					{
+						const auto &dialog = *page.confirmation;
+						CHECK(paint.font().forRole(Heading).measure(page.title.text, paint.glyphScale(Heading)) <=
+							gameui::size(dialog.title).x, "confirmation title fits in full");
+						CHECK(paint.layoutTextBlock(dialog.body, page.detail.text, Body, 3, false).page.next ==
+							page.detail.text.size(), "confirmation consequence fits in full");
+					}
+					if (!page.selectedName.text.empty())
+					{
+						const auto detail = view.place(page.selectedName.bounds);
+						CHECK(detail.intersect(view.clip) == detail &&
+							paint.layoutTextBlock(detail, page.selectedName.text, Body, gameui::kMaxWrappedLines,
+								false).page.next == page.selectedName.text.size(), "the complete selected name fits");
+					}
 					for (const auto &widget : sample.m_widgets.widgets())
 					{
 						const auto rect = sample.m_widgets.bounds(widget);
@@ -387,7 +408,8 @@ struct GameUiBackendProbe
 		until([&] { return !engine.m_worldCatalog.valid(); });
 		verifyLayouts();
 		shot("worlds-empty.png");
-		CHECK(!control("Open selected world").enabled && control("Create world").enabled,
+		CHECK(sample.m_worldCatalog.state == gameui::WorldCatalog::State::Ready &&
+			sample.m_worldCatalog.names.empty() && !control("Open world").enabled && control("Create world").enabled,
 			"empty catalog can create or refresh while Open is unavailable");
 		using CatalogState = gameui::WorldCatalog::State;
 		const auto invalidRoot = out / "saves-is-a-file";
@@ -399,7 +421,7 @@ struct GameUiBackendProbe
 		shot("worlds-reading.png");
 		CHECK(sample.m_worldCatalog.state == CatalogState::Loading &&
 			sample.m_sessionPage.statusKind == gameui::style::Status::Pending &&
-			!control("Open selected world").enabled, "catalog enumeration exposes pending state");
+			!control("Open world").enabled, "catalog enumeration exposes pending state");
 		until([&] { return !engine.m_worldCatalog.valid(); });
 		shot("worlds-unavailable.png");
 		CHECK(sample.m_worldCatalog.state == CatalogState::Error &&
@@ -414,7 +436,7 @@ struct GameUiBackendProbe
 		verifyLayouts();
 		scaledShot("worlds-ultrawide-150.png", {2520, 1080}, 1.5f);
 		shot("worlds-legacy-name.png");
-		CHECK(sample.m_sessionPage.selectedName.text == longest && control("Open selected world").enabled,
+		CHECK(sample.m_sessionPage.selectedName.text == longest && control("Open world").enabled,
 			"a truncated row keeps the full selected name and remains actionable");
 		const auto list = gameui::listGeometry(sample.m_widgets.bounds(control("Saved worlds")),
 			sample.m_worldList, gameui::style::baseline(), sample.m_screenScale);
@@ -424,6 +446,105 @@ struct GameUiBackendProbe
 		tap(SDLK_DOWN);
 		engine.handleEvents();
 		CHECK(sample.m_worldList.selection.selected == 1, "keyboard moves to the next world");
+		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 2.f});
+		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}});
+		shot("worlds-compact-short.png");
+		const auto rowCenter = [&](int visible) {
+			const auto geometry = gameui::listGeometry(sample.m_widgets.bounds(control("Saved worlds")),
+				sample.m_worldList, gameui::style::baseline(), sample.m_screenScale);
+			const auto row = gameui::listRowRect(geometry, visible);
+			return glm::vec2(row.rect) + gameui::size(row) * 0.5f;
+		};
+		const auto scrollWorlds = [&](float dy) {
+			const auto point = rowCenter(0);
+			SDL_Event wheel{};
+			wheel.type = SDL_EVENT_MOUSE_WHEEL;
+			wheel.wheel.windowID = SDL_GetWindowID(engine.window);
+			wheel.wheel.which = kProofMouse;
+			wheel.wheel.mouse_x = point.x;
+			wheel.wheel.mouse_y = point.y;
+			wheel.wheel.y = dy;
+			checked(SDL_PushEvent(&wheel), "queue catalog wheel event");
+			engine.handleEvents();
+		};
+		const auto shortPanel = sample.m_panel;
+		for (int i = sample.m_worldList.visibleRows - 1; i < 3; ++i)
+			scrollWorlds(-1.f);
+		checked(sample.m_worldList.selection.first + sample.m_worldList.visibleRows - 1 == 3,
+			"fixture places the long name in the last visible row");
+		clickAt(rowCenter(sample.m_worldList.visibleRows - 1));
+		engine.handleEvents();
+		shot("worlds-compact-long.png");
+		const auto selectedVisible = [&] {
+			const auto &list = sample.m_worldList;
+			return list.selection.selected >= list.selection.first &&
+				list.selection.selected < list.selection.first + list.visibleRows;
+		};
+		CHECK(sample.m_worldList.selection.selected == 3 && selectedVisible(),
+			"selecting a long name in the last visible row keeps the row visible");
+		CHECK(sample.m_sessionPage.selectedName.text == longest && sample.m_panel == shortPanel,
+			"the selected-world summary updates without changing the panel size");
+		verifyLayouts();
+		shot("worlds-compact-long.png");
+		tap(SDLK_UP);
+		engine.handleEvents();
+		shot("worlds-compact-short.png");
+		CHECK(sample.m_sessionPage.selectedName.text == "Mesa" && selectedVisible() && sample.m_panel == shortPanel,
+			"keyboard selects a short name using the same layout");
+		tap(SDLK_DOWN);
+		engine.handleEvents();
+		shot("worlds-compact-long.png");
+		CHECK(sample.m_sessionPage.selectedName.text == longest && selectedVisible(),
+			"keyboard returns to the long name and reveals its row");
+		tap(SDLK_UP);
+		tap(SDLK_DOWN);
+		engine.handleEvents();
+		for (int i = 0; i < 6; ++i)
+			scrollWorlds(1.f);
+		sample.invalidateLayout();
+		shot("worlds-compact-browsing.png");
+		CHECK(sample.m_worldList.selection.first == 0 && !selectedVisible() &&
+			sample.m_sessionPage.selectedName.text == longest, "wheel browsing and rebuilding keep the hidden selection readable");
+		clickControl("Open world");
+		engine.handleEvents();
+		const auto openRequest = sample.takeSessionRequest();
+		CHECK(openRequest && openRequest->action == Open && openRequest->name == longest,
+			"Open submits the selected world in the summary even when its row is hidden");
+
+		const auto oldOpen = center("Open world");
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, oldOpen.x, oldOpen.y);
+		engine.handleEvents();
+		checked(sample.hasArmedPress(), "Open press is armed before a scale change");
+		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 1.5f});
+		prepareSession();
+		const auto movedOpen = center("Open world");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, movedOpen.x, movedOpen.y);
+		engine.handleEvents();
+		CHECK(!sample.takeSessionRequest() && !sample.hasArmedPress(),
+			"release over Open after a scale reflow does not activate an old press");
+		sample.m_worldList.selection.clear();
+		prepareSession();
+		CHECK(!sample.m_worldList.items.empty() && sample.m_sessionPage.selectedName.text.empty() &&
+			!control("Open world").enabled, "a populated catalog needs a valid selection to enable Open");
+
+		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 1.f});
+		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}});
+		prepareSession();
+		engine.noteUiFramePresented();
+		const int wideRows = sample.m_worldList.visibleRows;
+		clickAt(rowCenter(wideRows - 1));
+		engine.handleEvents();
+		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 2.f});
+		shot("worlds-compact-reflow.png");
+		CHECK(wideRows > sample.m_worldList.visibleRows && selectedVisible() &&
+			sample.m_sessionPage.selectedName.text == longest,
+			"a selection immediately followed by narrower geometry reveals its row in the new viewport");
+
+		const std::string word(23, 'W');
+		const std::string wrappedLegacyName = word + " " + word + " " + word + " " + word;
+		sample.setWorldCatalog({{wrappedLegacyName, "Coast", "Mesa", "Snowfield"}});
+		verifyLayouts();
+		sample.m_scale.setPolicy({gameui::ScaleMode::Auto, 1.f});
 		sample.setWorldCatalog({});
 		shot("worlds-empty.png");
 		clickControl("Create world");
@@ -506,6 +627,11 @@ struct GameUiBackendProbe
 		shot("recoverable-error.png");
 		CHECK(sample.screens().focus() == control("Back").id && control("Retry").enabled,
 			"checkpoint failure gives Back safe focus and exposes Retry");
+		CHECK(sample.m_sessionPage.title.text == "World save incomplete" &&
+			sample.m_sessionPage.status.text == "Your world is still open" &&
+			sample.m_sessionPage.detail.text.find("Retry saving") != std::string_view::npos &&
+			sample.m_sessionPage.diagnostic.text == sample.m_sessionStatus,
+			"checkpoint recovery explains player actions and retains its diagnostic separately");
 		engine.sim->world()->worldPersistence()->setCheckpointFaultForTests(worldsave::CheckpointFaultPoint::None);
 		clickControl("Retry");
 		engine.handleEvents();
@@ -518,6 +644,33 @@ struct GameUiBackendProbe
 		until([&] { return !engine.m_worldCatalog.valid(); });
 		CHECK(sample.m_worldCatalog.names == std::vector<std::string>{"menu-proof"}, "catalog lists the saved world");
 		shot("world-selection.png");
+		int discovered = 0;
+		engine.m_afterCatalogWorldFoundForTests = [&] {
+			++discovered;
+			throw std::filesystem::filesystem_error("injected failure after discovering a save",
+				std::make_error_code(std::errc::permission_denied));
+		};
+		clickControl("Refresh");
+		engine.handleEvents();
+		engine.pumpPlayerSession();
+		shot("worlds-reading.png");
+		CHECK(!control("Open world").enabled && control("Refresh").enabled &&
+			sample.m_worldList.items.empty(), "refresh never exposes its previous catalog while loading");
+		until([&] { return !engine.m_worldCatalog.valid(); });
+		engine.m_afterCatalogWorldFoundForTests = {};
+		shot("worlds-unavailable.png");
+		CHECK(discovered == 1 && sample.m_worldCatalog.state == CatalogState::Error &&
+			sample.m_worldCatalog.names.empty() && sample.m_worldList.items.empty() &&
+			!control("Open world").enabled && control("Refresh").enabled,
+			"a scan that fails after discovering a world discards all partial results");
+		clickControl("Refresh");
+		engine.handleEvents();
+		engine.pumpPlayerSession();
+		until([&] { return !engine.m_worldCatalog.valid(); });
+		shot("world-selection.png");
+		CHECK(sample.m_worldCatalog.state == CatalogState::Ready &&
+			sample.m_sessionPage.selectedName.text == "menu-proof" && control("Open world").enabled,
+			"a successful refresh restores the selected world and Open");
 		request(Create, "menu-proof", "43");
 		complete();
 		int storedSeed = 0;
@@ -529,7 +682,7 @@ struct GameUiBackendProbe
 		shot("world-selection.png");
 		const auto worldPath = out / "saves" / "menu-proof";
 		std::filesystem::rename(worldPath, out / "moved-world");
-		clickControl("Open selected world");
+		clickControl("Open world");
 		engine.handleEvents();
 		engine.pumpPlayerSession();
 		complete();
@@ -603,6 +756,149 @@ struct GameUiBackendProbe
 		complete();
 		CHECK(!engine.running && !engine.viewWorld() && WorldPersistence::worldExists(out / "saves", "close-on-load"),
 			"quit after loading saves the new world");
+
+		// Replay the host snapshots at the native UI boundary. The real Engine
+		// consumes delayed/failed shutdown snapshots below. The fixture reads
+		// the typed ForceStop intent before it could reach a child process.
+		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 2.f});
+		const auto compose = [&] {
+			prepareSession();
+			engine.noteUiFramePresented();
+		};
+		const auto pressKey = [&](SDL_Keycode code) {
+			tap(code);
+			engine.handleEvents();
+		};
+		const auto pressControl = [&](std::string_view label) {
+			clickControl(label);
+			engine.handleEvents();
+		};
+		const auto modalPolicy = [&] {
+			const auto policy = engine.inputContext();
+			using enum gameui::InputKind;
+			return engine.suppressDeveloperUi() && policy.modal &&
+				policy.choose(Key) == gameui::InputOwner::PlayerUi &&
+				policy.choose(Pointer) == gameui::InputOwner::PlayerUi;
+		};
+		const auto checkDialog = [&](Screen parent, Screen screen, std::string_view openLabel,
+			std::string_view safeLabel, std::string_view confirmLabel, std::string_view title,
+			std::string_view consequence, const char *captureName) {
+			const auto openDialog = [&] {
+				compose();
+				pressControl(openLabel);
+				compose();
+				checked(sample.screens().top() == screen, "open native session confirmation");
+			};
+			openDialog();
+			verifyLayouts();
+			shot(captureName);
+			CHECK(sample.m_screenScale == 2.f && sample.m_sessionPage.title.text == title &&
+				sample.m_sessionPage.detail.text.find(consequence) != std::string_view::npos && modalPolicy() &&
+				sample.screens().focus() == control(safeLabel).id, "destructive prompt has its consequence and safe focus");
+			pressKey(SDLK_RETURN);
+			CHECK(sample.screens().top() == parent && !sample.m_sessionRequest && !engine.m_deferredQuit,
+				"Enter on the safe default cancels the confirmation");
+			openDialog();
+			pressKey(SDLK_TAB);
+			CHECK(sample.screens().focus() == control(confirmLabel).id, "Tab reaches the destructive action");
+			pressKey(SDLK_ESCAPE);
+			CHECK(sample.screens().top() == parent && !sample.m_sessionRequest && !engine.m_deferredQuit,
+				"Escape cancels even from the destructive action");
+			openDialog();
+			const auto confirmPoint = center(confirmLabel);
+			button(SDL_EVENT_MOUSE_BUTTON_DOWN, 2.f, 2.f);
+			button(SDL_EVENT_MOUSE_BUTTON_UP, confirmPoint.x, confirmPoint.y);
+			engine.handleEvents();
+			CHECK(sample.screens().top() == screen && !sample.m_sessionRequest && !engine.m_deferredQuit,
+				"a press outside the modal cannot activate a destructive button on release");
+			pressControl(confirmLabel);
+		};
+		engine.running = true;
+		for (bool hosted : {false, true})
+		{
+			sample.resetScreens(Screen::Pause);
+			sample.setSessionContext(true, false, hosted);
+			checkDialog(Screen::Pause, Screen::ConfirmLeave, "Leave server", "Cancel", "Leave", "Leave this server?",
+				hosted ? "The hosted server will keep running." : "You will disconnect. The server will keep running.",
+				hosted ? "hosted-leave-compact.png" : "remote-leave-compact.png");
+			const auto leaveRequest = sample.takeSessionRequest();
+			CHECK(leaveRequest && leaveRequest->action == Leave, "confirmed remote or hosted leave emits Leave");
+		}
+
+		sample.resetScreens(Screen::Pause);
+		sample.setSessionContext(true, false, true);
+		checkDialog(Screen::Pause, Screen::ConfirmExit, "Exit to desktop", "Cancel", "Exit", "Exit to desktop?",
+			"The hosted server will save and stop", "hosted-exit-compact.png");
+		CHECK(engine.m_deferredQuit && engine.running,
+			"confirmed hosted exit defers Quit to the existing Engine path");
+		engine.m_deferredQuit = false;
+		engine.showMainMenu();
+		const auto delayedShutdown = [&] {
+			engine.queuePlayerSession({Quit, {}, {}});
+			engine.m_waitingForHostExit = true;
+			engine.m_hostSnapshot.state = hosting::State::Stopping;
+			engine.m_hostSnapshot.delayed = true;
+			engine.m_hostSnapshot.message = "Checkpoint is taking longer than expected.";
+			engine.pumpPlayerSession();
+			checked(sample.screens().top() == Screen::Loading, "load native delayed shutdown screen");
+		};
+		delayedShutdown();
+		shot("hosted-delayed-compact.png");
+		CHECK(control("Force stop...").enabled && modalPolicy() &&
+			sample.m_sessionPage.description.text == "Checkpoint is taking longer than expected.",
+			"a delayed shutdown explains the wait and offers Force stop");
+		checkDialog(Screen::Loading, Screen::ConfirmForceStop, "Force stop...", "Keep waiting", "Force stop",
+			"Force stop the hosted server?", "Recent server changes may be lost.", "force-stop-compact.png");
+		const auto forceRequest = sample.takeSessionRequest();
+		CHECK(forceRequest && forceRequest->action == ForceStop && sample.screens().top() == Screen::Loading &&
+			engine.m_waitingForHostExit && engine.running, "Force stop sends its typed action and returns to Loading");
+
+		const std::string hostDiagnostic =
+			"The server process exited without sending a final checkpoint acknowledgement. "
+			"The stop request reached the server while it was saving chunk data and player state. "
+			"The launcher observed the exit but could not read a completed checkpoint response. "
+			"The hosting log ends before the final checkpoint record. The available history includes the stop request "
+			"and the start of the persistence flush, with no completion message after either event.";
+		const auto failHostedShutdown = [&] {
+			engine.m_hostSnapshot.state = hosting::State::Failed;
+			engine.m_hostSnapshot.delayed = false;
+			engine.m_hostSnapshot.message = hostDiagnostic;
+			engine.pumpPlayerSession();
+			compose();
+			checked(sample.screens().top() == Screen::SessionError, "publish hosted checkpoint failure");
+		};
+		failHostedShutdown();
+		verifyLayouts();
+		shot("hosted-failure-compact.png");
+		CHECK(modalPolicy() && sample.screens().focus() == control("Stay in game").id &&
+			sample.m_sessionPage.title.text == "Hosted server shutdown failed" &&
+			sample.m_sessionPage.status.text == "Server checkpoint unconfirmed" &&
+			sample.m_sessionPage.diagnostic.text == hostDiagnostic && !engine.acceptsPlayerSession(Retry),
+			"failed shutdown separates recovery guidance from bounded technical details");
+		pressKey(SDLK_RETURN);
+		CHECK(sample.m_sessionRequest && sample.m_sessionRequest->action == Cancel,
+			"Enter on Stay in game requests Cancel");
+		engine.pumpPlayerSession();
+		CHECK(engine.running && sample.screens().top() == Screen::MainMenu && !engine.m_failedPlayerSession,
+			"failed hosted exit returns safely to the main menu");
+		delayedShutdown();
+		failHostedShutdown();
+		pressKey(SDLK_TAB);
+		CHECK(sample.screens().focus() == control("Exit after server failure").id, "Tab reaches explicit failed exit");
+		pressKey(SDLK_ESCAPE);
+		CHECK(sample.m_sessionRequest && sample.m_sessionRequest->action == Cancel,
+			"Escape cancels a failed exit even with Exit focused");
+		engine.pumpPlayerSession();
+		checked(engine.running, "escape keeps the game running");
+		delayedShutdown();
+		failHostedShutdown();
+		pressControl("Exit after server failure");
+		CHECK(sample.m_sessionRequest && sample.m_sessionRequest->action == ConfirmFailedQuit,
+			"explicit failed exit dispatches ConfirmFailedQuit");
+		engine.pumpPlayerSession();
+		CHECK(!engine.running && !engine.m_failedPlayerSession && !engine.m_hostExitFailed,
+			"Engine consumes the confirmed failed exit and clears recovery state");
+
 		const auto rtssErrors = device.rtssValidationErrorCount() - rtssBefore;
 		const auto validationErrors = device.validationErrorCount() - errors;
 		CHECK(validationErrors == rtssErrors, "session proof has no new application Vulkan validation errors");

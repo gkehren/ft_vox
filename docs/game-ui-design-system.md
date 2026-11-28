@@ -196,15 +196,21 @@ rounded/SDF primitive is a renderer follow-up (recorded in §7).
 The main menu, local worlds, create form and pause menu compose a shared
 page title, description, primary action and quieter return actions. The
 panel height follows its content. Compact windows tighten spacing and
-reduce the number of visible saved-world rows. Arrow keys and wheel
-scrolling reach the remaining saves, and the selected row has a text
-marker alongside its accent rail. A selected name that needs more space
-wraps below the list.
+reduce the number of visible saved-world rows. The selected row has a
+text marker alongside its accent rail. A stable summary below the list
+names the world that Open will use, even when the wheel has scrolled the
+row out of view. The summary reserves enough lines for the catalog's
+longest wrapped name at the current width. A new keyboard or pointer
+selection is revealed after reflow. Wheel browsing keeps its own offset.
 
 Session progress, catalog errors and checkpoint failures have distinct
-titles or status copy. Leave, exit and force-stop dialogs reserve room
-for their consequences above the action pair. Cancel or Keep waiting
-appears first in the focus order. [Navigation captures and proof](game-ui-navigation-verification.md)
+titles or status copy. Loading and unavailable catalogs expose Refresh,
+and a successful scan publishes the complete result. In a failure panel,
+player guidance precedes a muted, bounded Details block. The Engine
+supplies the original diagnostic and determines which recovery actions
+are available. Leave, exit and force-stop dialogs reserve room for their
+consequences above the action pair. Cancel or Keep waiting appears first
+in the focus order. [Navigation captures and proof](game-ui-navigation-verification.md)
 
 ### Inventory-slot contract
 

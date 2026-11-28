@@ -204,9 +204,16 @@ private:
 	/// the player leaves the host screens (correction F06).
 	bool m_mpErrorOnHost{}, m_mpInitialized{};
 	bool activateSessionControl(gameui::ControlId id);
+	std::string_view selectedWorldName() const;
 	gameui::WorldCatalog m_worldCatalog;
 	std::vector<std::string_view> m_worldNames;
 	gameui::ListBox m_worldList;
+	// The tallest catalog name reserves the same summary band for every row.
+	struct WorldSummaryMeasure
+	{
+		float width{}, scale{}, height{};
+	} m_worldSummary;
+	bool m_revealWorldSelection{};
 	gameui::TextField m_worldName, m_worldSeed;
 	std::string m_sessionStatus;
 	std::optional<gameui::SessionAction> m_failedSessionAction;
@@ -217,9 +224,9 @@ private:
 			gameui::Clip bounds{};
 			std::string_view text;
 		};
-		Copy title, description, status, detail, selectedName;
+		Copy title, description, status, detail, selectedName, diagnostic;
 		gameui::style::Status statusKind{gameui::style::Status::Info};
-		gameui::Clip divider{}, progress{};
+		gameui::Clip divider{}, progress{}, selectedCaption{}, diagnosticCaption{};
 		std::optional<gameui::ConfirmationLayout> confirmation;
 	} m_sessionPage;
 	std::optional<gameui::SessionRequest> m_sessionRequest;
