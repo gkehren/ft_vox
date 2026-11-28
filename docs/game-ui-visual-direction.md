@@ -4,9 +4,9 @@
 
 **Slate is the approved direction.** The maintainer selected “Slate, the restrained
 graphite direction” in the Phase A review conversation on 2026-11-28.
-Slate is the reference for Phase B (#327) and
-the later screen passes. The live token contract remains in the current design
-system until the tokens are implemented.
+Slate guides Phase B (#327) and the later native screen passes. The design
+system documents the live tokens. The closure report collects the matching
+captures and final validation. [Slate closure](game-ui-visual-closure.md)
 
 ## Audit of the running UI
 
