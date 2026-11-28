@@ -29,6 +29,7 @@ int runEngineHostingSmoke(Engine &engine, const std::filesystem::path &server);
 int runUiSpikeSmoke(Engine &engine);
 int runMultiplayerMenuProof(Engine &engine, const std::filesystem::path &out, const std::filesystem::path &server);
 int runSessionMenuProof(Engine &engine, const std::filesystem::path &output);
+int runGameUiFeedbackProof(Engine &engine, const std::filesystem::path &output);
 int runGameUiScreenshot(Engine &engine, const std::filesystem::path &output);
 int runGameUiPresentProof(Engine &engine, const std::filesystem::path &output);
 int runGameUiShowcaseProof(Engine &engine);
@@ -103,6 +104,8 @@ int main(int argc, char **argv)
 		}
 		if (argc == 3 && std::string_view(argv[1]) == "--session-menu-proof")
 			return runSessionMenuProof(*engine, argv[2]);
+		if (argc == 3 && std::string_view(argv[1]) == "--game-ui-feedback")
+			return runGameUiFeedbackProof(*engine, argv[2]);
 		if (argc == 3 && std::string_view(argv[1]) == "--game-ui-screenshot")
 			return runGameUiScreenshot(*engine, argv[2]);
 		if (argc == 3 && std::string_view(argv[1]) == "--game-ui-present-proof")

@@ -178,6 +178,82 @@ struct GameUiBackendProbe
 		return target.pixels();
 	}
 
+	void feedbackProof(const std::filesystem::path &out)
+	{
+		using namespace gameui;
+		using namespace std::chrono_literals;
+		ImGui::GetIO().IniFilename = nullptr;
+		engine.setShowDeveloperUi(false);
+		engine.worldRenderer->postSettings().applyPreset(GraphicsQualityPreset::Low);
+		engine.enableGameUi(false, false);
+		engine.running = true;
+		engine.showMainMenu();
+		auto &sample = *engine.m_playerUi;
+		const auto errors = engine.vkContext->validationErrorCount() - engine.vkContext->rtssValidationErrorCount();
+		constexpr VkExtent2D extent{960, 540};
+		constexpr glm::vec2 logical{960.f, 540.f};
+		constexpr float scale = 2.f;
+		sample.setScalePolicy({ScaleMode::Fixed, scale});
+		resize(int(extent.width), int(extent.height));
+		windowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+		present();
+		auto &device = *engine.vkContext;
+		device.waitIdle();
+		auto &world = *engine.worldRenderer;
+		constexpr auto format = VK_FORMAT_R8G8B8A8_SRGB;
+		world.resizeOutput(extent, format, kColorSpace);
+		sample.renderer().setOutput(format, kColorSpace);
+		Readback target{device};
+		const auto allocator = device.getAllocator();
+		target.output = createImage2D(allocator, device.getDevice(), extent.width, extent.height,
+			format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+		target.buffer = createBuffer(allocator, extent.width * extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+		const auto center = [&](std::string_view label) {
+			const auto widgets = sample.m_widgets.widgets();
+			const auto it = std::ranges::find(widgets, label, &Widget::label);
+			checked(it != widgets.end(), "feedback proof control is present");
+			const auto rect = sample.m_widgets.bounds(*it);
+			return glm::vec2(rect.rect) + size(rect) * 0.5f;
+		};
+		const auto shot = [&](const char *name, glm::vec2 pointer, std::chrono::milliseconds step) {
+			sample.m_lastFrame = std::chrono::steady_clock::now() - step;
+			sample.advancePresentation();
+			sample.m_draws.reset(logical, engine.m_atlasVersion);
+			sample.buildScreen(sample.m_draws.bounds(), scale);
+			sample.paintScreen(pointer);
+			sample.renderer().prepare(0, extent, sample.m_draws, world.getTextureManager(), engine.m_atlasVersion);
+			checked(visual::writePng((out / name).string(), capture(target, &sample.renderer())),
+				"write native interaction frame");
+			engine.noteUiFramePresented();
+		};
+		const auto primary = center("Local worlds");
+		const auto secondary = center("Multiplayer");
+		shot("rest.png", {-1.f, -1.f}, 0ms);
+		shot("hover-enter.png", primary, 0ms);
+		shot("hover-mid.png", primary, 45ms);
+		shot("hover-settled.png", primary, 65ms);
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
+		engine.handleEvents();
+		CHECK(sample.hasArmedPress(), "native pointer captures the original button");
+		shot("pressed.png", primary, 0ms);
+		motion(secondary.x, secondary.y);
+		engine.handleEvents();
+		shot("drag-away.png", secondary, 45ms);
+		button(SDL_EVENT_MOUSE_BUTTON_UP, secondary.x, secondary.y);
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::MainMenu && !sample.takeSessionRequest(),
+			"release over another button does not act");
+		clickAt(primary);
+		engine.handleEvents();
+		const auto request = sample.takeSessionRequest();
+		CHECK(sample.screens().top() == Screen::Worlds && request && request->action == SessionAction::List,
+			"an immediate click delivers exactly one catalog request");
+		CHECK(!sample.takeSessionRequest(), "the click cannot repeat");
+		CHECK(device.validationErrorCount() - device.rtssValidationErrorCount() == errors,
+			"no new application validation errors");
+	}
+
 	void sessionMenuProof(const std::filesystem::path &out)
 	{
 		using enum gameui::SessionAction;
@@ -5471,6 +5547,15 @@ int runSessionMenuProof(Engine &engine, const std::filesystem::path &output)
 	GameUiBackendProbe(engine).sessionMenuProof(output);
 	if (testmain::fails == 0)
 		std::cout << "PASS: Session menu Vulkan proof (" << testmain::checks << " checks)\n";
+	return testmain::exitCode();
+}
+
+int runGameUiFeedbackProof(Engine &engine, const std::filesystem::path &output)
+{
+	std::filesystem::create_directories(output);
+	GameUiBackendProbe(engine).feedbackProof(output);
+	if (testmain::fails == 0)
+		std::cout << "PASS: native interaction feedback (" << testmain::checks << " checks)\n";
 	return testmain::exitCode();
 }
 
