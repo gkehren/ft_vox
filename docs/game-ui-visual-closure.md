@@ -82,7 +82,7 @@ selected, pending and error treatments. [Shared component states](images/game-ui
 | Graphics off | Windows MSVC Release and Debian GCC 14.2 Release under WSL2 each passed 55 CTests, including `CoreIncludeGuard`, `HeadlessDeps`, the headless runner and the multiplayer suites. The opt-in `CpuOnlyBuild` clean configure, build and nested suite also passed on both. |
 | Graphical compile | Windows MSVC Release built the game, dedicated server and native engine proof. Debian GCC Release built those targets plus `ft_vox_visual_tests`. |
 | ASan/UBSan and TSan | Debian WSL2 passed seven focused ASan/UBSan tests (four Game UI tests, MultiplayerUi, MultiplayerIntents and MultiplayerJoin). TSan passed GameUiInteraction, GameUiComponents, MultiplayerUi and ServerHost using `setarch x86_64 -R`. |
-| Native player workflows | Windows native session menu 1,256 checks, HUD and workspace 87, inventory 74, Settings 1,214 plus restart 10, and engine reload 33. The proofs include create/open/save and leave, fault recovery, preview Keep/Revert/timeout, persisted preferences, input handoff and stale gesture cancellation. |
+| Native player workflows | Windows native session menu 1,440 checks, HUD and workspace 87, inventory 74, Settings 1,214 plus restart 10, and engine reload 33. The proofs include create/open/save and leave, fault recovery, preview Keep/Revert/timeout, persisted preferences, input handoff and stale gesture cancellation. |
 | Components, input and display | Gallery 104, typography 5, Showcase 559 in both default and inline IME modes, feedback 43 each in Subtle and Instant, WSI resize/minimize/restore and atlas replacement 39, offscreen sRGB/UNORM compositing 25, and InputRouting. The geometry grids include 960×540, 1920×1080 and ultrawide at 100%, 150% and 200%. |
 | Hosted menu and checkpoint | `--full-ui` passed on two graphical clients and a dedicated server. Native menu checks were 630 owner and 1,118 guest. The checkpoint pass had 85 owner and 51 guest checks. The restart pass had 26 owner and 27 guest checks. The run verifies private profiles, roster permissions, moderation, disconnect/reconnect and restored actor and world state. |
 | Developer UI | The HUD proof checks the initially hidden workspace, F1 and dock restoration, gameplay and inventory input ownership, panel shortcuts, and real Performance capture controls. Session creation still records diagnostic events with the workspace hidden. The capture shows the retained docked scene, graphics and performance panes. |
@@ -97,6 +97,21 @@ The game and native test outputs contained identical copies of the pinned
 Source Sans 3 TTFs and OFL notice. The original third-party terms also apply
 to the rasterized type and bundled atlas used in the captures.
 [Third-party notices](../THIRD_PARTY_NOTICES.md) · [Font provenance](game-ui-visual-direction.md#asset-provenance-and-reproduction)
+
+### Capped catalog with a maximum-length world name
+
+The session proof supplies 64 deterministic entries, a selected 96-byte
+legacy name and the production notice “Showing up to 64 worlds from the
+first 512 entries.” All nine combinations of 960×540, 1920×1080 and
+2520×1080 at 100%, 150% and 200% passed. The proof verifies the full notice
+and selected name in the layout and counts their visible glyphs inside the
+actual draw-list scissors. At 960×540 and 200% the name wraps, the list
+keeps a visible row, and Open world, Create world, Refresh and Back remain
+in view and hit-testable. Wheel browsing moves the selected row off screen
+while Open still dispatches the exact name in the summary.
+
+The existing production layout passed the targeted case. The native proof
+writes `worlds-compact-catalog-limit.png` for this checkpoint.
 
 ### Reproduce the final run
 
@@ -125,7 +140,46 @@ roots for the menu and checkpoint scenarios.
 python tests/test_hosted_closure_native.py --full-ui `
   --server build/Release/ft_vox_server.exe `
   --client build/tests/Release/test_engine_reload.exe `
-  --output build/slate-closure-hosted
+  --output build/issue-331/hosted
+```
+
+### Assemble the contact sheets
+
+Use the original PNG outputs and Pillow 12.3.0, the version used for the
+published sheets. In one capture root, use output folders `hud`,
+`inventory`, `gallery`, `session` and `settings` for the corresponding
+native proofs, and use `hosted` for the `--full-ui` command. The assembly
+script lists all 18 source PNG names in caption order. It reads the actual
+PNG sizes, prints the recorded UI scale in each caption and fits frames
+proportionally into their tiles using the pinned Source Sans 3 files.
+Missing PNGs are reported by path before output is written.
+[Source manifest and assembly script](images/game-ui-visual-closure/assemble.py)
+
+```powershell
+python -m pip install "Pillow==12.3.0"
+python docs/images/game-ui-visual-closure/assemble.py build/issue-331 build/rebuilt-contact-sheets
+```
+
+Assembling the original captures reproduced all three published WebP
+files byte for byte. The script is a documentation tool and reads the
+original captures without overwriting them.
+
+### Scene-only visual regression
+
+The existing scene-only harness passed all 24 scenes and its additional
+invariants on the Windows RTX 4070 Ti with driver 621.24. Both the
+registered CTest smoke run and the direct `--strict` run passed. The
+harness submits scene renders without a Game UI overlay. Both runs used
+the committed references and the existing thresholds for their modes.
+Validation logged seven initialization messages attributed to the known
+RTSS swapchain and image-view VUIDs. The harness reported no application
+validation errors after initialization. [Harness and comparison modes](visual-regression.md#9-running)
+
+```powershell
+cmake --build build --config Release --target ft_vox_visual_tests
+ctest --test-dir build -C Release -R '^VisualRegression$' --output-on-failure
+$env:FT_VOX_VALIDATION = '1'
+./build/tests/Release/ft_vox_visual_tests.exe --strict --refs tests/visual-references --out build/issue-331/strict-current
 ```
 
 ## Renderer budget
@@ -181,27 +235,48 @@ changes are needed for this closure. [Crafting composition preview](game-ui-desi
 ## Maintainer acceptance
 
 The evidence above is from local automated tests and inspection of their
-image output. Final hands-on acceptance of Slate is pending maintainer review.
+image output. Maintainer hands-on acceptance is pending, with 0 of 19
+items recorded. [PR #337](https://github.com/gkehren/ft_vox/pull/337)
 
-- Launch with the Developer UI hidden. Create and reopen a world, walk, use
-  the hotbar, pick up an item, move or split a stack, save and reopen.
-- Pause and resume, exercise Settings Keep and Revert, then restart to
-  confirm persistence. Check long world names and keyboard focus at a
-  compact resolution and high scale.
-- Host and join with separate profiles. Check the guest roster and owner
-  target, confirm or cancel an action, and reopen after a hosted save.
-- Toggle F1. Inspect the retained Graphics, Streaming, World, Help,
-  Performance, console, Network and Hosted Server diagnostics. Return to
-  player UI and verify cursor and keyboard ownership.
-- Compare the day and night HUD, the inventory at 16:9 and 21:9, pending
-  or disabled states, and compact dialogs. Where available, include a
-  physical cross-DPI drag and the OS IME candidate window.
+### Gameplay and inventory
+
+- [ ] Launch without Developer UI.
+- [ ] Create, open, save and reopen a world.
+- [ ] Use the hotbar, move items and split stacks.
+- [ ] Inspect bright and dark HUD readability.
+- [ ] Inspect inventory at normal and ultrawide resolutions.
+
+### Navigation and Settings
+
+- [ ] Verify Pause, Resume and return to menu.
+- [ ] Verify world selection at compact resolution.
+- [ ] Exercise display preview, Keep and Revert.
+- [ ] Verify settings persistence after restart.
+- [ ] Check automatic UI scaling on the actual display.
+
+### Multiplayer and Developer UI
+
+- [ ] Host and join with separate profiles.
+- [ ] Inspect the Owner and Guest interfaces.
+- [ ] Verify moderation confirmation.
+- [ ] Toggle F1 and inspect the retained diagnostics.
+- [ ] Return to gameplay with correct input ownership.
+
+### Final acceptance
+
+- [ ] Accept the Slate visual identity.
+- [ ] Accept the documented platform and accessibility limitations.
+- [ ] Confirm no blocking functional regression.
+- [ ] Record maintainer approval in PR #337.
+
+## Remaining gates and limitations
+
+GitHub Actions for the correction is pending confirmation. Use the
+workflow conclusion for the reviewed commit alongside the local results.
+[PR #337 workflow checks](https://github.com/gkehren/ft_vox/pull/337/checks)
 
 The automated run simulates scale and font-density changes and drives SDL
 IME messages. Physical monitor transitions, live OS candidate UI and a
 full manual playthrough remain open. Native device execution covers
-Windows. Native Linux and macOS execution, the full sanitizer suites,
-overlay-free Windows validation and the scene-only golden comparison were
-outside this run. The original scene-only references and existing GitHub
-Actions workflow remain in place.
-Review still requires the Actions result and maintainer sign-off.
+Windows. Native Linux and macOS execution, the full sanitizer suites and
+overlay-free Windows validation were outside this run.

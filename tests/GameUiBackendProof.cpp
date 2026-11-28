@@ -551,7 +551,8 @@ struct GameUiBackendProbe
 			sample.m_scale.setPolicy({gameui::ScaleMode::Auto, 1.f});
 			engine.worldRenderer->resizeOutput(extent, format, kColorSpace);
 		};
-		const auto verifyLayouts = [&] {
+		constexpr std::string_view catalogLimitNotice = "Showing up to 64 worlds from the first 512 entries.";
+		const auto verifyLayouts = [&](bool checkCatalogLimit = false) {
 			const auto &theme = gameui::style::baseline();
 			for (const auto dimensions : {glm::vec2{960, 540}, glm::vec2{1920, 1080}, glm::vec2{2520, 1080}})
 				for (float scale : {1.f, 1.5f, 2.f})
@@ -564,6 +565,43 @@ struct GameUiBackendProbe
 					const auto &page = sample.m_sessionPage;
 					const auto paint = sample.surface(scene);
 					using enum gameui::style::TextRole;
+					if (checkCatalogLimit)
+					{
+						sample.m_draws.reset(dimensions, engine.m_atlasVersion);
+						sample.paintScreen({{-1.f, -1.f}});
+						const auto checkText = [&](const auto &copy, int maxLines) {
+							const auto bounds = view.place(copy.bounds);
+							const auto block = paint.layoutTextBlock(bounds, copy.text, Body, maxLines, false);
+							CHECK(!copy.text.empty() && bounds.intersect(view.clip) == bounds &&
+								block.page.next == copy.text.size(), "catalog text fits in full at " <<
+									dimensions.x << 'x' << dimensions.y << " scale " << scale << ": " << copy.text);
+							size_t visible = 0;
+							for (const auto &batch : sample.m_draws.batches())
+								for (const auto &quad : sample.m_draws.quads().subspan(batch.first, batch.count))
+								{
+									const gameui::Clip glyph{quad.rect};
+									if (quad.layer == -2 && bounds.intersect(glyph) == glyph &&
+										batch.clip.intersect(glyph) == glyph)
+										++visible;
+								}
+							const auto spaces = size_t(std::ranges::count(copy.text, ' '));
+							CHECK(visible == copy.text.size() - spaces,
+								"every non-space catalog glyph is drawn inside its scissor for " << copy.text);
+							return block.page.count;
+						};
+						CHECK(page.detail.text == catalogLimitNotice && sample.m_draws.dropped() == 0,
+							"the capped catalog publishes its production notice without dropping draw data");
+						checkText(page.detail, 2);
+						const int summaryLines = checkText(page.selectedName, gameui::kMaxWrappedLines);
+						if (dimensions.x == 960 && scale == 2.f)
+							CHECK(summaryLines > 1, "the maximum-length name wraps in the compact fixture");
+						for (const auto label : {"Open world", "Create world", "Refresh", "Back"})
+						{
+							const auto &action = control(label);
+							CHECK(action.enabled && sample.m_widgets.at(center(label)) == &action,
+								"each capped catalog action remains enabled and hit-testable: " << label);
+						}
+					}
 					if (page.confirmation)
 					{
 						const auto &dialog = *page.confirmation;
@@ -807,6 +845,32 @@ struct GameUiBackendProbe
 		const std::string wrappedLegacyName = word + " " + word + " " + word + " " + word;
 		sample.setWorldCatalog({{wrappedLegacyName, "Coast", "Mesa", "Snowfield"}});
 		verifyLayouts();
+
+		const std::string cappedLegacyName = wrappedLegacyName + 'W';
+		gameui::WorldCatalog capped{{cappedLegacyName}, std::string(catalogLimitNotice)};
+		for (int i = 1; i < 64; ++i)
+			capped.names.emplace_back("World-" + std::to_string(i));
+		checked(cappedLegacyName.size() == gameui::TextField::kMaxBytes, "capped catalog uses a maximum-length name");
+		sample.setWorldCatalog(std::move(capped));
+		prepareSession();
+		engine.noteUiFramePresented();
+		clickAt(rowCenter(0));
+		engine.handleEvents();
+		CHECK(sample.m_worldList.items.size() == 64 && selectedVisible() &&
+			sample.selectedWorldName() == cappedLegacyName, "the capped catalog initially selects the long world");
+		verifyLayouts(true);
+		shot("worlds-compact-catalog-limit.png");
+		scrollWorlds(-1.f);
+		prepareSession();
+		CHECK(sample.m_worldList.selection.first > 0 && !selectedVisible() &&
+			sample.m_sessionPage.selectedName.text == cappedLegacyName,
+			"wheel browsing preserves the capped catalog selection after its row leaves the viewport");
+		clickControl("Open world");
+		engine.handleEvents();
+		const auto cappedOpen = sample.takeSessionRequest();
+		CHECK(cappedOpen && cappedOpen->action == Open && cappedOpen->name == cappedLegacyName,
+			"the capped catalog opens the complete displayed name");
+
 		sample.m_scale.setPolicy({gameui::ScaleMode::Auto, 1.f});
 		sample.setWorldCatalog({});
 		shot("worlds-empty.png");
