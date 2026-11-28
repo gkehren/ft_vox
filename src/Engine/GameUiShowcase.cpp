@@ -266,10 +266,10 @@ void GameUiSample::addScreenLabel(StackLayout &column, std::string_view text, La
 	m_widgets.add({0, column.next(height), text, {}, label});
 }
 
-void GameUiSample::paintScreen(glm::vec2 pointer)
+void GameUiSample::paintScreen(PointerPresentation pointer)
 {
 	if (!windowInteractive())
-		pointer = {-1.f, -1.f};
+		pointer.position = {-1.f, -1.f};
 	const auto &theme = style::baseline();
 	auto paint = surface(m_draws.bounds());
 	if (m_screens.suppressDeveloper())

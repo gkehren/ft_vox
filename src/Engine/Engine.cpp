@@ -2091,7 +2091,8 @@ void Engine::recordFrame(uint32_t frameIndex, uint32_t imageIndex, int uploadBud
 			m_playerUi->setInventoryView(playerInventoryView());
 		}
 		m_playerUi->prepare(window, frameIndex, swapchain->getExtent(), view,
-			worldRenderer->getTextureManager(), m_atlasVersion, hud ? &*hud : nullptr);
+			worldRenderer->getTextureManager(), m_atlasVersion, hud ? &*hud : nullptr,
+			m_inputRouter.buttonHeld(SDL_BUTTON_LEFT));
 		syncUiInput();
 	}
 	std::function<void(VkCommandBuffer)> devUiDraw;

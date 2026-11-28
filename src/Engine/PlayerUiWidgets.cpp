@@ -251,10 +251,10 @@ const Widget *WidgetSet::at(glm::vec2 point) const
 	return it == items.rend() ? nullptr : &*it;
 }
 
-std::optional<ButtonHoverTarget> WidgetSet::hoveredButton(glm::vec2 point) const
+std::optional<ButtonHoverTarget> WidgetSet::hoveredButton(PointerPresentation pointer) const
 {
-	const auto *widget = at(point);
-	if (m_pressed || !eligible(widget) || !std::holds_alternative<Button>(widget->control))
+	const auto *widget = at(pointer.position);
+	if (pointer.primaryHeld || !eligible(widget) || !std::holds_alternative<Button>(widget->control))
 		return {};
 	return ButtonHoverTarget{widget->id, bounds(*widget).intersect(m_viewport.clip), widget->variant};
 }
@@ -547,13 +547,13 @@ void FontView::paint(DrawList &out, glm::vec2 origin, std::string_view text, glm
 // One paint path for every control: the same Surface the painted components use,
 // so an interactive button, field, row or toggle is indistinguishable from its
 // gallery sample. No color, radius or spacing literal lives in this function.
-void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus, glm::vec2 pointer,
+void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus, PointerPresentation pointer,
 					  const style::Theme &theme, uint32_t atlasLayers, float fontScale, float hoverFeedback) const
 {
 	Surface surface(out, font, theme, scale, m_viewport.clip, atlasLayers, fontScale);
 	const auto &p = theme.palette;
 	const float s = scale > 0.f ? scale : 1.f;
-	const auto *hover = at(pointer);
+	const auto *hover = at(pointer.position);
 	for (const auto &widget : widgets())
 	{
 		const auto rect = bounds(widget);
@@ -580,8 +580,8 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		if (const auto *button = std::get_if<Button>(&widget.control))
 		{
 			const bool inside = hover == &widget;
-			const auto buttonState = style::interactiveState(widget.enabled, inside && !m_pressed,
-				inside && m_pressed == widget.id, focused, false);
+			const auto buttonState = style::interactiveState(widget.enabled, inside && !pointer.primaryHeld,
+				inside && pointer.primaryHeld && m_pressed == widget.id, focused, false);
 			surface.button(rect, widget.label, widget.variant, buttonState, button->value, hoverFeedback);
 			continue;
 		}
@@ -697,7 +697,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				if (row.intersect(rowsClip).empty())
 					continue;
 				const bool selected = first + i == list->selection.selected;
-				const bool rowHovered = hit(row.intersect(rowsClip), pointer);
+				const bool rowHovered = hit(row.intersect(rowsClip), pointer.position);
 				const auto index = size_t(first + i);
 				const auto *detail = index < list->details.size() ? &list->details[index] : nullptr;
 				const std::string_view trailing = detail ? std::string_view(detail->text) :
@@ -713,7 +713,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		surface.fittedLabel(rect, widget.label, style::TextRole::Body, p.ink, 0.f);
 	}
 	if (hover && !hover->tooltip.empty())
-		surface.tooltip(m_viewport.clip, pointer, hover->tooltip);
+		surface.tooltip(m_viewport.clip, pointer.position, hover->tooltip);
 }
 
 size_t nextUtf8(std::string_view text, size_t offset)

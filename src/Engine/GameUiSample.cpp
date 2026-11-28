@@ -292,7 +292,8 @@ bool GameUiSample::scaleAppliedForWindow(SDL_Window *window, gameui::ScalePolicy
 }
 
 void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent, gameui::Clip view,
-						   const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud)
+						   const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud,
+						   bool primaryHeld)
 {
 	// Player UI scale: resolved ONCE at the frame boundary, before any screen is
 	// built. A changed value cancels the in-flight press and rebuilds the next
@@ -316,11 +317,12 @@ void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent,
 		m_screenScale = resolvedScale;
 		float x = 0.f, y = 0.f;
 		SDL_GetMouseState(&x, &y);
-		const auto pointer = SDL_GetMouseFocus() == window ? glm::vec2{x, y} : glm::vec2{-1};
+		const gameui::PointerPresentation pointer{
+			SDL_GetMouseFocus() == window ? glm::vec2{x, y} : glm::vec2{-1}, primaryHeld};
 		switch (m_screens.top())
 		{
 		case gameui::Screen::Inventory:
-			paintInventory(scene, pointer, atlas.isValid() ? std::optional{atlasGeneration} : std::nullopt);
+			paintInventory(scene, pointer.position, atlas.isValid() ? std::optional{atlasGeneration} : std::nullopt);
 			break;
 		case gameui::Screen::Gallery:
 			buildGallery(scene, resolvedScale);

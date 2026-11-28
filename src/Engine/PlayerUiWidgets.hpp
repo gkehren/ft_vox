@@ -151,6 +151,12 @@ struct Label
 	style::Status status{style::Status::Info};
 };
 struct Button { std::string_view value{}; };
+struct PointerPresentation
+{
+	glm::vec2 position;
+	bool primaryHeld{};
+};
+
 struct ButtonHoverTarget
 {
 	ControlId id;
@@ -292,7 +298,7 @@ public:
 	Clip bounds(const Widget &widget) const { return m_viewport.place(widget.bounds); }
 	const Widget *find(ControlId id) const;
 	const Widget *at(glm::vec2 point) const;
-	std::optional<ButtonHoverTarget> hoveredButton(glm::vec2 point) const;
+	std::optional<ButtonHoverTarget> hoveredButton(PointerPresentation pointer) const;
 	bool focusableAt(glm::vec2 point) const { return eligible(at(point)); }
 	const Widget *step(ControlId id, bool reverse) const;
 	void focus(ControlId &current, ControlId next, bool reveal);
@@ -315,7 +321,7 @@ public:
 	bool hasPress() const { return m_pressed != 0; }
 	/// Paint every widget from the design tokens. One Surface per frame keeps
 	/// interactive controls and painted components visually identical.
-	void paint(DrawList &out, FontView font, float scale, ControlId focus, glm::vec2 pointer,
+	void paint(DrawList &out, FontView font, float scale, ControlId focus, PointerPresentation pointer,
 			   const style::Theme &theme = style::baseline(), uint32_t atlasLayers = 0,
 			   float fontScale = 1.f, float hoverFeedback = 1.f) const;
 

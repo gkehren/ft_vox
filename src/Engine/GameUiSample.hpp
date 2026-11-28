@@ -68,7 +68,8 @@ public:
 	bool yieldTextInput(SDL_Window *window);
 	const gameui::ScreenStack &screens() const { return m_screens; }
 	void prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent, gameui::Clip view,
-				 const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud = nullptr);
+				 const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud = nullptr,
+				 bool primaryHeld = false);
 	void setPreviewStripVisible(bool visible) { m_previewStrip = visible; }
 	bool hudVisible() const { return m_hudVisible; }
 	void setHudVisible(bool visible) { m_hudVisible = visible; }
@@ -129,8 +130,8 @@ private:
 	void buildHudMock(gameui::Clip scene, float scale);
 	void paintInventory(gameui::Clip scene, glm::vec2 pointer, std::optional<uint64_t> atlasGeneration);
 	gameui::ControlId inventoryControlAt(glm::vec2 point) const;
-	void paintScreen(glm::vec2 pointer);
-	void paintDesignSystem(glm::vec2 pointer);
+	void paintScreen(gameui::PointerPresentation pointer);
+	void paintDesignSystem(gameui::PointerPresentation pointer);
 	InputResult applyWidgetEvent(gameui::WidgetEvent event);
 	InputResult applyGalleryActivate(gameui::ControlId id);
 

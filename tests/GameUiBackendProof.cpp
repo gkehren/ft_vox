@@ -189,6 +189,12 @@ struct GameUiBackendProbe
 		engine.running = true;
 		engine.showMainMenu();
 		auto &sample = *engine.m_playerUi;
+		const char *requestedMotion = SDL_getenv("FT_VOX_UI_MOTION");
+		const bool expectInstant = requestedMotion && std::string_view(requestedMotion) == "0";
+		const auto expectedMotion = expectInstant ? style::Motion::Instant : style::Motion::Subtle;
+		std::cout << "Feedback motion request " << (requestedMotion ? requestedMotion : "(unset)")
+			<< ", effective " << (sample.m_motion == style::Motion::Instant ? "Instant" : "Subtle") << '\n';
+		CHECK(sample.m_motion == expectedMotion, "initialized motion matches the environment request");
 		const auto errors = engine.vkContext->validationErrorCount() - engine.vkContext->rtssValidationErrorCount();
 		constexpr VkExtent2D extent{960, 540};
 		constexpr glm::vec2 logical{960.f, 540.f};
@@ -221,7 +227,7 @@ struct GameUiBackendProbe
 			sample.advancePresentation();
 			sample.m_draws.reset(logical, engine.m_atlasVersion);
 			sample.buildScreen(sample.m_draws.bounds(), scale);
-			sample.paintScreen(pointer);
+			sample.paintScreen({pointer, engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT)});
 			if (name)
 			{
 				sample.renderer().prepare(0, extent, sample.m_draws, world.getTextureManager(), engine.m_atlasVersion);
@@ -243,10 +249,21 @@ struct GameUiBackendProbe
 					return quad.color.a;
 			return 0.f;
 		};
-		const bool instant = sample.m_motion == style::Motion::Instant;
-		const float entry = instant ? 1.f : style::kButtonHoverEntryOpacity;
+		const float entry = expectInstant ? 1.f : style::kButtonHoverEntryOpacity;
 		const auto primary = center("Local worlds");
 		const auto secondary = center("Multiplayer");
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, 1.f, 1.f);
+		engine.handleEvents();
+		motion(primary.x, primary.y);
+		engine.handleEvents();
+		shot(nullptr, primary, 0ms);
+		CHECK(engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && !sample.hasArmedPress() && cue("Local worlds") == 0.f,
+			"a held press starting outside any control leaves buttons at rest");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
+		engine.handleEvents();
+		shot(nullptr, primary, 100ms);
+		CHECK(cue("Local worlds") == entry && !sample.takeSessionRequest(),
+			"release from outside starts a fresh hover and dispatches no action");
 		shot("rest.png", {-1.f, -1.f}, 0ms);
 		CHECK(cue("Local worlds") == 0.f, "focus alone has no pointer cue");
 		const auto restQuads = sample.m_draws.quads().size();
@@ -257,7 +274,7 @@ struct GameUiBackendProbe
 			"feedback adds one quad within the existing batches");
 		shot("hover-mid.png", primary, 45ms);
 		const auto mid = cue("Local worlds");
-		CHECK(instant ? mid == 1.f : (mid > entry && mid < 1.f), "only the rail color settles");
+		CHECK(expectInstant ? mid == 1.f : (mid > entry && mid < 1.f), "only the rail color settles");
 		shot("hover-settled.png", primary, 65ms);
 		CHECK(cue("Local worlds") == 1.f, "hover settles by the end of its timing window");
 		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
@@ -270,6 +287,11 @@ struct GameUiBackendProbe
 		shot("drag-away.png", secondary, 45ms);
 		CHECK(cue("Local worlds") == 0.f && cue("Multiplayer") == 0.f,
 			"dragging outside shows neither a pressed button nor a hover on a different action");
+		motion(primary.x, primary.y);
+		engine.handleEvents();
+		shot(nullptr, primary, 45ms);
+		CHECK(sample.hasArmedPress() && cue("Local worlds") == 1.f,
+			"dragging back inside a valid capture restores pressed feedback");
 		button(SDL_EVENT_MOUSE_BUTTON_UP, secondary.x, secondary.y);
 		engine.handleEvents();
 		CHECK(sample.screens().top() == Screen::MainMenu && !sample.takeSessionRequest(),
@@ -304,18 +326,52 @@ struct GameUiBackendProbe
 		shot(nullptr, primary, 120ms);
 		CHECK(!sample.hasArmedPress() && cue("Local worlds") == 0.f,
 			"focus loss clears an armed press and suppresses pointer feedback");
-		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
-		engine.handleEvents();
-		CHECK(!sample.takeSessionRequest(), "release after focus loss is inert");
+		// SDL_PushEvent exercises dispatch without changing SDL's physical cache.
+		// Regain can see the up button even if no release event was delivered.
 		windowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
 		engine.handleEvents();
 		shot(nullptr, primary, 120ms);
-		CHECK(cue("Local worlds") == entry, "focus gain starts a new cue");
-		shot(nullptr, primary, 120ms);
+		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Local worlds") == entry,
+			"focus gain recovers a missed release and starts a new cue");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
+		engine.handleEvents();
+		CHECK(!sample.takeSessionRequest(), "release after focus loss is inert");
+
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
+		engine.handleEvents();
 		windowEvent(SDL_EVENT_WINDOW_RESIZED);
 		engine.handleEvents();
+		shot(nullptr, secondary, 120ms);
+		CHECK(!sample.hasArmedPress() && engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Multiplayer") == 0.f,
+			"resize cancels capture while the held button still suppresses hover");
+		motion(primary.x, primary.y);
+		engine.handleEvents();
 		shot(nullptr, primary, 120ms);
-		CHECK(cue("Local worlds") == entry, "resize invalidates visual state before rebuilding");
+		CHECK(cue("Local worlds") == 0.f, "dragging back cannot revive capture cancelled by resize");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
+		engine.handleEvents();
+		shot(nullptr, primary, 120ms);
+		CHECK(!sample.takeSessionRequest() && cue("Local worlds") == entry,
+			"a stale resize release dispatches nothing and starts a fresh hover");
+
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
+		engine.handleEvents();
+		windowEvent(SDL_EVENT_WINDOW_MOUSE_LEAVE);
+		engine.handleEvents();
+		shot(nullptr, {-1.f, -1.f}, 120ms);
+		motion(primary.x, primary.y);
+		engine.handleEvents();
+		shot(nullptr, primary, 120ms);
+		CHECK(!sample.hasArmedPress() && engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Local worlds") == 0.f,
+			"a held pointer returning after mouse leave does not regain its capture or hover");
+		windowEvent(SDL_EVENT_WINDOW_MOUSE_ENTER);
+		engine.handleEvents();
+		shot(nullptr, secondary, 120ms);
+		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Multiplayer") == entry,
+			"mouse enter reconciles a release outside the window");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
+		engine.handleEvents();
+		CHECK(!sample.takeSessionRequest(), "release after mouse leave is inert");
 		shot(nullptr, primary, 120ms);
 		MultiplayerView next;
 		++next.sessionEpoch;
@@ -329,8 +385,6 @@ struct GameUiBackendProbe
 		sample.prepare(engine.window, 0, extent, {}, world.getTextureManager(), engine.m_atlasVersion);
 		shot(nullptr, primary, 0ms);
 		CHECK(cue("Local worlds") == entry, "atlas replacement clears the previous hover");
-		if (instant)
-			CHECK(sample.m_uiPhase == 0.5f, "Instant parks the existing loading sweep");
 
 		for (const auto viewport : {glm::vec2{960.f, 540.f}, glm::vec2{1920.f, 1080.f}, glm::vec2{2520.f, 1080.f}})
 			for (float zoom : {1.f, 1.5f, 2.f})
@@ -341,10 +395,48 @@ struct GameUiBackendProbe
 				const auto control = sample.m_widgets.at(point);
 				checked(control != nullptr, "matrix button has a hitbox");
 				const auto bounds = sample.m_widgets.bounds(*control);
-				sample.paintScreen(point);
+				sample.paintScreen({point, engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT)});
 				CHECK(cue("Local worlds") >= entry && sample.m_widgets.bounds(*control) == bounds &&
 					sample.m_widgets.at(point) == control, "cue stays inside the same hit-tested control across scales");
 			}
+		sample.resetScreens(Screen::Loading);
+		sample.setSessionStatus("Saving world");
+		const auto loadingFrame = [&](std::chrono::milliseconds step) {
+			shot(nullptr, firstFrame, step);
+			const auto track = sample.m_widgets.viewport().place(sample.m_sessionPage.progress);
+			const auto quads = sample.m_draws.quads();
+			const auto marker = std::ranges::find_if(quads, [&](const Quad &quad) {
+				const Clip markerBounds{quad.rect};
+				return quad.layer == -1 && quad.color == style::baseline().palette.pending &&
+					!markerBounds.empty() && markerBounds.intersect(track) == markerBounds;
+			});
+			checked(marker != quads.end(), "Loading paints an indeterminate marker inside the track");
+			return marker->rect;
+		};
+		const auto atStart = loadingFrame(0ms);
+		const auto atQuarter = loadingFrame(250ms);
+		const auto atHalf = loadingFrame(250ms);
+		CHECK(expectInstant ? (atStart == atQuarter && atQuarter == atHalf)
+			: (atStart.x != atQuarter.x && atQuarter.x != atHalf.x && atStart.x != atHalf.x),
+			"the rendered loading marker follows the requested motion mode at 0, 250 and 500 ms");
+		const auto statusGlyphs = [&] {
+			const auto bounds = sample.m_widgets.viewport().place(sample.m_sessionPage.description.bounds);
+			return std::ranges::count_if(sample.m_draws.quads(), [&](const Quad &quad) {
+				return quad.layer == -2 && !bounds.intersect({quad.rect}).empty();
+			});
+		};
+		const auto oldGlyphs = statusGlyphs();
+		sample.setSessionStatus("Waiting for the hosted server to exit");
+		loadingFrame(0ms);
+		CHECK(oldGlyphs > 0 && statusGlyphs() > oldGlyphs &&
+			sample.m_sessionPage.description.text == "Waiting for the hosted server to exit",
+			"the next frame paints updated Loading status without advancing time");
+		sample.setSessionStatus("Waiting for the hosted server to exit", false, true);
+		loadingFrame(0ms);
+		clickAt(center("Force stop..."));
+		engine.handleEvents();
+		CHECK(sample.screens().top() == Screen::ConfirmForceStop && !sample.takeSessionRequest(),
+			"new authoritative feedback is immediately actionable through its existing confirmation");
 		CHECK(device.validationErrorCount() - device.rtssValidationErrorCount() == errors,
 			"no new application validation errors");
 	}

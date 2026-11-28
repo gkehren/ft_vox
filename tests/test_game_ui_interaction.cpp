@@ -280,11 +280,11 @@ void pointerGestures()
 	InputRouter router;
 	CHECK(router.button(3, true, DeveloperUi) == DeveloperUi &&
 		router.button(1, true, PlayerUi) == Blocked &&
-		router.activeButton(3) && !router.activeButton(1) &&
+		router.activeButton(3) && !router.activeButton(1) && router.buttonHeld(1) &&
 		router.motionOwner(Gameplay) == DeveloperUi && router.wheelOwner(PlayerUi) == Blocked,
 		"first live owner wins independent of SDL button number");
 	CHECK(router.button(1, false, Gameplay) == Blocked &&
-		router.button(3, false, PlayerUi) == DeveloperUi && router.pointerOwner() == None,
+		router.button(3, false, PlayerUi) == DeveloperUi && router.pointerOwner() == None && !router.buttonHeld(1),
 		"cross-surface releases can arrive in reverse order");
 	CHECK(router.button(1, true, PlayerUi) == PlayerUi &&
 		router.button(3, true, PlayerUi) == PlayerUi &&
@@ -292,7 +292,7 @@ void pointerGestures()
 		"same-surface buttons share the gesture until the last release");
 	router.cancelPointer(PlayerUi);
 	CHECK(router.pointerOwner() == None && router.motionOwner(DeveloperUi) == DeveloperUi &&
-		!router.activeButton(3) && router.button(2, true, DeveloperUi) == DeveloperUi &&
+		!router.activeButton(3) && router.buttonHeld(3) && router.button(2, true, DeveloperUi) == DeveloperUi &&
 		router.motionOwner(PlayerUi) == DeveloperUi,
 		"a quarantined button cannot mask or claim a fresh gesture");
 	CHECK(router.button(3, false, Gameplay) == Blocked &&
@@ -302,6 +302,10 @@ void pointerGestures()
 	router.cancelAll();
 	CHECK(router.button(1, true, PlayerUi) == Blocked && router.button(1, false, PlayerUi) == Blocked,
 		"cancelled button must return up before accepting a new down");
+	router.reconcileButton(1, true);
+	CHECK(router.buttonHeld(1) && !router.activeButton(1), "focus reconciliation restores a held button without capture");
+	router.forgetReleasedButton(1);
+	CHECK(!router.buttonHeld(1), "pointer re-entry can clear a release missed outside the window");
 }
 
 void layoutAndWidgets()
@@ -503,13 +507,13 @@ void buttonHoverTiming()
 	widgets.add({1, first, "Open", {}, Button{}});
 	widgets.add({2, second, "Back", {}, Button{}});
 	const glm::vec2 a{10.f, 10.f}, b{10.f, 50.f};
-	const auto target = widgets.hoveredButton(a);
+	const auto target = widgets.hoveredButton({a, false});
 	ButtonHover hover;
 	CHECK(target && hover.advance(target, 5.f, Subtle) == 0.f, "long gaps never finish the first hover frame");
 	CHECK(std::abs(hover.advance(target, .05f, Subtle) - .75f) < .001f,
 		"at 50 ms the hover uses quadratic ease-out");
 	CHECK(hover.advance(target, .05f, Subtle) == 1.f, "the hover settles at 100 ms");
-	CHECK(hover.advance(widgets.hoveredButton(b), .25f, Subtle) == 0.f &&
+	CHECK(hover.advance(widgets.hoveredButton({b, false}), .25f, Subtle) == 0.f &&
 		hover.advance(target, .25f, Subtle) == 0.f, "switching and reversing never carry a hover trail");
 	auto shifted = *target;
 	shifted.bounds.rect += glm::vec4(1.f);
@@ -521,14 +525,17 @@ void buttonHoverTiming()
 
 	ControlId focus{};
 	widgets.press(a, focus, {}, 1.f);
-	CHECK(focus == 1 && widgets.hasPress() && !widgets.hoveredButton(a) && !widgets.hoveredButton(b),
+	CHECK(focus == 1 && widgets.hasPress() && !widgets.hoveredButton({a, true}) && !widgets.hoveredButton({b, true}),
 		"press owns the pointer without advancing a hover cue");
 	CHECK(widgets.release(b, 1.f).action == WidgetAction::None, "release over another button stays inert");
 	widgets.press(a, focus, {}, 1.f);
 	CHECK(widgets.release(a, 1.f).action == WidgetAction::Activate &&
 		widgets.release(a, 1.f).action == WidgetAction::None, "activation is immediate and cannot repeat");
+	widgets.press(a, focus, {}, 1.f);
 	widgets.setEnabled(1, false, focus);
-	CHECK(!widgets.hoveredButton(a), "a disabled button never gets a hover target");
+	CHECK(!widgets.hasPress() && !widgets.hoveredButton({a, false}) && !widgets.hoveredButton({b, true}) &&
+		widgets.hoveredButton({b, false}), "while held, a cancelled capture still suppresses hover on eligible buttons");
+	CHECK(widgets.release(a, 1.f).action == WidgetAction::None, "disabling the armed button leaves its release inert");
 }
 
 void textMetrics()
@@ -676,7 +683,7 @@ void selectionAndSliderClipping()
 			set.focus(focus, 1, false);
 			DrawList out;
 			out.reset({600.f, 600.f}, 4);
-			set.paint(out, font, scale, focus, {-20.f, -20.f}, theme, 4, fontScale);
+			set.paint(out, font, scale, focus, {{-20.f, -20.f}}, theme, 4, fontScale);
 			const auto geometry = set.editorGeometry(focus, font, scale, fontScale);
 			size_t highlights = 0, overflowing = 0, carets = 0;
 			for (const auto &quad : out.quads())
@@ -717,7 +724,7 @@ void selectionAndSliderClipping()
 		set.add({1, {{0.f, 0.f, 200.f, 40.f}}, "An extremely long slider label", {}, &slider});
 		DrawList out;
 		out.reset({400.f, 120.f}, 4);
-		set.paint(out, font, 1.f, {}, {-20.f, -20.f}, theme);
+		set.paint(out, font, 1.f, {}, {{-20.f, -20.f}}, theme);
 		const auto geometry = sliderGeometry({{0.f, 0.f, 200.f, 40.f}}, theme, 1.f);
 		size_t labelGlyphs = 0, straddling = 0;
 		for (const auto &quad : out.quads())

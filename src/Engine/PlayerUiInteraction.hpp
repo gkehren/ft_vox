@@ -213,6 +213,11 @@ public:
 	{
 		return button < m_buttons.size() && isPointerOwner(m_buttons[button]);
 	}
+	// A blocked press is still held until release or physical reconciliation.
+	bool buttonHeld(size_t button) const
+	{
+		return button < m_buttons.size() && m_buttons[button] != InputOwner::None;
+	}
 	InputOwner motionOwner(InputOwner candidate) const
 	{
 		return m_gesture == InputOwner::None ? candidate : m_gesture;
