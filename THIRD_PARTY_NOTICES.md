@@ -69,11 +69,16 @@ atlas described above.
 
 ## Source Sans 3 (player UI and visual-direction mockups)
 
-The player UI and Phase A concept PNGs use Source Sans 3 Regular and
-Semibold, release 3.052R. Copyright 2010–2022 Adobe, with Reserved Font Name “Source”.
+The player UI, Phase A concept PNGs and Slate verification captures use
+Source Sans 3 Regular and Semibold, release 3.052R. Copyright 2010–2022
+Adobe, with Reserved Font Name “Source”.
 The font is available under the SIL Open Font License 1.1. The mockups
 contain rasterized text. The game distributes the unmodified TTFs and
 [license](ressources/fonts/source-sans-3/OFL.txt) with its resources. [Source, hashes and license](docs/game-ui-visual-direction.md#asset-provenance-and-reproduction)
+
+Slate closure contact sheets are readbacks of the native engine fixtures.
+The visible block and item artwork uses the resource-pack attribution above.
+[Capture provenance](docs/game-ui-visual-closure.md#visual-comparison)
 
 ## stb_image (vendored under `src/stb_image/stb_image.h`)
 

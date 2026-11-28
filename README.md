@@ -40,8 +40,10 @@ and automated visual-regression testing.
 - Passive wildlife (cow, pig, sheep, chicken) with ambient wander AI
 - Optional Developer UI with graphics, streaming, world map and chunk inspector panels (F1 or `--dev-ui`)
 
-See the [Game UI controls](docs/game-ui-interaction.md) and the
-[player and developer verification matrix](docs/game-ui-closure.md).
+See the Game UI controls, the Slate capture and validation report, and the
+original player and developer verification matrix.
+[Controls](docs/game-ui-interaction.md) · [Slate closure](docs/game-ui-visual-closure.md) ·
+[Game UI baseline](docs/game-ui-closure.md)
 - CPU workload telemetry and GPU frame profiling
 - Automated offscreen visual-regression tests
 
