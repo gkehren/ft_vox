@@ -286,6 +286,9 @@ private:
 	// Player UI scale + player-surface state (issue #302).
 	gameui::ScaleController m_scale;
 	std::optional<gameui::ScalePolicy> m_galleryPreviousScale;
+	gameui::ButtonHover m_buttonHover;
+	gameui::style::Motion m_motion{gameui::style::Motion::Subtle};
+	float m_presentationStep{};
 	float m_uiPhase{};
 	uint32_t m_toastSerial{};
 	std::optional<std::chrono::steady_clock::time_point> m_lastFrame;

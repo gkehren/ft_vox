@@ -427,7 +427,7 @@ void Surface::divider(Clip rect) const
 }
 
 void Surface::button(Clip rect, std::string_view text, style::ButtonVariant variant,
-					 style::State state, std::string_view value) const
+					 style::State state, std::string_view value, float hoverFeedback) const
 {
 	const auto tokens = style::buttonTokens(m_theme, variant, state);
 	const float radius = px(m_theme.size.radiusMedium);
@@ -452,6 +452,16 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 		ring(focus, palette.focus, px(m_theme.size.focusRing), radius);
 	}
 	const float pad = std::min(px(m_theme.space.md), size(rect).x * 0.25f);
+	const auto feedbackInk = style::buttonFeedbackInk(tokens, state, hoverFeedback);
+	const float rail = px(m_theme.size.borderWidth);
+	const float railLeft = px(m_theme.space.xs) + rail;
+	const float railInsetY = px(m_theme.space.sm);
+	// The rail fits entirely in the existing text padding, beyond the focus
+	// rings. Its geometry and the painted/hit-tested button never move.
+	if (feedbackInk.a > 0.f && railLeft + rail + px(m_theme.space.xxs) <= pad &&
+		size(rect).y > 2.f * railInsetY)
+		fill(rectangle({rect.rect.x + railLeft, rect.rect.y + railInsetY},
+			{rail, size(rect).y - 2.f * railInsetY}), feedbackInk, 0.f);
 	Clip label{{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}};
 	if (!value.empty())
 	{

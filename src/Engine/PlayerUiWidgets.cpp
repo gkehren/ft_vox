@@ -251,6 +251,14 @@ const Widget *WidgetSet::at(glm::vec2 point) const
 	return it == items.rend() ? nullptr : &*it;
 }
 
+std::optional<ButtonHoverTarget> WidgetSet::hoveredButton(glm::vec2 point) const
+{
+	const auto *widget = at(point);
+	if (m_pressed || !eligible(widget) || !std::holds_alternative<Button>(widget->control))
+		return {};
+	return ButtonHoverTarget{widget->id, bounds(*widget).intersect(m_viewport.clip), widget->variant};
+}
+
 const Widget *WidgetSet::step(ControlId id, bool reverse) const
 {
 	const auto *current = find(id);
@@ -540,7 +548,7 @@ void FontView::paint(DrawList &out, glm::vec2 origin, std::string_view text, glm
 // so an interactive button, field, row or toggle is indistinguishable from its
 // gallery sample. No color, radius or spacing literal lives in this function.
 void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus, glm::vec2 pointer,
-					  const style::Theme &theme, uint32_t atlasLayers, float fontScale) const
+					  const style::Theme &theme, uint32_t atlasLayers, float fontScale, float hoverFeedback) const
 {
 	Surface surface(out, font, theme, scale, m_viewport.clip, atlasLayers, fontScale);
 	const auto &p = theme.palette;
@@ -571,7 +579,10 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		}
 		if (const auto *button = std::get_if<Button>(&widget.control))
 		{
-			surface.button(rect, widget.label, widget.variant, state, button->value);
+			const bool inside = hover == &widget;
+			const auto buttonState = style::interactiveState(widget.enabled, inside && !m_pressed,
+				inside && m_pressed == widget.id, focused, false);
+			surface.button(rect, widget.label, widget.variant, buttonState, button->value, hoverFeedback);
 			continue;
 		}
 		if (const auto *field = binding<TextField>(widget))

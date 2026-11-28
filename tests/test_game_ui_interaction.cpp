@@ -493,6 +493,44 @@ void reusableBindings()
 		"the sparse list passes the wheel to the parent without changing either selection");
 }
 
+void buttonHoverTiming()
+{
+	using enum style::Motion;
+	WidgetSet widgets;
+	const Clip first{{0.f, 0.f, 100.f, 28.f}};
+	const Clip second{{0.f, 40.f, 100.f, 68.f}};
+	widgets.reset({{0.f, 0.f, 100.f, 70.f}}, 70.f, 0.f);
+	widgets.add({1, first, "Open", {}, Button{}});
+	widgets.add({2, second, "Back", {}, Button{}});
+	const glm::vec2 a{10.f, 10.f}, b{10.f, 50.f};
+	const auto target = widgets.hoveredButton(a);
+	ButtonHover hover;
+	CHECK(target && hover.advance(target, 5.f, Subtle) == 0.f, "long gaps never finish the first hover frame");
+	CHECK(std::abs(hover.advance(target, .05f, Subtle) - .75f) < .001f,
+		"at 50 ms the hover uses quadratic ease-out");
+	CHECK(hover.advance(target, .05f, Subtle) == 1.f, "the hover settles at 100 ms");
+	CHECK(hover.advance(widgets.hoveredButton(b), .25f, Subtle) == 0.f &&
+		hover.advance(target, .25f, Subtle) == 0.f, "switching and reversing never carry a hover trail");
+	auto shifted = *target;
+	shifted.bounds.rect += glm::vec4(1.f);
+	CHECK(hover.advance(shifted, .05f, Subtle) == 0.f, "layout changes replace the previous geometry");
+	hover.advance(shifted, .1f, Subtle);
+	hover.reset();
+	CHECK(hover.advance(shifted, .25f, Subtle) == 0.f &&
+		hover.advance(target, 0.f, Instant) == 1.f, "reset restarts the cue and Instant reaches the final color at once");
+
+	ControlId focus{};
+	widgets.press(a, focus, {}, 1.f);
+	CHECK(focus == 1 && widgets.hasPress() && !widgets.hoveredButton(a) && !widgets.hoveredButton(b),
+		"press owns the pointer without advancing a hover cue");
+	CHECK(widgets.release(b, 1.f).action == WidgetAction::None, "release over another button stays inert");
+	widgets.press(a, focus, {}, 1.f);
+	CHECK(widgets.release(a, 1.f).action == WidgetAction::Activate &&
+		widgets.release(a, 1.f).action == WidgetAction::None, "activation is immediate and cannot repeat");
+	widgets.setEnabled(1, false, focus);
+	CHECK(!widgets.hoveredButton(a), "a disabled button never gets a hover target");
+}
+
 void textMetrics()
 {
 	// F01: one metric for painting, the caret, hit testing and the IME anchor. At
@@ -754,6 +792,7 @@ int main()
 	screens();
 	layoutAndWidgets();
 	reusableBindings();
+	buttonHoverTiming();
 	textMetrics();
 	selectionAndSliderClipping();
 	textInput();

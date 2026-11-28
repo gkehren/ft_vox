@@ -797,6 +797,26 @@ int main()
 	windowsRetryPolicy();
 #endif
 	paletteContrast();
+	const auto &theme = style::baseline();
+	for (const auto variant : {style::ButtonVariant::Primary, style::ButtonVariant::Secondary,
+			style::ButtonVariant::Quiet, style::ButtonVariant::Danger, style::ButtonVariant::DangerOutline})
+	{
+		using enum style::State;
+		const auto hover = style::buttonTokens(theme, variant, Hovered);
+		const auto face = style::composite(style::rgb(hover.face), style::rgb(theme.palette.surface), hover.face.a);
+		for (float amount : {0.f, 0.25f, 0.5f, 0.75f, 1.f})
+		{
+			const auto ink = style::buttonFeedbackInk(hover, Hovered, amount);
+			CHECK(style::contrastRatio(style::composite(style::rgb(ink), face, ink.a), face) >=
+				style::kMinIndicatorContrast, "the static cue and every sampled hover color meet indicator contrast");
+		}
+		CHECK(style::buttonFeedbackInk(hover, Disabled | Hovered, 1.f).a == 0.f &&
+			style::buttonFeedbackInk(hover, Unavailable | Pressed, 1.f).a == 0.f &&
+			style::buttonFeedbackInk(hover, Focused, 1.f).a == 0.f, "unavailable and focus-only states have no pointer cue");
+		const auto press = style::buttonTokens(theme, variant, Pressed);
+		CHECK(style::buttonFeedbackInk(press, Pressed, 0.f) == press.text,
+			"press feedback uses the final foreground immediately");
+	}
 	typography();
 	states();
 	scaling();
