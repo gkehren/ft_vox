@@ -45,6 +45,7 @@ struct SettingsView
 	int sensitivity{kDefaultSensitivity};
 	bool invertY{};
 	bool saveFailed{};
+	bool sessionOnly{};
 	std::optional<DisplayView> display;
 	std::string notice;
 };

@@ -427,7 +427,7 @@ void Surface::divider(Clip rect) const
 }
 
 void Surface::button(Clip rect, std::string_view text, style::ButtonVariant variant,
-					 style::State state) const
+					 style::State state, std::string_view value) const
 {
 	const auto tokens = style::buttonTokens(m_theme, variant, state);
 	const float radius = px(m_theme.size.radiusMedium);
@@ -452,12 +452,22 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 		ring(focus, palette.focus, px(m_theme.size.focusRing), radius);
 	}
 	const float pad = std::min(px(m_theme.space.md), size(rect).x * 0.25f);
-	fittedLabel({{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}}, text,
-		emphasized ? style::TextRole::Action : style::TextRole::Body, tokens.text, 0.5f);
+	Clip label{{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}};
+	if (!value.empty())
+	{
+		const float valueWidth = std::min(size(label).x * 0.52f,
+			m_font.forRole(style::TextRole::Action).measure(value, glyphScale(style::TextRole::Action)) +
+				px(m_theme.space.xxs));
+		const Clip valueBounds{{label.rect.z - valueWidth, label.rect.y, label.rect.z, label.rect.w}};
+		label.rect.z = valueBounds.rect.x - pad;
+		fittedLabel(valueBounds, value, style::TextRole::Action, tokens.text, 1.f);
+	}
+	fittedLabel(label, text, emphasized ? style::TextRole::Action : style::TextRole::Body,
+		tokens.text, value.empty() ? 0.5f : 0.f);
 }
 
 void Surface::listRow(Clip rect, std::string_view title, std::string_view trailing,
-					  style::State state) const
+					  style::State state, std::optional<style::Status> status) const
 {
 	const auto tokens = style::rowTokens(m_theme, state);
 	if (tokens.face.a > 0.f)
@@ -465,18 +475,37 @@ void Surface::listRow(Clip rect, std::string_view title, std::string_view traili
 	if (style::has(state, style::State::Selected))
 		fill({{rect.rect.x, rect.rect.y, rect.rect.x + px(m_theme.size.borderStrongWidth), rect.rect.w}},
 			m_theme.palette.accent, 0.f);
+	const auto layout = listRowTextLayout(rect, trailing, status.has_value());
+	if (status && !layout.indicator.empty())
+		statusIndicator(layout.indicator, *status, {});
+	fittedLabel(layout.value, trailing, style::TextRole::Caption, tokens.trailing, 1.f);
+	fittedLabel(layout.label, title, style::TextRole::Body, tokens.text, 0.f);
+}
+
+ListRowTextLayout Surface::listRowTextLayout(Clip rect, std::string_view trailing, bool semanticMarker) const
+{
+	ListRowTextLayout layout{};
 	const float leader = px(m_theme.size.borderStrongWidth) + px(m_theme.space.xs);
-	Clip text = {{rect.rect.x + leader, rect.rect.y, rect.rect.z - px(m_theme.space.sm), rect.rect.w}};
+	const float left = std::min(rect.rect.x + leader, rect.rect.z);
+	layout.label = {{left, rect.rect.y, std::max(left, rect.rect.z - px(m_theme.space.sm)), rect.rect.w}};
 	if (!trailing.empty())
 	{
 		const float measured = m_font.forRole(style::TextRole::Caption).measure(trailing,
 			glyphScale(style::TextRole::Caption));
-		const float width = std::min(measured + px(m_theme.space.xxs), size(text).x * 0.5f);
-		Clip value = {{std::max(text.rect.x, text.rect.z - width), text.rect.y, text.rect.z, text.rect.w}};
-		text.rect.z = std::max(text.rect.x, value.rect.x - px(m_theme.space.sm));
-		fittedLabel(value, trailing, style::TextRole::Caption, tokens.trailing, 1.f);
+		const float marker = semanticMarker ? px(2.f * m_theme.space.sm) : 0.f;
+		const float width = std::min(measured + marker + px(m_theme.space.xxs),
+			size(layout.label).x * (semanticMarker ? 0.54f : 0.5f));
+		auto &label = layout.label.rect;
+		layout.value = {{std::max(label.x, label.z - width), label.y, label.z, label.w}};
+		label.z = std::max(label.x, layout.value.rect.x - px(m_theme.space.sm));
+		if (semanticMarker)
+		{
+			layout.indicator = layout.value;
+			layout.value = noticeTextBounds(layout.value);
+			layout.indicator.rect.z = layout.value.rect.x;
+		}
 	}
-	fittedLabel(text, title, style::TextRole::Body, tokens.text, 0.f);
+	return layout;
 }
 
 float formFieldHeight(const style::Theme &theme, float scale, bool hasMessage)
@@ -536,6 +565,20 @@ void Surface::statusIndicator(Clip rect, style::Status status, std::string_view 
 	const float textLeft = rect.rect.x + (dot > 0.f ? dot + px(m_theme.space.sm) : 0.f);
 	Clip textRect = {{std::min(textLeft, rect.rect.z), rect.rect.y, rect.rect.z, rect.rect.w}};
 	fittedLabel(textRect, text, style::TextRole::Body, m_theme.palette.ink, 0.f);
+}
+
+Clip Surface::noticeTextBounds(Clip rect) const
+{
+	rect.rect.x = std::min(rect.rect.z, rect.rect.x + px(2.f * m_theme.space.sm));
+	return rect;
+}
+
+void Surface::notice(Clip rect, style::Status status, std::string_view text) const
+{
+	Clip firstLine = rect;
+	firstLine.rect.w = std::min(rect.rect.w, rect.rect.y + px(style::lineHeight(style::TextRole::Body)));
+	statusIndicator(firstLine, status, {});
+	wrappedLabel(noticeTextBounds(rect), text, style::TextRole::Body, m_theme.palette.ink, kMaxWrappedLines);
 }
 
 void Surface::progress(Clip rect, float value, bool pending, float phase) const

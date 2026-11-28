@@ -79,23 +79,40 @@ std::optional<SettingsRequest> GameUiSample::takeSettingsRequest()
 
 void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 {
-	m_settingsLabels.clear();
-	m_settingsMessage = {};
-	const auto add = [&](ControlId id, float height, std::string text, Control control,
-		bool enabled = true, std::string_view tooltip = {}) {
-		m_settingsLabels.push_back(std::move(text));
-		m_widgets.add({id, column.next(height * m_screenScale), m_settingsLabels.back(),
-			tooltip, control, enabled});
+	using enum LabelStyle;
+	using enum style::ButtonVariant;
+	const auto &theme = style::baseline();
+	const float scale = m_screenScale;
+	const auto text = [&](std::string_view label, Label presentation) {
+		addScreenLabel(column, label, presentation);
 	};
-	const auto label = [&](std::string text) { add(0, 22.f, std::move(text), Label{}); };
-	const auto button = [&](ControlId id, std::string text, bool enabled = true, std::string_view tooltip = {}) {
-		add(id, 34.f, std::move(text), Button{}, enabled, tooltip);
+	const auto paragraph = [&](std::string value) {
+		m_settingsLabels.push_back(std::move(value));
+		text(m_settingsLabels.back(), {Paragraph});
+	};
+	const auto notice = [&](std::string_view label, style::Status status) {
+		text(label, {Notice, status});
+	};
+	const auto addButton = [&](Clip rect, ControlId id, std::string_view label, bool enabled,
+		style::ButtonVariant variant, std::string value = {}, std::string_view tooltip = {}) {
+		std::string_view valueText;
+		if (!value.empty())
+		{
+			m_settingsLabels.push_back(std::move(value));
+			valueText = m_settingsLabels.back();
+		}
+		m_widgets.add({id, rect, label, tooltip, Button{valueText}, enabled, variant});
+	};
+	const auto button = [&](ControlId id, std::string_view label, bool enabled = true,
+		style::ButtonVariant variant = Secondary, std::string value = {}, std::string_view tooltip = {}) {
+		addButton(column.next(theme.size.buttonHeight * scale), id, label, enabled, variant, std::move(value), tooltip);
 	};
 
+	m_settingsLabels.clear();
 	if (screen == Screen::Controls)
 	{
-		label("Controls");
-		button(Back, "Back to settings");
+		text("Controls", {PageTitle});
+		button(Back, "Back to settings", true, Quiet);
 		m_controlsRows = {"WASD  Move", "Mouse  Look", "Space  Jump or swim up",
 			"Shift  Sprint or swim down", "Left / right click  Break / place block",
 			"Mouse wheel  Cycle hotbar"};
@@ -107,81 +124,96 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 			}
 		m_controlsRows.insert(m_controlsRows.end(), {"Esc  Pause or go back", "Tab / Shift+Tab  Move focus",
 			"Enter / Space  Activate focused control", "F5  Developer Help", "V  Debug flight (solo)"});
-		const auto &theme = style::baseline();
 		const float listHeader = style::lineHeight(style::TextRole::Caption) + theme.space.xxs;
-		const float available = size(m_widgets.viewport().clip).y / m_screenScale - 68.f - listHeader;
+		const float available = size(m_widgets.viewport().clip).y / scale - 82.f - listHeader;
 		m_controlsList.visibleRows = std::clamp(static_cast<int>(available / theme.size.rowHeight), 1, 13);
 		m_controlsList.items = m_controlsRows;
-		m_controlsList.selection.reconcile(
-			static_cast<int>(m_controlsRows.size()), m_controlsList.visibleRows);
-		add(Bindings, listHeader + theme.size.rowHeight * m_controlsList.visibleRows,
-			"Keyboard and mouse", &m_controlsList, true, "Use Up and Down to browse controls.");
+		m_controlsList.selection.reconcile(static_cast<int>(m_controlsRows.size()), m_controlsList.visibleRows);
+		m_widgets.add({Bindings, column.next(scale * (listHeader + theme.size.rowHeight * m_controlsList.visibleRows)),
+			"Keyboard and mouse", "Use Up and Down to browse controls.", &m_controlsList});
 		return;
 	}
 
 	const auto &view = m_settingsView;
-	label("Settings");
+	const auto effectiveScale = std::to_string(static_cast<int>(playerUiScale() * 100.f)) + "%";
 	if (view.display)
 	{
 		const auto &preview = *view.display;
+		text("Display preview", {PageTitle});
 		if (preview.phase == DisplayPhase::Confirming)
-			label(std::string(preview.canKeep ? "Keep these changes? Reverting in " : "Checking display... Reverting in ") +
-				std::to_string(preview.seconds) + " s");
+		{
+			m_settingsLabels.push_back(std::string(preview.canKeep ? "Keep these changes? Reverting in " :
+				"Checking display. Reverting in ") + std::to_string(preview.seconds) + " s.");
+			notice(m_settingsLabels.back(), preview.canKeep ? style::Status::Warning : style::Status::Pending);
+		}
 		else
-			label(preview.phase == DisplayPhase::Applying ? "Applying display preview..." : "Restoring display...");
+			notice(preview.phase == DisplayPhase::Applying ? "Applying display preview..." : "Restoring display...",
+				style::Status::Pending);
 		if (preview.window)
-		{
-			label("Requested window  " + sizeLabel(*preview.window));
-			label("Current window  " + sizeLabel(view.window));
-		}
+			paragraph("Window size   Requested " + sizeLabel(*preview.window) + "   Current " + sizeLabel(view.window));
 		if (preview.scale)
-		{
-			label("Requested UI scale  " + scaleLabel(*preview.scale));
-			label("Current UI scale  " + std::to_string(static_cast<int>(playerUiScale() * 100.f)) + "%");
-		}
+			paragraph("UI scale   Requested " + scaleLabel(*preview.scale) + "   Current " + effectiveScale);
+
 		if (preview.phase == DisplayPhase::Confirming)
-			button(Keep, "Keep changes", preview.canKeep);
-		if (preview.phase != DisplayPhase::Restoring)
+		{
+			const auto row = column.next(theme.size.buttonHeight * scale);
+			const float gap = theme.space.md * scale;
+			addButton(gridCell(row, 2, 1, 0, 0, gap), Revert, "Revert changes", true, Secondary);
+			addButton(gridCell(row, 2, 1, 1, 0, gap), Keep, "Keep changes", preview.canKeep, Primary);
+		}
+		else if (preview.phase != DisplayPhase::Restoring)
 			button(Revert, "Revert changes");
 		return;
 	}
 
-	button(Resize, "Window size  " + sizeLabel(m_displayChoice.window.value_or(view.window)) +
-		(m_displayChoice.window && *m_displayChoice.window != view.window ?
-			"  |  Current " + sizeLabel(view.window) : ""), view.canResize,
-		"Cycle window sizes. Restore a maximized window before resizing.");
-	button(Scale, "UI scale  " + scaleLabel(m_displayChoice.scale.value_or(view.scale)) +
-		"  |  Current " + std::to_string(static_cast<int>(playerUiScale() * 100.f)) + "%",
-		true, "Cycle between Auto and the available fixed scales.");
-	button(Preview, "Preview display changes",
-		(view.canResize && m_displayChoice.window && *m_displayChoice.window != view.window) ||
-		(m_displayChoice.scale && *m_displayChoice.scale != view.scale));
-	button(VSync, "VSync  " + onOff(view.vsync) +
-		(view.pendingVSync ? "  |  Applying " + onOff(*view.pendingVSync) :
-			view.vsyncOverridden ? "  |  Command-line override" : ""),
-		!view.vsyncOverridden && !view.pendingVSync,
-		"Synchronize presentation to the display. Off requires immediate presentation.");
-	button(Fxaa, "Anti-aliasing (FXAA)  " + onOff(view.fxaa) +
-		(view.fxaaOverridden ? "  |  Command-line override" : ""), !view.fxaaOverridden,
-		"Smooth jagged edges in the rendered scene.");
-	button(Sensitivity, "Mouse sensitivity  " + std::to_string(view.sensitivity) +
-		"%  |  Set " + std::to_string(nextSensitivity(view.sensitivity)) + "%");
-	button(Invert, "Invert vertical mouse look  " + onOff(view.invertY));
+	text("Settings", {PageTitle});
 	if (!view.notice.empty())
-		m_settingsMessage = column.next(45.f * m_screenScale);
+		notice(view.notice, view.saveFailed ? style::Status::Error :
+			view.sessionOnly ? style::Status::Warning : style::Status::Info);
 	if (view.saveFailed)
 		button(RetrySave, "Retry saving preferences");
-	button(Controls, "Controls reference");
-	button(RestoreDefaults, "Reset to defaults", !view.pendingVSync);
-	button(Back, "Back");
+
+	text("Display", {Section});
+	const bool windowChangePending = m_displayChoice.window && *m_displayChoice.window != view.window;
+	button(Resize, "Window size", view.canResize, Secondary,
+		windowChangePending ? "Requested " + sizeLabel(*m_displayChoice.window) : sizeLabel(view.window));
+	if (windowChangePending)
+		paragraph("Current window size " + sizeLabel(view.window));
+	button(Scale, "UI scale", true, Secondary, scaleLabel(m_displayChoice.scale.value_or(view.scale)),
+		"Cycle between Auto and the available fixed scales.");
+	if (!view.canResize)
+		notice("Restore the window to apply a new size.", style::Status::Info);
+	paragraph("Current UI scale " + effectiveScale);
+	button(Preview, "Preview display changes",
+		(view.canResize && windowChangePending) ||
+		(m_displayChoice.scale && *m_displayChoice.scale != view.scale), Primary);
+
+	text("Graphics", {Section});
+	button(VSync, "VSync", !view.vsyncOverridden && !view.pendingVSync, Secondary, onOff(view.vsync),
+		"Synchronize presentation to the display. Off requires immediate presentation.");
+	button(Fxaa, "Anti-aliasing (FXAA)", !view.fxaaOverridden, Secondary, onOff(view.fxaa),
+		"Smooth jagged edges in the rendered scene.");
+	if (view.pendingVSync)
+	{
+		m_settingsLabels.push_back("Applying VSync " + onOff(*view.pendingVSync) + "...");
+		notice(m_settingsLabels.back(), style::Status::Pending);
+	}
+	if (view.vsyncOverridden || view.fxaaOverridden)
+		notice(view.vsyncOverridden && view.fxaaOverridden ? "VSync and FXAA are set by command-line overrides." :
+			view.vsyncOverridden ? "VSync is set by a command-line override." : "FXAA is set by a command-line override.",
+			style::Status::Info);
+
+	text("Input", {Section});
+	button(Sensitivity, "Mouse sensitivity", true, Secondary, std::to_string(view.sensitivity) + "%",
+		"Cycle mouse sensitivity.");
+	button(Invert, "Invert vertical mouse look", true, Secondary, onOff(view.invertY));
+	const auto row = column.next(theme.size.buttonHeight * scale);
+	const float gap = theme.space.md * scale;
+	addButton(gridCell(row, 2, 1, 0, 0, gap), Controls, "Controls reference", true, Quiet);
+	addButton(gridCell(row, 2, 1, 1, 0, gap), RestoreDefaults, "Reset to defaults", !view.pendingVSync, Quiet);
+	button(Back, "Back", true, Quiet);
 }
 
-void GameUiSample::paintSettingsNotice()
-{
-	if (!m_settingsMessage.empty())
-		surface(m_widgets.viewport().clip).wrappedLabel(m_widgets.viewport().place(m_settingsMessage),
-			m_settingsView.notice, style::TextRole::Body, style::baseline().palette.ink, 3);
-}
 
 bool GameUiSample::activateSettingsControl(ControlId id)
 {

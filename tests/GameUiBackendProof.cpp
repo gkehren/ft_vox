@@ -906,6 +906,82 @@ struct GameUiBackendProbe
 	}
 
 
+	void verifyOperationalLayout(GameUiSample &sample)
+	{
+		using namespace gameui;
+		using enum LabelStyle;
+		using style::TextRole;
+		for (const auto extent : {glm::vec2{960, 540}, glm::vec2{1920, 1080}, glm::vec2{2520, 1080}})
+			for (float scale : {1.f, 1.5f, 2.f})
+			{
+				const auto scene = rectangle({}, extent);
+				sample.buildScreen(scene, scale);
+				const auto paint = sample.surface(scene);
+				const auto &view = sample.m_widgets.viewport();
+				CHECK(sample.m_panel.intersect(scene) == sample.m_panel &&
+					sample.m_widgets.widgets().size() < WidgetSet::kMaxWidgets, "composition stays bounded");
+				for (const auto &widget : sample.m_widgets.widgets())
+				{
+					auto reveal = view;
+					reveal.reveal(widget.bounds);
+					const auto placed = reveal.place(widget.bounds);
+					CHECK(!placed.empty() && placed.intersect(view.clip) == placed,
+						"the entire row can be revealed at scale " << scale << " for " << widget.label);
+					const auto *label = std::get_if<Label>(&widget.control);
+					if (const auto *list = std::get_if<ListBox *>(&widget.control))
+					{
+						for (size_t i = 0; i < (*list)->details.size(); ++i)
+						{
+							const auto &detail = (*list)->details[i];
+							const auto row = rectangle(glm::vec2(placed.rect), {size(placed).x,
+								paint.px(paint.theme().size.rowHeight)});
+							const auto lanes = paint.listRowTextLayout(row, detail.text, detail.status.has_value());
+							const auto full = [&](std::string_view text, TextRole role, Clip lane) {
+								return fitText(paint.font(), text, role, scale * paint.fontScale(),
+									size(lane).x).bytes == text.size();
+							};
+							CHECK(lanes.label.intersect(lanes.value).empty() &&
+								full((*list)->items[i], TextRole::Body, lanes.label) &&
+								full(detail.text, TextRole::Caption, lanes.value), "roster identity and metadata both fit");
+						}
+					}
+					if (const auto *button = std::get_if<Button>(&widget.control))
+					{
+						const auto role = widget.enabled && (widget.variant == style::ButtonVariant::Primary ||
+							widget.variant == style::ButtonVariant::Danger ||
+							widget.variant == style::ButtonVariant::DangerOutline) ? TextRole::Action : TextRole::Body;
+						const float pad = paint.px(paint.theme().space.md);
+						const float labelWidth = paint.font().forRole(role).measure(widget.label, paint.glyphScale(role));
+						const float available = size(placed).x - 2.f * pad;
+						float reserved = 0.f;
+						if (!button->value.empty())
+						{
+							const float valueWidth = paint.font().forRole(TextRole::Action).measure(button->value,
+								paint.glyphScale(TextRole::Action));
+							CHECK(valueWidth <= available * 0.52f, "operational value fits for " << widget.label);
+							reserved = valueWidth + paint.px(paint.theme().space.xxs) + pad;
+						}
+						CHECK(labelWidth <= available - reserved, "operational action fits for " << widget.label);
+					}
+					if (!label || widget.label.empty())
+						continue;
+					if (label->presentation == Notice || label->presentation == Paragraph)
+					{
+						const auto bounds = label->presentation == Notice ? paint.noticeTextBounds(placed) : placed;
+						CHECK(paint.layoutTextBlock(bounds, widget.label, TextRole::Body, kMaxWrappedLines, false).page.next ==
+							widget.label.size(), "full operational message fits at scale " << scale << " for " << widget.label);
+					}
+					else
+					{
+						const auto role = label->presentation == PageTitle ? TextRole::Title : TextRole::Heading;
+						CHECK(paint.font().forRole(role).measure(widget.label, paint.glyphScale(role)) <= size(placed).x,
+							"full page or section title fits at scale " << scale << " for " << widget.label);
+					}
+				}
+			}
+		sample.invalidateLayout();
+	}
+
 	void multiplayerMenuProof(const std::filesystem::path &evidence, const std::filesystem::path &server)
 	{
 		namespace fs = std::filesystem;
@@ -971,8 +1047,11 @@ struct GameUiBackendProbe
 		const auto press = [&](std::string_view label, int row = -1) {
 			if (!widget(label).enabled)
 				throw std::runtime_error("disabled multiplayer control: " + std::string(label));
-			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets &&
-				sample.m_widgets.bounds(widget(label)).intersect(sample.m_widgets.viewport().clip).empty(); ++i)
+			const auto visible = [&] {
+				const auto bounds = sample.m_widgets.bounds(widget(label));
+				return bounds.intersect(sample.m_widgets.viewport().clip) == bounds;
+			};
+			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets && !visible(); ++i)
 			{
 				tap(SDLK_TAB);
 				frame();
@@ -1038,6 +1117,8 @@ struct GameUiBackendProbe
 		{
 			CHECK(sample.m_joinEndpoint.value() == "127.0.0.1:7777",
 				"the join draft starts at the automatic default (F10)");
+			verifyOperationalLayout(sample);
+			frame();
 			// UI scale sweep (manual validation item): the native multiplayer
 			// screens stay reachable at 100%, 150% and 200% on a large
 			// window, with screenshots as evidence.
@@ -1137,6 +1218,8 @@ struct GameUiBackendProbe
 			type("New or existing server world", "native-menu-proof");
 			type("Port (0 assigns a free port)", "0");
 			shot("host.png");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Private network and streaming options");
 			shot("host-options.png");
 			tap(SDLK_ESCAPE);
@@ -1204,6 +1287,9 @@ struct GameUiBackendProbe
 			}, "wrong seed did not reach native rejection state");
 			CHECK(std::string_view(sample.m_multiplayer.connection->detail) == "World seed mismatch",
 				"native Join uses the real seed rejection");
+			shot("join-rejected.png");
+			verifyOperationalLayout(sample);
+			frame();
 			type("Expected world seed (optional)", "42");
 			shot("join.png");
 			press("Connect");
@@ -1227,6 +1313,23 @@ struct GameUiBackendProbe
 			press("Players");
 		}
 		shot(host ? "owner-roster.png" : "guest-roster.png");
+		CHECK(std::ranges::any_of(sample.m_widgets.widgets(), [](const auto &widget) {
+			return widget.label == "Live hosted roster";
+		}) == host, "only the owner client presents the available hosted roster");
+		verifyOperationalLayout(sample);
+		frame();
+		if (!host)
+		{
+			resize(2520, 1080);
+			sample.setScalePolicy({gameui::ScaleMode::Fixed, 1.5f});
+			frame();
+			frame();
+			shot("guest-roster-ultrawide.png", {2520, 1080});
+			resize(int(size.width), int(size.height));
+			sample.setScalePolicy({});
+			frame();
+			frame();
+		}
 		tap(SDLK_ESCAPE);
 		frame();
 
@@ -1293,6 +1396,9 @@ struct GameUiBackendProbe
 			CHECK(!gameui::eligibleAdministration(stale, sample.m_multiplayer.launch,
 				*sample.m_multiplayer.administration, sample.m_multiplayer.monitor.get()), "obsolete permission epoch is refused");
 			shot("owner-confirmation.png");
+			CHECK(sample.screens().focus() == widget("Cancel").id, "moderation focuses Cancel by default");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Confirm");
 			until([&] {
 				const auto &admin = sample.m_multiplayer.administration;
@@ -1331,6 +1437,8 @@ struct GameUiBackendProbe
 				sample.m_multiplayerConfirm->administration->subject->id == guest,
 				"the kick confirmation captures the operation and identity");
 			shot("owner-kick-confirmation.png");
+			verifyOperationalLayout(sample);
+			frame();
 			press("Confirm");
 			until([&] { return fs::exists(evidence / "guest-kicked"); }, "the kicked guest did not observe it");
 			until([&] { return fs::exists(evidence / "guest-kick-refused"); },
@@ -1502,7 +1610,8 @@ struct GameUiBackendProbe
 				"the refused switch shows the endpoint error");
 			CHECK(sample.m_multiplayer.playable, "the refused switch preserved the live session");
 			press("Copy connected endpoint");
-			CHECK(sample.m_mpClipboard == "Endpoint copied to the clipboard." &&
+			CHECK(sample.m_mpClipboard && sample.m_mpClipboard->message == "Endpoint copied to the clipboard." &&
+				sample.m_mpClipboard->status == gameui::style::Status::Ok &&
 				sample.m_mpDetail == "Endpoint copied to the clipboard.",
 				"the clipboard result is reported and painted despite the connection error (F15/F19)");
 			if (char *copied = SDL_GetClipboardText())
@@ -1543,7 +1652,17 @@ struct GameUiBackendProbe
 					sample.m_multiplayer.connection->detail &&
 					std::string_view(sample.m_multiplayer.connection->detail) == "Server refused the connection";
 			}, "the kicked profile was not refused reconnection");
+			CHECK(sample.m_multiplayer.joinError.empty() && sample.m_mpDetail.empty(),
+				"reconnecting to the retained endpoint shows the rejection without the obsolete draft error");
 			publish("guest-kick-refused", "yes");
+			shot("guest-lockout.png");
+			verifyOperationalLayout(sample);
+			sample.setScalePolicy({gameui::ScaleMode::Fixed, 2.f});
+			frame();
+			shot("guest-lockout-compact.png");
+			sample.recordEndpointCopy(false);
+			frame();
+			shot("guest-copy-failed.png");
 		}
 		CHECK(!engine.developerWorkspaceVisible(), "all actions use the native workspace");
 		CHECK(device.validationErrorCount() - device.rtssValidationErrorCount() == errors,
@@ -2197,10 +2316,208 @@ struct GameUiBackendProbe
 		CHECK(engine.m_inputRouter.gameplayKey(SDL_SCANCODE_W), "fresh gameplay press works after resume");
 		key(SDLK_W, SDL_EVENT_KEY_UP);
 		keyboardHandoffProof();
+		operationalReflowProof();
 		context.waitIdle();
 		if (context.isValidationEnabled())
 			CHECK(context.validationErrorCount() - before == context.rtssValidationErrorCount() - rtssBefore,
 				"showcase presentation reports only the known RTSS subset if the hook is loaded");
+	}
+
+	void operationalReflowProof()
+	{
+		using namespace gameui;
+		auto &sample = *engine.m_playerUi;
+		engine.setShowDeveloperUi(false);
+		sample.resetScreens(Screen::JoinServer);
+		sample.setScalePolicy({ScaleMode::Fixed, 2.f});
+		MultiplayerView view;
+		view.preferences.selectedProfile = "reflow-proof";
+		sample.setMultiplayerView(view);
+		resize(960, 540);
+		frames(2);
+		const auto control = [&](std::string_view label) -> const Widget & {
+			const auto widgets = sample.m_widgets.widgets();
+			const auto it = std::ranges::find(widgets, label, &Widget::label);
+			checked(it != widgets.end(), "operational reflow control is present");
+			return *it;
+		};
+		const auto seed = control("Expected world seed (optional)").id;
+		for (size_t i = 0; i < WidgetSet::kMaxWidgets && sample.screens().focus() != seed; ++i)
+		{
+			tap(SDLK_TAB);
+			present();
+		}
+		engine.syncUiInput();
+		checked(sample.m_sdlEditor == &sample.m_joinSeed, "seed has native editor focus at 200%");
+		commitText("42");
+		tap(SDLK_A, SDL_KMOD_CTRL);
+		SDL_Event editing{};
+		editing.type = SDL_EVENT_TEXT_EDITING;
+		editing.edit.windowID = SDL_GetWindowID(engine.window);
+		editing.edit.text = "123";
+		editing.edit.start = 1;
+		editing.edit.length = 1;
+		checked(SDL_PushEvent(&editing), "queue operational IME composition");
+		engine.handleEvents();
+		auto &field = sample.m_joinSeed;
+		checked(field.value() == "42" && field.selection() == "42" && field.composition() == "123",
+			"operational reflow starts with committed selection and active preedit");
+		const auto caret = field.caret();
+		const auto oldPanel = sample.m_panel;
+		const auto previous = sample.m_widgets.find(seed)->bounds;
+		view.joinError = "The server refused the connection. ";
+		for (int i = 0; i < 4; ++i)
+			view.joinError += "Check your private address and profile, or ask the host to verify the server settings. ";
+		sample.setMultiplayerView(view);
+		present();
+		engine.syncUiInput();
+		CHECK(sample.m_screenScale == 2.f && sample.m_panel == oldPanel &&
+			sample.m_widgets.find(seed)->bounds != previous, "the notice moves the field inside a fixed compact panel");
+		CHECK(sample.screens().focus() == seed && sample.m_sdlEditor == &field && SDL_TextInputActive(engine.window) &&
+			field.caret() == caret && field.selection() == "42" && field.composition() == "123" &&
+			field.compositionCursor() == 1 && field.compositionEnd() == 2,
+			"the async notice preserves native focus, caret, selection and preedit");
+		const auto area = sample.m_widgets.bounds(*sample.m_widgets.find(seed));
+		const auto geometry = sample.m_widgets.editorGeometry(seed, sample.font(), sample.m_screenScale, sample.m_fontScale);
+		SDL_Rect anchor{};
+		int cursor = 0;
+		CHECK(area.intersect(sample.m_widgets.viewport().clip) == area && !geometry.clip.empty() &&
+			SDL_GetTextInputArea(engine.window, &anchor, &cursor) &&
+			anchor.y == int(std::floor(geometry.origin.y)) && anchor.x + cursor == int(std::lround(geometry.caretX)),
+			"reflow reveals the field and refreshes the SDL candidate anchor");
+
+		const auto wheel = [&](glm::vec2 point, float delta) {
+			SDL_Event event{};
+			event.type = SDL_EVENT_MOUSE_WHEEL;
+			event.wheel.windowID = SDL_GetWindowID(engine.window);
+			event.wheel.which = kProofMouse;
+			event.wheel.mouse_x = point.x;
+			event.wheel.mouse_y = point.y;
+			event.wheel.y = delta;
+			checked(SDL_PushEvent(&event), "queue operational wheel event");
+			engine.handleEvents();
+		};
+		const auto center = [&](std::string_view label) {
+			const auto shown = sample.m_widgets.bounds(control(label)).intersect(sample.m_widgets.viewport().clip);
+			checked(!shown.empty(), "operational control is visible");
+			return glm::vec2(shown.rect) + size(shown) * 0.5f;
+		};
+		const auto focusControl = [&](std::string_view label) {
+			const auto id = control(label).id;
+			for (size_t i = 0; i < WidgetSet::kMaxWidgets && sample.screens().focus() != id; ++i)
+			{
+				tap(SDLK_TAB);
+				present();
+			}
+			checked(sample.screens().focus() == id, "keyboard reveals the operational control");
+		};
+		const auto oldOffset = sample.m_widgets.viewport().offset;
+		wheel(center("Expected world seed (optional)"), 1.f);
+		const auto browsed = sample.m_widgets.viewport().offset;
+		present();
+		CHECK(browsed < oldOffset && sample.m_widgets.viewport().offset == browsed,
+			"an unchanged layout preserves intentional wheel browsing");
+
+		focusControl("Profiles");
+		const auto beforeProfile = center("Profiles");
+		const auto priorProfileBounds = control("Profiles").bounds;
+		button(SDL_EVENT_MOUSE_BUTTON_DOWN, beforeProfile.x, beforeProfile.y);
+		engine.handleEvents();
+		checked(sample.m_widgets.hasPress(), "pointer press is armed before notice reflow");
+		view.joinError += " Before reconnecting, verify that the server is running and has finished loading its world. "
+			"Ask the host to verify that your profile can join, then review the private address again.";
+		sample.setMultiplayerView(view);
+		present();
+		checked(control("Profiles").bounds != priorProfileBounds, "longer notice relocates the armed button");
+		const auto afterProfile = center("Profiles");
+		button(SDL_EVENT_MOUSE_BUTTON_UP, afterProfile.x, afterProfile.y);
+		present();
+		CHECK(sample.screens().top() == Screen::JoinServer && !sample.m_widgets.hasPress() &&
+			sample.m_panel == oldPanel, "a notice-induced control move cancels an armed press");
+
+		focusControl("Expected world seed (optional)");
+		checked(SDL_PushEvent(&editing), "queue composition before disabling the editor");
+		engine.handleEvents();
+		checked(field.composition() == "123", "preedit starts before pending transition");
+		view.pending = true;
+		sample.setMultiplayerView(view);
+		present();
+		engine.syncUiInput();
+		CHECK(!sample.screens().focus() && !sample.m_sdlEditor && !SDL_TextInputActive(engine.window) &&
+			field.composition().empty() && field.value() == "42", "disabled editor releases focus and preedit");
+
+		view.pending = false;
+		const auto longNotice = std::exchange(view.joinError, {});
+		sample.setMultiplayerView(view);
+		present();
+		focusControl("Private IPv4 address and port");
+		tap(SDLK_A, SDL_KMOD_CTRL);
+		checked(SDL_PushEvent(&editing), "queue IME composition on Endpoint");
+		engine.handleEvents();
+		auto &endpoint = sample.m_joinEndpoint;
+		const auto endpointCaret = endpoint.caret();
+		const auto endpointText = endpoint.value();
+		checked(!endpointText.empty() && endpoint.composition() == "123",
+			"Endpoint starts with an active native preedit");
+		view.preferencesError = longNotice;
+		sample.setMultiplayerView(view);
+		present();
+		engine.syncUiInput();
+		const auto endpointBounds = sample.m_widgets.bounds(control("Private IPv4 address and port"));
+		CHECK(sample.m_panel == oldPanel && sample.m_sdlEditor == &endpoint && endpoint.caret() == endpointCaret &&
+			endpoint.selection() == endpointText && endpoint.composition() == "123" &&
+			endpointBounds.intersect(sample.m_widgets.viewport().clip) == endpointBounds,
+			"a growing preferences notice preserves Endpoint editing in the fixed compact viewport");
+		sample.openScreen(Screen::HostOptions);
+		present();
+		engine.syncUiInput();
+		CHECK(!sample.m_sdlEditor && !SDL_TextInputActive(engine.window) && endpoint.composition().empty(),
+			"switching to a screen without Endpoint releases the old editor");
+		sample.back();
+		view.preferencesError.clear();
+		view.connection = ui::MultiplayerStatus{ui::MultiplayerState::Degraded, "Degraded network",
+			"Player snapshots are delayed."};
+		sample.setMultiplayerView(view);
+		sample.recordEndpointCopy(false);
+		present();
+		const auto &copyLabel = std::get<Label>(control("Could not copy the endpoint.").control);
+		CHECK(copyLabel.status == style::Status::Error && sample.m_mpStatus == "Player snapshots are delayed.",
+			"failed copy is a typed error alongside the live connection state");
+		view.notice = MultiplayerFeedback{MultiplayerOutcome::Busy, MultiplayerAction::Connect};
+		sample.setMultiplayerView(view);
+		present();
+		CHECK(sample.m_mpDetail.find("Another session action") != std::string::npos,
+			"a typed operation refusal takes priority over a clipboard result");
+
+		sample.resetScreens(Screen::HostOptions);
+		present();
+		focusControl("Terrain workers");
+		const auto optionsOffset = sample.m_widgets.viewport().offset;
+		wheel(center("Terrain workers"), -1.f);
+		present();
+		CHECK(sample.m_mpSecondList.selection.first == 0 && sample.m_widgets.viewport().offset > optionsOffset,
+			"wheel over a fully visible worker list advances the hosting options page");
+
+		sample.resetScreens(Screen::MultiplayerAdmin);
+		auto admin = std::make_shared<localcontrol::Reply>();
+		admin->role = localcontrol::Role::Owner;
+		admin->world = 42;
+		for (uint32_t i = 1; i <= 12; ++i)
+			admin->players.push_back({sim::PlayerId{i}, localcontrol::Role::Player});
+		admin->players.push_back({sim::PlayerId{sim::kMaxPlayerId}, localcontrol::Role::Player, true, false, true});
+		view.administration = admin;
+		view.notice.reset();
+		sample.setMultiplayerView(view);
+		sample.m_mpAdminTarget = sim::PlayerId{1};
+		present();
+		focusControl("Registered players");
+		const auto adminOffset = sample.m_widgets.viewport().offset;
+		wheel(center("Registered players"), -1.f);
+		present();
+		CHECK(sample.m_mpList.selection.first == 1 && sample.m_mpList.selection.selected == 0 &&
+			sample.m_mpAdminTarget == sim::PlayerId{1} && sample.m_widgets.viewport().offset == adminOffset,
+			"admin wheel browsing hides the selected row without scrolling its parent or retargeting actions");
+		verifyOperationalLayout(sample);
 	}
 
 	void keyboardHandoffProof()
@@ -3024,15 +3341,26 @@ struct GameUiBackendProbe
 		present();
 
 		const auto click = [&](std::string_view label) {
-			for (const auto &widget : sample.m_widgets.widgets())
-				if (widget.enabled && widget.label.starts_with(label))
+			for (size_t i = 0; i < gameui::WidgetSet::kMaxWidgets; ++i)
+			{
+				const auto widgets = sample.m_widgets.widgets();
+				const auto target = std::ranges::find_if(widgets, [&](const auto &widget) {
+					return widget.enabled && widget.label.starts_with(label);
+				});
+				if (target == widgets.end())
+					break;
+				const auto bounds = sample.m_widgets.bounds(*target);
+				if (bounds.intersect(sample.m_widgets.viewport().clip) == bounds)
 				{
-					const auto rect = sample.m_widgets.bounds(widget).rect;
+					const auto rect = bounds.rect;
 					clickAt({(rect.x + rect.z) * 0.5f, (rect.y + rect.w) * 0.5f});
 					present();
 					return;
 				}
-			throw std::runtime_error("missing enabled Settings control: " + std::string(label));
+				tap(SDLK_TAB);
+				present();
+			}
+			throw std::runtime_error("missing reachable Settings control: " + std::string(label));
 		};
 		const auto shot = [&](const char *name) {
 			device.waitIdle();
@@ -3079,6 +3407,8 @@ struct GameUiBackendProbe
 		CHECK(sample.screens().top() == Screen::Settings && engine.suppressDeveloperUi(),
 			"keyboard opens Settings from the world-free menu");
 		shot("settings.png");
+		verifyOperationalLayout(sample);
+		present();
 		click("Controls reference");
 		CHECK(sample.screens().top() == Screen::Controls, "the controls reference opens natively");
 		tap(SDLK_ESCAPE);
@@ -3091,6 +3421,11 @@ struct GameUiBackendProbe
 		CHECK(engine.imgui->uiScale() == 1.5f && !engine.developerWorkspaceVisible(),
 			"resizing and previewing the player scale preserve developer scale and workspace visibility");
 		shot("resize-preview.png");
+		const auto *previewFocus = sample.m_widgets.find(sample.screens().focus());
+		CHECK(previewFocus && previewFocus->label == "Revert changes",
+			"display confirmation keeps the safe Revert focus");
+		verifyOperationalLayout(sample);
+		present();
 		tap(SDLK_ESCAPE);
 		present();
 		SDL_SyncWindow(engine.window);
@@ -3388,6 +3723,9 @@ struct GameUiBackendProbe
 		CHECK(sample.m_settingsView.vsync && sample.m_settingsView.fxaa && sample.m_settingsView.vsyncOverridden &&
 				sample.m_settingsView.fxaaOverridden && afterOverrides.load(record) == LoadStatus::Ok &&
 				afterOverrides == saved, "CLI overrides win over a developer preset, post reset and the saved preferences");
+		shot("settings-overrides.png");
+		verifyOperationalLayout(sample);
+		present();
 		engine.setPlayerSettingsOverrides(true, GraphicsQualityPreset::Low);
 		engine.setGraphicsQualityPreset(GraphicsQualityPreset::High);
 		engine.handlePlayerSettingsRequest(SetFxaa{true});
@@ -3396,9 +3734,44 @@ struct GameUiBackendProbe
 			"a CLI override that disables FXAA stays authoritative and blocks Settings writes");
 		engine.setPlayerSettingsOverrides(true, GraphicsQualityPreset::High);
 		present();
+		click("Window size");
+		const auto pendingSize = sample.m_displayChoice.window;
+		checked(pendingSize.has_value(), "stage a requested window size before external sizing");
+		const auto buttonValue = [&](std::string_view label) {
+			const auto widgets = sample.m_widgets.widgets();
+			const auto it = std::ranges::find(widgets, label, &Widget::label);
+			checked(it != widgets.end(), "find Settings value button");
+			return std::get<Button>(it->control).value;
+		};
+		const auto windowLabel = [](WindowSize size) {
+			return std::to_string(size.width) + " x " + std::to_string(size.height);
+		};
+		const auto effectiveSizeShown = [&] {
+			const std::string current = "Current window size " + windowLabel(sample.m_settingsView.window);
+			return std::ranges::any_of(sample.m_widgets.widgets(), [&](const auto &item) { return item.label == current; });
+		};
+		resize(1160, 680);
+		frames(2);
+		CHECK(sample.m_settingsView.window == (WindowSize{1160, 680}) && effectiveSizeShown() &&
+			buttonValue("Window size") == "Requested " + windowLabel(*pendingSize),
+			"external sizing updates the effective resolution without overwriting the staged choice");
 		checked(SDL_MaximizeWindow(engine.window) && SDL_SyncWindow(engine.window), "maximize Settings window");
 		frames(2);
 		checked(!sample.m_settingsView.canResize, "a maximized window cannot be resized by Settings");
+		const auto previewEnabled = [&] {
+			const auto widgets = sample.m_widgets.widgets();
+			const auto it = std::ranges::find(widgets, "Preview display changes", &Widget::label);
+			return it != widgets.end() && it->enabled;
+		};
+		CHECK(effectiveSizeShown() && buttonValue("Window size") == "Requested " + windowLabel(*pendingSize) &&
+			!previewEnabled(), "maximized Settings distinguishes requested and effective sizes and disables size-only preview");
+		shot("settings-pending-maximized.png");
+		click("UI scale");
+		click("Preview display changes");
+		CHECK(sample.m_settingsView.display && !sample.m_settingsView.display->window &&
+			sample.m_settingsView.display->scale, "maximized preview applies the staged UI scale only");
+		tap(SDLK_ESCAPE);
+		frames(3);
 		click("Reset to defaults");
 		frames(2);
 		checked(sample.m_settingsView.display && !sample.m_settingsView.display->window,
@@ -3414,6 +3787,10 @@ struct GameUiBackendProbe
 			"maximized reset keeps the saved window and CLI-locked preferences while resetting eligible values");
 		restore();
 		engine.setPlayerSettingsOverrides(false, std::nullopt);
+		// The external-resize check changed the windowed size that maximize
+		// restores. Re-establish the original fixture geometry before loading.
+		resize(saved.window.width, saved.window.height);
+		frames(2);
 		engine.loadPlayerUiPreferences();
 		present();
 		CHECK(sample.m_settingsView.vsync == saved.vsync && sample.m_settingsView.fxaa == saved.fxaa,
@@ -3475,13 +3852,14 @@ struct GameUiBackendProbe
 		CHECK(engine.sim.get() == solo && restored.slots == inventory.slots &&
 				engine.camera.getMouseSensitivity() == cameraSensitivity(125),
 			"returning to solo preserves player preferences and the suspended world's inventory");
-		playerSettingsWriteProtection(out / "locked-settings");
+		playerSettingsWriteProtection(out / "locked-settings", [&] { shot("settings-session-only.png"); });
 		device.waitIdle();
 		CHECK(device.validationErrorCount() - errorsBefore == device.rtssValidationErrorCount() - rtssBefore,
 			"the Settings proof has no unexpected Vulkan validation errors");
 	}
 
-	void playerSettingsWriteProtection(const std::filesystem::path &root)
+	void playerSettingsWriteProtection(const std::filesystem::path &root,
+		[[maybe_unused]] const std::function<void()> &captureSessionOnly)
 	{
 		using namespace gameui;
 		namespace fs = std::filesystem;
@@ -3526,10 +3904,13 @@ struct GameUiBackendProbe
 			frames(2);
 			CHECK(engine.m_playerUiSettings.sensitivity == 150 && sample.m_settingsView.sensitivity == 150 &&
 				!sample.m_settingsView.fxaa && sample.m_settingsView.invertY &&
-				!sample.m_settingsView.vsync && !sample.m_settingsView.saveFailed &&
+				!sample.m_settingsView.vsync && !sample.m_settingsView.saveFailed && sample.m_settingsView.sessionOnly &&
 				sample.m_settingsView.notice.find("only to this session") != std::string::npos &&
 				readText(record) == lockedSettings.serialize(),
 				"input and graphics changes apply for the session and keep the original record and notice");
+			captureSessionOnly();
+			verifyOperationalLayout(sample);
+			present();
 
 			const ScalePolicy sessionScale{ScaleMode::Fixed, 1.25f};
 			engine.handlePlayerSettingsRequest(PreviewDisplay{std::nullopt, sessionScale});

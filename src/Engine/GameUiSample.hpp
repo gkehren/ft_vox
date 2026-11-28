@@ -124,6 +124,7 @@ private:
 	gameui::Surface surface(gameui::Clip clip);
 	void buildScreen(gameui::Clip scene, float scale);
 	void buildAuxiliaryScreen(gameui::Screen screen, gameui::Clip scene, float offset);
+	void addScreenLabel(gameui::StackLayout &column, std::string_view text, gameui::Label label);
 	void buildGallery(gameui::Clip scene, float scale);
 	void buildHudMock(gameui::Clip scene, float scale);
 	void paintInventory(gameui::Clip scene, glm::vec2 pointer, std::optional<uint64_t> atlasGeneration);
@@ -136,7 +137,6 @@ private:
 	bool buildSessionScreen(gameui::Screen screen, gameui::Clip scene, float offset);
 	void paintSessionScreen();
 	void buildSettingsScreen(gameui::Screen screen, gameui::StackLayout &column);
-	void paintSettingsNotice();
 	bool activateSettingsControl(gameui::ControlId id);
 	gameui::SettingsView m_settingsView;
 	gameui::PreviewDisplay m_displayChoice;
@@ -144,7 +144,6 @@ private:
 	std::vector<std::string_view> m_controlsRows;
 	std::optional<gameui::SettingsRequest> m_settingsRequest;
 	std::deque<std::string> m_settingsLabels;
-	gameui::Clip m_settingsMessage{};
 	// --- Native multiplayer state (issue #306) ------------------------------
 	// Kept grouped here (correction F09): a future PR may extract a dedicated
 	// MultiplayerScreenController owning this block plus
@@ -175,6 +174,7 @@ private:
 	std::shared_ptr<const localcontrol::Reply> m_mpRosterAdminDisplayed;
 	std::vector<std::string> m_mpRosterRows;
 	std::vector<std::string_view> m_mpRosterLabels;
+	std::vector<gameui::ListBox::Detail> m_mpRosterDetails, m_mpNearbyDetails;
 	/// Explicit administration target (correction F01): a stable identity,
 	/// never a row index — a roster refresh moves rows without retargeting
 	/// actions, and a disappearing target clears the selection instead of
@@ -188,17 +188,22 @@ private:
 	bool m_mpAdminContextAuthorized{};
 	std::vector<std::string> m_mpAdminRows;
 	std::vector<std::string_view> m_mpAdminLabels;
+	std::vector<gameui::ListBox::Detail> m_mpAdminDetails;
 	int m_mpWorkerChoice{1}, m_mpStreamingChoice{1};
 	std::string m_mpError, m_mpDetail;
 	/// Persistent status slot (correction F19): the live connection or
 	/// supervisor state, painted beside the transient operation feedback so
 	/// neither can mask the other.
 	std::string m_mpStatus;
-	gameui::Clip m_mpStatusMessage{};
 	/// Short-lived clipboard feedback (correction F08); cleared by the next
 	/// join-screen operation.
-	std::string m_mpClipboard;
-	gameui::Clip m_mpMessage{};
+	struct ClipboardFeedback
+	{
+		std::string_view message;
+		gameui::style::Status status;
+	};
+	std::optional<ClipboardFeedback> m_mpClipboard;
+	void recordEndpointCopy(bool copied);
 	uint64_t m_mpListRevision{UINT64_MAX};
 	/// m_mpError was raised by the Start server validation: it is cleared when
 	/// the player leaves the host screens (correction F06).

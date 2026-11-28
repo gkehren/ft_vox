@@ -218,6 +218,11 @@ float formFieldHeight(const style::Theme &theme, float scale, bool hasMessage = 
 /// One screen's painter: DrawList + font + theme + resolved scale + clip. All
 /// geometry tokens are multiplied by the scale here, so callers position with
 /// 100% design units and never re-derive the DPI scale.
+struct ListRowTextLayout
+{
+	Clip label, value, indicator;
+};
+
 class Surface
 {
 public:
@@ -255,8 +260,13 @@ public:
 	void divider(Clip rect) const;
 
 	// Controls
-	void button(Clip rect, std::string_view label, style::ButtonVariant variant, style::State state) const;
-	void listRow(Clip rect, std::string_view label, std::string_view trailing, style::State state) const;
+	void button(Clip rect, std::string_view label, style::ButtonVariant variant, style::State state,
+		std::string_view value = {}) const;
+	void listRow(Clip rect, std::string_view label, std::string_view trailing, style::State state,
+		std::optional<style::Status> status = {}) const;
+	ListRowTextLayout listRowTextLayout(Clip rect, std::string_view trailing, bool semanticMarker) const;
+	Clip noticeTextBounds(Clip rect) const;
+	void notice(Clip rect, style::Status status, std::string_view text) const;
 	/// Label band, sunk well and optional validation message inside `rect`.
 	/// Size the rect with `formFieldHeight` so both fit; a rect that cannot hold
 	/// the well plus its message drops the message rather than overlapping.

@@ -78,7 +78,7 @@ void GameUiSample::resetScreens(Screen root)
 	// The explicit administration target and the clipboard note belong to the
 	// multiplayer visit being left (corrections F01/F08).
 	m_mpAdminTarget = {};
-	m_mpClipboard.clear();
+	m_mpClipboard.reset();
 	m_sessionStatus.clear();
 	m_worldName = {};
 	m_worldSeed = {};
@@ -156,17 +156,25 @@ void GameUiSample::buildScreen(Clip scene, float scale)
 	const auto screen = m_screens.top();
 	m_screenScale = scale;
 	const auto previousPanel = m_panel;
+	const auto pressed = m_widgets.pressedBounds();
+	auto focus = m_screens.focus();
+	const auto previousFocus = m_widgets.controlBounds(focus);
 	m_sessionPage = {};
 	if (!buildSessionScreen(screen, scene, offset))
 		buildAuxiliaryScreen(screen, scene, offset);
 	const bool moved = previousPanel != m_panel;
-	if (moved)
-		m_widgets.cancelPress();
-	auto focus = m_screens.focus();
-	m_widgets.focus(focus, focus, entered || rebuilt || moved);
+	const bool pressMoved = moved || pressed != m_widgets.pressedBounds();
+	const auto focused = m_widgets.controlBounds(focus);
+	// Compare the same control on either side of layout. Wheel scrolling has
+	// already updated the old viewport, so a steady layout does not snap back.
+	const bool displaced = focused != previousFocus &&
+		focused.intersect(m_widgets.viewport().clip) != focused;
+	m_widgets.focus(focus, focus, entered || rebuilt || moved || displaced);
 	if (entered && !focus)
 		if (const auto *initial = m_widgets.step(0, false))
 			m_widgets.focus(focus, initial->id, true);
+	if (pressMoved || pressed != m_widgets.pressedBounds())
+		m_widgets.cancelPress();
 	m_screens.focus(focus);
 	m_layoutRevision = m_screens.revision();
 }
@@ -176,31 +184,39 @@ void GameUiSample::buildAuxiliaryScreen(Screen screen, Clip scene, float offset)
 	const float scale = m_screenScale;
 	const bool settings = screen == Screen::Settings || screen == Screen::Controls;
 	const bool multiplayer = multiplayerScreen(screen);
-	const bool displayPreview = screen == Screen::Settings && m_settingsView.display.has_value();
-	const float settingsHeight = screen == Screen::Controls ? 520.f : displayPreview ? 278.f :
-		(m_settingsView.notice.empty() ? 470.f : 560.f);
-	const float multiplayerHeight = screen == Screen::MultiplayerConfirm ? 310.f : 524.f;
-	const float height = settings ? settingsHeight : multiplayer ? multiplayerHeight : 364.f;
-	const float width = settings ? (displayPreview ? 480.f : 620.f) :
-		multiplayer ? 560.f : 640.f;
-	m_panel = anchor(inset(scene, 8.f), {width * scale, height * scale}, {0.5f, 0.5f});
+	if (settings || multiplayer)
+	{
+		const auto &theme = style::baseline();
+		const Clip bounds = inset(scene, theme.space.md);
+		const bool compact = size(bounds).y < 300.f * scale;
+		const float padding = (compact ? theme.space.lg : theme.space.xl) * scale;
+		const float gap = (compact ? theme.space.xs : theme.space.sm) * scale;
+		const bool dialog = screen == Screen::MultiplayerConfirm || (settings && m_settingsView.display);
+		const float width = (dialog ? 460.f : 552.f) * scale;
+		const Clip body = inset(anchor(bounds, {width, size(bounds).y}, {0.5f, 0.5f}), padding);
+		constexpr float unmeasured = std::numeric_limits<float>::infinity();
+		m_widgets.reset(body, unmeasured, offset);
+		StackLayout column(rectangle(glm::vec2(body.rect), {size(body).x, unmeasured}), true, gap);
+		if (settings)
+			buildSettingsScreen(screen, column);
+		else
+			buildMultiplayerScreen(screen, column);
+		const auto widgets = m_widgets.widgets();
+		const float height = widgets.empty() ? 0.f : widgets.back().bounds.rect.w - body.rect.y;
+		m_panel = anchor(bounds, {width, height + 2.f * padding}, {0.5f, 0.5f});
+		m_widgets.placeViewport(inset(m_panel, padding), height);
+		return;
+	}
+	constexpr float height = 364.f;
+	m_panel = anchor(inset(scene, 8.f), {640.f * scale, height * scale}, {0.5f, 0.5f});
 	const auto body = inset(m_panel, 14.f * scale);
-	const float contentHeight = (settings ? 680.f : multiplayer ? 760.f : height - 28.f) * scale;
+	const float contentHeight = (height - 28.f) * scale;
 	m_widgets.reset(body, contentHeight, offset);
 	StackLayout column(rectangle(glm::vec2(body.rect), {size(body).x, contentHeight}), true, 6.f * scale);
 	const auto add = [&](ControlId id, Control control, float h, std::string_view title) {
 		m_widgets.add({id, column.next(h * scale), title, {}, control});
 	};
-	if (settings || multiplayer)
-	{
-		if (settings)
-			buildSettingsScreen(screen, column);
-		else
-			buildMultiplayerScreen(screen, column);
-		if (const auto widgets = m_widgets.widgets(); !widgets.empty())
-			m_widgets.fitContent(widgets.back().bounds.rect.w - body.rect.y);
-	}
-	else if (screen == Screen::Showcase)
+	if (screen == Screen::Showcase)
 	{
 		m_list.items = kBiomes;
 		m_secondaryList.items = kMaterials;
@@ -223,6 +239,31 @@ void GameUiSample::buildAuxiliaryScreen(Screen screen, Clip scene, float offset)
 	}
 }
 
+void GameUiSample::addScreenLabel(StackLayout &column, std::string_view text, Label label)
+{
+	if (text.empty())
+		return;
+	const auto paint = surface(m_widgets.viewport().clip);
+	const auto &theme = paint.theme();
+	using enum LabelStyle;
+	float height;
+	if (label.presentation == Paragraph || label.presentation == Notice)
+	{
+		const float pitch = paint.wrappedLineHeight(style::TextRole::Body);
+		auto measure = rectangle({}, {size(paint.clip()).x, pitch * float(kMaxWrappedLines)});
+		if (label.presentation == Notice)
+			measure = paint.noticeTextBounds(measure);
+		const auto block = paint.layoutTextBlock(measure, text, style::TextRole::Body, kMaxWrappedLines, true);
+		height = paint.px(style::lineHeight(style::TextRole::Body)) + float(std::max(0, block.page.count - 1)) * pitch;
+	}
+	else
+	{
+		const auto role = label.presentation == PageTitle ? style::TextRole::Title : style::TextRole::Heading;
+		height = paint.px(style::lineHeight(role) + theme.space.xs + theme.size.borderWidth);
+	}
+	m_widgets.add({0, column.next(height), text, {}, label});
+}
+
 void GameUiSample::paintScreen(glm::vec2 pointer)
 {
 	const auto &theme = style::baseline();
@@ -233,20 +274,21 @@ void GameUiSample::paintScreen(glm::vec2 pointer)
 		paint.card(m_panel);
 	if (!m_sessionPage.title.text.empty())
 		paintSessionScreen();
-	if (multiplayerScreen(m_screens.top()) && !m_mpStatusMessage.empty())
+	const auto screen = m_screens.top();
+	const auto &viewport = m_widgets.viewport();
+	const float visibleHeight = size(viewport.clip).y;
+	if ((screen == Screen::Settings || screen == Screen::Controls || multiplayerScreen(screen)) &&
+		visibleHeight > 0.f && viewport.contentHeight > visibleHeight + 0.01f)
 	{
-		auto bodyPaint = surface(m_widgets.viewport().clip);
-		bodyPaint.wrappedLabel(m_widgets.viewport().place(m_mpStatusMessage), m_mpStatus,
-			style::TextRole::Body, theme.palette.ink, 5);
+		const float width = paint.px(theme.space.xxs);
+		const float x = viewport.clip.rect.z + paint.px(theme.space.xs);
+		const float travel = viewport.contentHeight - visibleHeight;
+		const float thumb = std::min(visibleHeight, std::max(paint.px(theme.space.lg),
+			visibleHeight * visibleHeight / viewport.contentHeight));
+		const float top = viewport.clip.rect.y + (visibleHeight - thumb) * viewport.offset / travel;
+		paint.fill(rectangle({x, viewport.clip.rect.y}, {width, visibleHeight}), theme.palette.divider, 0.f);
+		paint.fill(rectangle({x, top}, {width, thumb}), theme.palette.border, 0.f);
 	}
-	if (multiplayerScreen(m_screens.top()) && !m_mpMessage.empty())
-	{
-		auto bodyPaint = surface(m_widgets.viewport().clip);
-		bodyPaint.wrappedLabel(m_widgets.viewport().place(m_mpMessage), m_mpDetail,
-			style::TextRole::Body, theme.palette.ink, 5);
-	}
-	if (m_screens.top() == Screen::Settings)
-		paintSettingsNotice();
 	m_widgets.paint(m_draws, font(), m_screenScale, m_screens.focus(), pointer, theme, m_atlasLayers,
 		m_fontScale);
 }

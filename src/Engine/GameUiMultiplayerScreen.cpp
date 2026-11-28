@@ -56,6 +56,38 @@ const char *presence(monitoring::SessionState state)
 	return "Unavailable";
 }
 
+style::Status presenceTone(monitoring::SessionState state)
+{
+	return state == monitoring::SessionState::Connected ? style::Status::Ok : style::Status::Pending;
+}
+
+style::Status connectionTone(ui::MultiplayerState state)
+{
+	using enum ui::MultiplayerState;
+	switch (state)
+	{
+	case Connected: return style::Status::Ok;
+	case Degraded: return style::Status::Warning;
+	case Rejected: case TimedOut: return style::Status::Error;
+	case Connecting: case SyncingTerrain: case Resyncing: case Leaving: return style::Status::Pending;
+	case Disconnected: return style::Status::Info;
+	}
+	return style::Status::Info;
+}
+
+style::Status hostTone(hosting::State state, bool delayed)
+{
+	using enum hosting::State;
+	switch (state)
+	{
+	case Ready: return style::Status::Ok;
+	case Failed: return style::Status::Error;
+	case Starting: return style::Status::Pending;
+	case Stopping: return delayed ? style::Status::Warning : style::Status::Pending;
+	default: return style::Status::Info;
+	}
+}
+
 std::string_view operationTitle(localcontrol::Operation operation)
 {
 	using enum localcontrol::Operation;
@@ -80,13 +112,31 @@ std::string_view operationTitle(localcontrol::Operation operation)
 	return "Server action";
 }
 
+std::string_view moderationConsequence(localcontrol::Operation operation)
+{
+	using localcontrol::Operation;
+	switch (operation)
+	{
+	case Operation::Ban: return "This player cannot join while the ban is active.";
+	case Operation::Unban: return "Remove the ban. Other join requirements still apply.";
+	case Operation::GrantAdmin: return "Give this player the server Admin role.";
+	case Operation::RevokeAdmin: return "Remove this player's server Admin role.";
+	case Operation::Allow: return "Add this player to the server's allowlist.";
+	case Operation::Unallow: return "Remove this player from the server's allowlist.";
+	case Operation::EnableAllowlist: return "The server will enforce the allowlist for future joins.";
+	case Operation::DisableAllowlist: return "The server will stop enforcing the allowlist for future joins.";
+	case Operation::Stop: return "The server will attempt to save before disconnecting players and stopping.";
+	default: return {};
+	}
+}
+
 std::string pingText(const ui::NetworkStats &stats)
 {
 	if (!stats.ping)
-		return "Ping unavailable";
+		return "Your ping: unavailable";
 	const auto ms = std::lround(stats.ping->roundTrip.count() * 1000.);
 	const auto age = std::lround(stats.ping->sampleAge.count());
-	return "Ping " + std::to_string(ms) + " ms  |  Sample " + std::to_string(age) + " s ago";
+	return "Your ping: " + std::to_string(ms) + " ms  |  Sample " + std::to_string(age) + " s ago";
 }
 
 bool readInt(const TextField &field, int &value)
@@ -213,34 +263,46 @@ std::optional<MultiplayerRequest> GameUiSample::takeMultiplayerRequest()
 void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 {
 	using localcontrol::Operation;
+	using enum LabelStyle;
+	using enum style::ButtonVariant;
 	const auto &view = m_multiplayer;
+	const auto &theme = style::baseline();
 	const auto slot = [&](float units) { return column.next(units * m_screenScale); };
-	const auto text = [&](std::string value, float units = 24.f) {
+	const auto text = [&](std::string value, Label presentation = {Paragraph}) {
 		m_mpText.push_back(std::move(value));
-		m_widgets.add({0, slot(units), m_mpText.back(), {}, Label{}});
+		addScreenLabel(column, m_mpText.back(), presentation);
 	};
 	const auto button = [&](ControlId id, std::string_view label, bool enabled = true,
-		style::ButtonVariant variant = style::ButtonVariant::Secondary) {
-		m_widgets.add({id, slot(30.f), label, {}, Button{}, enabled, variant});
+		style::ButtonVariant variant = Secondary) {
+		m_widgets.add({id, slot(theme.size.buttonHeight), label, {}, Button{}, enabled, variant});
+	};
+	const auto pair = [&](ControlId left, std::string_view leftLabel, bool leftEnabled,
+		ControlId right, std::string_view rightLabel, bool rightEnabled, style::ButtonVariant rightVariant = Secondary) {
+		const auto row = slot(theme.size.buttonHeight);
+		const float gap = theme.space.md * m_screenScale;
+		m_widgets.add({left, gridCell(row, 2, 1, 0, 0, gap), leftLabel, {}, Button{}, leftEnabled});
+		m_widgets.add({right, gridCell(row, 2, 1, 1, 0, gap), rightLabel, {}, Button{}, rightEnabled, rightVariant});
 	};
 	const auto field = [&](ControlId id, std::string_view label, TextField &editor) {
-		m_widgets.add({id, slot(38.f), label, {}, &editor, !view.pending});
+		m_widgets.add({id, column.next(formFieldHeight(theme, m_screenScale)), label, {}, &editor, !view.pending});
 	};
 	const auto toggle = [&](ControlId id, std::string_view label, Toggle &value) {
-		m_widgets.add({id, slot(28.f), label, {}, &value, !view.pending});
+		m_widgets.add({id, slot(theme.size.controlHeight), label, {}, &value, !view.pending});
 	};
 	const auto list = [&](ControlId id, std::string_view label, ListBox &box,
-		std::span<const std::string_view> labels, int rows) {
-		box.visibleRows = rows;
+		std::span<const std::string_view> labels, int rows, std::span<const ListBox::Detail> details = {}) {
+		box.visibleRows = std::clamp(static_cast<int>(labels.size()), 1, rows);
 		box.items = labels;
+		box.details = details;
 		// Correction F17: reconcile the selection and scroll bounds WITHOUT
 		// the per-frame reveal of select() — the offset keeps what the wheel
 		// left, the selected index only clamps when the collection changed,
 		// and a fresh list keeps its default first-row selection. select()
 		// stays reserved for explicit click and keyboard interaction, which
 		// reveal the chosen row.
-		box.selection.reconcile(static_cast<int>(labels.size()), rows);
-		m_widgets.add({id, slot(22.f + 23.f * static_cast<float>(rows)), label, {}, &box, !labels.empty()});
+		box.selection.reconcile(static_cast<int>(labels.size()), box.visibleRows);
+		const float header = style::lineHeight(style::TextRole::Caption) + theme.space.xxs;
+		m_widgets.add({id, slot(header + theme.size.rowHeight * box.visibleRows), label, {}, &box, !labels.empty()});
 	};
 	const auto refs = [](std::vector<std::string_view> &output, const auto &input) {
 		output.clear();
@@ -252,42 +314,41 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		for (const auto address : addresses)
 			rows.push_back(client::formatEndpoint(address));
 	};
-	const auto detail = [&](std::string_view message, float height = 64.f) {
+	const auto detail = [&](std::string_view message, style::Status tone = style::Status::Error) {
 		if (!message.empty())
 		{
 			m_mpDetail.assign(message);
-			m_mpMessage = slot(height);
+			addScreenLabel(column, m_mpDetail, {Notice, tone});
 		}
 	};
 	// Persistent status slot (correction F19): the live connection or
 	// supervisor state, painted BESIDE the transient operation feedback so an
 	// old error never masks the current state and a transient result never
 	// hides the status.
-	const auto status = [&](std::string_view message, float height = 50.f) {
+	const auto status = [&](std::string_view message, style::Status tone = style::Status::Info) {
 		if (!message.empty())
 		{
 			m_mpStatus.assign(message);
-			m_mpStatusMessage = slot(height);
+			addScreenLabel(column, m_mpStatus, {Notice, tone});
 		}
 	};
 	const auto profile = [&] {
 		text(view.preferences.selectedProfile.empty() ? "Choose or create a profile" :
-			"Local profile  |  " + view.preferences.selectedProfile);
-		button(ProfilesPage, "Profiles");
+			"Local profile  /  " + view.preferences.selectedProfile);
+		button(ProfilesPage, "Profiles", true, Quiet);
 	};
+	const auto connectionStatus = view.connection ? connectionTone(view.connection->state) : style::Status::Info;
 	const auto connection = [&] {
-		text(view.connection ? view.connection->label : "Disconnected", 30.f);
+		text(view.connection ? view.connection->label : "Disconnected", {Notice, connectionStatus});
 		if (!view.endpoint.empty())
-			text(view.endpoint + "  |  " + view.sessionProfile);
+			text(view.endpoint + (view.sessionProfile.empty() ? "" : "  /  " + view.sessionProfile));
 		text(pingText(view.network));
 	};
 	const auto *admin = view.administration.get();
 	const bool authorized = admin && admin->role != localcontrol::Role::Player;
 	const bool available = !view.pending;
 	const bool canJoin = available && !view.preferences.selectedProfile.empty() && !joinTransitionInProgress(view.connection);
-	m_mpMessage = {};
 	m_mpDetail.clear();
-	m_mpStatusMessage = {};
 	m_mpStatus.clear();
 	m_mpText.clear();
 	if (m_mpListRevision != m_screens.revision())
@@ -307,24 +368,25 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 	}
 	// Transient clipboard feedback belongs to the Join screen (correction
 	// F15): leaving it clears the note so it cannot mask later feedback.
-	if (screen != Screen::JoinServer && !m_mpClipboard.empty())
-		m_mpClipboard.clear();
+	if (screen != Screen::JoinServer)
+		m_mpClipboard.reset();
 	switch (screen)
 	{
 	case Screen::Multiplayer:
-		text("Multiplayer", 32.f);
+		text("Multiplayer", {PageTitle});
 		connection();
 		status(view.pending ? "Finishing the previous session..." :
-			(view.connection && view.connection->detail ? view.connection->detail : ""));
-		button(Play, "Play", view.playable && available, style::ButtonVariant::Primary);
-		button(JoinPage, "Join server");
+			(view.connection && view.connection->detail ? view.connection->detail : ""),
+			view.pending ? style::Status::Pending : connectionStatus);
+		button(Play, "Play", view.playable && available, Primary);
+		button(JoinPage, "Join server", true, view.playable ? Secondary : Primary);
 		button(HostPage, "Host server");
 		button(RosterPage, "Players");
 		button(DiagnosticsPage, "Connection details");
 		break;
 	case Screen::JoinServer:
 	{
-		text("Join server", 32.f);
+		text("Join server", {PageTitle});
 		connection();
 		// Persistent status (correction F19): the live connection state stays
 		// visible; the transient feedback below cannot mask it.
@@ -335,22 +397,28 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			state = view.connection->detail;
 		else
 			state = view.preferencesError;
-		status(state, 50.f);
+		status(state, view.pending ? style::Status::Pending :
+			view.connection && view.connection->detail ? connectionStatus :
+			view.preferencesError.empty() ? style::Status::Info : style::Status::Warning);
 		// Transient operation feedback: a typed refusal, the newer clipboard
 		// result, then an older join error (corrections F03/F15/F19).
-		std::string message{noticeText(view, FeedbackGroup::Join)};
-		if (message.empty() && !m_mpClipboard.empty())
-			message = m_mpClipboard;
-		if (message.empty() && !view.joinError.empty())
-			message = view.joinError;
-		detail(message, 50.f);
-		button(Play, "Play", view.playable && available);
+		if (const auto refusal = noticeText(view, FeedbackGroup::Join); !refusal.empty())
+			detail(refusal);
+		else if (m_mpClipboard)
+			detail(m_mpClipboard->message, m_mpClipboard->status);
+		else
+			detail(view.joinError);
+		button(Play, "Play", view.playable && available, view.playable ? Primary : Secondary);
 		if (view.disconnect)
 			button(Disconnect, view.playable ? "Disconnect" : "Cancel connection", available);
-		if (view.reconnect)
+		if (view.reconnect && view.returnToSolo)
+			pair(Reconnect, "Reconnect", available, Solo, "Return to solo / menu", available, Quiet);
+		else if (view.reconnect)
 			button(Reconnect, "Reconnect", available);
-		if (view.returnToSolo)
+		else if (view.returnToSolo)
 			button(Solo, "Return to solo / menu", available);
+		text("Connection setup", {Section});
+		text("Connect to an IPv4 server over a trusted private LAN or VPN.");
 		field(Endpoint, "Private IPv4 address and port", m_joinEndpoint);
 		field(Seed, "Expected world seed (optional)", m_joinSeed);
 		profile();
@@ -375,29 +443,32 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		break;
 	}
 	case Screen::MultiplayerProfiles:
-		text("Local profiles", 32.f);
-		text(view.preferences.selectedProfile.empty() ? "No profile selected" :
-			"Selected  |  " + view.preferences.selectedProfile);
-		m_mpRows = view.profiles;
-		refs(m_mpLabels, m_mpRows);
-		list(Profile, "Saved profiles", m_mpList, m_mpLabels, 5);
-		button(SelectProfile, "Use selected profile", available && !view.profiles.empty());
-		field(ProfileName, "New profile name", m_profileName);
-		button(CreateProfile, "Create profile", available && !m_profileName.value().empty());
+		text("Local profiles", {PageTitle});
+		status(view.preferencesError, style::Status::Warning);
 		detail(!noticeText(view, FeedbackGroup::Profiles).empty() ? std::string(noticeText(view, FeedbackGroup::Profiles)) :
 			view.joinError);
-		status(view.preferencesError);
+		text(view.preferences.selectedProfile.empty() ? "No profile selected" :
+			"Active profile  /  " + view.preferences.selectedProfile);
+		m_mpRows = view.profiles;
+		refs(m_mpLabels, m_mpRows);
+		if (m_mpLabels.empty())
+			text("No saved profiles. Create a profile to connect.");
+		else
+			list(Profile, "Saved profiles", m_mpList, m_mpLabels, 5);
+		button(SelectProfile, "Use selected profile", available && !view.profiles.empty());
+		field(ProfileName, "New profile name", m_profileName);
+		button(CreateProfile, "Create profile", available && !m_profileName.value().empty(), Primary);
 		break;
 	case Screen::HostServer:
-		text("Host server", 32.f);
+		text("Host server", {PageTitle});
 		// The supervisor state is always visible (correction F19); hosting
 		// operation errors render in their own slot below it.
-		status(view.hostMessage, 50.f);
+		status(view.hostMessage, hostTone(view.hostState, view.delayed));
 		detail(!noticeText(view, FeedbackGroup::Host).empty() ? std::string(noticeText(view, FeedbackGroup::Host)) :
-			(!m_mpError.empty() ? m_mpError : view.hostError), 56.f);
+			(!m_mpError.empty() ? m_mpError : view.hostError));
 		if (active(view.hostState))
 		{
-			text(view.hostWorld);
+			text("World  /  " + view.hostWorld);
 			if (!view.hostEndpoint.empty())
 				text(view.hostEndpoint);
 		}
@@ -408,7 +479,7 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			if (view.connection)
 				connection();
 			profile();
-			button(JoinHost, "Join hosted server", canJoin);
+			button(JoinHost, "Join hosted server", canJoin, view.playable ? Secondary : Primary);
 			button(Play, "Play", view.playable && available);
 			button(RosterPage, "Players");
 			button(AdminPage, "Administration");
@@ -419,6 +490,7 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			button(ForceHost, "Force stop...", available, style::ButtonVariant::Danger);
 		if (!active(view.hostState))
 		{
+			text("Hosted world", {Section});
 			field(HostWorld, "New or existing server world", m_hostWorld);
 			m_mpRows = view.worlds;
 			refs(m_mpLabels, m_mpRows);
@@ -435,25 +507,25 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		}
 		break;
 	case Screen::HostOptions:
-		text("Hosting options", 32.f);
+		text("Hosting options", {PageTitle});
 		toggle(HostLan, "Allow trusted LAN / VPN connections", m_hostLan);
 		m_mpSecondList.selection.selected = m_mpWorkerChoice;
 		m_mpThirdList.selection.selected = m_mpStreamingChoice;
 		if (m_hostLan.value)
 		{
-			detail("Anyone who can reach this address can connect. Use a trusted private LAN or VPN and an IPv4 address assigned to this machine.", 60.f);
+			detail("Anyone who can reach this address can connect. Use a trusted private LAN or VPN and an IPv4 address assigned to this machine.", style::Status::Warning);
 			field(HostBind, "Private bind IPv4 address", m_hostBind);
 		}
 		else
 			text("Loopback only (127.0.0.1)");
 		field(HostSlots, "Maximum player slots (1-255)", m_hostSlots);
 		field(HostRadius, "Interest radius (0-8 chunks)", m_hostRadius);
+		text("Terrain streaming", {Section});
 		list(Workers, "Terrain workers", m_mpSecondList, workerLabels, 4);
 		list(Streaming, "Streaming budget", m_mpThirdList, presets, 3);
 		break;
 	case Screen::MultiplayerRoster:
-		text("Players", 32.f);
-		text(pingText(view.network));
+		text("Players", {PageTitle});
 		// The roster rows rebuild only when the supervisor published a new
 		// monitor sample or the verified roles changed (correction F07); the
 		// headers and nearby players stay live.
@@ -462,84 +534,97 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			m_mpMonitorDisplayed = view.monitor;
 			m_mpRosterAdminDisplayed = view.administration;
 			m_mpRosterRows.clear();
+			m_mpRosterDetails.clear();
 			if (view.monitor)
 				for (const auto &row : view.monitor->transport.roster())
 				{
-					auto label = playerLabel(row.id) + "  |  " + presence(row.state);
+					std::string label = presence(row.state);
 					if (admin)
 					{
 						const auto role = std::ranges::lower_bound(admin->players, row.id.value, {},
 							[](const auto &p) { return p.id.value; });
 						if (role != admin->players.end() && role->id == row.id)
-							label += "  |  " + std::string(localcontrol::label(role->role));
+							label += "  /  " + std::string(localcontrol::label(role->role));
 					}
-					m_mpRosterRows.push_back(std::move(label));
+					m_mpRosterRows.push_back(playerLabel(row.id));
+					m_mpRosterDetails.push_back({std::move(label), presenceTone(row.state)});
 				}
 			refs(m_mpRosterLabels, m_mpRosterRows);
 		}
 		if (view.monitor)
 		{
-			text("Hosted sessions  |  " + std::to_string(view.monitor->transport.count) + " / " +
+			text("Hosted sessions  /  " + std::to_string(view.monitor->transport.count) + " / " +
 				std::to_string(view.monitor->transport.capacity));
-			text("Offline registered profiles  |  " + std::to_string(view.monitor->offlineProfiles));
+			text("Offline profiles  /  " + std::to_string(view.monitor->offlineProfiles));
 			if (m_mpRosterRows.empty())
 				text("No admitted sessions");
 			else
-				list(AdminPlayers, "Live hosted roster", m_mpList, m_mpRosterLabels, 4);
+				list(AdminPlayers, "Live hosted roster", m_mpList, m_mpRosterLabels, 4, m_mpRosterDetails);
 		}
 		else if (view.hostState == hosting::State::Ready)
-			text("Waiting for a fresh hosted roster");
+			status("Waiting for a fresh hosted roster.", style::Status::Pending);
 		else
 			text("Full roster and roles are available on the local host.");
 		m_mpSecondRows.clear();
+		m_mpNearbyDetails.clear();
 		for (const auto id : view.nearby)
-			m_mpSecondRows.push_back(playerLabel(id) + (id == view.self ? "  |  You" : ""));
+		{
+			m_mpSecondRows.push_back(playerLabel(id));
+			m_mpNearbyDetails.push_back({id == view.self ? "You" : "", std::nullopt});
+		}
 		refs(m_mpSecondLabels, m_mpSecondRows);
 		if (m_mpSecondRows.empty())
 			text("Nearby player snapshots unavailable");
 		else
-			list(Recent, "Nearby players in this client", m_mpSecondList, m_mpSecondLabels, 4);
+			list(Recent, "Nearby players in this client", m_mpSecondList, m_mpSecondLabels, 4, m_mpNearbyDetails);
+		text(pingText(view.network));
 		break;
 	case Screen::MultiplayerDiagnostics:
-		text("Connection details", 32.f);
+		text("Connection details", {PageTitle});
 		connection();
+		status(view.connection && view.connection->detail ? view.connection->detail : "", connectionStatus);
+		text("Synchronization", {Section});
 		if (view.network.snapshot)
 		{
 			const auto &sample = *view.network.snapshot;
-			text("Player snapshot age  |  " + std::to_string(std::lround(sample.age.count() * 1000.)) + " ms");
+			text("Player snapshot age  /  " + std::to_string(std::lround(sample.age.count() * 1000.)) + " ms");
 			if (sample.missingFraction)
-				text("Missing player snapshots  |  " + std::to_string(std::lround(*sample.missingFraction * 100.)) + "% estimated");
+				text("Missing player snapshots  /  " + std::to_string(std::lround(*sample.missingFraction * 100.)) + "% estimated");
 		}
 		else
 			text("Player snapshot unavailable");
 		if (view.monitor)
-			text("Hosted monitor age  |  " + std::to_string(monitoring::monotonicMs() -
+			text("Hosted monitor age  /  " + std::to_string(monitoring::monotonicMs() -
 				std::min(monitoring::monotonicMs(), view.monitor->sampledMs)) + " ms");
 		else
 			text("Fresh hosted monitor unavailable");
-		detail(view.connection && view.connection->detail ? view.connection->detail : "");
 		break;
 	case Screen::MultiplayerAdmin:
 	{
-		text("Local administration", 32.f);
+		text("Local administration", {PageTitle});
 		if (!authorized)
 		{
 			// The channel state stays visible; the refusal produced before the
 			// authorization disappeared renders beside it (correction F19).
 			status(view.adminChannelFailed ? "Local administration channel unavailable." :
-				"Waiting for verified local permissions. Remote roles do not grant local control.");
+				"Waiting for verified local permissions. Remote roles do not grant local control.",
+				view.adminChannelFailed ? style::Status::Error : style::Status::Pending);
 			detail(noticeText(view, FeedbackGroup::Admin));
 			break;
 		}
-		text("Local permission  |  " + std::string(localcontrol::label(admin->role)));
+		text("Local permission  /  " + std::string(localcontrol::label(admin->role)), {Notice, style::Status::Ok});
 		text(admin->allowlist ? "Allowlist enabled" : "Allowlist disabled");
 		if (view.adminPending)
-			text("Waiting for " + std::string(operationTitle(view.adminOperation)));
+			status("Waiting for " + std::string(operationTitle(view.adminOperation)), style::Status::Pending);
 		else if (view.adminResult)
-			text(std::string(operationTitle(view.adminOperation)) + "  |  " + std::string(localcontrol::label(*view.adminResult)));
+			status(std::string(operationTitle(view.adminOperation)) + "  /  " + std::string(localcontrol::label(*view.adminResult)),
+				*view.adminResult == localcontrol::Result::Applied ? style::Status::Ok :
+				*view.adminResult == localcontrol::Result::Ready || *view.adminResult == localcontrol::Result::NoChange
+					? style::Status::Info : style::Status::Error);
+		detail(!noticeText(view, FeedbackGroup::Admin).empty() ? std::string(noticeText(view, FeedbackGroup::Admin)) :
+			(!m_mpError.empty() ? m_mpError : view.hostError));
 		const bool canAct = available && !view.adminPending;
-		button(Refresh, "Refresh players and audit", canAct);
-		button(AuditPage, "Recent audit history");
+		pair(Refresh, "Refresh players and audit", canAct, AuditPage, "Recent audit history", true);
 		if (m_mpAdminDisplayed != view.administration)
 		{
 			// A roster refresh never retargets an action (correction F01):
@@ -548,9 +633,14 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			cancelPointerPress();
 			m_mpAdminDisplayed = view.administration;
 			m_mpAdminRows.clear();
+			m_mpAdminDetails.clear();
 			for (const auto &row : admin->players)
-				m_mpAdminRows.push_back(playerLabel(row.id) + "  |  " + std::string(localcontrol::label(row.role)) +
-					(row.banned ? "  |  Banned" : "") + (row.localAdmin ? "  |  Local control" : ""));
+			{
+				m_mpAdminRows.push_back(playerLabel(row.id));
+				m_mpAdminDetails.push_back({std::string(localcontrol::label(row.role)) +
+					(row.banned ? "  /  Banned" : "") + (row.localAdmin ? "  /  Local control" : ""),
+					row.banned ? style::Status::Error : row.localAdmin ? style::Status::Ok : style::Status::Info});
+			}
 			refs(m_mpAdminLabels, m_mpAdminRows);
 		}
 		// The target is a stable identity, never a row index (corrections
@@ -570,17 +660,15 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			m_mpAdminTarget = {};
 		}
 		m_mpList.selection.selected = targetRow;
-		m_mpList.selection.first = std::clamp(m_mpList.selection.first, 0,
-			std::max(0, static_cast<int>(m_mpAdminLabels.size()) - 4));
-		// The admin list owns its selection state: the shared list() helper
-		// clamps to a valid row, which would implicitly select a player.
-		m_mpList.visibleRows = 4;
-		m_mpList.items = m_mpAdminLabels;
-		m_widgets.add({AdminPlayers, slot(22.f + 23.f * 4.f), "Registered players", {}, &m_mpList,
-			!m_mpAdminLabels.empty()});
+		if (m_mpAdminLabels.empty())
+			text("No registered players.");
+		else
+			list(AdminPlayers, "Registered players", m_mpList, m_mpAdminLabels, 4, m_mpAdminDetails);
 		if (target != admin->players.end())
 		{
 			const auto &row = *target;
+			text("Selected player", {Section});
+			text(playerLabel(row.id) + "  /  " + m_mpAdminDetails[size_t(targetRow)].text);
 			const bool online = view.monitor && std::ranges::any_of(view.monitor->transport.roster(), [&](const auto &p) {
 				return p.id == row.id && p.state == monitoring::SessionState::Connected;
 			});
@@ -601,15 +689,14 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			text("Select a player to moderate.");
 		if (admin->role == localcontrol::Role::Owner)
 		{
+			text("Server access", {Section});
 			button(Allowlist, admin->allowlist ? "Disable allowlist..." : "Enable allowlist...", canAct);
 			button(AdminStop, "Stop and save server...", canAct);
 		}
-		detail(!noticeText(view, FeedbackGroup::Admin).empty() ? std::string(noticeText(view, FeedbackGroup::Admin)) :
-			(!m_mpError.empty() ? m_mpError : view.hostError));
 		break;
 	}
 	case Screen::MultiplayerAudit:
-		text("Recent audit history", 32.f);
+		text("Recent audit history", {PageTitle});
 		m_mpRows.clear();
 		if (authorized)
 			for (auto it = admin->audit.rbegin(); it != admin->audit.rend(); ++it)
@@ -617,48 +704,60 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 					"  |  " + (it->actor.valid() ? playerLabel(it->actor) : "Local setup") +
 					(it->target.valid() ? " -> " + playerLabel(it->target) : ""));
 		refs(m_mpLabels, m_mpRows);
-		list(Recent, "Committed actions", m_mpList, m_mpLabels, 10);
+		if (m_mpLabels.empty())
+			text(authorized ? "No committed actions to show." : "Audit history requires verified local permissions.");
+		else
+			list(Recent, "Committed actions", m_mpList, m_mpLabels, 8);
 		break;
 	case Screen::MultiplayerConfirm:
-		text("Confirm server action", 32.f);
-		text(view.hostWorld);
+		text("Confirm server action", {PageTitle});
 		if (m_multiplayerConfirm)
 		{
 			const auto &intent = *m_multiplayerConfirm;
 			bool eligible = available && intent.launch == view.launch && intent.sessionEpoch == view.sessionEpoch;
+			std::string_view consequence;
 			if (intent.administration)
 			{
 				const auto &action = *intent.administration;
-				text(std::string(action.profile.empty() ? operationTitle(action.operation) : operationTitle(Operation::Provision)));
+				text(std::string(action.profile.empty() ? operationTitle(action.operation) : operationTitle(Operation::Provision)), {Section});
 				if (action.subject)
-					text(playerLabel(action.subject->id) + "  |  " + std::string(localcontrol::label(action.subject->role)));
+					text(playerLabel(action.subject->id) + "  /  " + std::string(localcontrol::label(action.subject->role)));
 				if (!action.profile.empty())
+				{
 					text("Authorize profile " + action.profile);
+					consequence = "This profile will be allowed to use local server administration.";
+				}
+				else
+					consequence = moderationConsequence(action.operation);
 				if (action.operation == Operation::Kick)
 					text("Rejoin blocked for " + std::to_string(localcontrol::kKickSeconds) + " seconds.");
 				eligible &= admin && !view.adminPending && eligibleAdministration(action, view.launch, *admin, view.monitor.get());
 			}
 			else if (intent.action == MultiplayerAction::ForceStop)
 			{
-				text("Force stop");
+				text("Force stop", {Section});
+				consequence = "Recent server changes may be lost.";
 				eligible &= view.hostState == hosting::State::Stopping && view.delayed;
 			}
 			else
 			{
-				text("Stop and save");
+				text("Stop and save", {Section});
+				consequence = moderationConsequence(Operation::Stop);
 				eligible &= view.hostState == hosting::State::Starting || view.hostState == hosting::State::Ready;
 			}
-			detail(!eligible ? "The server, player or permissions changed. Go back and review the action." :
-				(intent.action == MultiplayerAction::ForceStop ? "Recent changes may be lost." :
-					"This action can affect active players."), 58.f);
-			button(Back, "Cancel");
-			button(Confirm, "Confirm", eligible, style::ButtonVariant::Danger);
+			if (!view.hostWorld.empty())
+				text("World  /  " + view.hostWorld);
+			if (!eligible)
+				detail("The server, player or permissions changed. Go back and review the action.");
+			else if (!consequence.empty())
+				detail(consequence, style::Status::Warning);
+			pair(Back, "Cancel", true, Confirm, "Confirm", eligible, Danger);
 			return;
 		}
 		break;
 	default: break;
 	}
-	button(Back, "Back");
+	button(Back, "Back", true, Quiet);
 }
 
 void GameUiSample::changeMultiplayerControl(ControlId id)
@@ -685,6 +784,13 @@ void GameUiSample::changeMultiplayerControl(ControlId id)
 			cancelPointerPress();
 		}
 	}
+}
+
+void GameUiSample::recordEndpointCopy(bool copied)
+{
+	m_mpClipboard = ClipboardFeedback{
+		copied ? "Endpoint copied to the clipboard." : "Could not copy the endpoint.",
+		copied ? style::Status::Ok : style::Status::Error};
 }
 
 bool GameUiSample::activateMultiplayerControl(ControlId id)
@@ -726,17 +832,16 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 	case AdminPage: openScreen(Screen::MultiplayerAdmin); return true;
 	case AuditPage: openScreen(Screen::MultiplayerAudit); return true;
 	case Play: if (view.playable && !view.pending) resetScreens(); return true;
-	case Reconnect: enqueue(base(A::Reconnect)); return true;
+	case Reconnect: m_mpClipboard.reset(); enqueue(base(A::Reconnect)); return true;
 	case Disconnect: enqueue(base(A::Disconnect)); return true;
 	case Solo: enqueue(base(A::ReturnToSolo)); return true;
 	case CopyEndpoint:
 		// The clipboard result is real feedback (correction F08): a failed
 		// copy must not look like a silent no-op.
-		m_mpClipboard = SDL_SetClipboardText(view.endpoint.c_str())
-			? "Endpoint copied to the clipboard." : "Could not copy the endpoint.";
+		recordEndpointCopy(SDL_SetClipboardText(view.endpoint.c_str()));
 		return true;
-	case UseFavorite: m_mpClipboard.clear(); setText(m_joinEndpoint, selected(m_mpList)); return true;
-	case UseRecent: m_mpClipboard.clear(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
+	case UseFavorite: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpList)); return true;
+	case UseRecent: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
 	case UseWorld: setText(m_hostWorld, selected(m_mpList)); return true;
 	case SelectProfile: chooseProfile(A::SelectProfile, std::string(selected(m_mpList))); return true;
 	case CreateProfile: chooseProfile(A::CreateProfile, m_profileName.value()); return true;
@@ -750,7 +855,7 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 		return true;
 	case Connect: case Favorite:
 	{
-		m_mpClipboard.clear();
+		m_mpClipboard.reset();
 		auto request = base(id == Connect ? A::Connect : A::Favorite);
 		request.join = {m_joinEndpoint.value(), view.preferences.selectedProfile, m_joinSeed.value()};
 		enqueue(std::move(request));

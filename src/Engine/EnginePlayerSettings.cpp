@@ -476,6 +476,7 @@ void Engine::publishPlayerSettingsView()
 	view.sensitivity = static_cast<int>(std::lround(camera.getMouseSensitivity() * 100.f / kDefaultCameraSensitivity));
 	view.invertY = m_playerUiSettings.invertY;
 	view.saveFailed = m_playerUiDirty && !m_playerUiPersistenceSuspended;
+	view.sessionOnly = m_playerUiPersistenceSuspended;
 	view.notice = m_playerSettingsNotice;
 	if (!m_playerUiError.empty())
 	{
