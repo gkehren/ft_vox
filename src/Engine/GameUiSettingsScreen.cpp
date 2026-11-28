@@ -174,16 +174,18 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 		button(RetrySave, "Retry saving preferences");
 
 	text("Display", {Section});
-	button(Resize, "Window size", view.canResize, Secondary, sizeLabel(m_displayChoice.window.value_or(view.window)));
+	const bool windowChangePending = m_displayChoice.window && *m_displayChoice.window != view.window;
+	button(Resize, "Window size", view.canResize, Secondary,
+		windowChangePending ? "Requested " + sizeLabel(*m_displayChoice.window) : sizeLabel(view.window));
+	if (windowChangePending)
+		paragraph("Current window size " + sizeLabel(view.window));
 	button(Scale, "UI scale", true, Secondary, scaleLabel(m_displayChoice.scale.value_or(view.scale)),
 		"Cycle between Auto and the available fixed scales.");
 	if (!view.canResize)
-		notice("Restore the window to choose another size.", style::Status::Info);
-	else if (m_displayChoice.window && *m_displayChoice.window != view.window)
-		paragraph("Current window size " + sizeLabel(view.window));
+		notice("Restore the window to apply a new size.", style::Status::Info);
 	paragraph("Current UI scale " + effectiveScale);
 	button(Preview, "Preview display changes",
-		(view.canResize && m_displayChoice.window && *m_displayChoice.window != view.window) ||
+		(view.canResize && windowChangePending) ||
 		(m_displayChoice.scale && *m_displayChoice.scale != view.scale), Primary);
 
 	text("Graphics", {Section});

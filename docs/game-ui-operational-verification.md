@@ -44,44 +44,71 @@ Additional captures show the [session-only preference notice](images/game-ui-ope
 [guest roster at 2520×1080 and 150%](images/game-ui-operational/guest-roster-ultrawide-after.webp)
 and the [guest's rejected rejoin at 960×540 and 200%](images/game-ui-operational/guest-lockout-compact-after.webp).
 
+## Review corrections
+
+The original PR head (`891c257`) lost Seed focus, preedit and the SDL
+candidate anchor when a notice moved the editor within a fixed panel.
+The reproducer runs SDL keyboard and composition events at 960×540
+and 200%. The corrected proof covers Endpoint and Seed, a relocated
+armed button, disabled and removed editors and intentional wheel
+browsing. It also verifies that a worker list passes unused wheel input
+to its page and that scrolling the administration list preserves the
+explicit target.
+
+Panel tests check both fitted roster text lanes with the largest
+assignable PlayerId and combined administrative metadata. The selected
+player's identity and full metadata also appear as wrapped copy above
+the actions. The roster's ping label identifies the local connection.
+
+The Settings proof stages a resolution, changes the effective size
+through an external resize and then maximizes the window. It verifies
+that size-only preview is unavailable and the UI-scale-only preview
+can still be reverted. The guest proof drives SDL clipboard success.
+Failure is injected at the SDL result boundary. The native paint
+shows that error alongside live status, and a typed operation refusal
+keeps precedence. [Maximized Settings](images/game-ui-operational/settings-pending-maximized-after.webp) ·
+[Clipboard error at 960×540 and 200%](images/game-ui-operational/guest-copy-failed-after.webp)
+
 ## Verification
 
 The Windows MSVC Release game and native proof targets built. Settings
-passed 1,211 checks covering the actual preview, Keep, Revert, timeout,
+passed 1,214 checks covering the actual preview, Keep, Revert, timeout,
 retry and write-protection paths. Settings restart passed 10 checks,
 including application of persisted values without rewriting the record.
 
 The native hosted menu proof runs two real SDL3/Vulkan clients and a
-dedicated child. Both clients passed, with 594 owner and 1,100 guest
+dedicated child. Both clients passed, with 630 owner and 1,118 guest
 checks. The proof covers private Host and Join, the saved profile
 and endpoint flows, rejection, reconnect, the host and guest rosters,
 local authorization, role grants, moderation and cooldown enforcement.
 Layout checks use 960×540, 1920×1080 and 2520×1080 at 100%, 150% and
 200%. They check that the full notice or action can be brought into the
-viewport and that its text fits after reflow. Showcase passed 115 checks
+viewport and that its text fits after reflow. Showcase passed 559 checks
 covering editor, clipboard, IME and focus handoff. Session menu passed
-1,256 checks and the design-system gallery passed 104. Vulkan validation reported
+1,256 checks, design-system gallery 104, HUD 87 and inventory 74. Vulkan validation reported
 the documented RTSS swapchain and image view messages.
 [Vulkan environment notes](vulkan-validation.md)
 
-Windows graphics-off CTest passed the four Game UI tests, MultiplayerUi,
-CoreIncludeGuard and HeadlessDeps. InputRouting passed in the graphical
-configuration. The four Game UI tests and MultiplayerUi passed under
-GCC ASan/UBSan on Debian WSL2.
+All 55 Windows graphics-off CTests passed. InputRouting passed in the
+graphical configuration. The four Game UI tests and MultiplayerUi
+passed under GCC ASan/UBSan on Debian WSL2. GameUiComponents,
+GameUiInteraction and MultiplayerUi passed under ThreadSanitizer with
+ASLR disabled for the test process (`setarch x86_64 -R`). The initial
+default launch reported unexpected runtime memory mappings.
 
 The Release timing fixture used the RTX 4070 Ti at 1920×1080 with Low
 graphics and VSync off. Each mode supplied 600 tagged frames.
 
 | Mode | #322 p95 CPU / GPU (ms) | Phase D p95 CPU / GPU (ms) | Draws / vertices / dropped | ADR CPU / GPU / draws |
 | --- | --- | --- | --- | --- |
-| HUD, worst across workspace modes | 0.0130 / 0.0041 | 0.0095 / 0.0051 | 1 / 618 / 0 | 0.25 / 0.20 / 8 |
-| Inventory | 0.0234 / 0.0236 | 0.0210 / 0.0246 | 1 / 2,172 / 0 | 0.50 / 0.35 / 32 |
+| HUD, worst across workspace modes | 0.0130 / 0.0041 | 0.0102 / 0.0041 | 1 / 618 / 0 | 0.25 / 0.20 / 8 |
+| Inventory | 0.0234 / 0.0236 | 0.0174 / 0.0236 | 1 / 2,172 / 0 | 0.50 / 0.35 / 32 |
 
 The quiet run passed both budgets. Four descriptor sets, 208 KiB of
 instance storage, 64 KiB of font storage and zero intermediate
 composition bytes match Phase C. [#322 baseline](game-ui-closure.md#release-timing-on-the-rtx-4070-ti)
 
-Graphical Linux and macOS runtime, full graphics-off and sanitizer
+Graphical Linux and macOS runtime, full sanitizer
 suites, UI-off scene goldens and the two-client checkpoint restart
 scenario were outside the local Phase D pass.
 

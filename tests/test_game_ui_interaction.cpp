@@ -470,6 +470,27 @@ void reusableBindings()
 	set.revalidate(focus);
 	CHECK(!focus && !set.editor(1) && firstField.composition().empty(),
 		"recomposition removes eligibility for fully clipped fields");
+
+	// A nested list consumes an event only when its own offset advances.
+	set.reset({{0, 0, 240, 100}}, 280, 36);
+	firstList = {items, 2};
+	secondList = {std::span(items).first(1), 2};
+	set.add({7, {{0, 36, 100, 104}}, "scrollable list", {}, &firstList});
+	set.add({8, {{120, 36, 220, 104}}, "sparse list", {}, &secondList});
+	set.scroll({50, 22}, 1.f, 1.f, focus);
+	CHECK(firstList.selection.first == 0 && set.viewport().offset == 0.f,
+		"wheel at the top of a list scrolls the parent upward");
+	set.scroll({50, 58}, -1.f, 1.f, focus);
+	CHECK(firstList.selection.first == 1 && set.viewport().offset == 0.f,
+		"an event consumed by a list does not scroll the parent");
+	set.press({50, 58}, focus, {}, 1.f);
+	set.scroll({50, 58}, -1.f, 1.f, focus);
+	CHECK(firstList.selection.first == 1 && set.viewport().offset == 36.f && !set.hasPress(),
+		"wheel at the bottom of a list scrolls the parent and cancels the press");
+	set.scroll({150, 22}, -1.f, 1.f, focus);
+	CHECK(secondList.selection.first == 0 && set.viewport().offset == 72.f &&
+		firstList.selection.selected == 0 && secondList.selection.selected == 0,
+		"the sparse list passes the wheel to the parent without changing either selection");
 }
 
 void textMetrics()

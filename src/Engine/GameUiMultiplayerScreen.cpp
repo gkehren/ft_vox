@@ -133,10 +133,10 @@ std::string_view moderationConsequence(localcontrol::Operation operation)
 std::string pingText(const ui::NetworkStats &stats)
 {
 	if (!stats.ping)
-		return "Ping unavailable";
+		return "Your ping: unavailable";
 	const auto ms = std::lround(stats.ping->roundTrip.count() * 1000.);
 	const auto age = std::lround(stats.ping->sampleAge.count());
-	return "Ping " + std::to_string(ms) + " ms  |  Sample " + std::to_string(age) + " s ago";
+	return "Your ping: " + std::to_string(ms) + " ms  |  Sample " + std::to_string(age) + " s ago";
 }
 
 bool readInt(const TextField &field, int &value)
@@ -368,8 +368,8 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 	}
 	// Transient clipboard feedback belongs to the Join screen (correction
 	// F15): leaving it clears the note so it cannot mask later feedback.
-	if (screen != Screen::JoinServer && !m_mpClipboard.empty())
-		m_mpClipboard.clear();
+	if (screen != Screen::JoinServer)
+		m_mpClipboard.reset();
 	switch (screen)
 	{
 	case Screen::Multiplayer:
@@ -402,12 +402,12 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			view.preferencesError.empty() ? style::Status::Info : style::Status::Warning);
 		// Transient operation feedback: a typed refusal, the newer clipboard
 		// result, then an older join error (corrections F03/F15/F19).
-		std::string message{noticeText(view, FeedbackGroup::Join)};
-		if (message.empty() && !m_mpClipboard.empty())
-			message = m_mpClipboard;
-		if (message.empty() && !view.joinError.empty())
-			message = view.joinError;
-		detail(message, !m_mpClipboard.empty() && message == m_mpClipboard ? style::Status::Info : style::Status::Error);
+		if (const auto refusal = noticeText(view, FeedbackGroup::Join); !refusal.empty())
+			detail(refusal);
+		else if (m_mpClipboard)
+			detail(m_mpClipboard->message, m_mpClipboard->status);
+		else
+			detail(view.joinError);
 		button(Play, "Play", view.playable && available, view.playable ? Primary : Secondary);
 		if (view.disconnect)
 			button(Disconnect, view.playable ? "Disconnect" : "Cancel connection", available);
@@ -667,8 +667,8 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		if (target != admin->players.end())
 		{
 			const auto &row = *target;
-			text("Actions for " + playerLabel(row.id), {Section});
-			text(std::string(localcontrol::label(row.role)));
+			text("Selected player", {Section});
+			text(playerLabel(row.id) + "  /  " + m_mpAdminDetails[size_t(targetRow)].text);
 			const bool online = view.monitor && std::ranges::any_of(view.monitor->transport.roster(), [&](const auto &p) {
 				return p.id == row.id && p.state == monitoring::SessionState::Connected;
 			});
@@ -786,6 +786,13 @@ void GameUiSample::changeMultiplayerControl(ControlId id)
 	}
 }
 
+void GameUiSample::recordEndpointCopy(bool copied)
+{
+	m_mpClipboard = ClipboardFeedback{
+		copied ? "Endpoint copied to the clipboard." : "Could not copy the endpoint.",
+		copied ? style::Status::Ok : style::Status::Error};
+}
+
 bool GameUiSample::activateMultiplayerControl(ControlId id)
 {
 	using A = MultiplayerAction;
@@ -825,17 +832,16 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 	case AdminPage: openScreen(Screen::MultiplayerAdmin); return true;
 	case AuditPage: openScreen(Screen::MultiplayerAudit); return true;
 	case Play: if (view.playable && !view.pending) resetScreens(); return true;
-	case Reconnect: m_mpClipboard.clear(); enqueue(base(A::Reconnect)); return true;
+	case Reconnect: m_mpClipboard.reset(); enqueue(base(A::Reconnect)); return true;
 	case Disconnect: enqueue(base(A::Disconnect)); return true;
 	case Solo: enqueue(base(A::ReturnToSolo)); return true;
 	case CopyEndpoint:
 		// The clipboard result is real feedback (correction F08): a failed
 		// copy must not look like a silent no-op.
-		m_mpClipboard = SDL_SetClipboardText(view.endpoint.c_str())
-			? "Endpoint copied to the clipboard." : "Could not copy the endpoint.";
+		recordEndpointCopy(SDL_SetClipboardText(view.endpoint.c_str()));
 		return true;
-	case UseFavorite: m_mpClipboard.clear(); setText(m_joinEndpoint, selected(m_mpList)); return true;
-	case UseRecent: m_mpClipboard.clear(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
+	case UseFavorite: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpList)); return true;
+	case UseRecent: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
 	case UseWorld: setText(m_hostWorld, selected(m_mpList)); return true;
 	case SelectProfile: chooseProfile(A::SelectProfile, std::string(selected(m_mpList))); return true;
 	case CreateProfile: chooseProfile(A::CreateProfile, m_profileName.value()); return true;
@@ -849,7 +855,7 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 		return true;
 	case Connect: case Favorite:
 	{
-		m_mpClipboard.clear();
+		m_mpClipboard.reset();
 		auto request = base(id == Connect ? A::Connect : A::Favorite);
 		request.join = {m_joinEndpoint.value(), view.preferences.selectedProfile, m_joinSeed.value()};
 		enqueue(std::move(request));

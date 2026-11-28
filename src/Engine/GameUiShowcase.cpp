@@ -78,7 +78,7 @@ void GameUiSample::resetScreens(Screen root)
 	// The explicit administration target and the clipboard note belong to the
 	// multiplayer visit being left (corrections F01/F08).
 	m_mpAdminTarget = {};
-	m_mpClipboard.clear();
+	m_mpClipboard.reset();
 	m_sessionStatus.clear();
 	m_worldName = {};
 	m_worldSeed = {};
@@ -157,17 +157,24 @@ void GameUiSample::buildScreen(Clip scene, float scale)
 	m_screenScale = scale;
 	const auto previousPanel = m_panel;
 	const auto pressed = m_widgets.pressedBounds();
+	auto focus = m_screens.focus();
+	const auto previousFocus = m_widgets.controlBounds(focus);
 	m_sessionPage = {};
 	if (!buildSessionScreen(screen, scene, offset))
 		buildAuxiliaryScreen(screen, scene, offset);
 	const bool moved = previousPanel != m_panel;
-	if (moved || pressed != m_widgets.pressedBounds())
-		m_widgets.cancelPress();
-	auto focus = m_screens.focus();
-	m_widgets.focus(focus, focus, entered || rebuilt || moved);
+	const bool pressMoved = moved || pressed != m_widgets.pressedBounds();
+	const auto focused = m_widgets.controlBounds(focus);
+	// Compare the same control on either side of layout. Wheel scrolling has
+	// already updated the old viewport, so a steady layout does not snap back.
+	const bool displaced = focused != previousFocus &&
+		focused.intersect(m_widgets.viewport().clip) != focused;
+	m_widgets.focus(focus, focus, entered || rebuilt || moved || displaced);
 	if (entered && !focus)
 		if (const auto *initial = m_widgets.step(0, false))
 			m_widgets.focus(focus, initial->id, true);
+	if (pressMoved || pressed != m_widgets.pressedBounds())
+		m_widgets.cancelPress();
 	m_screens.focus(focus);
 	m_layoutRevision = m_screens.revision();
 }

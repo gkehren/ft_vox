@@ -475,25 +475,37 @@ void Surface::listRow(Clip rect, std::string_view title, std::string_view traili
 	if (style::has(state, style::State::Selected))
 		fill({{rect.rect.x, rect.rect.y, rect.rect.x + px(m_theme.size.borderStrongWidth), rect.rect.w}},
 			m_theme.palette.accent, 0.f);
+	const auto layout = listRowTextLayout(rect, trailing, status.has_value());
+	if (status && !layout.indicator.empty())
+		statusIndicator(layout.indicator, *status, {});
+	fittedLabel(layout.value, trailing, style::TextRole::Caption, tokens.trailing, 1.f);
+	fittedLabel(layout.label, title, style::TextRole::Body, tokens.text, 0.f);
+}
+
+ListRowTextLayout Surface::listRowTextLayout(Clip rect, std::string_view trailing, bool semanticMarker) const
+{
+	ListRowTextLayout layout{};
 	const float leader = px(m_theme.size.borderStrongWidth) + px(m_theme.space.xs);
-	Clip text = {{rect.rect.x + leader, rect.rect.y, rect.rect.z - px(m_theme.space.sm), rect.rect.w}};
+	const float left = std::min(rect.rect.x + leader, rect.rect.z);
+	layout.label = {{left, rect.rect.y, std::max(left, rect.rect.z - px(m_theme.space.sm)), rect.rect.w}};
 	if (!trailing.empty())
 	{
 		const float measured = m_font.forRole(style::TextRole::Caption).measure(trailing,
 			glyphScale(style::TextRole::Caption));
-		const float marker = status ? px(2.f * m_theme.space.sm) : 0.f;
+		const float marker = semanticMarker ? px(2.f * m_theme.space.sm) : 0.f;
 		const float width = std::min(measured + marker + px(m_theme.space.xxs),
-			size(text).x * (status ? 0.54f : 0.5f));
-		Clip value = {{std::max(text.rect.x, text.rect.z - width), text.rect.y, text.rect.z, text.rect.w}};
-		text.rect.z = std::max(text.rect.x, value.rect.x - px(m_theme.space.sm));
-		if (status)
+			size(layout.label).x * (semanticMarker ? 0.54f : 0.5f));
+		auto &label = layout.label.rect;
+		layout.value = {{std::max(label.x, label.z - width), label.y, label.z, label.w}};
+		label.z = std::max(label.x, layout.value.rect.x - px(m_theme.space.sm));
+		if (semanticMarker)
 		{
-			statusIndicator(value, *status, {});
-			value = noticeTextBounds(value);
+			layout.indicator = layout.value;
+			layout.value = noticeTextBounds(layout.value);
+			layout.indicator.rect.z = layout.value.rect.x;
 		}
-		fittedLabel(value, trailing, style::TextRole::Caption, tokens.trailing, 1.f);
 	}
-	fittedLabel(text, title, style::TextRole::Body, tokens.text, 0.f);
+	return layout;
 }
 
 float formFieldHeight(const style::Theme &theme, float scale, bool hasMessage)

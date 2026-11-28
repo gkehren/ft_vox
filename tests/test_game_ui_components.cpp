@@ -11,6 +11,7 @@
 #include <Engine/PlayerUiStyle.hpp>
 #include <Engine/PlayerUiText.hpp>
 #include <Items/ItemRegistry.hpp>
+#include <Sim/PlayerId.hpp>
 
 #include <array>
 #include <cmath>
@@ -913,6 +914,20 @@ void operationalRows()
 		style::State::Selected, style::Status::Ok);
 	CHECK(countColor(draws, theme().palette.ok) == 1 && countLayer(draws, -2) == 26,
 		"semantic roster row retains its identity, state and role text, glyphs=" << countLayer(draws, -2));
+	for (float scale : {1.f, 1.5f, 2.f})
+	{
+		const Surface roster(draws, kFont, theme(), scale, draws.bounds());
+		const auto row = rectangle({}, {448.f * scale, theme().size.rowHeight * scale});
+		const auto id = "Player #" + std::to_string(sim::kMaxPlayerId);
+		constexpr std::string_view details = "Player / Banned / Local control";
+		const auto lanes = roster.listRowTextLayout(row, details, true);
+		CHECK(!lanes.indicator.empty() && lanes.indicator.intersect(lanes.value).empty() &&
+			lanes.label.intersect(lanes.indicator).empty() && lanes.label.intersect(lanes.value).empty(),
+			"identity, marker and status bands stay separate");
+		CHECK(fitText(kFont, id, style::TextRole::Body, scale, size(lanes.label).x).bytes == id.size() &&
+			fitText(kFont, details, style::TextRole::Caption, scale, size(lanes.value).x).bytes == details.size(),
+			"maximum player identity and combined role/status fit the compact roster width");
+	}
 }
 
 void sharedSlotGeometry()

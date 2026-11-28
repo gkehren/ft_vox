@@ -197,7 +197,13 @@ private:
 	std::string m_mpStatus;
 	/// Short-lived clipboard feedback (correction F08); cleared by the next
 	/// join-screen operation.
-	std::string m_mpClipboard;
+	struct ClipboardFeedback
+	{
+		std::string_view message;
+		gameui::style::Status status;
+	};
+	std::optional<ClipboardFeedback> m_mpClipboard;
+	void recordEndpointCopy(bool copied);
 	uint64_t m_mpListRevision{UINT64_MAX};
 	/// m_mpError was raised by the Start server validation: it is cleared when
 	/// the player leaves the host screens (correction F06).

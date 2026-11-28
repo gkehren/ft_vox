@@ -207,10 +207,15 @@ void WidgetSet::placeViewport(Clip clip, float height)
 	m_viewport.setOffset(m_viewport.offset);
 }
 
+Clip WidgetSet::controlBounds(ControlId id) const
+{
+	const auto *widget = find(id);
+	return widget ? bounds(*widget) : Clip{};
+}
+
 Clip WidgetSet::pressedBounds() const
 {
-	const auto *widget = find(m_pressed);
-	return widget ? bounds(*widget) : Clip{};
+	return controlBounds(m_pressed);
 }
 
 void WidgetSet::add(Widget widget)
@@ -429,8 +434,10 @@ void WidgetSet::scroll(glm::vec2 point, float delta, float scale, ControlId &foc
 	if (eligible(widget))
 		if (auto *list = binding<ListBox>(*widget))
 		{
+			const int previous = list->selection.first;
 			list->selection.scroll(delta > 0.f ? -1 : 1, listSize(*list), visibleRows(*list));
-			return;
+			if (list->selection.first != previous)
+				return;
 		}
 	m_viewport.setOffset(m_viewport.offset - delta * 36.f * scale);
 	revalidate(focus);

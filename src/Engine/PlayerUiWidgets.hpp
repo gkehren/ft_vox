@@ -253,6 +253,7 @@ public:
 	const ScrollViewport &viewport() const { return m_viewport; }
 	/// Place a measured composition in its final viewport, keeping scroll in content units.
 	void placeViewport(Clip clip, float height);
+	Clip controlBounds(ControlId id) const;
 	Clip pressedBounds() const;
 	Clip bounds(const Widget &widget) const { return m_viewport.place(widget.bounds); }
 	const Widget *find(ControlId id) const;
