@@ -228,6 +228,22 @@ separate name and metadata lanes. The hosted roster labels known roles
 and presence. Ping describes the client's connection.
 [Operational screen captures and proof](game-ui-operational-verification.md)
 
+### Interaction feedback
+
+Native screen buttons show a fixed rail inside the existing left padding on
+pointer hover. It starts at 80% ink opacity and reaches full opacity over
+100 ms with quadratic ease-out. Pressing shows full ink immediately. Dragging
+off an armed button clears its pressed appearance. While the pointer is held,
+other buttons keep their resting appearance. Keyboard focus continues to use
+the existing focus outline.
+
+Set `FT_VOX_UI_MOTION=0` before launch to show the rail at full opacity on
+entry and keep the indeterminate loading marker stationary. The selector is
+process-local. Selection, focus, tooltips, dialogs and authority-driven
+notifications use immediate updates. See the
+[Phase E verification](game-ui-feedback-verification.md) for captures,
+contrast checks and performance results.
+
 ### Inventory-slot contract
 
 ```cpp

@@ -615,6 +615,66 @@ void painting()
 	CHECK(bandInside, "an indeterminate band is clamped to its progress track");
 }
 
+void buttonFeedbackPainting()
+{
+	using enum style::State;
+	using enum style::ButtonVariant;
+	const auto &t = theme();
+	DrawList draws;
+	for (float scale : {1.f, 1.5f, 2.f})
+	{
+		const Clip box = rectangle({20.f, 20.f}, {180.f * scale, t.size.buttonHeight * scale});
+		const float railWidth = t.size.borderWidth * scale;
+		const float railInset = t.space.sm * scale;
+		const Clip rail = rectangle({box.rect.x + t.space.xs * scale + railWidth, box.rect.y + railInset},
+			{railWidth, size(box).y - 2.f * railInset});
+		// Clip through the top of the rail, while leaving focus edges and the
+		// label visible. The existing scissor must also apply to the new quad.
+		const Clip viewport{{0.f, rail.rect.y + 1.f, 480.f, 240.f}};
+		for (auto variant : {Primary, Secondary, Quiet, Danger, DangerOutline})
+			for (auto state : {Rest, Hovered, Pressed, Focused, Hovered | Focused, Pressed | Focused,
+				Disabled, Disabled | Hovered | Pressed | Focused})
+			{
+				draws.reset({480.f, 240.f}, 0);
+				Surface(draws, kFont, t, scale, viewport).button(box, "Apply", variant, state, {}, 0.5f);
+				const bool focused = style::has(state, Focused) && !style::disabled(state);
+				const bool pressed = style::has(state, Pressed) && !style::disabled(state);
+				const bool hovered = style::has(state, Hovered) && !style::disabled(state);
+				const auto tokens = style::buttonTokens(t, variant, state);
+				auto expectedInk = tokens.text;
+				if (!pressed)
+					expectedInk.a *= (1.f + style::kButtonHoverEntryOpacity) * 0.5f;
+				size_t rails = 0, glyphs = 0, focusQuads = 0;
+				bool geometry = true;
+				for (const auto &quad : draws.quads())
+				{
+					const Clip bounds{quad.rect};
+					geometry = geometry && inside(bounds, box);
+					if (quad.layer == -1 && bounds == rail)
+					{
+						++rails;
+						CHECK(quad.color == expectedInk, "the painted rail uses the expected hover or press opacity and ink");
+					}
+					if (quad.layer == -2)
+					{
+						++glyphs;
+						geometry = geometry && bounds.intersect(rail).empty();
+					}
+					if (quad.layer == -1 && quad.color == t.palette.focus)
+					{
+						++focusQuads;
+						geometry = geometry && bounds.intersect(rail).empty();
+					}
+				}
+				CHECK(rails == (pressed || hovered ? 1u : 0u) && (focusQuads > 0) == focused,
+					"all variants paint exactly the interaction rail and focus outline allowed by their state");
+				CHECK(glyphs > 0 && geometry && draws.batches().size() == 1 &&
+					draws.batches().front().clip == viewport && draws.dropped() == 0,
+					"button, rail, focus and text geometry fit in the same clipped batch");
+			}
+	}
+}
+
 void notificationLifetime()
 {
 	// R08: ageing a live queue updates the entries in place — no copy, no move,
@@ -748,7 +808,7 @@ void degenerateGeometry()
 				"Slider label that is too long", {}, &slider});
 			DrawList draws;
 			draws.reset({200.f, 200.f}, 3);
-			set.paint(draws, kFont, 1.f, {}, {-10.f, -10.f}, theme());
+			set.paint(draws, kFont, 1.f, {}, {{-10.f, -10.f}}, theme());
 			// The two widgets are separated by a 4 px gap, so a primitive is
 			// attributed by its vertical center and must stay inside its own box.
 			const Clip row{{box.rect.x, box.rect.y, box.rect.z, box.rect.w}};
@@ -895,7 +955,7 @@ void operationalRows()
 	CHECK(focus == 1 && widgets.pressedBounds() == (Clip{{60.f, 150.f, 360.f, 178.f}}),
 		"measured placement moves the painted control and hitbox together");
 	CHECK(widgets.release(point, 1.f).action == WidgetAction::Activate, "a button value has no separate input action");
-	widgets.paint(draws, kFont, 1.f, focus, point);
+	widgets.paint(draws, kFont, 1.f, focus, {point});
 	CHECK(countColor(draws, theme().palette.error) == 1, "wrapped feedback has a single semantic error marker");
 	const Surface paint(draws, kFont, theme(), 1.f, clip);
 	const auto block = paint.layoutTextBlock(paint.noticeTextBounds(widgets.widgets().front().bounds),
@@ -1513,6 +1573,7 @@ int main()
 	notifications();
 	notificationLifetime();
 	degenerateGeometry();
+	buttonFeedbackPainting();
 	confirmations();
 	progressAndIcons();
 	textFitting();

@@ -58,6 +58,7 @@ void GameUiSample::invalidateLayout()
 	// scroll offset. Screen entry is detected separately by m_screenRevision and
 	// is the only place that resets presentation state or cancels composition.
 	cancelPointerPress();
+	m_buttonHover.reset();
 	m_layoutRevision = UINT64_MAX;
 }
 
@@ -150,6 +151,7 @@ void GameUiSample::buildScreen(Clip scene, float scale)
 	{
 		m_screenRevision = m_screens.revision();
 		m_widgets.cancelEditing();
+		m_buttonHover.reset();
 	}
 	else if (rebuilt)
 		m_widgets.cancelPress();
@@ -264,8 +266,10 @@ void GameUiSample::addScreenLabel(StackLayout &column, std::string_view text, La
 	m_widgets.add({0, column.next(height), text, {}, label});
 }
 
-void GameUiSample::paintScreen(glm::vec2 pointer)
+void GameUiSample::paintScreen(PointerPresentation pointer)
 {
+	if (!windowInteractive())
+		pointer.position = {-1.f, -1.f};
 	const auto &theme = style::baseline();
 	auto paint = surface(m_draws.bounds());
 	if (m_screens.suppressDeveloper())
@@ -289,8 +293,9 @@ void GameUiSample::paintScreen(glm::vec2 pointer)
 		paint.fill(rectangle({x, viewport.clip.rect.y}, {width, visibleHeight}), theme.palette.divider, 0.f);
 		paint.fill(rectangle({x, top}, {width, thumb}), theme.palette.border, 0.f);
 	}
+	const float feedback = m_buttonHover.advance(m_widgets.hoveredButton(pointer), m_presentationStep, m_motion);
 	m_widgets.paint(m_draws, font(), m_screenScale, m_screens.focus(), pointer, theme, m_atlasLayers,
-		m_fontScale);
+		m_fontScale, feedback);
 }
 
 GameUiSample::InputResult GameUiSample::applyWidgetEvent(WidgetEvent event)

@@ -85,10 +85,15 @@ void GameUiSample::advancePresentation()
 	const auto now = std::chrono::steady_clock::now();
 	const float elapsed = m_lastFrame ? std::chrono::duration<float>(now - *m_lastFrame).count() : 0.f;
 	m_lastFrame = now;
-	const float step = gameui::presentationStep(elapsed);
-	m_toasts.advance(step);
-	m_uiPhase += step / kIndeterminatePeriod;
-	m_uiPhase -= std::floor(m_uiPhase);
+	m_presentationStep = gameui::presentationStep(elapsed);
+	m_toasts.advance(m_presentationStep);
+	if (m_motion == gameui::style::Motion::Instant)
+		m_uiPhase = 0.5f;
+	else
+	{
+		m_uiPhase += m_presentationStep / kIndeterminatePeriod;
+		m_uiPhase -= std::floor(m_uiPhase);
+	}
 }
 
 bool GameUiSample::refreshFaceForDensity(float pixels)
@@ -141,6 +146,8 @@ void GameUiSample::init(SDL_Window *window, VkContext &context, ImmediateCommand
 {
 	m_windowFlags = SDL_GetWindowFlags(window);
 	m_standalone = standalone;
+	if (const char *motion = SDL_getenv("FT_VOX_UI_MOTION"); motion && std::string_view(motion) == "0")
+		m_motion = gameui::style::Motion::Instant;
 	// One audited face (PlayerUiFonts.hpp), baked once at device resolution.
 	const float pixels = framebufferScaleFor(window).value_or(1.f);
 	std::string error;
@@ -193,6 +200,7 @@ void GameUiSample::handleWindowEvent(Uint32 type)
 		break;
 	case SDL_EVENT_WINDOW_MOUSE_LEAVE:
 		cancelPointerPress();
+		m_buttonHover.reset();
 		return;
 	default:
 		return;
@@ -284,7 +292,8 @@ bool GameUiSample::scaleAppliedForWindow(SDL_Window *window, gameui::ScalePolicy
 }
 
 void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent, gameui::Clip view,
-						   const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud)
+						   const TextureManager &atlas, uint64_t atlasGeneration, const gameui::HudView *hud,
+						   bool primaryHeld)
 {
 	// Player UI scale: resolved ONCE at the frame boundary, before any screen is
 	// built. A changed value cancels the in-flight press and rebuilds the next
@@ -296,6 +305,8 @@ void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent,
 		invalidateLayout();
 	const float resolvedScale = m_scale.effective();
 	const Layout layout = layoutFor(window, view, m_standalone, resolvedScale);
+	if (atlasGeneration != m_draws.atlasGeneration())
+		m_buttonHover.reset();
 	m_draws.reset(layout.windowSize, atlasGeneration);
 	const auto priorButton = m_button;
 	m_button = {};
@@ -306,11 +317,12 @@ void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent,
 		m_screenScale = resolvedScale;
 		float x = 0.f, y = 0.f;
 		SDL_GetMouseState(&x, &y);
-		const auto pointer = SDL_GetMouseFocus() == window ? glm::vec2{x, y} : glm::vec2{-1};
+		const gameui::PointerPresentation pointer{
+			SDL_GetMouseFocus() == window ? glm::vec2{x, y} : glm::vec2{-1}, primaryHeld};
 		switch (m_screens.top())
 		{
 		case gameui::Screen::Inventory:
-			paintInventory(scene, pointer, atlas.isValid() ? std::optional{atlasGeneration} : std::nullopt);
+			paintInventory(scene, pointer.position, atlas.isValid() ? std::optional{atlasGeneration} : std::nullopt);
 			break;
 		case gameui::Screen::Gallery:
 			buildGallery(scene, resolvedScale);

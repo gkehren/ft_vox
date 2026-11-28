@@ -267,7 +267,7 @@ void GameUiSample::buildHudMock(Clip scene, float scale)
 	m_layoutRevision = m_screens.revision();
 }
 
-void GameUiSample::paintDesignSystem(glm::vec2 pointer)
+void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 {
 	const auto screen = m_screens.top();
 	if (screen == Screen::HudMock)
@@ -490,9 +490,9 @@ void GameUiSample::paintDesignSystem(glm::vec2 pointer)
 			paint.fittedLabel(layout.outputLabel,
 				"Output", style::TextRole::Caption, theme.palette.inkMuted, 0.f);
 		}
-		const auto input = slotIndexAt(layout.inputs, pointer);
-		if (input >= 0 && hit(m_gallery.body, pointer) && !inputs[size_t(input)].label.empty())
-			paint.tooltip(layout.modal.panel, pointer, inputs[size_t(input)].label);
+		const auto input = slotIndexAt(layout.inputs, pointer.position);
+		if (input >= 0 && hit(m_gallery.body, pointer.position) && !inputs[size_t(input)].label.empty())
+			paint.tooltip(layout.modal.panel, pointer.position, inputs[size_t(input)].label);
 	}
 	// Section headers last so scrolling content never overdraws them.
 	for (size_t index = 0; index < gallerySections().size(); ++index)

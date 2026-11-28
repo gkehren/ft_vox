@@ -346,6 +346,16 @@ inline constexpr State interactiveState(bool enabled, bool hovered, bool pressed
 // --- Resolved component tokens --------------------------------------------
 
 enum class ButtonVariant : uint8_t { Primary = 0, Secondary, Quiet, Danger, DangerOutline };
+enum class Motion : uint8_t { Subtle, Instant };
+
+inline constexpr float kButtonHoverSeconds = 0.10f;
+inline constexpr float kButtonHoverEntryOpacity = 0.80f;
+
+inline constexpr float buttonHoverEase(float elapsed)
+{
+	const float t = std::clamp(elapsed / kButtonHoverSeconds, 0.f, 1.f);
+	return t * (2.f - t);
+}
 
 struct ControlTokens
 {
@@ -390,6 +400,19 @@ inline ControlTokens buttonTokens(const Theme &theme, ButtonVariant variant, Sta
 	out.text = has(state, State::Pressed) ? p.inkOnAccent : p.ink;
 	out.border = has(state, State::Hovered) || has(state, State::Pressed) ? p.borderStrong : p.border;
 	return out;
+}
+
+/// The inset rail uses the already-contrasting foreground of the live button.
+/// Hover starts visible. Press, text and focus use their final tokens at once.
+inline glm::vec4 buttonFeedbackInk(const ControlTokens &tokens, State state, float hover)
+{
+	state = settleState(state);
+	if (!has(state, State::Pressed) && !has(state, State::Hovered))
+		return {};
+	auto ink = tokens.text;
+	if (!has(state, State::Pressed))
+		ink.a *= kButtonHoverEntryOpacity + (1.f - kButtonHoverEntryOpacity) * std::clamp(hover, 0.f, 1.f);
+	return ink;
 }
 
 struct RowTokens

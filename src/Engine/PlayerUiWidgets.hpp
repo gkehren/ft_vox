@@ -151,6 +151,46 @@ struct Label
 	style::Status status{style::Status::Info};
 };
 struct Button { std::string_view value{}; };
+struct PointerPresentation
+{
+	glm::vec2 position;
+	bool primaryHeld{};
+};
+
+struct ButtonHoverTarget
+{
+	ControlId id;
+	Clip bounds;
+	style::ButtonVariant variant;
+	bool operator==(const ButtonHoverTarget &) const = default;
+};
+
+/// One decorative hover per screen. No trail survives a target change.
+class ButtonHover
+{
+public:
+	float advance(std::optional<ButtonHoverTarget> target, float seconds, style::Motion motion)
+	{
+		if (target != m_target)
+		{
+			m_target = target;
+			m_age = 0.f;
+		}
+		else if (m_target)
+			m_age = std::min(m_age + std::max(0.f, seconds), style::kButtonHoverSeconds);
+		return motion == style::Motion::Instant ? 1.f : style::buttonHoverEase(m_age);
+	}
+
+	void reset()
+	{
+		m_target.reset();
+		m_age = 0.f;
+	}
+
+private:
+	std::optional<ButtonHoverTarget> m_target;
+	float m_age{};
+};
 struct Toggle { bool value{}; };
 struct Slider { float value{}; };
 struct ListBox
@@ -258,6 +298,7 @@ public:
 	Clip bounds(const Widget &widget) const { return m_viewport.place(widget.bounds); }
 	const Widget *find(ControlId id) const;
 	const Widget *at(glm::vec2 point) const;
+	std::optional<ButtonHoverTarget> hoveredButton(PointerPresentation pointer) const;
 	bool focusableAt(glm::vec2 point) const { return eligible(at(point)); }
 	const Widget *step(ControlId id, bool reverse) const;
 	void focus(ControlId &current, ControlId next, bool reveal);
@@ -280,9 +321,9 @@ public:
 	bool hasPress() const { return m_pressed != 0; }
 	/// Paint every widget from the design tokens. One Surface per frame keeps
 	/// interactive controls and painted components visually identical.
-	void paint(DrawList &out, FontView font, float scale, ControlId focus, glm::vec2 pointer,
+	void paint(DrawList &out, FontView font, float scale, ControlId focus, PointerPresentation pointer,
 			   const style::Theme &theme = style::baseline(), uint32_t atlasLayers = 0,
-			   float fontScale = 1.f) const;
+			   float fontScale = 1.f, float hoverFeedback = 1.f) const;
 
 private:
 	bool canFocus(const Widget *widget) const;

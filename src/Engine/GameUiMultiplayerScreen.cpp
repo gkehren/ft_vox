@@ -202,6 +202,7 @@ void GameUiSample::setMultiplayerView(MultiplayerView view)
 	if (view.sessionEpoch != m_multiplayer.sessionEpoch || view.launch != m_multiplayer.launch)
 	{
 		cancelPointerPress();
+		m_buttonHover.reset();
 		m_mpError.clear();
 		m_mpErrorOnHost = false;
 	}
