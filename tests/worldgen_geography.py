@@ -58,11 +58,13 @@ def measure(directory):
     if count != expected or len(land) + len(sea) != expected:
         raise ValueError(f"{directory} has an incomplete sample grid")
     parts = list(components(land, width, height))
+    largest_land = max((n for n, _ in parts), default=0)
     return {
         "seed": window["seed"],
         "land_pct": round(100 * len(land) / expected, 2),
         "sea_pct": round(100 * len(sea) / expected, 2),
-        "largest_land_km2": round(max((n for n, _ in parts), default=0) * area, 2),
+        "largest_land_km2": round(largest_land * area, 2),
+        "largest_land_share_pct": round(100 * largest_land / len(land), 2) if land else 0.0,
         "largest_sea_km2": round(max((n for n, _ in components(sea, width, height)), default=0) * area, 2),
         "islands_4_to_63_samples": sum(4 <= n < 64 and not edge for n, edge in parts),
         "islands_64_plus_samples": sum(n >= 64 and not edge for n, edge in parts),

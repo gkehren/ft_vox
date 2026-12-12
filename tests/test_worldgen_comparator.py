@@ -130,6 +130,14 @@ def make_perf(seed: int = 1337, gen_v: int = 3) -> dict:
         },
         "memory_bytes": {
             "drainage_cache_per_worker": 53248,
+            **(
+                {
+                    "province_cache_per_worker": 264,
+                    "worldgen_cache_total_per_worker": 53512,
+                }
+                if gen_v >= 4
+                else {}
+            ),
             "biome_region_dense_scratch_cap": 10650240,
             "biome_region_tiled_scratch_cap": 696960,
             "chunk_target_buffers": 87040,
@@ -799,6 +807,64 @@ class WorldgenComparatorTests(unittest.TestCase):
             rc_bad, _, msgs_bad = wa.compare_summaries(base, c_bad, allow_partial=True)
             self.assertNotEqual(rc_bad, 0)
             self.assertTrue(any("memory_bytes" in m for m in msgs_bad))
+
+    def test_p3_06_strict_v4_memory_validation(self) -> None:
+        base_v3 = make_summary(3)
+        base_v4 = make_summary(4)
+        cand_v4 = make_summary(4)
+
+        # 1. Valid historical v3 report -> accepted.
+        rc, _, msgs = wa.compare_summaries(base_v3, make_summary(3), allow_partial=False)
+        self.assertEqual(rc, 0, f"v3/v3 strict failed: {msgs}")
+
+        # 2. Complete & consistent v4 report -> accepted.
+        rc, _, msgs = wa.compare_summaries(base_v4, cand_v4, allow_partial=False)
+        self.assertEqual(rc, 0, f"v4/v4 strict failed: {msgs}")
+
+        # 3. Valid v3 vs valid v4 -> accepted.
+        rc, _, msgs = wa.compare_summaries(base_v3, cand_v4, allow_partial=False)
+        self.assertEqual(rc, 0, f"v3/v4 strict failed: {msgs}")
+
+        # 4. v4 missing province_cache_per_worker -> rejected in strict, PARTIAL in allow_partial.
+        c_no_prov = make_summary(4)
+        del c_no_prov["perf"]["1337"]["memory_bytes"]["province_cache_per_worker"]
+        rc, _, msgs = wa.compare_summaries(base_v4, c_no_prov, allow_partial=False)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("province_cache_per_worker" in m for m in msgs))
+        rc_p, rep_p, msgs_p = wa.compare_summaries(base_v4, c_no_prov, allow_partial=True)
+        self.assertEqual(rc_p, 0, f"expected partial pass, got {msgs_p}")
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+
+        # 5. v4 missing worldgen_cache_total_per_worker -> rejected in strict.
+        c_no_tot = make_summary(4)
+        del c_no_tot["perf"]["1337"]["memory_bytes"]["worldgen_cache_total_per_worker"]
+        rc, _, msgs = wa.compare_summaries(base_v4, c_no_tot, allow_partial=False)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("worldgen_cache_total_per_worker" in m for m in msgs))
+
+        # 6. v4 mandatory metric set to null -> rejected in strict.
+        for key in ("province_cache_per_worker", "worldgen_cache_total_per_worker"):
+            c_null = make_summary(4)
+            c_null["perf"]["1337"]["memory_bytes"][key] = None
+            rc, _, msgs = wa.compare_summaries(base_v4, c_null, allow_partial=False)
+            self.assertNotEqual(rc, 0, f"null {key} must fail strict")
+            self.assertTrue(any(key in m for m in msgs))
+
+        # 7. v4 inconsistent total -> rejected in BOTH strict AND allow_partial.
+        c_bad_sum = make_summary(4)
+        c_bad_sum["perf"]["1337"]["memory_bytes"]["worldgen_cache_total_per_worker"] = 99999
+        for partial in (False, True):
+            rc, _, msgs = wa.compare_summaries(base_v4, c_bad_sum, allow_partial=partial)
+            self.assertNotEqual(rc, 0, f"inconsistent total must fail (allow_partial={partial})")
+            self.assertTrue(any("inconsistent" in m for m in msgs))
+
+        # 8. Negative value -> rejected in strict and allow_partial.
+        c_neg = make_summary(4)
+        c_neg["perf"]["1337"]["memory_bytes"]["province_cache_per_worker"] = -1
+        for partial in (False, True):
+            rc, _, msgs = wa.compare_summaries(base_v4, c_neg, allow_partial=partial)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(any("non-negative integer" in m for m in msgs))
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ class WorldgenGeographyTests(unittest.TestCase):
             self.assertEqual(res["land_pct"], 20.0)
             self.assertEqual(res["sea_pct"], 80.0)
             self.assertEqual(res["largest_land_km2"], 64.0)
+            self.assertEqual(res["largest_land_share_pct"], 80.0)
             # Sea is one connected component of 320 samples across Ocean/Frozen Ocean/Coral Reef
             self.assertEqual(res["largest_sea_km2"], 320.0)
             self.assertEqual(res["islands_4_to_63_samples"], 1)

@@ -56,29 +56,51 @@ maxima include clipped components, so they give only the area visible in
 the window. Island counts exclude edge components and use 4–63 and ≥64
 samples. Narrow channels and tiny islands can disappear at this stride.
 
-### Off-origin and ultra-macro windows (P3-04)
+### Off-origin and ultra-macro A/B windows (P3-04)
 
 To verify geographic diversity away from the world origin (including far
-negative coordinates) and above the 16,384-block macro scale, the following
-additional windows were measured with `tests/worldgen_geography.py` on combined
-land vs combined sea (`Ocean` + `Frozen Ocean` + `Coral Reef`):
+negative coordinates) and above the 16,384-block macro scale, the following six
+windows were measured identically on historical v3
+(`cc0727627fe0a9de9251bd8ad8f09c0214cdfb51`, CPU-only Release build) and v4 with
+`tests/worldgen_geography.py` on combined land vs combined sea (`Ocean` +
+`Frozen Ocean` + `Coral Reef`):
 
-| Window | Seed | Center | Span / Stride | Land / Sea % | Largest land (km²) | Largest sea (km²) | Small / larger islands | Provinces |
-|---|---:|---|---|---:|---:|---:|---:|---:|
-| Off-origin neg | 1337 | (-12288, -12288) | 16,384 / 64 | 77.34 / 22.66 | 196.06 | 19.14 | 3 / 1 | 139 |
-| Off-origin pos/neg | 1337 | (16384, -8192) | 16,384 / 64 | 77.78 / 22.22 | 205.62 | 20.66 | 2 / 1 | 141 |
-| Off-origin neg | 42 | (-12288, -12288) | 16,384 / 64 | 73.34 / 26.66 | 194.76 | 16.20 | 5 / 0 | 140 |
-| Off-origin pos | 863251 | (12288, 12288) | 16,384 / 64 | 74.87 / 25.13 | 195.16 | 38.11 | 4 / 2 | 142 |
-| Ultra-macro 32k | 1337 | (0, 0) | 32,768 / 128 | 74.09 / 25.91 | 782.07 | 30.87 | 11 / 0 | 428 |
-| Ultra-macro 32k | 42 | (0, 0) | 32,768 / 128 | 75.68 / 24.32 | 806.22 | 40.62 | 10 / 1 | 427 |
+| Window | Seed | Center | Span / Stride | Land % v3 → v4 | Sea % v3 → v4 | Largest land km² v3 → v4 | Largest land share % v3 → v4 | Largest sea km² v3 → v4 | Small / larger islands v3 → v4 | Provinces (v4) |
+|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Off-origin neg | 1337 | (-12288, -12288) | 16,384 / 64 | 78.34 → 77.34 | 21.66 → 22.66 | 209.90 → 196.06 | 99.81 → 94.44 | 3.83 → 19.14 | 4/0 → 3/1 | 139 |
+| Off-origin pos/neg | 1337 | (16384, -8192) | 16,384 / 64 | 79.19 → 77.78 | 20.81 → 22.22 | 212.34 → 205.62 | 99.90 → 98.48 | 3.12 → 20.66 | 2/0 → 2/1 | 141 |
+| Off-origin neg | 42 | (-12288, -12288) | 16,384 / 64 | 77.51 → 73.34 | 22.49 → 26.66 | 207.59 → 194.76 | 99.77 → 98.93 | 3.58 → 16.20 | 7/0 → 5/0 | 140 |
+| Off-origin pos | 863251 | (12288, 12288) | 16,384 / 64 | 78.17 → 74.87 | 21.83 → 25.13 | 209.19 → 195.16 | 99.69 → 97.11 | 3.92 → 38.11 | 0/0 → 4/2 | 142 |
+| Ultra-macro 32k | 1337 | (0, 0) | 32,768 / 128 | 78.56 → 74.09 | 21.44 → 25.91 | 841.71 → 782.07 | 99.79 → 98.31 | 4.15 → 30.87 | 7/0 → 11/0 | 428 |
+| Ultra-macro 32k | 42 | (0, 0) | 32,768 / 128 | 78.68 → 75.68 | 21.32 → 24.32 | 842.48 → 806.22 | 99.73 → 99.22 | 3.49 → 40.62 | 3/0 → 10/1 | 427 |
 
-Land/sea proportions remain consistent away from the origin (73.3–77.8% land,
-22.2–26.7% sea) with combined sea basins up to 38.11 km² at 16k and 40.62 km² at
-32k, and province counts scale cleanly (~140 at 16k, ~428 at 32k). Resolution
-caveat: at stride 128 (0.0164 km²/sample vs 0.0041 km² at stride 64), straits
-narrower than 128 blocks can bridge adjacent land masses into one 4-connected
-window-clipped super-component (782–806 km²), and islands smaller than 4 samples
-(< 0.066 km²) are not resolved.
+Across every off-origin and 32k window, combined sea basins grow 4.5×–11.6×
+(`3.12–4.15 km²` in v3 vs `16.20–40.62 km²` in v4), larger enclosed islands
+(`>= 64` samples) appear where v3 produced none (`0` across all six windows),
+and provinces scale cleanly (~140 at 16k, ~428 at 32k; not applicable to v3).
+At the 32k scale, the single largest 4-connected land component still accounts
+for `98.31–99.22%` of sampled land in v4 (vs `99.73–99.79%` in v3): because
+land covers ~74–76% of the world and stride 128 (`0.0164 km²`/sample) bridges
+straits narrower than 128 blocks while window edges clip outer components, land
+forms a percolating background rather than isolated island continents. This
+structural property is documented as-is for Phase J (`#348`) without
+recalibrating Phase B.
+
+```powershell
+# Reproducing the six A/B windows (run against both v4 and a detached v3 worktree at cc07276)
+$cases = @(
+    @{ tag="s1337_neg12k";   seed=1337;   cx=-12288; cz=-12288; step=64  },
+    @{ tag="s1337_pos16k";   seed=1337;   cx=16384;  cz=-8192;  step=64  },
+    @{ tag="s42_neg12k";     seed=42;     cx=-12288; cz=-12288; step=64  },
+    @{ tag="s863251_pos12k"; seed=863251; cx=12288;  cz=12288;  step=64  },
+    @{ tag="s1337_32k";      seed=1337;   cx=0;      cz=0;      step=128 },
+    @{ tag="s42_32k";        seed=42;     cx=0;      cz=0;      step=128 }
+)
+foreach ($c in $cases) {
+    & $exe --analyze --seed $c.seed --center $c.cx $c.cz --size 256 --step $c.step --csv --no-maps --out-dir "build/geo-ab/$($c.tag)"
+    python tests/worldgen_geography.py "build/geo-ab/$($c.tag)"
+}
+```
 
 ## Reproduction
 

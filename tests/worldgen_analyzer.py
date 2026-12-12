@@ -764,6 +764,18 @@ REQUIRED_MEMORY_KEYS = (
     "process_peak_rss",
 )
 
+# Additional worker-cache memory metrics mandatory for generator v4+.
+REQUIRED_MEMORY_KEYS_V4_EXTRA = (
+    "province_cache_per_worker",
+    "worldgen_cache_total_per_worker",
+)
+
+# Per-version worker-cache components whose sum must equal
+# worldgen_cache_total_per_worker (extend when future phases add caches).
+WORKER_CACHE_COMPONENTS_BY_VERSION: dict[int, tuple[str, ...]] = {
+    4: ("drainage_cache_per_worker", "province_cache_per_worker"),
+}
+
 METRIC_DEFINED_COUNTER: dict[str, str] = {
     "height_land_p50_median": "height_land_defined_windows",
     "height_land_p95_median": "height_land_defined_windows",
@@ -1226,7 +1238,8 @@ def _validate_perf_entry(
         if not isinstance(mem, dict):
             errs.append(f"{ctx}: 'memory_bytes' must be an object (got {type(mem).__name__})")
         else:
-            for req_mk in REQUIRED_MEMORY_KEYS:
+            req_mem_keys = REQUIRED_MEMORY_KEYS + (REQUIRED_MEMORY_KEYS_V4_EXTRA if gen_v >= 4 else ())
+            for req_mk in req_mem_keys:
                 if req_mk not in mem or mem[req_mk] is None:
                     completeness_issues.append(f"{ctx}: missing required memory_bytes['{req_mk}']")
             for mk, mv in mem.items():
@@ -1234,6 +1247,21 @@ def _validate_perf_entry(
                     continue
                 if not _is_int(mv) or mv < 0:
                     errs.append(f"{ctx}: memory_bytes['{mk}'] must be a non-negative integer (got {mv!r})")
+            components = WORKER_CACHE_COMPONENTS_BY_VERSION.get(gen_v)
+            if (
+                components
+                and "worldgen_cache_total_per_worker" in mem
+                and mem["worldgen_cache_total_per_worker"] is not None
+            ):
+                total = mem["worldgen_cache_total_per_worker"]
+                comp_vals = [mem.get(ck) for ck in components]
+                if _is_int(total) and total >= 0 and all(_is_int(v) and v >= 0 for v in comp_vals):
+                    expected_total = sum(comp_vals)
+                    if total != expected_total:
+                        errs.append(
+                            f"{ctx}: inconsistent memory_bytes['worldgen_cache_total_per_worker']={total} "
+                            f"!= sum({', '.join(components)})={expected_total}"
+                        )
 
     return errs
 

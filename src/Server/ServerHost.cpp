@@ -216,7 +216,7 @@ bool ServerHost::activateRemote(sim::PlayerId player)
 		return false;
 	const auto saved = m_savedPlayers.find(player);
 	const bool spawned = saved == m_savedPlayers.end()
-		? m_sim->trySpawnWalkingPlayerOnSurface(player, m_spawnCenter)
+		? m_sim->trySpawnPlayerForAdmission(player, m_spawnCenter)
 		: m_sim->restoreRemotePlayerState(saved->second, m_spawnCenter);
 	if (!spawned)
 		return false;

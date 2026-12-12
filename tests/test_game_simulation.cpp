@@ -842,8 +842,10 @@ void testTerrestrialSpawnSafety(ThreadPool &pool)
 	}
 
 	// 7b. Open-ocean region (v4 seed 1337 at (592, -96) is inside a 256x256
-	//     all-ocean window): terrestrial walking spawn refuses cleanly, and
-	//     spawnPlayerOnSurface falls back to flight without loading extra chunks.
+	//     all-ocean window): terrestrial walking spawn refuses cleanly, while
+	//     the shared open-water surface fallback succeeds for both solo and
+	//     multiplayer admission (walking/swimming, no arbitrary flight, no
+	//     extra chunks loaded) and for invalid remote restore.
 	{
 		sim::GameSimulation sim(&pool);
 		sim::GameSimulation::Config cfg;
@@ -857,17 +859,124 @@ void testTerrestrialSpawnSafety(ThreadPool &pool)
 		CHECK(!sim.trySpawnWalkingPlayerOnSurface(remote, oceanCenter),
 			  "all-ocean region refuses walking terrestrial spawn");
 		CHECK(!sim.playerPositioned(remote),
-			  "failed walking spawn leaves remote session unpositioned");
+			  "failed terrestrial spawn leaves remote session unpositioned");
 		CHECK(sim.world()->chunkCount() == chunksBefore,
 			  "bounded ocean spawn search loads no extra chunks");
 
-		const glm::dvec3 fallbackEye = sim.spawnPlayerOnSurface(oceanCenter);
-		CHECK(sim.playerFlight(), "all-ocean fallback enables flight");
-		CHECK(fallbackEye.y >= 100.0 - 1e-6, "all-ocean fallback places eye safely above sea level");
-		CHECK(sim.playerSnapshot().status != nullptr && sim.playerSnapshot().status[0] != '\0',
-			  "all-ocean fallback reports explicit status");
+		// Multiplayer admission in all-ocean region succeeds on open water
+		// surface without granting flight.
+		CHECK(sim.trySpawnPlayerForAdmission(remote, oceanCenter),
+			  "multiplayer admission succeeds via open-water surface fallback");
+		CHECK(sim.playerPositioned(remote) && !sim.playerFlight(remote),
+			  "ocean admission positions remote player without granting flight");
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = sim.playerFeet(remote);
+			physics::QueryStats qs;
+			CHECK(physics::clearAndDry(world, body.bounds(), qs),
+				  "ocean admission body volume above water is clear and dry");
+			const auto below = world.sample({static_cast<int>(std::floor(body.position.x)),
+											 static_cast<int>(std::floor(body.position.y)) - 1,
+											 static_cast<int>(std::floor(body.position.z))});
+			CHECK(below.available && below.medium == physics::Medium::Water,
+				  "ocean admission sits directly on open water surface");
+		}
 		CHECK(sim.world()->chunkCount() == chunksBefore,
-			  "all-ocean fallback loads no extra chunks");
+			  "ocean admission loads no extra chunks");
+
+		// Invalid remote restore (embedded deep in seabed solid rock) falls
+		// back cleanly to the open-water surface without granting flight.
+		const sim::PlayerId returning = sim.createPlayer();
+		worldsave::RemotePlayerState embedded{};
+		embedded.id = returning;
+		embedded.pose.x = 592.5;
+		embedded.pose.y = 5.0; // deep inside solid bedrock/stone
+		embedded.pose.z = -95.5;
+		embedded.pose.flight = false;
+		CHECK(sim.restoreRemotePlayerState(embedded, oceanCenter),
+			  "invalid remote restore in ocean world falls back safely");
+		CHECK(sim.playerPositioned(returning) && !sim.playerFlight(returning),
+			  "invalid remote restore keeps walking/swimming permissions");
+
+		// Solo spawn in all-ocean region uses the same safe water-surface fallback.
+		const glm::dvec3 soloEye = sim.spawnPlayerOnSurface(oceanCenter);
+		CHECK(!sim.playerFlight(), "solo ocean fallback stays non-flight at water surface");
+		CHECK(soloEye.y > static_cast<double>(TerrainGenerator::SEA_LEVEL),
+			  "solo ocean fallback places eye above sea level");
+		CHECK(sim.playerSnapshot().status != nullptr && sim.playerSnapshot().status[0] != '\0',
+			  "solo ocean fallback reports explicit status");
+		CHECK(sim.world()->chunkCount() == chunksBefore,
+			  "solo ocean fallback loads no extra chunks");
+	}
+
+	// 7c. Unavailable chunks: no terrestrial or admission spawn accepted on
+	//     unknown voxels; solo fallback validates upward into open sky.
+	{
+		sim::GameSimulation sim(&pool);
+		sim::GameSimulation::Config cfg;
+		cfg.seed = 1337;
+		const glm::dvec3 origin(8.5, 100.0, 8.5);
+		sim.initialize(cfg, origin);
+		// Deliberately do NOT bootstrapTerrain(): all chunks are unavailable.
+		const sim::PlayerId remote = sim.createPlayer();
+		CHECK(!sim.trySpawnWalkingPlayerOnSurface(remote, origin),
+			  "unloaded terrain refuses terrestrial spawn");
+		CHECK(!sim.trySpawnPlayerOnWaterSurface(remote, origin),
+			  "unloaded terrain refuses water-surface fallback");
+		CHECK(!sim.trySpawnPlayerForAdmission(remote, origin),
+			  "unloaded terrain refuses multiplayer admission");
+		CHECK(!sim.playerPositioned(remote),
+			  "unloaded terrain leaves remote session unpositioned");
+
+		const glm::dvec3 fallbackEye = sim.spawnPlayerOnSurface(origin);
+		CHECK(sim.playerFlight(), "solo unloaded fallback enables flight");
+		CHECK(fallbackEye.y >= static_cast<double>(CHUNK_HEIGHT),
+			  "solo unloaded fallback validates upward into open sky");
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = sim.playerFeet();
+			physics::QueryStats qs;
+			CHECK(physics::clearAndDry(world, body.bounds(), qs),
+				  "solo unloaded fallback body volume is clear and dry");
+		}
+	}
+
+	// 7d. High-relief flight fallback: when a column has solid rock above y=100
+	//     and no dry/water surface is available (unloaded neighbors + lava cap),
+	//     solo flight fallback must clear the high relief instead of spawning
+	//     inside solid stone at y=100.
+	{
+		sim::GameSimulation sim(&pool);
+		sim::GameSimulation::Config cfg;
+		cfg.seed = 1337;
+		const glm::dvec3 origin(8.5, 100.0, 8.5);
+		sim.initialize(cfg, origin);
+		sim.world()->generateInitialAreaVoxels(glm::vec3(origin), 0); // only chunk (0,0)
+		// Build a solid stone pillar up to y=120 at (8,8) and cap the single
+		// chunk's open top at y=254 with lava so neither dry land nor water
+		// surface is available anywhere in the loaded chunk.
+		for (int z = 0; z < static_cast<int>(CHUNK_SIZE); ++z)
+			for (int x = 0; x < static_cast<int>(CHUNK_SIZE); ++x)
+				sim.placeVoxel({x + 0.5f, 254.5f, z + 0.5f}, LAVA);
+		for (int y = 95; y <= 120; ++y)
+			sim.placeVoxel({8.5f, y + 0.5f, 8.5f}, STONE);
+		sim.pumpWorld();
+
+		const glm::dvec3 fallbackEye = sim.spawnPlayerOnSurface(origin);
+		CHECK(sim.playerFlight(), "high-relief lava-capped chunk triggers solo flight fallback");
+		CHECK(sim.playerFeet().y >= 121.0,
+			  "solo flight fallback clears solid relief above y=100");
+		CHECK(fallbackEye.y > sim.playerFeet().y, "solo flight fallback returns valid eye");
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = sim.playerFeet();
+			physics::QueryStats qs;
+			CHECK(physics::clearAndDry(world, body.bounds(), qs),
+				  "high-relief fallback body volume has zero solid/lava overlap");
+		}
 	}
 }
 } // namespace
