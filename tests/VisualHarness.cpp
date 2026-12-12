@@ -1,4 +1,5 @@
 #include "VisualHarness.hpp"
+#include "Renderer/BiomeFog.hpp"
 
 #include "Vulkan/ImageBarrier.hpp"
 #include "Vulkan/VkLoadLibrary.hpp"
@@ -277,10 +278,13 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 		m_renderer.postSettings().underwaterSurfaceY =
 			world.waterSurfaceAbove(glm::ivec3(glm::floor(m_camera.getPosition())));
 	}
+	auto shader = m_shader;
+	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
 	m_renderer.updateFrameUBO(m_frameSlot, m_camera, static_cast<float>(m_extent.width),
-							  static_cast<float>(m_extent.height), farPlane, time, m_shader,
+							  static_cast<float>(m_extent.height), farPlane, time, shader,
 							  m_renderSettings.shadowCascadeFar, underwater,
-                              m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight);
+							  m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight,
+							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)));
 
 	m_chunkManager->updateVisibility(m_camera, static_cast<int>(m_extent.width),
 									 static_cast<int>(m_extent.height), m_renderSettings);

@@ -192,7 +192,7 @@ void drawAtmosphere(debugui::UiState &s, DeveloperUiFrame &frame)
 	auto &sp = *frame.shader;
 
 	ImGui::Checkbox("Automatic atmosphere", &sp.automaticAtmosphere);
-	ui::helpMarker("Derives fog color/density and ambient/diffuse from the day cycle every frame.");
+	ui::helpMarker("Fog follows nearby biomes, time of day and view distance. Humid lowlands are mistiest at dawn.");
 
 	ImGui::SeparatorText("Fog");
 	// While automatic the engine overwrites fog each frame — show the live
@@ -201,7 +201,7 @@ void drawAtmosphere(debugui::UiState &s, DeveloperUiFrame &frame)
 	ImGui::BeginDisabled(sp.automaticAtmosphere);
 	ImGui::SliderFloat("Start", &sp.fogStart, 0.f, maxStart);
 	ImGui::SliderFloat("End", &sp.fogEnd, sp.automaticAtmosphere ? 0.f : sp.fogStart + 1.f, maxEnd);
-	ImGui::SliderFloat("Density", &sp.fogDensity, 0.f, 1.f);
+	ImGui::SliderFloat("Density", &sp.fogDensity, 0.f, sp.automaticAtmosphere ? std::max(1.f, sp.fogDensity) : 1.f);
 	if (sp.automaticAtmosphere)
 		ImGui::ColorEdit3("Color", &sp.fogColor.x, ImGuiColorEditFlags_NoInputs);
 	else

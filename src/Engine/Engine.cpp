@@ -1,4 +1,5 @@
 #include "Engine/Engine.hpp"
+#include "Renderer/BiomeFog.hpp"
 #include "Engine/FramePacing.hpp"
 #include "Engine/EngineMultiplayer.hpp"
 
@@ -758,6 +759,8 @@ void Engine::tickDayCycle(double dt)
 			shaderParams.dayTime += 1.f;
 	}
 	updateAutomaticAtmosphere(shaderParams, renderSettings.maxRenderDistance);
+	if (shaderParams.automaticAtmosphere && renderBridge)
+		atmosphere::applyClimate(shaderParams, renderBridge->sampleFogClimate(camera.getPosition()));
 }
 
 void Engine::tickStreaming(double dt)
@@ -1961,7 +1964,8 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 							static_cast<float>(pixelW), static_cast<float>(pixelH), farPlane,
 							static_cast<float>(currentFrame), shaderParams,
 							renderSettings.shadowCascadeFar, underwater,
-                            renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f);
+							renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f,
+							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)));
 }
 
 gameui::HudView Engine::playerHudView() const

@@ -145,8 +145,6 @@ float rawOpaqueDepth(vec2 uv)
     return texelFetch(sceneDepth, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;
 }
 
-bool isSkyDepth(float raw) { return raw >= 0.999; }
-
 // Validate the entire bilinear color footprint, not only its nearest depth texel.
 // All four texels must sit behind the water surface (no foreground recovery)
 // and within tolerance of `expected` (no disocclusion jumps across a silhouette).
@@ -362,21 +360,22 @@ void main()
     // ---------------------------------------------------------------------------
     // Camera-space refraction + true optical path.
     // ---------------------------------------------------------------------------
-    vec2 margin = pc.invScreen * 1.5;
-    vec2 screenUV = clamp(gl_FragCoord.xy * pc.invScreen, margin, 1.0 - margin);
+    vec2 margin = pc.invScreen * 0.5;
+    vec2 screenUV = gl_FragCoord.xy * pc.invScreen;
     vec3 surfaceView = viewPosAt(screenUV, surfaceDepth);
 
-    // Distort in CAMERA space: the screen offset of a refracted ray follows
-    // the view-space normal, not the world-space one (the old world-space
-    // offset rotated wrongly with the camera).
+    // Only the wave slope displaces the background. The flat plane's
+    // view-space normal would shift the whole seabed and bend it back at
+    // the edge of the viewport. Project a bounded lateral displacement
+    // with the same pixel scale on both axes (negative-height viewport).
     float linOpaque = opaqueViewDepth(screenUV);
     float columnGate = clamp(linOpaque - surfaceDepth, 0.0, 64.0);
-    vec2 edge = min(screenUV, 1.0 - screenUV);
-    float edgeFade = smoothstep(0.0, 0.04, min(edge.x, edge.y));
-    vec3 Nview = mat3(frame.view) * N;
-    vec2 distort = underside
-                       ? vec2(0.0)
-                       : Nview.xy * refractionStr * 2.0 * edgeFade * smoothstep(0.0, 0.8, columnGate);
+    vec3 slope = mat3(frame.view) * (N - geoN);
+    vec2 projectionScale = vec2(frame.projection[0][0], -frame.projection[1][1]);
+    float travel = min(columnGate, 8.0) / max(linOpaque, 0.001);
+    vec2 distort = underside ? vec2(0.0) : slope.xy * projectionScale * (refractionStr * 4.0 * travel);
+    vec2 room = max(min(screenUV, 1.0 - screenUV) - margin, vec2(0.0));
+    distort *= smoothstep(vec2(0.0), max(3.0 * abs(distort), 2.0 * pc.invScreen), room);
     vec2 refrUV = screenUV;
     // Reject foreground and disocclusion jumps. A bounded backoff preserves shorelines.
     for (int i = 0; i < 4; ++i)
@@ -420,6 +419,9 @@ void main()
     }
     else if (bgSky)
     {
+        // Beyond the resident seabed (including surface-only LOD), the
+        // opaque clear color is daylight blue even at midnight.
+        scene = vec3(0.0);
         column = WATER_SKY_COLUMN;
         depthBelow = WATER_SKY_COLUMN;
     }
@@ -447,6 +449,18 @@ void main()
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
     scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);
     vec3 waterBody = transmitted + WATER_SCATTER_COLOR * scatterAmt * (vec3(scatterLight) + localLight * 0.2);
+
+    // Distant meshes only retain the top of each water column. Fade the
+    // floor into the same deep-water scatter before that chunk boundary.
+    // Use horizontal range so climbing vertically preserves the near bed.
+    if (!underside && topMask > 0.95)
+    {
+        float range = max(frame.waterSurfaceParams.w, 1.0);
+        float floorRange = length((vFragPos - frame.viewPos.xyz).xz) + column * length(V.xz);
+        float offshore = bgSky ? 1.0 : smoothstep(0.50 * range, 0.86 * range, floorRange);
+        float moonFill = 0.075 * nightFactor * skyReach * vSkyLight;
+        waterBody = mix(waterBody, WATER_SCATTER_COLOR * (scatterLight + moonFill), offshore);
+    }
 
     // Fresnel + analytic sky reflection
     vec3 R = reflect(-V, Nf);

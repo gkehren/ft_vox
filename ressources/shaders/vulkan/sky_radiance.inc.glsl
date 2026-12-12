@@ -9,7 +9,7 @@ vec3 analyticSkyRadiance(vec3 R, float day, float sunset, float night) {
     vec3 horizon = vec3(0.36, 0.62, 0.92) * day
                  + vec3(0.95, 0.35, 0.12) * sunset
                  + vec3(0.006, 0.010, 0.024) * night;
-    horizon = mix(horizon, frame.fogColor.rgb, 0.12);
+    horizon = mix(horizon, frame.fogColor.rgb, mix(0.12, 0.72, frame.fogColor.w));
     float grad = pow(1.0 - h, 2.8);
     vec3 sky = mix(zenith, horizon, grad);
 

@@ -171,7 +171,7 @@ void main()
             ivec2 depthSize = ivec2(vec2(textureSize(sceneDepthBuffer, 0)));
             ivec2 texel = clamp(ivec2(vUV * vec2(depthSize)), ivec2(0), depthSize - 1);
             float depth = texelFetch(sceneDepthBuffer, texel, 0).r;
-            bool skyPixel = depth >= 0.999;
+            bool skyPixel = isSkyDepth(depth);
             vec3 viewPos = underwaterViewPos(vUV, depth);
             float sceneLength = max(length(viewPos), 1e-4);
             // sceneDistance locates the reconstructed geometry; waterDistance

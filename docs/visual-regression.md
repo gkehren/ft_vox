@@ -71,6 +71,8 @@ toggle described in §4.)
 | `cave_emissive` | Block light, emissive blocks, bloom, dark-scene exposure |
 | `water_shore` | Refraction, absorption, foam and the deep → shallow → shoreline → terrain transition (camera stands in the water looking back at a low beach) |
 | `sunset` | Low sun angle, god rays, fog/horizon gradient |
+| `fog_frost_dawn` | Cold morning haze over snowy terrain at 128 blocks of view distance |
+| `fog_dry_sunset` | Warm forward scattering toward sunset in a dry biome at the same distance |
 | `midnight` | Moon/stars, night exposure |
 | `mob_lighting` | Entity vs terrain lighting consistency |
 | `item_entities` | Dropped-item mini-cubes (issue #229): per-instance block-atlas layers, derived local light, presentation spin on a flattened grass pad; an entity-free base frame proves the items contribute pixels |
@@ -81,6 +83,7 @@ toggle described in §4.)
 | `water_shallow_top` | Vertical view over the audit-lake shelf ladder (104/102/98): floor readable at the shallow end, absorption monotone with depth (water surface rework) |
 | `water_shallow_grazing` | Natural shoreline from 0.4 m above the surface looking along the coast: contact foam band, readable floor at the rives, continuous surface (water surface rework) |
 | `water_deep_horizon` | Open water to the horizon from just above the surface: far field stays water (never overwritten sky) and the field is continuous toward the horizon (water surface rework) |
+| `water_flight` | Night flight above the ocean on seed 863251. Checks distant seabed continuity, screen edges and the transition to surface-only water. The optical diagnostic also compares a fixed lake column from 40 and 120 blocks above it. |
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
 | `deep_cave_lake` | Natural flooded cavern in seed 863251 with ore-lit rock, grazing reflections and a distant opening |
 | `cave_submerged_lava` | A sealed shaft with lava below twenty metres of water. At least three quarters of its central 16×16 pixels must remain visibly warm |

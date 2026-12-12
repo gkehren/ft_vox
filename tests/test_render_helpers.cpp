@@ -3,6 +3,7 @@
 
 #include <Renderer/ShadowCascades.hpp>
 #include <Renderer/Lighting.hpp>
+#include <Renderer/BiomeFog.hpp>
 #include <Renderer/FrameUBO.hpp>
 #include <Renderer/MaterialTable.hpp>
 #include <Renderer/PostDefaults.hpp>
@@ -309,6 +310,41 @@ int main()
 		const float highY = lighting::exponentialHeightFogFactor(150.f, 180.f, 180.f, dens, hf, 64.f);
 		if (!(lowY > highY))
 			ok = fail("fog factor must decrease with height above fog base");
+	}
+
+	// The same view in contrasting climates, including both solar horizons.
+	{
+		auto fogAt = [](BiomeType biome, float time) {
+			ShaderParameters p{};
+			p.dayTime = time;
+			updateAutomaticAtmosphere(p, 512);
+			atmosphere::applyClimate(p, atmosphere::climate(biome));
+			return p;
+		};
+		const auto frozen = fogAt(BIOME_GLACIER, 0.5f);
+		const auto desert = fogAt(BIOME_DESERT, 0.5f);
+		if (frozen.fogColor.b <= frozen.fogColor.r || desert.fogColor.r <= desert.fogColor.b)
+			ok = fail("daylight must distinguish cold and warm haze");
+		const auto morning = fogAt(BIOME_SWAMP, 0.23f);
+		const auto evening = fogAt(BIOME_SWAMP, 0.77f);
+		if (morning.fogStart >= evening.fogStart || morning.fogDensity <= evening.fogDensity ||
+		    morning.fogColor.g <= evening.fogColor.g)
+			ok = fail("humid dawn must be denser and paler than dusk");
+		for (int i = 0; i < BIOME_COUNT; ++i)
+		{
+			const auto biome = static_cast<BiomeType>(i);
+			const auto night = fogAt(biome, 0.f);
+			if (night.fogColor != fogAt(biome, 1.f).fogColor || night.fogColor.b >= 0.1f ||
+			    night.fogStart <= 0.f || night.fogEnd <= night.fogStart)
+				ok = fail("night fog must be dark, ordered and continuous at midnight");
+		}
+		ShaderParameters manual{};
+		manual.automaticAtmosphere = false;
+		const auto original = manual;
+		atmosphere::applyClimate(manual, atmosphere::climate(BIOME_SWAMP));
+		if (manual.fogStart != original.fogStart || manual.fogEnd != original.fogEnd ||
+		    manual.fogDensity != original.fogDensity || manual.fogColor != original.fogColor)
+			ok = fail("manual fog must survive biome changes");
 	}
 
 	// --- Automatic atmosphere: day-time derivation + view-distance scaling ---

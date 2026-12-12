@@ -89,6 +89,14 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     vec3 fogCol = mix(frame.fogColor.rgb, aerialSky, 0.55);
     f.color = mix(fogCol, vec3(1.0, 0.72, 0.42), sunsetFactor * 0.25);
 
+    if (frame.fogColor.w > 0.5) {
+        // Forward scattering is strongest looking into a low sun. The CPU
+        // already resolved the local biome and time of day in linear light.
+        vec3 viewRay = (worldPos - frame.viewPos.xyz) / max(dist, 0.001);
+        float forward = max(dot(viewRay, frame.sunDir.xyz), 0.0);
+        float aureole = pow(forward, 6.0) * (0.10 * frame.skyParams.y + 0.42 * sunsetFactor);
+        f.color = frame.fogColor.rgb + vec3(1.0, 0.61, 0.29) * aureole;
+    }
     f.desaturation = mix(1.0, kAtmosphereDesatMin, f.amount);
     return f;
 }

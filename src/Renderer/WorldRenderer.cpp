@@ -424,7 +424,7 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 
 void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH,
 									 float farPlane, float time, const ShaderParameters &params,
-									 float shadowCascadeFar, bool underwater, float eyeSkylight)
+									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange)
 {
 	m_time = time;
 	m_lastCamPos = camera.getPosition();
@@ -453,7 +453,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.cascadeMatrix2 = m_cascadeMatrices[2];
 	ubo.viewPos = glm::vec4(camera.getPosition(), 1.0f);
 	ubo.lightDirection = glm::vec4(m_lightDir, 0.0f);
-	ubo.fogColor = glm::vec4(params.fogColor, 1.0f);
+	ubo.fogColor = glm::vec4(params.fogColor, params.automaticAtmosphere ? 1.f : 0.f);
 	ubo.fogParams = glm::vec4(params.fogStart, params.fogEnd, params.fogDensity, params.fogHeightFalloff);
 	packFrameLightVisual(params, ubo.lightParams, ubo.visualParams);
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
@@ -489,7 +489,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.waterParams = glm::vec4(params.waterWaveStrength, params.waterRefraction, params.waterSpecular,
 								params.waterFoamStrength);
 	ubo.waterSurfaceParams = glm::vec4(glm::clamp(params.waterRoughness, 0.04f, 0.35f),
-									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), 0.0f);
+									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), seabedRange);
 
 	const auto waterTier = m_postSettings.qualityPreset;
 	ubo.waterQuality = glm::vec4(

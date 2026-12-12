@@ -1413,6 +1413,54 @@ std::vector<SceneSpec> buildSceneTable()
 		run.harness.post().qualityPreset = GraphicsQualityPreset::High;
 	};
 
+	// Automatic fog at a short view distance, using the same view scaling
+	// as the game. Select actual generated biomes and face the low sun.
+	auto addFogScene = [&](const char *name, bool cold) {
+		scenes.push_back({});
+		auto &scene = scenes.back();
+		scene.name = name;
+		scene.seed = 4217;
+		scene.dayTime = cold ? 0.25f : 0.75f;
+		scene.time = 11.f;
+		scene.areaRadiusChunks = 8;
+		scene.spot = [cold](SceneRun &run) {
+			auto &h = run.harness;
+			for (int x = -8192; x <= 8192; x += 64)
+			{
+				const auto sample = h.terrain().getTerrainSample(x, 8);
+				const auto biome = sample.biome;
+				const bool match = cold ? biome == BIOME_SNOWY_TAIGA || biome == BIOME_SNOWY_TUNDRA
+				                        : biome == BIOME_SAVANNA || biome == BIOME_DESERT;
+				if (!match) continue;
+				h.camera().setPosition({float(x), float(sample.postErosionHeight + 16), 8.f});
+				h.camera().setYawPitch(cold ? 12.f : 168.f, -11.f);
+				h.renderSettings().maxRenderDistance = 128;
+				deriveSceneAtmosphere(h.shader(), 128);
+				return;
+			}
+			throw std::runtime_error("fog scene could not locate its biome");
+		};
+	};
+	addFogScene("fog_frost_dawn", true);
+	addFogScene("fog_dry_sunset", false);
+
+	// Flight across the old raw-depth 0.999 cutoff. Keep the seabed in
+	// view on both sides of the cutoff and all the way to the screen edges.
+	scenes.push_back({});
+	auto &flight = scenes.back();
+	flight.name = "water_flight";
+	flight.seed = 863251;
+	flight.dayTime = 0.f;
+	flight.time = 11.f;
+	flight.areaRadiusChunks = 10;
+	flight.spot = [](SceneRun &run) {
+		auto &h = run.harness;
+		const auto col = findDeepWaterColumn(h.terrain(), 40);
+		h.camera().setPosition({float(col.x + 64), float(TerrainGenerator::SEA_LEVEL + 48), float(col.y)});
+		h.camera().setYawPitch(180.f, -38.f);
+		h.renderSettings().minRenderDistance = 80;
+	};
+
 	return scenes;
 }
 
@@ -2805,6 +2853,22 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 				 " vs far " + std::to_string(farField.meanG) + ")");
 	}
 
+	// The same six-block column seen from either side of raw depth 0.999
+	// must retain its optical length. Sample the center of the flat shelf.
+	auto flightColumn = [&](float altitude) {
+		harness.camera().setPosition({16.f, 105.f + altitude, -15.f});
+		harness.camera().setYawPitch(180.f, -89.f);
+		const auto frame = harness.renderFrame(kTime, {});
+		if (!frame.valid() || harness.lastNonFiniteSamples() != 0) return -1;
+		return int(frame.pixels[(size_t(frame.height / 2) * frame.width + frame.width / 2) * 4 + 1]);
+	};
+	const int low = flightColumn(40.f);
+	const int high = flightColumn(120.f);
+	need(low > 0 && high > 0 && std::abs(low - high) < 6, errors,
+		 "flight changed optical thickness (" + std::to_string(low) + " vs " + std::to_string(high) + ")");
+	harness.camera().setPosition({20.f, 108.f, 0.f});
+	harness.camera().setYawPitch(180.f, -12.f);
+
 	// --- view 3: Fresnel -----------------------------------------------------
 	harness.shader().waterDebugView = 3.0f;
 	const RgbaImage fres = harness.renderFrame(kTime, {});
@@ -3466,8 +3530,8 @@ int main(int argc, char **argv)
 					 " auto_exposure_noon, auto_exposure_cave, auto_exposure_adaptation,"
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
-					 " water_deep_horizon, water_reflect_edge, water_cave_pool, water_cave_lava,"
-					 " deep_cave_lake, cave_submerged_lava,"
+					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
+					 " deep_cave_lake, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, resize_check)\n";

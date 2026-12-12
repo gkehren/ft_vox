@@ -3,6 +3,10 @@
 // (water.frag.glsl) and the camera-underwater path (composite.frag.glsl).
 // Rates are per metre in linear-light HDR (issue #135 pipeline).
 
+// D32 is cleared to 1 and opaque geometry writes with LESS. Even 0.999
+// is a real floor hit at ordinary flight distances (near plane 0.1).
+bool isSkyDepth(float raw) { return raw >= 1.0; }
+
 // Beer-Lambert absorption: red dies first -> teal body.
 const vec3 WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35;
 // The hot core fades as a warm emitter through water. Applying the full

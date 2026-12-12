@@ -13,6 +13,7 @@
 #include <Camera/Camera.hpp>
 #include <Engine/Profiler.hpp>
 #include <Renderer/Lighting.hpp>
+#include <Renderer/BiomeFog.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Vulkan/VkCommands.hpp>
 #include <Vulkan/StagingRing.hpp>
@@ -1429,6 +1430,35 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const g
 	const auto c1 = lighting::lerpLocalVoxelLight(c01, c11, fy);
 
 	return lighting::lerpLocalVoxelLight(c0, c1, fz);
+}
+
+glm::vec2 RenderWorldBridge::sampleFogClimate(const glm::vec3 &worldPos) const
+{
+	// A fixed 8-block lattice avoids snapping the sample set to the camera.
+	// The compact kernel reaches zero with zero slope at its 24-block edge.
+	const glm::vec2 eye(worldPos.x, worldPos.z);
+	const glm::ivec2 base(glm::floor(eye / 8.f));
+	glm::vec2 climate(0.f);
+	float weight = 0.f;
+	std::shared_lock<std::shared_mutex> lock(m_mutex);
+	for (int z = -2; z <= 3; ++z)
+		for (int x = -2; x <= 3; ++x)
+		{
+			const glm::ivec2 column = (base + glm::ivec2(x, z)) * 8;
+			const glm::vec2 delta = (glm::vec2(column) - eye) / 24.f;
+			const float w = 1.f - glm::dot(delta, delta);
+			if (w <= 0.f) continue;
+			const int cx = floorDivChunk(column.x);
+			const int cz = floorDivChunk(column.y);
+			const auto it = m_chunks.find({cx, 0, cz});
+			if (it == m_chunks.end() || !it->second || !it->second->isVoxelBackingReadable())
+				continue;
+			const int index = (column.y - cz * CHUNK_SIZE) * CHUNK_SIZE + column.x - cx * CHUNK_SIZE;
+			const auto biome = it->second->worldChunk()->biomeTypes[index];
+			climate += atmosphere::climate(biome) * (w * w);
+			weight += w * w;
+		}
+	return weight > 0.f ? climate / weight : atmosphere::climate(BIOME_PLAINS);
 }
 
 lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLight(const glm::vec3 &worldPos) const
