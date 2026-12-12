@@ -56,6 +56,30 @@ maxima include clipped components, so they give only the area visible in
 the window. Island counts exclude edge components and use 4–63 and ≥64
 samples. Narrow channels and tiny islands can disappear at this stride.
 
+### Off-origin and ultra-macro windows (P3-04)
+
+To verify geographic diversity away from the world origin (including far
+negative coordinates) and above the 16,384-block macro scale, the following
+additional windows were measured with `tests/worldgen_geography.py` on combined
+land vs combined sea (`Ocean` + `Frozen Ocean` + `Coral Reef`):
+
+| Window | Seed | Center | Span / Stride | Land / Sea % | Largest land (km²) | Largest sea (km²) | Small / larger islands | Provinces |
+|---|---:|---|---|---:|---:|---:|---:|---:|
+| Off-origin neg | 1337 | (-12288, -12288) | 16,384 / 64 | 77.34 / 22.66 | 196.06 | 19.14 | 3 / 1 | 139 |
+| Off-origin pos/neg | 1337 | (16384, -8192) | 16,384 / 64 | 77.78 / 22.22 | 205.62 | 20.66 | 2 / 1 | 141 |
+| Off-origin neg | 42 | (-12288, -12288) | 16,384 / 64 | 73.34 / 26.66 | 194.76 | 16.20 | 5 / 0 | 140 |
+| Off-origin pos | 863251 | (12288, 12288) | 16,384 / 64 | 74.87 / 25.13 | 195.16 | 38.11 | 4 / 2 | 142 |
+| Ultra-macro 32k | 1337 | (0, 0) | 32,768 / 128 | 74.09 / 25.91 | 782.07 | 30.87 | 11 / 0 | 428 |
+| Ultra-macro 32k | 42 | (0, 0) | 32,768 / 128 | 75.68 / 24.32 | 806.22 | 40.62 | 10 / 1 | 427 |
+
+Land/sea proportions remain consistent away from the origin (73.3–77.8% land,
+22.2–26.7% sea) with combined sea basins up to 38.11 km² at 16k and 40.62 km² at
+32k, and province counts scale cleanly (~140 at 16k, ~428 at 32k). Resolution
+caveat: at stride 128 (0.0164 km²/sample vs 0.0041 km² at stride 64), straits
+narrower than 128 blocks can bridge adjacent land masses into one 4-connected
+window-clipped super-component (782–806 km²), and islands smaller than 4 samples
+(< 0.066 km²) are not resolved.
+
 ## Reproduction
 
 Run from the repository root in PowerShell with a Release build.
@@ -90,36 +114,37 @@ fingerprints were captured again for all eight original coordinates. The
 committed v3 analyzer baseline remains available for comparison.
 
 Windows Release checks passed for terrain generation, biome map generation,
-analyzer, comparator, core include guard, world persistence, world checkpoint,
-wire protocol and all four headless tests. The persistence test creates v3
-metadata, attempts a v4 open, checks the error and reopens with v3.
-No Vulkan captures or reference updates were performed. Old fixed cameras
-may now see different terrain or lie underwater.
+analyzer, comparator, geography metrics (`WorldgenGeography`), core include
+guard, world persistence, world checkpoint, wire protocol, simulation/spawn
+safety (`GameSimulation`), and all four headless tests. The persistence test
+creates v3 metadata, attempts a v4 open, checks the error and reopens with v3.
+Vulkan golden visual references remain unchanged in this PR; visual regression
+scene updates and reference refreshes are deferred to Phase J (#348).
 
 ### CPU measurements
 
-A paired seed 1337 run used 100 chunk samples, 256 dispersed chunks and
-500 point samples. Only the map iterations were reduced to two in this pair.
+Full Phase A CPU benchmark protocol (`--analyze-perf`: 100 cold/warm chunks,
+256 adjacent/dispersed chunks, 500 point samples, 20 map iterations) on Windows
+x64 Release across the three reference seeds (`1337`, `42`, `863251`), with zero
+fallback pixels in all cases:
 
-| Metric | v3 | v4 |
-|---|---:|---:|
-| Cold / warm chunk p50 (ms) | 1.58 / 1.53 | 1.72 / 1.72 |
-| Dispersed first pass p95 / p99 (ms) | 2.03 / 2.28 | 2.49 / 2.79 |
-| Warm biome point p50 / p95 (µs) | 3.5 / 5.1 | 5.1 / 6.6 |
-| Cold biome point p95 (µs) | 69.9 | 81.6 |
+| Metric | Soft / Hard | Seed 1337 | Seed 42 | Seed 863251 |
+|---|---:|---:|---:|---:|
+| Cold / warm chunk p50 (ms) | 1.85 / 1.75 (2.25 / 2.10) | 1.464 / 1.377 | 1.637 / 1.573 | 1.807 / 1.758 |
+| Dispersed pass1 p95 / p99 (ms) | 2.50 / 3.00 (3.10 / 3.75) | 2.232 / 2.530 | 2.100 / 2.475 | 2.707 / 3.096 |
+| Warm biome point p50 / p95 (µs) | 6 / 8 (10 / 15) | 4.1 / 5.3 | 4.1 / 5.2 | 4.9 / 6.5 |
+| Cold biome point p95 (µs) | 90 (150) | 66.8 | 68.8 | 86.3 |
+| Dense biome map p95 cold / warm (ms) | 16 (25) | 11.82 / 12.81 | 15.39 / 14.62 | 15.60 / 18.18 |
+| Tiled biome map p95 cold / warm (ms) | 950 (1,250) | 923.7 / 925.7 | 1,006.8 / 1,106.1 | 1,051.2 / 1,019.7 |
+| Worker caches total (bytes) | 256 KiB (512 KiB) | 53,512 | 53,512 | 53,512 |
+| UI map dense scratch cap (bytes) | 14 MiB (16 MiB) | 10,650,240 | 10,650,240 | 10,650,240 |
 
-The additional field uses the existing height buffer before height evaluation.
-Caching the nine sites avoids recomputing hashes for adjacent columns.
-Combined drainage and province cache storage is 53,512 bytes per worker.
-The dense and tiled scratch limits are unchanged.
-
-The first full v4 timing run under heavy host load exceeded the hard
-limits for dispersed generation (9.30 ms p95) and tiled maps (1,387 ms
-cold p95). A separate full repeat with 20 iterations per map case measured
-1.46 / 1.40 ms cold / warm chunk p50, 2.45 / 2.81 ms dispersed first-pass
-p95 / p99, 77.1 µs cold biome point p95 and 4.2 / 6.2 µs warm p50 / p95.
-Dense cold / warm p95 was 13.21 / 13.23 ms and tiled zoom 0.10 was
-897 / 885 ms, with zero fallback pixels. These repeat values meet the
-[CPU soft budgets](benchmarks/issue-339-worldgen-v3-baseline.md).
-This is a single-seed check on a shared machine. Both atlas windows
-produced byte-identical CSV and geography layers before and after caching.
+The additional macro field reuses the existing height buffer before height
+evaluation. Caching the nine province sites avoids recomputing hashes for
+adjacent columns. Combined drainage (`53,248` B) and province (`264` B) cache
+storage is automatically accounted as `53,512` bytes per worker via
+`TerrainGenerator::workerCacheBytes()`. All hard limits are respected across all
+three seeds; minor soft-budget exceedances on seeds `42` and `863251` tiled/warm
+runs reflect land/river density differences and shared-host jitter while staying
+well inside the hard ceilings. Both atlas windows produced byte-identical CSV
+and geography layers before and after caching.

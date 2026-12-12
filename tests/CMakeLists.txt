@@ -504,6 +504,8 @@ target_link_libraries(test_worldgen_analyzer PRIVATE
 add_test(NAME WorldgenAnalyzer COMMAND test_worldgen_analyzer)
 add_test(NAME WorldgenComparator
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_comparator.py)
+add_test(NAME WorldgenGeography
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_geography.py)
 
 # ---------------------------------------------------------------------------
 # Biome map generation: lifetime safety, cancellation, stale result rejection

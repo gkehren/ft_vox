@@ -1004,6 +1004,31 @@ static float composeContinent(float macro, float detail, TerrainGenerator::Provi
          + 0.15f * p.uplift - 0.065f;
 }
 
+static TerrainGenerator::GeographySample geographyFrom(
+    float composedContinentality, TerrainGenerator::Province p)
+{
+  const float land = worldgen::landFactor(composedContinentality);
+  const float shelf = worldgen::shelfFactor(composedContinentality);
+  return {composedContinentality, p.id, p.uplift, p.fragmentation, land, shelf};
+}
+
+TerrainGenerator::GeographySample TerrainGenerator::sampleGeography(int worldX, int worldZ) const
+{
+  const float px = float(worldX) + NOISE_OFFSET;
+  const float pz = float(worldZ) + NOISE_OFFSET;
+  const Province p = provinceAt(worldX, worldZ);
+  const float composed = composeContinent(
+      m_macroNoise->GenSingle2D(px, pz, m_seed ^ 0x3175),
+      m_continentalNoise->GenSingle2D(px, pz, m_seed),
+      p);
+  return geographyFrom(composed, p);
+}
+
+size_t TerrainGenerator::provinceCacheBytes()
+{
+  return sizeof(ProvinceStencil);
+}
+
 void TerrainGenerator::sampleTerrainColumnFields(
     const TerrainColumnBuffers &buffers,
     int extStartX, int extStartZ,
@@ -1061,8 +1086,7 @@ worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) cons
   auto relief = [this](int x, int z) {
     const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
     return calculateHeightFloat(
-        composeContinent(m_macroNoise->GenSingle2D(px, pz, m_seed ^ 0x3175),
-                         m_continentalNoise->GenSingle2D(px, pz, m_seed), provinceAt(x, z)),
+        sampleGeography(x, z).continentality,
         m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
         m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
         m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
@@ -1897,7 +1921,7 @@ BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
   // Sub-sea columns on fully blended land are inland ponds, not ocean; only
   // the shelf, where the ocean->land blend is still active, may classify as
   // ocean or coast. Same blend endpoints as calculateHeightFloat().
-  const bool shelf = continental < -0.18f;
+  const bool shelf = continental < worldgen::kContinentCoastHi;
   const TerrainBand terrainBand = height < SEA_LEVEL - 2 && shelf
       ? TerrainBand::Ocean : height <= SEA_LEVEL + 2 && shelf && contFactor < 0.53f
       ? TerrainBand::Coast : (height > 150 || (regionalRelief[2] > 0.42f && height > 96)) ? TerrainBand::Mountains
@@ -2022,8 +2046,7 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
     const TerrainColumnBuffers &buffers,
     int extIndex, int x, int z) const
 {
-  const auto p = provinceAt(x, z);
-  const float c = buffers.continental[extIndex];
+  const auto geo = geographyFrom(buffers.continental[extIndex], provinceAt(x, z));
   const auto biome = evaluateBiomeAt(buffers, extIndex);
   const int height = std::clamp(
       static_cast<int>(std::round(buffers.heightMap[extIndex])),
@@ -2033,16 +2056,15 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
                              : (height < SEA_LEVEL ? SEA_LEVEL : 0);
   return {height,
           biome,
-          buffers.continental[extIndex],
+          geo.continentality,
           buffers.erosion[extIndex],
           buffers.weirdness[extIndex],
           buffers.temperature[extIndex],
           buffers.humidity[extIndex],
           waterLevel,
           worldgen::reliefWeights(buffers.erosion[extIndex], buffers.weirdness[extIndex]),
-          p.id, 0u, 0u, p.uplift, p.fragmentation,
-          worldgen::blend(-0.50f, -0.18f, c),
-          worldgen::blend(-0.70f, -0.45f, c) * (1.f - worldgen::blend(-0.50f, -0.18f, c))};
+          geo.regionId, 0u, 0u, geo.uplift, geo.fragmentation,
+          geo.landFactor, geo.shelfFactor};
 }
 
 TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, int worldZ) const
@@ -2474,8 +2496,8 @@ float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
     float temperature, float humidity) const
 {
   using worldgen::blend;
-  const float land = blend(-0.50f, -0.18f, continental);
-  const float inland = blend(-0.18f, 0.12f, continental);
+  const float land = worldgen::landFactor(continental);
+  const float inland = worldgen::inlandFactor(continental);
   const float pv = std::clamp(peaksValleys, -1.f, 1.f);
   const float ridged = std::clamp(ridge, 0.f, 1.f);
   const auto weights = worldgen::reliefWeights(erosion, weirdness);
@@ -2507,7 +2529,7 @@ float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
   const float cone = 48.f + 80.f * blend(0.30f, 0.72f, weirdness)
       - 42.f * blend(0.72f, 0.86f, weirdness);
   relief = std::lerp(relief, cone, volcanic);
-  const float ocean = -28.f + pv * 6.f + 14.f * blend(-0.7f, -0.45f, continental);
+  const float ocean = -28.f + pv * 6.f + 14.f * blend(worldgen::kContinentShelfLo, worldgen::kContinentShelfHi, continental);
   float height = std::lerp(ocean, relief * (0.25f + 0.75f * inland), land);
   return std::clamp(SEA_LEVEL + height, 8.f, 220.f);
 }

@@ -2490,6 +2490,8 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 	}
 
 	out.drainageCacheBytesPerWorker = TerrainGenerator::drainageCacheBytes();
+	out.provinceCacheBytesPerWorker = TerrainGenerator::provinceCacheBytes();
+	out.workerCacheBytesPerWorker = TerrainGenerator::workerCacheBytes();
 	out.denseScratchCapBytes = TerrainGenerator::kMaxDenseDomainPoints *
 							   TerrainGenerator::kBiomeRegionScratchFields * sizeof(float);
 	out.tiledScratchCapBytes = TerrainGenerator::kMaxTileDensePoints *
@@ -2762,6 +2764,8 @@ std::string formatPerfJson(const PerfBenchmarkReport &r)
 	   << "  },\n"
 	   << "  \"memory_bytes\": {\n"
 	   << "    \"drainage_cache_per_worker\": " << r.drainageCacheBytesPerWorker << ",\n"
+	   << "    \"province_cache_per_worker\": " << r.provinceCacheBytesPerWorker << ",\n"
+	   << "    \"worldgen_cache_total_per_worker\": " << r.workerCacheBytesPerWorker << ",\n"
 	   << "    \"biome_region_dense_scratch_cap\": " << r.denseScratchCapBytes << ",\n"
 	   << "    \"biome_region_tiled_scratch_cap\": " << r.tiledScratchCapBytes << ",\n"
 	   << "    \"chunk_target_buffers\": " << r.chunkTargetBytes << ",\n"
@@ -2828,6 +2832,9 @@ std::string formatPerfMarkdown(const PerfBenchmarkReport &r)
 	os << "\n## Memory Accounting\n\n"
 	   << "- Drainage cache per worker: `" << (r.drainageCacheBytesPerWorker / 1024) << " KiB` ("
 	   << r.drainageCacheBytesPerWorker << " bytes)\n"
+	   << "- Province cache per worker: `" << r.provinceCacheBytesPerWorker << " bytes`\n"
+	   << "- Total worker caches per worker: `" << (r.workerCacheBytesPerWorker / 1024) << " KiB` ("
+	   << r.workerCacheBytesPerWorker << " bytes)\n"
 	   << "- Biome region dense scratch cap: `" << (r.denseScratchCapBytes / (1024 * 1024))
 	   << " MiB` (" << r.denseScratchCapBytes << " bytes)\n"
 	   << "- Biome region tiled scratch cap: `" << (r.tiledScratchCapBytes / 1024)

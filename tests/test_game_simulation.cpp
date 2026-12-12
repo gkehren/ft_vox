@@ -735,6 +735,141 @@ void testSnapshotContract(ThreadPool &pool)
 	CHECK(a.available == b.available && a.solid == b.solid && a.medium == b.medium,
 		  "WorldMobView collision delegates to WorldCollisionView");
 }
+
+// ---------------------------------------------------------------------------
+// 7. Terrestrial spawn safety (PR #360 P2-01): dry solid support, no water or
+//    lava immersion, safe all-ocean fallback, underwater restore preserved.
+// ---------------------------------------------------------------------------
+void testTerrestrialSpawnSafety(ThreadPool &pool)
+{
+	// 7a. Continental spawn lands dry on solid ground; water/lava columns are
+	//     skipped in favor of a nearby dry surface.
+	{
+		sim::GameSimulation sim(&pool);
+		sim::GameSimulation::Config cfg;
+		cfg.seed = 1337;
+		const glm::dvec3 center(8.0, 100.0, 8.0);
+		sim.initialize(cfg, center);
+		sim.bootstrapTerrain(center);
+
+		const sim::PlayerId remote = sim.createPlayer();
+		CHECK(sim.trySpawnWalkingPlayerOnSurface(remote, center),
+			  "continental dry spawn succeeds");
+		const glm::dvec3 dryFeet = sim.playerFeet(remote);
+		CHECK(!sim.playerFlight(remote), "continental spawn is walking");
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = dryFeet;
+			physics::QueryStats qs;
+			CHECK(physics::clearAndDry(world, body.bounds(), qs),
+				  "continental spawn body volume is clear and dry");
+			const auto under = world.sample({static_cast<int>(std::floor(dryFeet.x)),
+											 static_cast<int>(std::floor(dryFeet.y)) - 1,
+											 static_cast<int>(std::floor(dryFeet.z))});
+			CHECK(under.available && under.solid, "continental spawn has solid support");
+		}
+
+		// Flood the chosen column with water and verify clear() vs clearAndDry().
+		const int cx = static_cast<int>(std::floor(dryFeet.x));
+		const int cy = static_cast<int>(std::floor(dryFeet.y));
+		const int cz = static_cast<int>(std::floor(dryFeet.z));
+		sim.placeVoxel({float(cx), float(cy), float(cz)}, WATER);
+		sim.placeVoxel({float(cx), float(cy + 1), float(cz)}, WATER);
+		sim.pumpWorld();
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = dryFeet;
+			physics::QueryStats qs;
+			CHECK(physics::clear(world, body.bounds(), qs),
+				  "physics::clear() still treats water as non-solid");
+			CHECK(!physics::clearAndDry(world, body.bounds(), qs),
+				  "physics::clearAndDry() rejects water immersion");
+		}
+
+		// Re-spawning around the now-flooded column must move to an adjacent dry column.
+		const glm::dvec3 floodedAround(cx + 0.5, 100.0, cz + 0.5);
+		CHECK(sim.trySpawnWalkingPlayerOnSurface(remote, floodedAround),
+			  "shoreline spawn finds nearby dry surface when center is water");
+		const glm::dvec3 shorelineFeet = sim.playerFeet(remote);
+		CHECK(static_cast<int>(std::floor(shorelineFeet.x)) != cx ||
+				  static_cast<int>(std::floor(shorelineFeet.z)) != cz,
+			  "shoreline spawn skips the flooded center column");
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = shorelineFeet;
+			physics::QueryStats qs;
+			CHECK(physics::clearAndDry(world, body.bounds(), qs),
+				  "shoreline spawn volume is completely dry");
+		}
+
+		// Place lava at head height on the shoreline column and verify rejection.
+		const int lx = static_cast<int>(std::floor(shorelineFeet.x));
+		const int ly = static_cast<int>(std::floor(shorelineFeet.y));
+		const int lz = static_cast<int>(std::floor(shorelineFeet.z));
+		sim.placeVoxel({float(lx), float(ly + 1), float(lz)}, LAVA);
+		sim.pumpWorld();
+		{
+			WorldCollisionView world(*sim.world());
+			physics::Body body;
+			body.position = shorelineFeet;
+			physics::QueryStats qs;
+			CHECK(physics::clear(world, body.bounds(), qs),
+				  "physics::clear() still treats lava as non-solid");
+			CHECK(!physics::clearAndDry(world, body.bounds(), qs),
+				  "physics::clearAndDry() rejects lava at head height");
+		}
+		CHECK(sim.trySpawnWalkingPlayerOnSurface(remote, glm::dvec3(lx + 0.5, 100.0, lz + 0.5)),
+			  "spawn skips lava-head column for a safe neighbor");
+		const glm::dvec3 safeFeet = sim.playerFeet(remote);
+		CHECK(static_cast<int>(std::floor(safeFeet.x)) != lx ||
+				  static_cast<int>(std::floor(safeFeet.z)) != lz,
+			  "lava column was not accepted as terrestrial spawn");
+
+		// Saved underwater position must still restore underwater (no dry-spawn
+		// restriction on voluntary saved-state restore).
+		PlayerPersistState underwaterSaved{};
+		underwaterSaved.x = dryFeet.x;
+		underwaterSaved.y = dryFeet.y;
+		underwaterSaved.z = dryFeet.z;
+		underwaterSaved.flight = false;
+		CHECK(sim.restorePlayerState(remote, underwaterSaved),
+			  "voluntary saved underwater position still restores");
+		CHECK(glm::distance(sim.playerFeet(remote), dryFeet) < 1e-6,
+			  "underwater restore preserves exact saved coordinates");
+	}
+
+	// 7b. Open-ocean region (v4 seed 1337 at (592, -96) is inside a 256x256
+	//     all-ocean window): terrestrial walking spawn refuses cleanly, and
+	//     spawnPlayerOnSurface falls back to flight without loading extra chunks.
+	{
+		sim::GameSimulation sim(&pool);
+		sim::GameSimulation::Config cfg;
+		cfg.seed = 1337;
+		const glm::dvec3 oceanCenter(592.5, 100.0, -95.5);
+		sim.initialize(cfg, oceanCenter);
+		sim.bootstrapTerrain(oceanCenter);
+		const size_t chunksBefore = sim.world()->chunkCount();
+
+		const sim::PlayerId remote = sim.createPlayer();
+		CHECK(!sim.trySpawnWalkingPlayerOnSurface(remote, oceanCenter),
+			  "all-ocean region refuses walking terrestrial spawn");
+		CHECK(!sim.playerPositioned(remote),
+			  "failed walking spawn leaves remote session unpositioned");
+		CHECK(sim.world()->chunkCount() == chunksBefore,
+			  "bounded ocean spawn search loads no extra chunks");
+
+		const glm::dvec3 fallbackEye = sim.spawnPlayerOnSurface(oceanCenter);
+		CHECK(sim.playerFlight(), "all-ocean fallback enables flight");
+		CHECK(fallbackEye.y >= 100.0 - 1e-6, "all-ocean fallback places eye safely above sea level");
+		CHECK(sim.playerSnapshot().status != nullptr && sim.playerSnapshot().status[0] != '\0',
+			  "all-ocean fallback reports explicit status");
+		CHECK(sim.world()->chunkCount() == chunksBefore,
+			  "all-ocean fallback loads no extra chunks");
+	}
+}
 } // namespace
 
 int main()
@@ -748,6 +883,7 @@ int main()
 	testMobSimulation(pool);
 	testReloadAndPersistence(pool);
 	testSnapshotContract(pool);
+	testTerrestrialSpawnSafety(pool);
 	std::printf("%d checks, %d testmain::fails\n", testmain::checks, testmain::fails);
 	if (testmain::fails == 0)
 		std::printf("PASS\n");

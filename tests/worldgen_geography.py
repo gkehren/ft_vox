@@ -27,26 +27,41 @@ def components(mask, width, height):
 def measure(directory):
     report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
     window = report["window"]
-    width, height = window["width"], window["height"]
-    step = window["step_blocks"]
+    width, height = int(window["width"]), int(window["height"])
+    step = int(window["step_blocks"])
+    if width <= 0 or height <= 0 or step <= 0:
+        raise ValueError(f"{directory} has invalid window dimensions or step")
     area = step ** 2 / 1_000_000
-    sea_ids = {report["biomes"][name]["id"] for name in
-               ("Ocean", "Frozen Ocean", "Coral Reef") if name in report["biomes"]}
+    biomes = report.get("biomes", {})
+    sea_ids = {biomes[name]["id"] for name in
+               ("Ocean", "Frozen Ocean", "Coral Reef") if name in biomes}
+    if not sea_ids:
+        raise ValueError(f"{directory} report is missing ocean biome definitions")
     land, sea, regions = set(), set(), set()
+    expected = width * height
     with (directory / "samples.csv").open(newline="", encoding="utf-8") as source:
-        for i, row in enumerate(csv.DictReader(source)):
+        reader = csv.DictReader(source)
+        required = {"x", "z", "biome", "region_id"}
+        if not reader.fieldnames or not required.issubset(reader.fieldnames):
+            raise ValueError(f"{directory} samples.csv is missing required columns")
+        count = 0
+        for i, row in enumerate(reader):
+            if i >= expected:
+                raise ValueError(f"{directory} has extra sample rows beyond {expected}")
             x, z = i % width, i // width
             if (int(row["x"]) != window["world_min_x"] + step * x or
                     int(row["z"]) != window["world_min_z"] + step * z):
                 raise ValueError(f"{directory} has an inconsistent sample grid")
             (sea if int(row["biome"]) in sea_ids else land).add((x, z))
             regions.add(int(row["region_id"]))
-    if len(land) + len(sea) != width * height:
+            count += 1
+    if count != expected or len(land) + len(sea) != expected:
         raise ValueError(f"{directory} has an incomplete sample grid")
     parts = list(components(land, width, height))
     return {
         "seed": window["seed"],
-        "land_pct": round(100 * len(land) / (width * height), 2),
+        "land_pct": round(100 * len(land) / expected, 2),
+        "sea_pct": round(100 * len(sea) / expected, 2),
         "largest_land_km2": round(max((n for n, _ in parts), default=0) * area, 2),
         "largest_sea_km2": round(max((n for n, _ in components(sea, width, height)), default=0) * area, 2),
         "islands_4_to_63_samples": sum(4 <= n < 64 and not edge for n, edge in parts),

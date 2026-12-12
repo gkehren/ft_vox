@@ -22,9 +22,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -58,6 +60,7 @@ struct AnchorHashes
 	uint64_t chunkHash{0};
 	uint64_t sampleHash{0};
 	uint64_t drainageHash{0};
+	uint64_t geographyHash{0};
 };
 
 AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
@@ -72,11 +75,17 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 	for (uint32_t col : c.foliageColors) ch.u32(col);
 
 	CanonicalFnv64 sh;
+	CanonicalFnv64 gh;
 	for (const auto &[ox, oz] : std::array<std::pair<int, int>, 4>{{{0, 0}, {7, 7}, {15, 0}, {0, 15}}})
 	{
 		const auto s = gen.getTerrainSample(cx + ox, cz + oz);
+		const auto g = gen.sampleGeography(cx + ox, cz + oz);
 		CHECK(s.regionId != 0 && s.geologyId == 0 && s.featureMask == 0,
 			  "province populated and future slots zero");
+		CHECK(g.continentality == s.continentality && g.regionId == s.regionId &&
+				  g.uplift == s.uplift && g.fragmentation == s.fragmentation &&
+				  g.landFactor == s.landFactor && g.shelfFactor == s.shelfFactor,
+			  "sampleGeography matches getTerrainSample bit-for-bit");
 		sh.i32(s.postErosionHeight);
 		sh.u8(static_cast<uint8_t>(s.biome));
 		sh.f32(s.continentality);
@@ -86,6 +95,12 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 		sh.f32(s.humidity);
 		sh.i32(s.waterLevel);
 		for (float w : s.reliefWeights) sh.f32(w);
+
+		gh.u32(s.regionId);
+		gh.f32(s.uplift);
+		gh.f32(s.fragmentation);
+		gh.f32(s.landFactor);
+		gh.f32(s.shelfFactor);
 	}
 
 	CanonicalFnv64 dh;
@@ -101,7 +116,7 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 			dh.u32(n.hash);
 		}
 	}
-	return {ch.h, sh.h, dh.h};
+	return {ch.h, sh.h, dh.h, gh.h};
 }
 
 bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
@@ -147,18 +162,19 @@ void testV4NonRegression()
 		uint64_t expectedChunkHash;
 		uint64_t expectedSampleHash;
 		uint64_t expectedDrainageHash;
+		uint64_t expectedGeographyHash;
 	};
 
 	// Captured with Phase B geography (MSVC 14.52 x64 Release).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0xe83a0aae8571ce0dull, 0xe9fb4398ca3915c3ull, 0xafc020c31d67c737ull},
-		{1337, 288, -32, "s1337_mountains", 0xb5850d55e17e751cull, 0x95fb49acebb021bbull, 0x266ee85d6aa0756aull},
-		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0xad44aeb612bfa399ull, 0x66e159a506eb69b6ull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x69c01a65799402e0ull, 0x8bb68663da751a87ull, 0x6582977976ff28c3ull},
-		{42, 384, 560, "s42_badlands", 0x1ee274adb539a456ull, 0x78fb8f7cc4871684ull, 0x2a4da7da02cd84d9ull},
-		{42, 0, 0, "s42_forest", 0x2f76338812816416ull, 0x9f8646c0b039e5fdull, 0xca2244c702688b48ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0x7c59e8a6b86ab8b4ull, 0xcf302cbaf5be343dull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0xbc729cd05e1ca6b8ull, 0x45402e8e83462fedull, 0xa9810a7dbf88a7efull},
+		{1337, 0, 0, "s1337_origin", 0xe83a0aae8571ce0dull, 0xe9fb4398ca3915c3ull, 0xafc020c31d67c737ull, 0x3bb83a87eeb4cfe8ull},
+		{1337, 288, -32, "s1337_mountains", 0xb5850d55e17e751cull, 0x95fb49acebb021bbull, 0x266ee85d6aa0756aull, 0xbc763aef867ac0fcull},
+		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0xad44aeb612bfa399ull, 0x66e159a506eb69b6ull, 0xdd19ff894e71c8fbull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x69c01a65799402e0ull, 0x8bb68663da751a87ull, 0x6582977976ff28c3ull, 0x92dc190a2a256e12ull},
+		{42, 384, 560, "s42_badlands", 0x1ee274adb539a456ull, 0x78fb8f7cc4871684ull, 0x2a4da7da02cd84d9ull, 0x7a8f3c495f567434ull},
+		{42, 0, 0, "s42_forest", 0x2f76338812816416ull, 0x9f8646c0b039e5fdull, 0xca2244c702688b48ull, 0xedf191acad16e384ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0x7c59e8a6b86ab8b4ull, 0xcf302cbaf5be343dull, 0xaffc05135cbf6c95ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0xbc729cd05e1ca6b8ull, 0x45402e8e83462fedull, 0xa9810a7dbf88a7efull, 0xaa95514fae6e7561ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -174,6 +190,8 @@ void testV4NonRegression()
 			  "TerrainSample fingerprint matches v4 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
 			  "DrainageNode fingerprint matches v4 reference: " << a.label);
+		CHECK(forward[i].geographyHash == a.expectedGeographyHash,
+			  "Geography fingerprint matches v4 reference: " << a.label);
 #endif
 	}
 
@@ -192,7 +210,8 @@ void testV4NonRegression()
 		const AnchorHashes again = computeAnchorHashes(gen, a.cx, a.cz);
 		CHECK(again.chunkHash == forward[rev].chunkHash &&
 				  again.sampleHash == forward[rev].sampleHash &&
-				  again.drainageHash == forward[rev].drainageHash,
+				  again.drainageHash == forward[rev].drainageHash &&
+				  again.geographyHash == forward[rev].geographyHash,
 			  "order, cache-reset, and cross-seed interleaving invariance: " << a.label);
 	}
 }
@@ -225,6 +244,172 @@ void testProvinces()
 	CHECK(a.biome == BIOME_PLAINS && b.biome == BIOME_PLAINS && a.regionId != b.regionId &&
 		  b.uplift - a.uplift > 1.5f && b.continentality - a.continentality > 0.2f,
 		  "plains span contrasting provinces");
+}
+
+// ---------------------------------------------------------------------------
+// P3-02: Regional thread_local cache determinism, multi-seed/multi-instance/
+//        multi-thread invariance, and point/batch parity across boundaries.
+// ---------------------------------------------------------------------------
+void testProvinceCacheDeterminism()
+{
+	struct Probe
+	{
+		int seed, x, z;
+	};
+	// Positive/negative coordinates, multiple seeds, rotated cell edges
+	// (0.8*x + 0.6*z == 1536*k -> e.g. (1229, 922)), and province transitions.
+	std::vector<Probe> probes = {
+		{1337, 0, 0},
+		{1337, -1, -1},
+		{1337, 1228, 921},
+		{1337, 1229, 922},
+		{1337, -1229, -922},
+		{1337, -3328, 6144},
+		{1337, 6848, -5376},
+		{42, 0, 0},
+		{42, -1536, 1536},
+		{42, 3072, -2048},
+		{4217, -768, 768},
+		{4217, 2304, 1536},
+		{863251, -3072, 2048},
+		{863251, 1535, -1535},
+		{-54321, -160, 320},
+		{-54321, 1920, -1152},
+	};
+
+	// Locate a real province boundary on seed 1337 and include both sides.
+	int boundaryX = 0;
+	{
+		TerrainGenerator g(1337);
+		const uint32_t startId = g.provinceAt(-2048, -1536).id;
+		for (int x = -2047; x <= 2048; ++x)
+		{
+			if (g.provinceAt(x, -1536).id != startId)
+			{
+				boundaryX = x;
+				break;
+			}
+		}
+		CHECK(boundaryX != 0, "found a real province boundary for cache/parity test");
+		probes.push_back({1337, boundaryX - 1, -1536});
+		probes.push_back({1337, boundaryX, -1536});
+		probes.push_back({1337, boundaryX + 1, -1536});
+	}
+
+	auto sameGeo = [](const TerrainGenerator::GeographySample &a,
+					  const TerrainGenerator::GeographySample &b) {
+		return a.continentality == b.continentality &&
+			   a.regionId == b.regionId &&
+			   a.uplift == b.uplift &&
+			   a.fragmentation == b.fragmentation &&
+			   a.landFactor == b.landFactor &&
+			   a.shelfFactor == b.shelfFactor;
+	};
+
+	// 1. Cold-cache baseline (explicit reset before every single probe).
+	std::vector<TerrainGenerator::GeographySample> coldBaseline(probes.size());
+	for (size_t i = 0; i < probes.size(); ++i)
+	{
+		TerrainGenerator::resetDiagnosticCaches();
+		TerrainGenerator gen(probes[i].seed);
+		coldBaseline[i] = gen.sampleGeography(probes[i].x, probes[i].z);
+		CHECK(coldBaseline[i].regionId != 0 &&
+				  std::abs(coldBaseline[i].uplift) <= 1.001f &&
+				  std::abs(coldBaseline[i].fragmentation) <= 1.001f &&
+				  coldBaseline[i].landFactor >= 0.f && coldBaseline[i].landFactor <= 1.f &&
+				  coldBaseline[i].shelfFactor >= 0.f && coldBaseline[i].shelfFactor <= 1.f,
+			  "GeographySample fields stay within documented ranges");
+	}
+
+	// 2. Warm-cache repeated queries in the same cell.
+	for (size_t i = 0; i < probes.size(); ++i)
+	{
+		TerrainGenerator gen(probes[i].seed);
+		const auto first = gen.sampleGeography(probes[i].x, probes[i].z);
+		const auto second = gen.sampleGeography(probes[i].x, probes[i].z);
+		CHECK(sameGeo(first, coldBaseline[i]) && sameGeo(second, coldBaseline[i]),
+			  "warm cache matches cold baseline bit-for-bit");
+	}
+
+	// 3. Reversed traversal order without cache reset.
+	for (size_t rev = probes.size(); rev-- > 0;)
+	{
+		TerrainGenerator gen(probes[rev].seed);
+		const auto got = gen.sampleGeography(probes[rev].x, probes[rev].z);
+		CHECK(sameGeo(got, coldBaseline[rev]), "reversed traversal matches cold baseline");
+	}
+
+	// 4. Alternating between multiple seeds and multiple TerrainGenerator instances,
+	//    plus returning to a previously visited cell after visiting distant cells.
+	{
+		TerrainGenerator genA(1337);
+		TerrainGenerator genB(42);
+		TerrainGenerator genC(-54321);
+		TerrainGenerator genA2(1337);
+		for (int round = 0; round < 3; ++round)
+		{
+			CHECK(sameGeo(genA.sampleGeography(probes[0].x, probes[0].z), coldBaseline[0]),
+				  "instance A matches baseline");
+			CHECK(sameGeo(genB.sampleGeography(probes[7].x, probes[7].z), coldBaseline[7]),
+				  "seed B interleaving does not contaminate cache");
+			CHECK(sameGeo(genC.sampleGeography(probes[14].x, probes[14].z), coldBaseline[14]),
+				  "negative seed C interleaving does not contaminate cache");
+			// Visit a distant cell on seed 1337, then return to origin on a second instance.
+			(void)genA.sampleGeography(6848, -5376);
+			CHECK(sameGeo(genA2.sampleGeography(probes[0].x, probes[0].z), coldBaseline[0]),
+				  "revisiting cell on second instance matches baseline");
+		}
+	}
+
+	// 5. Multi-threaded execution: 4 threads evaluate the corpus in distinct orders.
+	{
+		constexpr int kThreads = 4;
+		std::array<bool, kThreads> ok{};
+		std::vector<std::thread> workers;
+		workers.reserve(kThreads);
+		for (int t = 0; t < kThreads; ++t)
+		{
+			workers.emplace_back([&, t]() {
+				if ((t & 1) == 0)
+					TerrainGenerator::resetDiagnosticCaches();
+				bool allMatch = true;
+				for (size_t k = 0; k < probes.size(); ++k)
+				{
+					const size_t idx = (t % 2 == 0) ? k : (probes.size() - 1 - k);
+					TerrainGenerator gen(probes[idx].seed);
+					const auto got = gen.sampleGeography(probes[idx].x, probes[idx].z);
+					if (!sameGeo(got, coldBaseline[idx]))
+						allMatch = false;
+				}
+				ok[static_cast<size_t>(t)] = allMatch;
+			});
+		}
+		for (auto &w : workers) w.join();
+		for (int t = 0; t < kThreads; ++t)
+			CHECK(ok[static_cast<size_t>(t)], "multi-thread geography evaluation matches baseline");
+	}
+
+	// 6. Point/batch parity straddling a real province boundary.
+	{
+		TerrainGenerator gen(1337);
+		const BiomeRegionGrid grid = makeBiomeRegionGrid(float(boundaryX), -1536.f, 1.f, 16, 16);
+		std::vector<TerrainGenerator::TerrainSample> batch;
+		CHECK(gen.getTerrainSampleRegion(grid, batch), "boundary batch sampling succeeds");
+		for (int z = 0; z < grid.height; ++z)
+			for (int x = 0; x < grid.width; ++x)
+			{
+				const glm::ivec2 col = grid.columnAt(x, z);
+				const auto &b = batch[static_cast<size_t>(z * grid.width + x)];
+				const auto exact = gen.getTerrainSample(col.x, col.y);
+				const auto geo = gen.sampleGeography(col.x, col.y);
+				CHECK(sameTerrainSample(b, exact),
+					  "boundary batch TerrainSample matches point query");
+				CHECK(geo.continentality == b.continentality && geo.regionId == b.regionId &&
+						  geo.uplift == b.uplift && geo.fragmentation == b.fragmentation &&
+						  geo.landFactor == b.landFactor && geo.shelfFactor == b.shelfFactor,
+					  "boundary sampleGeography matches batch TerrainSample");
+			}
+	}
 }
 
 void testCanonicalBatchSampleParity()
@@ -592,10 +777,20 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
+	CHECK(perf.provinceCacheBytesPerWorker == TerrainGenerator::provinceCacheBytes() &&
+			  perf.provinceCacheBytesPerWorker > 0,
+		  "perf benchmark automatically reports province cache footprint");
+	CHECK(perf.workerCacheBytesPerWorker == TerrainGenerator::workerCacheBytes() &&
+			  perf.workerCacheBytesPerWorker ==
+				  perf.drainageCacheBytesPerWorker + perf.provinceCacheBytesPerWorker &&
+			  perf.workerCacheBytesPerWorker <= 256u * 1024u,
+		  "perf benchmark reports combined worker cache total within 256 KiB soft budget");
 
 	const std::string perfJson = worldgen_analyzer::formatPerfJson(perf);
 	CHECK(perfJson.find("\"schema_version\": 2") != std::string::npos &&
 			  perfJson.find("\"quantile_method\": \"nearest_rank\"") != std::string::npos &&
+			  perfJson.find("\"province_cache_per_worker\":") != std::string::npos &&
+			  perfJson.find("\"worldgen_cache_total_per_worker\":") != std::string::npos &&
 			  perfJson.find("micro_chunk_cold") != std::string::npos &&
 			  perfJson.find("micro_chunk_warm") != std::string::npos &&
 			  perfJson.find("micro_point_getBiomeAt_cold") != std::string::npos &&
@@ -613,6 +808,7 @@ int main()
 {
 	testV4NonRegression();
 	testProvinces();
+	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
 	testActiveFlowSaturation();

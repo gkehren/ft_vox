@@ -99,6 +99,20 @@ inline bool clear(const VoxelCollisionWorld &world, const Aabb &box, QueryStats 
     });
     return valid;
 }
+// True when every voxel overlapped by `box` is loaded, non-solid, and in
+// Medium::Air (neither water nor lava). Used for terrestrial spawn validation
+// without changing clear(), which keeps fluids traversable for physics.
+inline bool clearAndDry(const VoxelCollisionWorld &world, const Aabb &box, QueryStats &stats,
+                        bool *unknown = nullptr)
+{
+    bool valid = true;
+    visitCells(box, [&](glm::ivec3 p) {
+        const Cell c = query(world, p, stats);
+        valid &= c.available && !c.solid && c.medium == Medium::Air;
+        if (unknown && !c.available) *unknown = true;
+    });
+    return valid;
+}
 struct Immersion { double water{0}, lava{0}; };
 inline Immersion immersion(const VoxelCollisionWorld &world, const Aabb &box, QueryStats &stats)
 {

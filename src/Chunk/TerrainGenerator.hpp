@@ -156,6 +156,33 @@ public:
   };
   Province provinceAt(int x, int z) const;
 
+  // Lightweight geographic contract for downstream phases (C: relief,
+  // D: climate, E: hydrology, F: geology). Evaluable independently of the
+  // full height/erosion/river pipeline in getTerrainSample().
+  struct GeographySample
+  {
+    // Composed v4 continentality combining macro (7,200-block), warped
+    // detail (2,222-block), and continuous province traits. Typical range is
+    // roughly [-1.2, +1.2]; <= -0.50 is open ocean, >= -0.18 is inland.
+    float continentality{0.f};
+    // Nearest rotated Voronoi site hash (nonzero, diagnostic identity only;
+    // sharp site boundaries never drive terrain directly).
+    uint32_t regionId{0};
+    // Smoothly weighted regional uplift in [-1, 1] across the 9-site stencil.
+    float uplift{0.f};
+    // Smoothly weighted coastline fragmentation in [-1, 1]; higher values
+    // retain more detail coastline noise to break shelves into archipelagos.
+    float fragmentation{0.f};
+    // Smooth land-transition blend in [0, 1] derived from composed
+    // continentality: blend(-0.50, -0.18, continentality).
+    float landFactor{0.f};
+    // Continental-shelf influence in [0, 1] in *continentality noise space*
+    // (blend(-0.70, -0.45, continentality) * (1 - landFactor)), NOT a physical
+    // block distance to the coastline.
+    float shelfFactor{0.f};
+  };
+  GeographySample sampleGeography(int worldX, int worldZ) const;
+
   struct TerrainSample
   {
     // Canonical post-erosion 2D terrain height used for biome classification.
@@ -176,9 +203,11 @@ public:
   worldgen::DrainageNode drainageNode(int cellX, int cellZ) const;
 
   // Diagnostic helpers for cold-cache latency benchmarks and memory accounting.
-  // Clearing the thread-local drainage cache never changes generated output.
+  // Clearing the thread-local caches never changes generated output.
   static void resetDiagnosticCaches();
   static constexpr size_t drainageCacheBytes() { return worldgen::kDrainageCacheBytes; }
+  static size_t provinceCacheBytes();
+  static size_t workerCacheBytes() { return drainageCacheBytes() + provinceCacheBytes(); }
 
   // Optional early-exit hook polled between region tiles; return true to
   // cancel. Kept as a lightweight std::function so TerrainGenerator stays

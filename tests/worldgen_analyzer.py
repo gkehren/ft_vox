@@ -744,6 +744,8 @@ MEMORY_METRIC_KINDS: dict[str, str] = {
     "biome_region_dense_scratch_cap": "theoretical_cap",
     "biome_region_tiled_scratch_cap": "theoretical_cap",
     "drainage_cache_per_worker": "retained_cap",
+    "province_cache_per_worker": "retained_cap",
+    "worldgen_cache_total_per_worker": "retained_cap",
     "chunk_target_buffers": "retained_cap",
     "process_peak_rss": "process_peak_rss",
 }

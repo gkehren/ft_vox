@@ -718,10 +718,18 @@ bool GameSimulation::trySpawnWalkingPlayerOnSurface(PlayerId id, glm::dvec3 arou
         {
             const auto cell = world.sample({x, y, z});
             if (!cell.available) break;
-            if (!cell.solid) continue;
+            // Once descending from the sky into water or lava, stop scanning
+            // this column: never spawn underwater, in lava, or in a buried
+            // cave beneath an ocean/lava pool.
+            if (!cell.solid)
+            {
+                if (cell.medium != physics::Medium::Air) break;
+                continue;
+            }
             physics::Body candidate;
+            candidate.size = player->controller.body.size;
             candidate.position = {x + 0.5, y + 1.0 + physics::skin, z + 0.5};
-            if (physics::clear(world, candidate.bounds(), queries))
+            if (physics::clearAndDry(world, candidate.bounds(), queries))
             {
                 player->resetMotion(candidate.position);
                 player->flight = false;
