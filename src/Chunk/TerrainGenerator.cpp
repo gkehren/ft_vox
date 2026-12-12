@@ -334,22 +334,11 @@ void TerrainGenerator::setupTerrainNoise()
   pvScale->SetScale(0.0045f);
   m_peaksValleysNoise = pvScale;
 
-  // Ridge noise - Sharp mountain peaks, warped into curved ranges
-  auto ridgeBase = FastNoise::New<FastNoise::OpenSimplex2>();
-  auto ridgeFractal = FastNoise::New<FastNoise::FractalRidged>();
-  ridgeFractal->SetSource(ridgeBase);
-  ridgeFractal->SetOctaveCount(4);
-  ridgeFractal->SetLacunarity(2.0f);
-  ridgeFractal->SetGain(0.5f);
-
-  auto ridgeWarp = FastNoise::New<FastNoise::DomainWarpGradient>();
-  ridgeWarp->SetSource(ridgeFractal);
-  ridgeWarp->SetWarpAmplitude(0.3f);
-  ridgeWarp->SetWarpFrequency(0.5f);
-
+  // Zero contours of a signed regional field form long, branching crests.
+  // Leave the short wavelengths to peaksValleys to avoid fracturing the spine.
   auto ridgeScale = FastNoise::New<FastNoise::DomainScale>();
-  ridgeScale->SetSource(ridgeWarp);
-  ridgeScale->SetScale(0.002f);
+  ridgeScale->SetSource(FastNoise::New<FastNoise::OpenSimplex2>());
+  ridgeScale->SetScale(1.f / 1550.f);
   m_ridgeNoise = ridgeScale;
 
   auto surface3DBase = FastNoise::New<FastNoise::OpenSimplex2>();
@@ -1061,6 +1050,9 @@ void TerrainGenerator::sampleTerrainColumnFields(
       const int i = z * extWidth + x;
       const auto p = provinceAt(extStartX - int(NOISE_OFFSET) + x,
                                 extStartZ - int(NOISE_OFFSET) + z);
+      // River levels and erosion scratch are unused until after composition.
+      buffers.river[i] = p.uplift;
+      buffers.erosionTemp[i] = p.fragmentation;
       buffers.continental[i] = composeContinent(buffers.heightMap[i], buffers.continental[i], p);
     }
   m_erosionNoise->GenUniformGrid2D(buffers.erosion, extStartX, extStartZ,
@@ -1081,19 +1073,31 @@ void TerrainGenerator::sampleTerrainColumnFields(
             .count();
 }
 
+TerrainGenerator::ReliefSample TerrainGenerator::reliefAt(int x, int z) const
+{
+  const auto geo = sampleGeography(x, z);
+  const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
+  return composeRelief(geo.continentality, geo.uplift, geo.fragmentation,
+      m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
+      m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
+      m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
+      m_weirdnessNoise->GenSingle2D(px, pz, m_seed + 8000),
+      m_temperatureNoise->GenSingle2D(px, pz, m_seed + 6000),
+      m_humidityNoise->GenSingle2D(px, pz, m_seed + 7000));
+}
+
+TerrainGenerator::ReliefSample TerrainGenerator::sampleRelief(int x, int z) const
+{
+  auto sample = reliefAt(x, z);
+  for (int d : {-1, 1})
+    sample.slope = std::max({sample.slope, std::abs(sample.height - reliefAt(x + d, z).height),
+                             std::abs(sample.height - reliefAt(x, z + d).height)});
+  return sample;
+}
+
 worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) const
 {
-  auto relief = [this](int x, int z) {
-    const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
-    return calculateHeightFloat(
-        sampleGeography(x, z).continentality,
-        m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
-        m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
-        m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
-        m_weirdnessNoise->GenSingle2D(px, pz, m_seed + 8000),
-        m_temperatureNoise->GenSingle2D(px, pz, m_seed + 6000),
-        m_humidityNoise->GenSingle2D(px, pz, m_seed + 7000));
-  };
+  auto relief = [this](int x, int z) { return reliefAt(x, z).height; };
   return worldgen::Drainage(m_seed, SEA_LEVEL, relief).node(cellX, cellZ);
 }
 
@@ -1241,10 +1245,10 @@ void TerrainGenerator::calculateTerrainHeights(
   const size_t totalPoints = static_cast<size_t>(extWidth) * static_cast<size_t>(extHeight);
   for (size_t i = 0; i < totalPoints; ++i)
   {
-    buffers.heightMap[i] = calculateHeightFloat(
-        buffers.continental[i], buffers.erosion[i],
+    buffers.heightMap[i] = composeRelief(
+        buffers.continental[i], buffers.river[i], buffers.erosionTemp[i], buffers.erosion[i],
         buffers.peaksValleys[i], buffers.ridge[i],
-        buffers.weirdness[i], buffers.temperature[i], buffers.humidity[i]);
+        buffers.weirdness[i], buffers.temperature[i], buffers.humidity[i]).height;
   }
 }
 
@@ -1917,14 +1921,13 @@ BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
   const float erosionFactor = std::clamp((erosion + 1.0f) * 0.5f, 0.0f, 1.0f);
   const float reliefFactor = std::abs(std::clamp(pv, -1.0f, 1.0f));
 
-  const auto regionalRelief = worldgen::reliefWeights(erosion, weirdness);
   // Sub-sea columns on fully blended land are inland ponds, not ocean; only
   // the shelf, where the ocean->land blend is still active, may classify as
-  // ocean or coast. Same blend endpoints as calculateHeightFloat().
+  // ocean or coast. Same blend endpoints as composeRelief().
   const bool shelf = continental < worldgen::kContinentCoastHi;
   const TerrainBand terrainBand = height < SEA_LEVEL - 2 && shelf
       ? TerrainBand::Ocean : height <= SEA_LEVEL + 2 && shelf && contFactor < 0.53f
-      ? TerrainBand::Coast : (height > 150 || (regionalRelief[2] > 0.42f && height > 96)) ? TerrainBand::Mountains
+      ? TerrainBand::Coast : height > 120 ? TerrainBand::Mountains
       : (erosionFactor > 0.39f && erosionFactor < 0.72f && height > SEA_LEVEL + 9)
       ? TerrainBand::Hills : TerrainBand::Flatlands;
   const ClimateBand climateBand = climateBandFor(temp);
@@ -2062,7 +2065,8 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
           buffers.temperature[extIndex],
           buffers.humidity[extIndex],
           waterLevel,
-          worldgen::reliefWeights(buffers.erosion[extIndex], buffers.weirdness[extIndex]),
+          worldgen::reliefWeights(geo.uplift, geo.fragmentation, buffers.erosion[extIndex],
+                                  buffers.weirdness[extIndex]),
           geo.regionId, 0u, 0u, geo.uplift, geo.fragmentation,
           geo.landFactor, geo.shelfFactor};
 }
@@ -2491,23 +2495,36 @@ static constexpr float ROCKY_SLOPE_THRESHOLD = 2.0f;
 // Height clamping
 // static constexpr int   HEIGHT_CEILING_MARGIN =  32; // Moved up
 
-float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
-    float peaksValleys, float ridge, float weirdness,
-    float temperature, float humidity) const
+TerrainGenerator::ReliefSample TerrainGenerator::composeRelief(
+    float continental, float uplift, float fragmentation, float erosion,
+    float peaksValleys, float axis, float weirdness, float temperature, float humidity)
 {
   using worldgen::blend;
   const float land = worldgen::landFactor(continental);
   const float inland = worldgen::inlandFactor(continental);
   const float pv = std::clamp(peaksValleys, -1.f, 1.f);
-  const float ridged = std::clamp(ridge, 0.f, 1.f);
-  const auto weights = worldgen::reliefWeights(erosion, weirdness);
+  const auto weights = worldgen::reliefWeights(uplift, fragmentation, erosion, weirdness);
+
+  // Broad shoulders under a narrower crest. Transverse weathering corridors
+  // lower saddles across the divide and expand as erosion increases.
+  const float distance = std::abs(axis + 0.10f * pv);
+  const float shoulder = 1.f - blend(0.f, 0.76f, distance);
+  const float crest = 1.f - blend(0.f, 0.26f, distance);
+  const float wear = blend(-0.32f, 0.32f, erosion);
+  const float valley = 1.f - blend(0.035f, 0.20f + 0.18f * wear, std::abs(weirdness));
+  const float incision = valley * (0.42f + 0.48f * wear);
+  const float massif = 16.f + 12.f * pv + (1.f - incision) *
+      (48.f * shoulder + crest * (60.f + 36.f * pv));
+  // The same corridor cuts a narrow gorge in resistant tableland. These
+  // forms have no water level or flow direction. Drainage owns both.
+  const float gorge = 1.f - blend(0.02f, 0.115f, std::abs(axis + 0.16f * pv));
   const std::array<float, 6> profiles = {
-      9.f + pv * 11.f,
-      32.f + 27.f * blend(-0.2f, 0.12f, pv) + pv * 4.f,
-      48.f + ridged * ridged * 142.f + pv * 24.f,
-      48.f + pv * 9.f - 42.f * (1.f - blend(0.03f, 0.23f, std::abs(pv))),
-      14.f + 62.f * blend(-0.08f, 0.12f, pv),
-      4.f + 9.f * pv * pv};
+      10.f + pv * 10.f - 5.f * incision,
+      20.f + 34.f * blend(-0.13f, 0.09f, axis) + pv * 5.f,
+      massif,
+      53.f + pv * 8.f - gorge * (31.f + 14.f * wear),
+      12.f + 61.f * blend(-0.05f, 0.05f, axis + 0.15f * pv) + 6.f * pv,
+      3.f + 25.f * blend(0.23f, 0.68f, distance) + 4.f * pv};
   float relief = 0.f;
   for (size_t i = 0; i < weights.size(); ++i) relief += profiles[i] * weights[i];
   // Climate signatures are continuous; the discrete biome never feeds back
@@ -2531,7 +2548,11 @@ float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
   relief = std::lerp(relief, cone, volcanic);
   const float ocean = -28.f + pv * 6.f + 14.f * blend(worldgen::kContinentShelfLo, worldgen::kContinentShelfHi, continental);
   float height = std::lerp(ocean, relief * (0.25f + 0.75f * inland), land);
-  return std::clamp(SEA_LEVEL + height, 8.f, 220.f);
+  // Smooth shoulder above 184, asymptotic to 216 (40 blocks of headroom).
+  const float excess = std::max(0.f, height - 120.f);
+  height -= excess * excess / (32.f + excess);
+  return {SEA_LEVEL + height, inland * weights[2] * crest * (1.f - incision),
+          inland * (weights[2] * valley + weights[3] * gorge), 0.f};
 }
 
 void TerrainGenerator::applyCanonicalErosion(float *heightMap, int width, int height,

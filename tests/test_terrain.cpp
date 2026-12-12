@@ -487,6 +487,24 @@ static void testGenerateChunkIntoTarget()
 			  << std::size(threaded) << " concurrent chunks match\n";
 }
 
+static void testSteepDivide()
+{
+	// A five-block step straddles the east shell below the 200-block summit.
+	TerrainGenerator gen(1337);
+	const auto east = gen.generateChunk(-2304, -1648);
+	const auto west = gen.generateChunk(-2320, -1648);
+	checkEdge(west, CHUNK_SIZE, 0, east, 0, 0, true, "divide east");
+	checkEdge(east, -1, 0, west, CHUNK_SIZE - 1, 0, true, "divide west");
+	const auto left = gen.getTerrainSample(-2305, -1637);
+	const auto right = gen.getTerrainSample(-2304, -1637);
+	CHECK(left.postErosionHeight - right.postErosionHeight >= 4, "steep seam remains steep");
+	CHECK(left.biome == west.biomes[11 * CHUNK_SIZE + 15] &&
+		  right.biome == east.biomes[11 * CHUNK_SIZE], "steep seam query parity");
+	TerrainGenerator::resetDiagnosticCaches();
+	const auto replay = gen.generateChunk(-2304, -1648);
+	expectChunkDataEqual(east, replay, "steep divide order");
+}
+
 static void testBorderConsistency()
 {
 	constexpr int kSeed = 777;
@@ -676,14 +694,15 @@ static void testBorderTrunks()
 static void testReachConnectivity()
 {
 	for (const auto &[seed, x, z] : std::array<std::array<int, 3>, 6>{{
-		{1337, -115, 838}, {863251, 1002, 208}, {863251, 1078, 367},
-		{4217, -36, 759}, {4217, 1246, -600}, {1337, -440, 828}}})
+		{1337, -1483, -1388}, {1337, -440, 828},
+		{863251, 1314, -1395}, {863251, -1488, -1548},
+		{4217, 674, -1557}, {4217, 1150, -1474}}})
 	{
 		TerrainGenerator gen(seed);
 		const int cx = worldgen::drainageCell(x), cz = worldgen::drainageCell(z);
 		const auto from = gen.drainageNode(cx, cz);
 		const auto to = gen.drainageNode(cx + from.dx, cz + from.dz);
-		CHECK(!from.terminal(), "regression reach has a downstream endpoint");
+		CHECK(!from.terminal() && from.flow >= 3, "regression reach carries sustained flow");
 		std::map<std::pair<int,int>, int> levels;
 		std::queue<std::pair<int,int>> pending;
 		pending.emplace(from.x, from.z);
@@ -2885,6 +2904,7 @@ int main(int argc, char **argv)
 	testGenerateChunkIntoTarget();
 	testTerrainProfilingDoesNotChangeOutput();
 	testBorderConsistency();
+	testSteepDivide();
 	testBorderTrunks();
 	testRiverChannels();
 	testReachConnectivity();

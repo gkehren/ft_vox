@@ -747,7 +747,8 @@ void testTerrestrialSpawnSafety(ThreadPool &pool)
 	{
 		sim::GameSimulation sim(&pool);
 		sim::GameSimulation::Config cfg;
-		cfg.seed = 1337;
+		// Generator 5 puts seed 1337 at (8,8) under six blocks of water.
+		cfg.seed = 42;
 		const glm::dvec3 center(8.0, 100.0, 8.0);
 		sim.initialize(cfg, center);
 		sim.bootstrapTerrain(center);

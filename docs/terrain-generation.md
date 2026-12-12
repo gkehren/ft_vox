@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for terrain generator v4.
-See [Phase B measurements and atlas](worldgen-v4-geography.md) and the
+This document is the implementation reference for Worldgen v4, generator version 5.
+See [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
@@ -56,7 +56,7 @@ High-level engine ownership remains documented in
 | Coastline detail | OpenSimplex2 FBm + gradient warp | 5 | 0.00045 | 0 |
 | Erosion | Perlin FBm | 4 | 0.0008 | 1000 |
 | Peaks/valleys | OpenSimplex2 FBm + gradient warp | 6 | 0.0045 | 2000 |
-| Mountain ridge | OpenSimplex2 ridged + gradient warp | 4 | 0.002 | 3000 |
+| Range axis | OpenSimplex2 signed zero contour | 1 | 1/1550 | 3000 |
 | Temperature | OpenSimplex2 FBm | 4 | 0.0007 | 6000 |
 | Humidity | OpenSimplex2 FBm | 4 | 0.0009 | 7000 |
 | Weirdness | OpenSimplex2 FBm | 3 | 0.0015 | 8000 |
@@ -125,11 +125,12 @@ height, so canonical queries cannot develop seams.
   attenuates relief amplitude near coasts. Only columns where that blend is
   still active (`continental < -0.18`) may classify as Ocean or Beach; deeper
   water inside continents is an inland pond (oasis), never ocean.
-- **Regional relief profiles**: `reliefWeights(erosion, weirdness)` blends the
-  six `worldgen::Relief` profiles â€” Rolling, Plateau, Massif, Canyon, Cliffs,
-  Basin â€” into one continuous field. Adjacent profiles interpolate instead of
-  switching at classification thresholds; the extreme shapes (massifs,
-  canyons, cliffs) occupy identifiable low-erosion / high-weirdness regions.
+- **Regional relief profiles** use continuous uplift, fragmentation, erosion
+  and weirdness to weight rolling ground, plateaus, massifs, canyons, cliffs
+  and basins. The signed range axis supplies crests and escarpments. A
+  separate erosion corridor cuts passes across them. See the [field contract
+  and measurements](worldgen-v4-relief.md). After coastal classification,
+  heights above 120 enter the mountain band. Biomes never drive height.
 - **Climate signatures** are continuous height modifiers sharing the same
   fields the biome selector reads: arid duning + terracing, wetland
   flattening, the oasis pond (saturating lerp toward âˆ’8 so the core keeps a

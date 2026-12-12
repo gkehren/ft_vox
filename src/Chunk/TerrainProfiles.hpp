@@ -45,21 +45,18 @@ inline float shelfFactor(float continentality)
     return blend(kContinentShelfLo, kContinentShelfHi, continentality) * (1.f - land);
 }
 
-// Regional relief is independent of the land/sea field. Adjacent profiles
-// interpolate instead of changing height at a biome classification threshold.
-inline std::array<float, 6> reliefWeights(float erosion, float weirdness)
+// Independent continuous masks. Allocate the remaining area after each
+// landform so all six weights are nonnegative and sum to one.
+inline std::array<float, 6> reliefWeights(float uplift, float fragmentation,
+                                          float erosion, float weirdness)
 {
-    const float region = std::clamp((erosion + 0.6f) * (5.f / 1.2f), 0.f, 5.f);
-    std::array<float, 6> weights{};
-    const int a = std::min(4, static_cast<int>(region));
-    const float t = blend(0.f, 1.f, region - a);
-    weights[a] = 1.f - t;
-    weights[a + 1] = t;
-    // Broad inhabited landscapes between the exceptional formations.
-    const float wild = 0.55f + 0.45f * blend(-0.35f, 0.55f, weirdness);
-    for (auto &w : weights) w *= wild;
-    weights[0] += 1.f - wild;
-    return weights;
+    const float mountain = blend(-0.15f, 0.62f, uplift - 1.15f * erosion);
+    const float table = (1.f - mountain) * blend(-0.12f, 0.38f, 1.6f * erosion - weirdness);
+    const float canyon = table * blend(-0.15f, 0.53f, fragmentation + erosion);
+    const float remaining = 1.f - mountain - table;
+    const float cliffs = remaining * blend(0.18f, 0.70f, weirdness + 0.45f * fragmentation);
+    const float basin = (remaining - cliffs) * blend(0.18f, 0.75f, -uplift + erosion);
+    return {remaining - cliffs - basin, table - canyon, mountain, canyon, cliffs, basin};
 }
 
 struct FeatureBounds
