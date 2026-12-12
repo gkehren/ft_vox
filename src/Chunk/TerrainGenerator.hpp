@@ -113,7 +113,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 6;
+  static constexpr uint32_t kGeneratorVersion = 7;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -438,7 +438,8 @@ private:
   void generateChunkBatch(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void generateChunkBorders(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
 
-  ReliefSample reliefAt(int x, int z) const;
+  ReliefSample reliefAt(int x, int z, float *humidity = nullptr) const;
+  auto drainage() const;
   static ReliefSample composeRelief(float continental, float uplift, float fragmentation,
                                     float erosion, float peaksValleys, float axis,
                                     float weirdness, float temperature, float humidity);

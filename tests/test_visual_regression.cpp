@@ -3323,7 +3323,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode, bool ecology)
+							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology)
 {
 	struct BaselineView
 	{
@@ -3355,7 +3355,15 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"mountain_lowland", -54321, {838.f, 169.f, 776.f}, 180.f, -19.f, 0.37f, 10, "mountain_lowland"},
 		{"riparian", 202607, {400.f, 114.f, 348.f}, 90.f, -35.f, 0.37f, 9, "riparian"},
 	};
-	const std::span<const BaselineView> kViews = ecology
+	const BaselineView waterViews[] = {
+		{"alpine_source", 202607, {162.f, 191.f, 4928.f}, 90.f, -39.f, 0.38f, 10, "tarn"},
+		{"estuary", 202607, {-2868.f, 138.f, 1126.f}, 170.f, -39.f, 0.38f, 12, "split_mouth"},
+		{"regional_lake", 42, {797.f, 164.f, -610.f}, 90.f, -43.f, 0.38f, 12, "lake"},
+		{"tributaries", 202607, {-143.f, 157.f, 2660.f}, 90.f, -42.f, 0.38f, 12, "junction"},
+		{"frozen_falls", -54321, {331.f, 129.f, 588.f}, 135.f, -37.f, 0.38f, 10, "falls"},
+	};
+	const std::span<const BaselineView> kViews = hydrology
+		? std::span<const BaselineView>(waterViews) : ecology
 		? std::span<const BaselineView>(ecologyViews) : std::span<const BaselineView>(baselineViews);
 
 	const char *modeStr = (cameraMode == WorldgenCameraMode::Fixed) ? "fixed" : "adaptive";
@@ -3576,7 +3584,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
-	bool ecology = false;
+	bool ecology = false, hydrology = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3593,6 +3601,8 @@ int main(int argc, char **argv)
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
+		else if (arg == "--worldgen-hydrology")
+			hydrology = true;
 		else if (arg == "--worldgen-ecology")
 			ecology = true;
 		else if (arg == "--worldgen-baseline")
@@ -3693,9 +3703,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology) {
+	if (worldgenBaseline || ecology || hydrology) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

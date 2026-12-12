@@ -21,7 +21,7 @@ inline constexpr int kMinStep = 1;
 inline constexpr int kMaxStep = 1024;
 inline constexpr int kMaxChunkGrid = 64;
 inline constexpr int kMaxChunkStride = 256;
-inline constexpr int kDrainageFlowCapV3 = 6;
+inline constexpr int kDrainageFlowCap = worldgen::catchmentCap;
 inline constexpr int kMaxChainHopsCap = 512;
 
 struct AnalyzerConfig
@@ -142,7 +142,7 @@ struct LongestDrainageChain
 
 struct FlowSaturationSummary
 {
-	int flowCapValue{kDrainageFlowCapV3};
+	int flowCapValue{kDrainageFlowCap};
 	size_t activeNodes{0};
 	size_t activeSaturatedNodes{0};
 	bool defined{false};
@@ -151,18 +151,21 @@ struct FlowSaturationSummary
 
 struct HydrologyMetrics
 {
-	// Exact drainage-cell graph metrics over all 80x80 cells intersecting the window.
+	// Exact drainage-cell graph metrics over all 320x320 cells intersecting the window.
 	size_t drainageCellsTotal{0};
 	size_t drainageCellsLand{0};
 	size_t activeNodes{0};
 	size_t activeLinks{0};
+	std::array<size_t, 4> orders{};
+	QuantileStats nominalWidthBlocks{};
+	size_t chainsToMajorLake{0};
 	size_t headwaterNodes{0};
 	size_t confluenceNodes{0};
 	size_t oceanOutlets{0};
 	size_t inlandTerminalLakes{0};
 	size_t drySinks{0};
-	std::array<size_t, 7> flowHistogramAll{};
-	std::array<size_t, 7> flowHistogramActive{};
+	std::array<size_t, worldgen::catchmentCap + 1> flowHistogramAll{};
+	std::array<size_t, worldgen::catchmentCap + 1> flowHistogramActive{};
 	FlowSaturationSummary activeFlowSaturation{};
 	size_t elevatedReaches{0};
 	QuantileStats reachElevationDrop{};
@@ -246,7 +249,7 @@ struct PointOfInterest
 
 struct AnalyzerReport
 {
-	static constexpr int kSchemaVersion = 2;
+	static constexpr int kSchemaVersion = 3;
 
 	AnalyzerConfig config{};
 	uint32_t generatorVersion{TerrainGenerator::kGeneratorVersion};
@@ -329,7 +332,7 @@ QuantileStats computeQuantiles(std::vector<double> values);
 ConnectedComponentSummary computeLabelComponents(
 	const std::vector<uint8_t> &labels, int width, int height, int step, uint8_t targetLabel);
 FlowSaturationSummary computeActiveFlowSaturation(
-	const std::array<size_t, 7> &activeHistogram, int flowCapValue = kDrainageFlowCapV3);
+	const std::array<size_t, worldgen::catchmentCap + 1> &activeHistogram, int flowCapValue = kDrainageFlowCap);
 bool checkRasterLinkConnectivity(
 	const std::vector<int> &waterLevels, int width, int height,
 	int axPx, int azPx, int bxPx, int bzPx, int targetLevel);

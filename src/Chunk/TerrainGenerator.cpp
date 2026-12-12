@@ -1093,17 +1093,24 @@ void TerrainGenerator::sampleTerrainColumnFields(
             .count();
 }
 
-TerrainGenerator::ReliefSample TerrainGenerator::reliefAt(int x, int z) const
+TerrainGenerator::ReliefSample TerrainGenerator::reliefAt(int x, int z, float *humidity) const
 {
   const auto geo = sampleGeography(x, z);
   const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
-  return composeRelief(geo.continentality, geo.uplift, geo.fragmentation,
+  const float air = m_temperatureNoise->GenSingle2D(px, pz, m_seed + 6000);
+  const float wet = m_humidityNoise->GenSingle2D(px, pz, m_seed + 7000);
+  const auto relief = composeRelief(geo.continentality, geo.uplift, geo.fragmentation,
       m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
       m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
       m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
       m_weirdnessNoise->GenSingle2D(px, pz, m_seed + 8000),
-      m_temperatureNoise->GenSingle2D(px, pz, m_seed + 6000),
-      m_humidityNoise->GenSingle2D(px, pz, m_seed + 7000));
+      air, wet);
+  if (humidity)
+    *humidity = worldgen::baseClimate(
+        m_regionalClimate->GenSingle2D(px, pz, m_seed ^ 0x4791),
+        m_regionalClimate->GenSingle2D(px, pz, m_seed ^ 0x53ad),
+        air, wet, geo.continentality, relief.height - SEA_LEVEL).humidity;
+  return relief;
 }
 
 TerrainGenerator::ReliefSample TerrainGenerator::sampleRelief(int x, int z) const
@@ -1117,10 +1124,20 @@ TerrainGenerator::ReliefSample TerrainGenerator::sampleRelief(int x, int z) cons
   return sample;
 }
 
+auto TerrainGenerator::drainage() const
+{
+  auto terrain = [this](int x, int z) {
+    worldgen::DrainageSample sample;
+    sample.height = reliefAt(x, z, &sample.humidity).height;
+    return sample;
+  };
+  auto height = [this](int x, int z) { return reliefAt(x, z).height; };
+  return worldgen::Drainage(m_seed, SEA_LEVEL, terrain, height);
+}
+
 worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) const
 {
-  auto relief = [this](int x, int z) { return reliefAt(x, z).height; };
-  return worldgen::Drainage(m_seed, SEA_LEVEL, relief).node(cellX, cellZ);
+  return drainage().node(cellX, cellZ);
 }
 
 void TerrainGenerator::resetDiagnosticCaches()
@@ -1154,63 +1171,107 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
   std::copy_n(b.heightMap, w * h, b.erosionTemp);
   std::fill_n(b.river, w * h, 0.f);
   const int x1 = x0 + w - 1, z1 = z0 + h - 1;
-  // Junctions sit at least 28 blocks inside their cell. Include upstream
-  // neighbors plus the bank shoulder around a bend.
-  constexpr int pad = 40;
-  const int minX = worldgen::drainageCell(x0 - pad) - 1;
-  const int minZ = worldgen::drainageCell(z0 - pad) - 1;
-  const int maxX = worldgen::drainageCell(x1 + pad) + 1;
-  const int maxZ = worldgen::drainageCell(z1 + pad) + 1;
+  // Channel support <= 20 bend + 12 meander + 18 fan + 15 radius
+  // + 24 shoulder + 12 mouth drift + 10 lowland sway. Basin support
+  // <= 59 radius + 18 shoreline variation + 24 shoulder.
+  constexpr int pad = 118;
+  constexpr int margin = pad - worldgen::junctionInset; // minimum inset of a junction
+  const auto graph = drainage();
+  const int minX = worldgen::drainageCell(x0 - margin) - 1;
+  const int minZ = worldgen::drainageCell(z0 - margin) - 1;
+  const int maxX = worldgen::drainageCell(x1 + margin) + 1;
+  const int maxZ = worldgen::drainageCell(z1 + margin) + 1;
   for (int cz = minZ; cz <= maxZ; ++cz)
     for (int cx = minX; cx <= maxX; ++cx)
     {
-      const auto a = drainageNode(cx, cz);
-      if (a.elevation <= SEA_LEVEL) continue;
-      // Some headwaters remain dry. Every reach receiving inflow continues
-      // to its outlet, including across chunk and region boundaries.
-      if (a.flow == 1 && (a.terminal() || (a.hash & 3u) != 0u)) continue;
-      const auto d = drainageNode(cx + a.dx, cz + a.dz);
-      const int left = std::max(x0, std::min(a.x, d.x) - pad);
-      const int right = std::min(x1, std::max(a.x, d.x) + pad);
-      const int front = std::max(z0, std::min(a.z, d.z) - pad);
-      const int back = std::min(z1, std::max(a.z, d.z) + pad);
-      if (left > right || front > back) continue;
+      const auto link = graph.link(cx, cz);
+      if (link.elevation <= SEA_LEVEL) continue;
+      const auto d = graph.link(cx + link.dx, cz + link.dz);
+      if (std::min(link.x, d.x) > x1 + pad || std::max(link.x, d.x) < x0 - pad ||
+          std::min(link.z, d.z) > z1 + pad || std::max(link.z, d.z) < z0 - pad) continue;
+      const auto a = graph.node(cx, cz);
       const bool lake = a.terminal();
+      const bool dry = !a.active(SEA_LEVEL);
+      if (dry && (lake || a.discharge < 2 || a.runoff > 1)) continue;
       const bool mouth = d.elevation <= SEA_LEVEL;
       const int drop = a.level - d.level;
-      const int steps = std::clamp(drop, 1, 8);
-      const float bend = float(int((a.hash >> 12) % 23) - 11);
+      const bool falls = drop >= 18 && (a.hash & 3u) == 0;
+      const int steps = std::clamp(drop, 1, falls ? 3 : 16);
       const float vx = float(d.x - a.x), vz = float(d.z - a.z);
       const float span = lake ? 1.f : std::sqrt(vx * vx + vz * vz);
-      const float ux = lake ? 1.f : vx / span, uz = vz / span;
-      const float meander = float(int((a.hash >> 20) % 17) - 8);
-      const float width = lake ? 6.f + a.flow : 1.65f + 0.60f * a.flow;
-      const float shoulder = 7.f + 1.25f * a.flow;
+      const float ux = lake ? 1.f : vx / span, uz = lake ? 0.f : vz / span;
+      const float meander = float(int((a.hash >> 20) % 25) - 12) * (drop > 12 ? 0.3f : 1.f);
+      const float width = a.radius();
+      const float tarn = a.tarn() ? 12.f + float(a.hash % 8) : 0.f;
+      const float shoulder = dry ? 4.f : 8.f + a.order() * 4.f;
+      const bool split = mouth && a.order() >= 2;
+      const float sway = lake || drop > 12 ? 0.f : 6.f + float((a.hash >> 6) % 5);
+      const float spread = lake ? 18.f : std::abs(a.bend) + std::abs(meander)
+          + sway + (split ? 30.f : 0.f) + 1.f;
+      const int reach = int(std::ceil(width + std::max(spread, tarn + 1.f) + shoulder));
+      const int left = std::max(x0, std::min(a.x, d.x) - reach);
+      const int right = std::min(x1, std::max(a.x, d.x) + reach);
+      const int front = std::max(z0, std::min(a.z, d.z) - reach);
+      const int back = std::min(z1, std::max(a.z, d.z) + reach);
       for (int z = front; z <= back; ++z)
         for (int x = left; x <= right; ++x)
         {
           const int i = (z - z0) * w + x - x0;
+          const float cross = float(z - a.z) * ux - float(x - a.x) * uz;
+          if (std::abs(cross) > reach) continue;
           const float along = float(x - a.x) * ux + float(z - a.z) * uz;
           const float t = lake ? 0.f : std::clamp(along / span, 0.f, 1.f);
-          const float cross = float(z - a.z) * ux - float(x - a.x) * uz;
           // Straighten the approaches to a junction. Converging reaches
           // should share a pool before their banks overlap at unequal levels.
           const float envelope = 4.f * t * (1.f - t);
-          const float center = (bend + meander * (2.f * t - 1.f)) * envelope * envelope;
-          // Split the largest mouths around a central gravel bar.
-          const float fan = mouth && a.flow >= 4
-              ? worldgen::blend(0.48f, 0.75f, t) * (1.f - worldgen::blend(0.87f, 1.f, t)) : 0.f;
-          const float lateral = std::abs(cross - center) - fan * 7.f;
+          // Secondary lowland bends vanish at the sampled quarter
+          // points. Their length varies with the reach and its seed.
+          const float wave = sway > 0.f
+              ? sway * std::sin(((a.hash & 4u) ? 25.132741f : 12.566371f) * t) : 0.f;
+          const float center = (a.bend + meander * (2.f * t - 1.f) + wave) * envelope * envelope;
+          const float fan = split
+              ? worldgen::blend(0.38f, 0.68f, t) * (1.f - worldgen::blend(0.82f, 1.f, t)) : 0.f;
+          // Skew the bar and favor one arm. The two distributaries
+          // share stage and rejoin before the outlet.
+          const float drift = split ? fan * (7.f * std::sin(15.f * t)
+              + 5.f * std::clamp(b.erosion[i], -1.f, 1.f)) : 0.f;
+          const float side = cross - center - drift;
+          const float lateral = std::abs(side) - fan * (width + 3.f);
           const float end = along - t * span;
-          const float distance = std::sqrt(lateral * lateral + end * end * (lake ? 0.60f : 1.f));
-          // A broad flat reach spills into a narrower channel.
-          const float pool = !lake && a.flow >= 4 ? 4.f * (1.f - worldgen::blend(0.f, 0.17f, t)) : 0.f;
-          const float radius = width + pool + std::clamp(b.weirdness[i], -1.f, 1.f) * 0.65f - fan * 1.3f;
+          float distance = std::sqrt(lateral * lateral + end * end);
+          const float noise = std::clamp(b.weirdness[i], -1.f, 1.f);
+          float shore = 0.f;
+          if (lake)
+          {
+            // Rotate the long axis and pinch coves into the shoreline.
+            const float axis = (a.hash & 1u) ? cross : along;
+            const float minor = (a.hash & 1u) ? along : cross;
+            const float skew = minor + ((a.hash & 2u) ? 0.35f : -0.35f) * axis;
+            distance = std::sqrt(distance * distance + skew * skew);
+            // Long embayments on one axis, shorter coves on the other.
+            shore = width * (0.18f * std::sin(axis * 4.5f / width + noise)
+                + 0.12f * std::sin(minor * 6.f / width - noise));
+          }
+          // A perched source basin spills into the first reach before
+          // its first drop. The upstream cap and taper share one stage.
+          const float pool = tarn * (1.f - worldgen::blend(0.f, 0.09f, t));
+          const float narrowing = (side > 0.f) == bool(a.hash & 1u) ? 0.14f : 0.46f;
+          const float radius = pool + width * (1.f - narrowing * fan)
+              + (lake ? shore : noise * 0.45f);
           const float bank = distance - radius;
           if (bank > shoulder) continue;
-          // Leave flat pools at both ends so all tributaries meet at the
-          // node's level. The last part of an estuary meets the ocean.
-          const float grade = worldgen::blend(0.14f, mouth ? 0.68f : 0.86f, t);
+          if (dry)
+          {
+            // An intermittent wash only cuts dry ground. It never writes
+            // stage or supplies the positive riparian moisture feedback.
+            if (b.river[i] == 0.f && b.heightMap[i] > SEA_LEVEL + 2)
+              b.heightMap[i] -= 1.5f * (1.f - worldgen::blend(0.f, shoulder, bank));
+            continue;
+          }
+          const float grade = t < 0.25f ? a.firstGrade * worldgen::blend(0.09f, 0.25f, t)
+              : t < 0.5f ? std::lerp(a.firstGrade, a.midGrade, worldgen::blend(0.25f, 0.5f, t))
+              : t < 0.75f ? std::lerp(a.midGrade, a.lastGrade, worldgen::blend(0.5f, 0.75f, t))
+              : std::lerp(a.lastGrade, 1.f, worldgen::blend(0.75f, mouth ? 0.82f : 0.91f, t));
           const int step = int(std::round(grade * steps));
           const int level = a.level - (step * drop + steps / 2) / steps;
           const float raw = b.erosionTemp[i];
@@ -1227,7 +1288,7 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
           }
           if (bank <= 0.f)
           {
-            const int depth = 2 + int((1.f - distance / radius) * (a.flow * 0.5f + int(lake)));
+            const int depth = 2 + int((1.f - distance / radius) * (lake ? width * 0.26f : a.order() * 1.5f + pool * 0.28f));
             // Merge at the lower stage so the deeper tributary cannot
             // dam the other stream as their rasterized footprints meet.
             if (b.river[i] <= 0.f || level < b.river[i])
@@ -1302,11 +1363,12 @@ BiomeType TerrainGenerator::evaluateBiomeAt(const TerrainColumnBuffers &b, int i
   const bool shelf = b.continental[i] < worldgen::kContinentCoastHi;
   const bool cold = t < -0.40f;
   if (b.river[i] > 0.f && !(b.river[i] == SEA_LEVEL && preCut < SEA_LEVEL - 2))
-    return t < -0.36f ? BIOME_FROZEN_RIVER : BIOME_RIVER;
+    return t < -0.26f ? BIOME_FROZEN_RIVER : BIOME_RIVER;
   if (shelf && h < SEA_LEVEL - 2.5f)
   {
     if (cold) return BIOME_FROZEN_OCEAN;
-    if (t > 0.37f && wet > 0.10f && b.continental[i] > worldgen::kContinentOceanLo && flora > 0.15f)
+    if (h >= SEA_LEVEL - 16 && h <= SEA_LEVEL - 4 && t > 0.37f && wet > 0.10f
+        && b.continental[i] > worldgen::kContinentOceanLo && flora > 0.15f)
       return BIOME_CORAL_REEF;
     return BIOME_OCEAN;
   }
@@ -2365,7 +2427,10 @@ TerrainGenerator::ReliefSample TerrainGenerator::composeRelief(
   const float cone = 48.f + 80.f * blend(0.30f, 0.72f, weirdness)
       - 42.f * blend(0.72f, 0.86f, weirdness);
   relief = std::lerp(relief, cone, volcanic);
-  const float ocean = -28.f + pv * 6.f + 14.f * blend(worldgen::kContinentShelfLo, worldgen::kContinentShelfHi, continental);
+  const float shelf = blend(worldgen::kContinentShelfLo, worldgen::kContinentShelfHi, continental);
+  const float rocky = blend(0.35f, 0.78f, fragmentation) * blend(-0.2f, 0.35f, axis);
+  const float ocean = std::lerp(-42.f + pv * 10.f, -9.f + pv * 5.f - rocky * 10.f, shelf);
+  relief += rocky * 52.f * (1.f - inland);
   float height = std::lerp(ocean, relief * (0.25f + 0.75f * inland), land);
   // Smooth shoulder above 184, asymptotic to 216 (40 blocks of headroom).
   const float excess = std::max(0.f, height - 120.f);
@@ -2670,7 +2735,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           {
             if (std::abs(dx) + std::abs(dz) > 1) continue;
             const int base = support(x + dx, z + dz);
-            if (base < 0 || std::abs(base - y) > 1) continue;
+            if (base < SEA_LEVEL - 16 || std::abs(base - y) > 1 ||
+                b.extBiomes[extIndex(x + dx, z + dz)] != BIOME_CORAL_REEF) continue;
             for (int k = 1; k <= 1 + static_cast<int>((hash >> 20) % 3u); ++k)
               setIf(x + dx, base + k, z + dz, WATER, coral);
           }
@@ -2748,7 +2814,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const int waterLevel = surfaceWaterLevel(i);
       if (y < waterLevel && featureVoxel(data, x, y + 1, z) == WATER)
       {
-        if (owner == BIOME_OCEAN && roll < 0.018f && y < waterLevel - 4)
+        if (owner == BIOME_OCEAN && roll < 0.018f && y < waterLevel - 4 && y >= waterLevel - 24)
         {
           const int h = std::min(waterLevel - y - 1, 2 + static_cast<int>((hash >> 16) % 5u));
           for (int k = 1; k <= h; ++k) setIf(x, y + k, z, WATER, k == h ? KELP_TOP : KELP);
@@ -2979,7 +3045,8 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
     {
       if (worldY <= waterLevel + 2)
       {
-        if (config.surfaceBlock == STONE) return STONE;
+        if (config.surfaceBlock == STONE || (biome == BIOME_BEACH && slope > ROCKY_SLOPE_THRESHOLD))
+          return STONE;
         const auto floorDiv4 = [](int value) {
           return value >= 0 ? value / 4 : -((-value + 3) / 4);
         };

@@ -689,44 +689,116 @@ static void testBorderTrunks()
 }
 
 // ---------------------------------------------------------------------------
-// Check the rasterized path independently of the abstract drainage rank.
-// A raised bank or an overlapping tributary must not sever a mouth.
+// Follow actual fluid intervals, including frozen surfaces. A step is
+// traversable only if the upper column extends into the lower pool.
+// Retain compact intervals instead of whole chunks along a watershed.
 static void testReachConnectivity()
 {
-	for (const auto &[seed, x, z] : std::array<std::array<int, 3>, 6>{{
-		{1337, -1483, -1388}, {1337, -440, 828},
-		{863251, 1314, -1395}, {863251, -1488, -1548},
-		{4217, 674, -1557}, {4217, 1150, -1474}}})
+	constexpr int sea = TerrainGenerator::SEA_LEVEL;
+	struct Column { int top{}, bottom{}; bool ice{}; };
+	using Point = std::pair<int, int>;
+	int reaches = 0, high = 0, frozen = 0, falls = 0, mouths = 0, basins = 0;
+	for (const auto &[seed, sx, sz] : std::array<std::array<int, 3>, 10>{{
+		{202607,-3,8}, {202607,-2,8}, {202607,-2,9}, {202607,-1,9},
+		{202607,0,15}, {-54321,0,2}, {-54321,0,1}, {-54321,-1,1},
+		{42,1,-1}, {42,1,0}}})
 	{
 		TerrainGenerator gen(seed);
-		const int cx = worldgen::drainageCell(x), cz = worldgen::drainageCell(z);
-		const auto from = gen.drainageNode(cx, cz);
-		const auto to = gen.drainageNode(cx + from.dx, cz + from.dz);
-		CHECK(!from.terminal() && from.flow >= 3, "regression reach carries sustained flow");
-		std::map<std::pair<int,int>, int> levels;
-		std::queue<std::pair<int,int>> pending;
-		pending.emplace(from.x, from.z);
-		levels[{from.x, from.z}] = gen.getTerrainSample(from.x, from.z).waterLevel;
-		bool connected = false;
-		while (!pending.empty())
+		std::map<Point, std::array<Column, CHUNK_SIZE * CHUNK_SIZE>> chunks;
+		auto column = [&](int x, int z) {
+			const int u = int(uint32_t(x) % CHUNK_SIZE), v = int(uint32_t(z) % CHUNK_SIZE);
+			auto [it, inserted] = chunks.try_emplace(Point{x-u, z-v});
+			if (inserted)
+			{
+				const auto data = gen.generateChunk(x-u, z-v);
+				for (int j = 0; j < CHUNK_SIZE; ++j)
+				for (int i = 0; i < CHUNK_SIZE; ++i)
+				{
+					auto at = [&](int y) { return TextureType(data.voxels[voxelIndex(i,y,j)].type); };
+					auto &c = it->second[j * CHUNK_SIZE + i];
+					for (int y = CHUNK_HEIGHT - 1; y >= sea; --y)
+					{
+						if (!blockContainsWater(at(y)) && at(y) != ICE) continue;
+						c = {y,y,at(y) == ICE};
+						while (c.bottom > 1 && blockContainsWater(at(c.bottom-1))) --c.bottom;
+						CHECK(at(c.bottom-1) != AIR && at(c.bottom-1) != LAVA,
+							  "generated surface water has a sealed bed");
+						break;
+					}
+				}
+			}
+			return it->second[v * CHUNK_SIZE + u];
+		};
+		int cx = sx, cz = sz;
+		auto from = gen.drainageNode(cx, cz);
+		CHECK(from.active(sea) && !from.terminal(), "active headwater fixture");
+		high += from.level > 124;
+		while (!from.terminal())
 		{
-			const auto [u,v] = pending.front();
-			pending.pop();
-			if (u == to.x && v == to.z) { connected = true; break; }
+			cx += from.dx;
+			cz += from.dz;
+			const auto to = gen.drainageNode(cx, cz);
+			CHECK(column(from.x,from.z).top == from.level && column(to.x,to.z).top == to.level,
+				  "voxel stages agree with both graph junctions");
+			std::map<Point, Column> visited;
+			std::queue<Point> queue;
+			queue.emplace(from.x, from.z);
+			visited[queue.front()] = column(from.x,from.z);
+			while (!queue.empty())
+			{
+				const auto [x,z] = queue.front();
+				queue.pop();
+				if (x == to.x && z == to.z) break;
+				const auto current = visited.at({x,z});
+				frozen += current.ice;
+				for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
+				{
+					const int u = x + delta.x, v = z + delta.y;
+					if (u < std::min(from.x,to.x)-52 || u > std::max(from.x,to.x)+52 ||
+						v < std::min(from.z,to.z)-52 || v > std::max(from.z,to.z)+52 ||
+						visited.contains({u,v})) continue;
+					const auto next = column(u,v);
+					if (next.top < to.level || next.top > current.top || current.bottom > next.top) continue;
+					falls += current.top - next.top >= 8;
+					visited.emplace(Point{u,v}, next);
+					queue.emplace(u,v);
+				}
+			}
+			CHECK(visited.contains({to.x,to.z}), "four-connected descending fluid reaches downstream node");
+			++reaches;
+			from = to;
+		}
+		if (from.elevation <= sea) { ++mouths; continue; }
+		++basins;
+		// Traverse the actual shoreline, including seams. A closed
+		// basin can meet a higher inflow but has no lower outlet.
+		int area = 0, depth = 0, shore = 0;
+		for (int z = from.z - 70; z <= from.z + 70; ++z)
+		for (int x = from.x - 70; x <= from.x + 70; ++x)
+		{
+			const auto c = column(x,z);
+			if (c.top != from.level) continue;
+			++area;
+			depth = std::max(depth, c.top - c.bottom + 1);
 			for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
 			{
-				const int a = u + delta.x, b = v + delta.y;
-				if (a < std::min(from.x,to.x)-17 || a > std::max(from.x,to.x)+17 ||
-					b < std::min(from.z,to.z)-17 || b > std::max(from.z,to.z)+17) continue;
-				if (levels.contains({a,b})) continue;
-				const int level = gen.getTerrainSample(a,b).waterLevel;
-				if (level < to.level || level > levels.at({u,v})) continue;
-				levels.emplace(std::pair{a,b}, level);
-				pending.emplace(a,b);
+				const int u = x + delta.x, v = z + delta.y;
+				const auto neighbor = column(u,v);
+				if (neighbor.top == from.level) continue;
+				CHECK(neighbor.top >= from.level || gen.getTerrainSample(u,v).postErosionHeight >= from.level,
+					  "terminal lake shore is supported up to stage");
+				++shore;
 			}
 		}
-		CHECK(connected, "unbroken descending water path to downstream junction");
+		CHECK(area > 2000 && depth >= 10 && shore > 100, "regional lake has depth and sealed perimeter");
+		std::cout << "basin " << seed << " " << from.x << "," << from.z
+				  << " stage footprint=" << area << " depth=" << depth << " shore=" << shore << "\n";
+
 	}
+	CHECK(reaches > 12 && high && frozen && falls && mouths && basins,
+		  "complete voxel routes include falls, ice, high sources, mouths and lakes");
+	std::cout << "connected voxel routes: " << reaches << " reaches, " << mouths
+			  << " mouths, " << basins << " basin arrivals\n";
 }
 
 // Drainage links and the corresponding generated fluid volumes.
@@ -734,6 +806,8 @@ static void testRiverChannels()
 {
 	constexpr int sea = TerrainGenerator::SEA_LEVEL;
 	int inland = 0, outlets = 0, lakes = 0, junctions = 0, falls = 0, seams = 0;
+	std::array<int, 4> orders{};
+	int dry = 0, wet = 0, through = 0;
 	for (int seed : {1337, 4217, 863251})
 	{
 		TerrainGenerator gen(seed);
@@ -746,15 +820,23 @@ static void testRiverChannels()
 				  "junction belongs to its world cell");
 			if (n.terminal())
 			{
-				lakes += n.elevation > sea && n.flow > 1;
+				lakes += n.active(sea);
 				continue;
 			}
 			const auto d = gen.drainageNode(cx + n.dx, cz + n.dz);
 			CHECK(n.rank > d.rank && n.level >= d.level, "strict drainage rank and downhill water");
-			CHECK(d.flow >= std::min(n.flow + 1, 6), "downstream discharge includes upstream catchment");
+			CHECK(d.flow >= std::min(n.flow + 1, worldgen::catchmentCap), "downstream discharge includes upstream catchment");
+			if (n.active(sea)) ++orders[n.order() - 1];
+			if (n.flow == 1 && n.runoff == 1) { ++dry; CHECK(!n.active(sea), "dry headwater"); }
+			if (n.flow == 1 && n.runoff >= 4) { ++wet; CHECK(n.active(sea), "wet headwater"); }
+			through += n.active(sea) && n.runoff == 1;
+			CHECK(!n.active(sea) || d.elevation <= sea || d.active(sea), "no lost tributary");
+			CHECK(n.firstGrade <= n.midGrade && n.midGrade <= n.lastGrade, "monotone reach");
+			CHECK(d.discharge >= std::min(n.discharge + d.runoff, worldgen::dischargeCap),
+				  "through-flow survives dry regions");
 			outlets += d.elevation <= sea;
 			junctions += n.flow >= 4;
-			if (n.flow < 2 || n.level <= sea || checked >= 36) continue;
+			if (!n.active(sea) || n.level <= sea || checked >= 36) continue;
 			++checked;
 			// Alternate between junctions and mid-reach chunks so that the
 			// sample covers both flat tributary pools and steep drops.
@@ -803,6 +885,8 @@ static void testRiverChannels()
 			}
 		}
 	}
+	CHECK(dry && wet && through && orders[0] > orders[1] && orders[1] > orders[2] &&
+		  orders[2] > orders[3] && orders[3] > 0, "climate contrast and progressively rarer large rivers");
 	CHECK(inland > 100 && seams && falls && lakes && junctions && outlets,
 		  "river coverage includes uplands, seams, falls, basins, tributaries and mouths");
 	std::cout << "river columns above sea=" << inland << " fall faces=" << falls
@@ -1029,6 +1113,14 @@ static void testPhase3FeatureBlocks()
 					{
 						if (expected != COUNT && type == expected)
 						{
+							if (expectation.biome == BIOME_CORAL_REEF)
+							{
+								const auto index = &voxel - data.voxels.data();
+								const int y = int(index / (CHUNK_SIZE * CHUNK_SIZE));
+								CHECK(data.biomes[index % (CHUNK_SIZE * CHUNK_SIZE)] == BIOME_CORAL_REEF &&
+									  y > TerrainGenerator::SEA_LEVEL - 16 && y < TerrainGenerator::SEA_LEVEL,
+									  "coral stays in warm shallow reef columns");
+							}
 							found = true;
 							break;
 						}
@@ -1140,8 +1232,8 @@ static void testPhase5AquaticPolish()
 						{
 							CHECK(data.biomes[column] == BIOME_OCEAN,
 								  "kelp is restricted to temperate ocean columns");
-							CHECK(y < TerrainGenerator::SEA_LEVEL,
-								  "kelp remains fully submerged");
+							CHECK(y < TerrainGenerator::SEA_LEVEL && y > TerrainGenerator::SEA_LEVEL - 24,
+								  "kelp remains submerged in the photic zone");
 							++kelpBlocks;
 							columnHasKelp = true;
 						}

@@ -34,7 +34,7 @@ from typing import Any
 
 SUMMARY_SCHEMA_VERSION = 2
 SUPPORTED_SUMMARY_SCHEMAS = {2}
-SUPPORTED_WINDOW_SCHEMAS = {2}
+SUPPORTED_WINDOW_SCHEMAS = {2, 3}  # v3 expands catchment bins and adds discharge classes.
 SUPPORTED_PERF_SCHEMAS = {2}
 
 FIXED_SEEDS = [1337, 42, 4217, 863251, 9001]

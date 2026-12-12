@@ -165,11 +165,7 @@ int chunkVoxelIndex(int x, int y, int z)
 
 bool isActiveDrainageNode(const worldgen::DrainageNode &n)
 {
-	if (n.elevation <= TerrainGenerator::SEA_LEVEL)
-		return false;
-	if (n.flow == 1 && (n.terminal() || (n.hash & 3u) != 0u))
-		return false;
-	return true;
+	return n.active(TerrainGenerator::SEA_LEVEL);
 }
 
 const char *connectivityStatusName(ConnectivityStatus s)
@@ -588,7 +584,7 @@ ConnectedComponentSummary computeLabelComponents(
 }
 
 FlowSaturationSummary computeActiveFlowSaturation(
-	const std::array<size_t, 7> &activeHistogram, int flowCapValue)
+	const std::array<size_t, worldgen::catchmentCap + 1> &activeHistogram, int flowCapValue)
 {
 	FlowSaturationSummary out{};
 	out.flowCapValue = flowCapValue;
@@ -623,10 +619,10 @@ bool checkRasterLinkConnectivity(
 	if (startLevel < targetLevel || startLevel <= 0)
 		return false;
 
-	const int xLo = std::max(0, std::min(axPx, bxPx) - 17);
-	const int xHi = std::min(width - 1, std::max(axPx, bxPx) + 17);
-	const int zLo = std::max(0, std::min(azPx, bzPx) - 17);
-	const int zHi = std::min(height - 1, std::max(azPx, bzPx) + 17);
+	const int xLo = std::max(0, std::min(axPx, bxPx) - 52);
+	const int xHi = std::min(width - 1, std::max(axPx, bxPx) + 52);
+	const int zLo = std::max(0, std::min(azPx, bzPx) - 52);
+	const int zHi = std::min(height - 1, std::max(azPx, bzPx) + 52);
 	const int bw = xHi - xLo + 1;
 	const int bh = zHi - zLo + 1;
 	std::vector<int> bestSeen(static_cast<size_t>(bw) * static_cast<size_t>(bh), -1);
@@ -1365,9 +1361,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	struct DrainageEdgeRecord
 	{
 		int ax, az, bx, bz;
-		int flow;
-		int drop;
-		bool toOcean;
+		int order;
 	};
 	std::vector<DrainageEdgeRecord> edgesToDraw;
 	std::vector<std::pair<int, int>> lakeMarkers;
@@ -1388,7 +1382,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		const int minCz = worldgen::drainageCell(outReport.worldMinZ);
 		const int maxCz = worldgen::drainageCell(outReport.worldMaxZ);
 
-		std::vector<double> reachDrops;
+		std::vector<double> nominalWidths, reachDrops;
 		std::vector<double> chainHops;
 		std::vector<double> chainBlocks;
 		size_t chainsToOcean = 0;
@@ -1405,12 +1399,12 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				++hyd.drainageCellsTotal;
 				if (n.elevation > TerrainGenerator::SEA_LEVEL)
 					++hyd.drainageCellsLand;
-				const int clampedFlow = std::clamp(n.flow, 0, kDrainageFlowCapV3);
+				const int clampedFlow = std::clamp(n.flow, 0, kDrainageFlowCap);
 				++hyd.flowHistogramAll[static_cast<size_t>(clampedFlow)];
 
 				if (!isActiveDrainageNode(n))
 				{
-					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.terminal() && n.flow == 1)
+					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.terminal())
 						++hyd.drySinks;
 					continue;
 				}
@@ -1463,7 +1457,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					else
 					{
 						++chainsToInland;
-						termKind = (cur.flow > 1) ? "inland_terminal_lake" : "other";
+						if (cur.radius() >= 32.f) ++hyd.chainsToMajorLake;
+						termKind = (isActiveDrainageNode(cur)) ? "inland_terminal_lake" : "other";
 					}
 
 					// Deterministic longest-chain selection (P3-05):
@@ -1503,19 +1498,18 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 
 				if (n.terminal())
 				{
-					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.flow > 1)
+					++hyd.inlandTerminalLakes;
+					lakeMarkers.emplace_back(n.x, n.z);
+					if (!hasTerminalLakePoi || n.radius() > bestLakeNode.radius())
 					{
-						++hyd.inlandTerminalLakes;
-						lakeMarkers.emplace_back(n.x, n.z);
-						if (!hasTerminalLakePoi || n.flow > bestLakeNode.flow)
-						{
-							hasTerminalLakePoi = true;
-							bestLakeNode = n;
-						}
+						hasTerminalLakePoi = true;
+						bestLakeNode = n;
 					}
 					continue;
 				}
 
+				++hyd.orders[n.order() - 1];
+				nominalWidths.push_back(2.0 * n.radius());
 				const auto d = gen.drainageNode(cx + n.dx, cz + n.dz);
 				++hyd.activeLinks;
 				const int drop = std::max(0, n.level - d.level);
@@ -1540,11 +1534,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					bestDropNode = n;
 				}
 
-				edgesToDraw.push_back({n.x, n.z, d.x, d.z, n.flow, drop, toOcean});
+				edgesToDraw.push_back({n.x, n.z, d.x, d.z, n.order()});
 
 				if (config.step == 1)
 				{
-					constexpr int kMargin = 16;
+					constexpr int kMargin = 52;
 					const int axPx = n.x - outReport.worldMinX;
 					const int azPx = n.z - outReport.worldMinZ;
 					const int bxPx = d.x - outReport.worldMinX;
@@ -1561,7 +1555,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			}
 		}
 
-		hyd.activeFlowSaturation = computeActiveFlowSaturation(hyd.flowHistogramActive, kDrainageFlowCapV3);
+		hyd.activeFlowSaturation = computeActiveFlowSaturation(hyd.flowHistogramActive, kDrainageFlowCap);
+		hyd.nominalWidthBlocks = computeQuantiles(std::move(nominalWidths));
 		hyd.reachElevationDrop = computeQuantiles(std::move(reachDrops));
 		hyd.chainHops = computeQuantiles(std::move(chainHops));
 		hyd.chainLengthBlocks = computeQuantiles(std::move(chainBlocks));
@@ -1851,7 +1846,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			if (!csv) { outError = "cannot open samples.csv"; return false; }
 			csv << "x,z,post_erosion_height,biome,relief,continentality,erosion,weirdness,"
 				   "temperature,humidity,water_level,region_id,geology_id,feature_mask,"
-				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor\n";
+				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor,runoff,discharge,active\n";
 			for (int z = 0; z < H; ++z)
 			{
 				for (int x = 0; x < W; ++x)
@@ -1874,7 +1869,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						<< node.level << ',' << node.rank << ','
 						<< next.x << ',' << next.z << ',' << node.flow << ','
 						<< node.terminal() << ',' << s.uplift << ',' << s.fragmentation
-						<< ',' << s.landFactor << ',' << s.shelfFactor << '\n';
+						<< ',' << s.landFactor << ',' << s.shelfFactor << ',' << node.runoff
+						<< ',' << node.discharge << ',' << isActiveDrainageNode(node) << '\n';
 				}
 			}
 			if (!csv) { outError = "failed writing samples.csv"; return false; }
@@ -1967,17 +1963,14 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					glm::vec2(static_cast<float>(wx), static_cast<float>(wz)));
 				return {p.x, p.y};
 			};
-			const int minDrawFlow = (config.step >= 32) ? 4 : 1;
 			const int markerRadius = (config.step >= 32) ? 0 : ((config.step <= 16) ? 2 : 1);
 			for (const auto &e : edgesToDraw)
 			{
-				if (e.flow < minDrawFlow)
-					continue;
 				const auto [x0, y0] = toPx(e.ax, e.az);
 				const auto [x1, y1] = toPx(e.bx, e.bz);
-				const double t = std::clamp(double(e.flow - 1) / 5.0, 0.0, 1.0);
+				const double t = double(e.order - 1) / 3.0;
 				const auto col = lerpRgb({70, 175, 255}, {255, 215, 64}, t);
-				const int thickness = (e.flow >= 5 && config.step <= 16) ? 1 : 0;
+				const int thickness = (e.order >= 3 && config.step <= 16) ? 1 : 0;
 				drawLine(drainageImg, W, H, x0, y0, x1, y1, col, thickness);
 			}
 			for (const auto &[lxPos, lzPos] : lakeMarkers)
@@ -2048,7 +2041,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"surface_2d_grid\": \""
 	   << (r.config.step == 1 ? "exact_canonical_block_grid_post_erosion_2d" : "sampled_canonical_2d_approximation")
 	   << "\",\n"
-	   << "    \"drainage_graph\": \"exact_80x80_cell_graph_over_window\",\n"
+	   << "    \"drainage_graph\": \"exact_320x320_cell_graph_over_window\",\n"
 	   << "    \"chunk_voxels\": \""
 	   << (r.voxelAudit.enabled ? "exact_generated_chunk_voxels" : "not_run") << "\"\n"
 	   << "  },\n"
@@ -2137,6 +2130,9 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"cells_land\": " << h.drainageCellsLand << ",\n"
 	   << "      \"active_nodes\": " << h.activeNodes << ",\n"
 	   << "      \"active_links\": " << h.activeLinks << ",\n"
+	   << "      \"links_by_order\": [" << h.orders[0] << "," << h.orders[1] << "," << h.orders[2] << "," << h.orders[3] << "],\n"
+	   << "      \"chains_to_lake_radius_ge_32\": " << h.chainsToMajorLake << ",\n"
+	   << "      \"nominal_width_blocks\": "; writeQuantilesJson(os, h.nominalWidthBlocks, 2); os << ",\n"
 	   << "      \"headwaters\": " << h.headwaterNodes << ",\n"
 	   << "      \"confluences\": " << h.confluenceNodes << ",\n"
 	   << "      \"ocean_outlets\": " << h.oceanOutlets << ",\n"
@@ -2306,7 +2302,7 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "- **Provenance:** 2D surface = `"
 	   << (r.config.step == 1 ? "exact canonical block grid (post-erosion 2D)"
 							  : "sampled 2D approximation at step=" + std::to_string(r.config.step))
-	   << "`, drainage graph = `exact 80x80 cell graph`, chunk voxels = `"
+	   << "`, drainage graph = `exact 320x320 cell graph`, chunk voxels = `"
 	   << (r.voxelAudit.enabled ? "exact generated chunks" : "not run") << "`\n\n";
 
 	os << "## Coverage & Fragmentation (sampled 2D)\n\n"
@@ -2396,11 +2392,10 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << r.hydrology.headwaterNodes << " / " << r.hydrology.confluenceNodes << " / "
 	   << r.hydrology.oceanOutlets << " / " << r.hydrology.inlandTerminalLakes << " / "
 	   << r.hydrology.drySinks << " |\n"
-	   << "| Active flow histogram [1..6] | "
-	   << r.hydrology.flowHistogramActive[1] << " / " << r.hydrology.flowHistogramActive[2] << " / "
-	   << r.hydrology.flowHistogramActive[3] << " / " << r.hydrology.flowHistogramActive[4] << " / "
-	   << r.hydrology.flowHistogramActive[5] << " / " << r.hydrology.flowHistogramActive[6] << " |\n"
-	   << "| Active flow cap saturation (flow==" << r.hydrology.activeFlowSaturation.flowCapValue << ") | ";
+	   << "| Active catchment histogram [1.." << kDrainageFlowCap << "] | ";
+	for (int k = 1; k <= kDrainageFlowCap; ++k)
+		os << r.hydrology.flowHistogramActive[k] << (k == kDrainageFlowCap ? " |\n" : " / ");
+	os << "| Active flow cap saturation (flow==" << r.hydrology.activeFlowSaturation.flowCapValue << ") | ";
 	if (r.hydrology.activeFlowSaturation.defined)
 	{
 		os << r.hydrology.activeFlowSaturation.activeSaturatedNodes << "/"

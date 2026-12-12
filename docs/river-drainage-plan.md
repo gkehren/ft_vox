@@ -1,6 +1,8 @@
 # Regional drainage and rivers above sea level
 
-Generator v3 replaces the flat river mask. New worlds use v3. Worlds
+Historical v3 reference. See [Phase E hydrology](worldgen-v4-hydrology.md) for generator 7.
+
+Generator v3 replaced the flat river mask. Worlds
 recorded with v1 or v2 are rejected because their sparse edits would be
 applied to different terrain. There is no automatic conversion.
 
