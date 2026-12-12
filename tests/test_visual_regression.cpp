@@ -3287,6 +3287,119 @@ int runExposureMeterCheck(VisualHarness &harness)
 	return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Worldgen v3/v4 visual comparison gallery (issue #339, Epic #338 Phase A).
+// Opt-in via `--worldgen-baseline --out <dir>`: renders 8 fixed deterministic
+// landscape vistas across the Epic #338 fixed seed set and writes a JSON
+// manifest with coordinates, surface biome/height, and GPU frame timings.
+// Normal `VisualRegression` runs never execute this path.
+// ---------------------------------------------------------------------------
+
+int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir)
+{
+	struct BaselineView
+	{
+		const char *name;
+		int seed;
+		glm::vec3 eye;
+		float yaw;
+		float pitch;
+		float dayTime;
+		int radiusChunks;
+		const char *category;
+	};
+
+	const BaselineView kViews[] = {
+		{"s1337_mountain_vista", 1337, {196.f, 152.f, -120.f}, 45.f, -10.f, 0.37f, 9, "mountain_range"},
+		{"s1337_river_steps", 1337, {464.f, 79.f, -232.f}, 110.f, -16.f, 0.39f, 8, "elevated_river_steps"},
+		{"s1337_river_lake", 1337, {45.f, 111.f, 78.f}, -115.f, -38.f, 0.39f, 8, "inland_terminal_lake"},
+		{"s1337_river_mouth", 1337, {-2204.f, 104.f, -1594.f}, -148.f, -38.f, 0.39f, 8, "coast_river_mouth"},
+		{"s42_badlands_ridge", 42, {310.f, 140.f, 480.f}, 42.f, -18.f, 0.36f, 9, "arid_badlands_relief"},
+		{"s42_lowland_forest", 42, {0.f, 118.f, -32.f}, 35.f, -20.f, 0.38f, 9, "lowland_forest_plains"},
+		{"s4217_volcanic_highland", 4217, {860.f, 150.f, -900.f}, 35.f, -12.f, 0.37f, 9, "rare_volcanic_massif"},
+		{"s863251_coastal_highland", 863251, {-3040.f, 118.f, 1340.f}, -145.f, -22.f, 0.38f, 9, "coast_highland_transition"},
+	};
+
+	fs::create_directories(outDir);
+	std::ostringstream manifest;
+	manifest << "{\n"
+			 << "  \"generator_version\": " << TerrainGenerator::kGeneratorVersion << ",\n"
+			 << "  \"width\": " << harness.extent().width << ",\n"
+			 << "  \"height\": " << harness.extent().height << ",\n"
+			 << "  \"views\": [\n";
+
+	int failures = 0;
+	for (size_t i = 0; i < std::size(kViews); ++i)
+	{
+		const auto &v = kViews[i];
+		std::cout << "[worldgen-baseline] " << v.name << " (seed " << v.seed
+				  << ", pos=(" << v.eye.x << "," << v.eye.y << "," << v.eye.z << "))\n";
+		const long beforeVal = harness.validationErrors();
+		harness.beginScene(v.seed);
+		harness.post() = PostProcessSettings{};
+		harness.post().autoExposureEnabled = false;
+		harness.renderSettings() = RenderSettings{};
+		harness.shader() = ShaderParameters{};
+		harness.shader().dayTime = v.dayTime;
+		deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
+
+		const auto sample = harness.terrain().getTerrainSample(
+			static_cast<int>(std::floor(v.eye.x)), static_cast<int>(std::floor(v.eye.z)));
+		const float safeEyeY = std::max(v.eye.y, static_cast<float>(sample.postErosionHeight + 8));
+		const glm::vec3 eye(v.eye.x, safeEyeY, v.eye.z);
+		harness.camera().setPosition(eye);
+		harness.camera().setYawPitch(v.yaw, v.pitch);
+		harness.buildArea(eye, v.radiusChunks);
+
+		const RgbaImage first = harness.renderFrame(7.f, {});
+		const RgbaImage second = harness.renderFrame(7.f, {});
+		const auto gpu = harness.gpuSample();
+
+		if (!first.valid() || !second.valid() ||
+			!std::equal(first.pixels.begin(), first.pixels.end(), second.pixels.begin()))
+		{
+			std::cerr << "  FAIL " << v.name << ": invalid or nondeterministic capture\n";
+			++failures;
+			continue;
+		}
+		if (harness.lastNonFiniteSamples() > 0 || harness.validationErrors() != beforeVal)
+		{
+			std::cerr << "  FAIL " << v.name << ": HDR NaN/Inf or Vulkan validation error\n";
+			++failures;
+			continue;
+		}
+
+		const fs::path pngPath = outDir / (std::string(v.name) + ".png");
+		if (!visual::writePng(pngPath.string(), second))
+		{
+			std::cerr << "  FAIL " << v.name << ": failed writing " << pngPath << "\n";
+			++failures;
+			continue;
+		}
+		const float gpuFrameMs = gpu.present[static_cast<size_t>(GpuPass::Frame)]
+									 ? gpu.ms[static_cast<size_t>(GpuPass::Frame)]
+									 : 0.f;
+		std::cout << "  OK " << pngPath.string() << " (gpu=" << gpuFrameMs << " ms, biome="
+				  << biomeTypeString[static_cast<size_t>(sample.biome)]
+				  << ", groundY=" << sample.postErosionHeight << ")\n";
+
+		manifest << "    {\"name\":\"" << v.name << "\",\"category\":\"" << v.category
+				 << "\",\"seed\":" << v.seed
+				 << ",\"eye\":[" << eye.x << "," << eye.y << "," << eye.z << "]"
+				 << ",\"yaw\":" << v.yaw << ",\"pitch\":" << v.pitch
+				 << ",\"day_time\":" << v.dayTime
+				 << ",\"radius_chunks\":" << v.radiusChunks
+				 << ",\"anchor_ground_y\":" << sample.postErosionHeight
+				 << ",\"anchor_biome\":\"" << biomeTypeString[static_cast<size_t>(sample.biome)]
+				 << "\",\"gpu_frame_ms\":" << gpuFrameMs << "}"
+				 << (i + 1 < std::size(kViews) ? ",\n" : "\n");
+	}
+
+	manifest << "  ]\n}\n";
+	writeText(outDir / "views_manifest.json", manifest.str());
+	return failures == 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -3294,6 +3407,7 @@ int main(int argc, char **argv)
 	bool updateReferences = false;
 	bool waterAudit = false;
 	bool panCapture = false;
+	bool worldgenBaseline = false;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
 	bool smoke = std::getenv("FT_VOX_VISUAL_SMOKE") != nullptr &&
@@ -3309,6 +3423,8 @@ int main(int argc, char **argv)
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
+		else if (arg == "--worldgen-baseline")
+			worldgenBaseline = true;
 		else if (arg == "--audit-1440")
 			auditHeight = 1440;
 		else if (arg == "--update-references")
@@ -3388,6 +3504,14 @@ int main(int argc, char **argv)
 		int result = 1;
 		try { result = runPanCapture(harness, auditHeight, outDir, strict); }
 		catch (const std::exception &e) { std::cerr << "pan capture failed: " << e.what() << "\n"; }
+		harness.shutdown();
+		return result;
+	}
+
+	if (worldgenBaseline) {
+		int result = 1;
+		try { result = runWorldgenBaselineCapture(harness, outDir); }
+		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;
 	}

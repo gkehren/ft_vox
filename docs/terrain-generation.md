@@ -242,6 +242,11 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 # Canonical sample atlas with water levels, drainage nodes and directed links
 ./build-vk/tests/test_terrain --atlas 256 32 1337 atlas.csv
 
+# Multi-scale Worldgen Analyzer (maps, JSON/Markdown metrics, optional CSV & chunk voxel audit)
+./build-vk/tests/test_terrain --analyze --preset regional --seed 1337 --center 0 0 --out-dir out/r1337
+./build-vk/tests/test_terrain --analyze-perf --seed 1337 --out-json out/perf_1337.json
+python tests/worldgen_analyzer.py baseline --exe build-vk/tests/test_terrain --out-dir out/baseline
+
 # Multi-seed world report: biomes, heights, features, caves, and ores
 ./build-vk/tests/test_terrain --world-stats 16 3
 

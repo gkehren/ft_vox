@@ -448,10 +448,12 @@ add_test(NAME StreamOptHelpers COMMAND test_stream_opt)
 
 # ---------------------------------------------------------------------------
 # Terrain generation: determinism, border consistency, world invariants
-# (also hosts the opt-in biome histogram tool: test_terrain --histogram)
+# (also hosts the opt-in calibration & analyzer tools: --histogram, --atlas,
+# --analyze, --analyze-perf, --profile, --world-stats)
 # ---------------------------------------------------------------------------
 add_executable(test_terrain
     test_terrain.cpp
+    WorldgenAnalyzer.cpp
     ${CMAKE_SOURCE_DIR}/src/Chunk/TerrainGenerator.cpp
     ${CMAKE_SOURCE_DIR}/src/Chunk/TerrainVegetation.cpp
 )
@@ -472,6 +474,34 @@ target_link_libraries(test_terrain PRIVATE
 )
 
 add_test(NAME TerrainGeneration COMMAND test_terrain)
+
+# ---------------------------------------------------------------------------
+# Worldgen Analyzer unit tests (issue #339, Epic #338 Phase A). CPU-only and
+# fast so they also run cleanly under ASan/UBSan in CI.
+# ---------------------------------------------------------------------------
+add_executable(test_worldgen_analyzer
+    test_worldgen_analyzer.cpp
+    WorldgenAnalyzer.cpp
+    ${CMAKE_SOURCE_DIR}/src/Chunk/TerrainGenerator.cpp
+    ${CMAKE_SOURCE_DIR}/src/Chunk/TerrainVegetation.cpp
+)
+
+target_include_directories(test_worldgen_analyzer PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+)
+
+target_compile_definitions(test_worldgen_analyzer PRIVATE
+    GLM_FORCE_DEPTH_ZERO_TO_ONE
+    GLM_ENABLE_EXPERIMENTAL
+)
+
+target_link_libraries(test_worldgen_analyzer PRIVATE
+    glm
+    FastNoise2
+    Threads::Threads
+)
+
+add_test(NAME WorldgenAnalyzer COMMAND test_worldgen_analyzer)
 
 # ---------------------------------------------------------------------------
 # Biome map generation: lifetime safety, cancellation, stale result rejection
@@ -1635,7 +1665,7 @@ foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
     test_gameplay test_player_sessions test_player_streaming test_actor_interactions test_items
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
-    test_terrain test_biome_map test_voxel_pool test_border_pool
+    test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
     test_frame_pacing test_world_save test_world_checkpoint test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
