@@ -9,6 +9,7 @@
 #include <Chunk/Chunk.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Chunk/TerrainGenerator.hpp>
+#include <Renderer/Lighting.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
@@ -628,6 +629,25 @@ static void testCaveBorderSkylight()
 		for (int i = 0; i < 4; ++i)
 			CHECK(((sectionVertex(*mesh.result, *wall, i).packedData >> 14) & 15u) == 0,
 				  "sealed border face receives no skylight");
+	mesh.release();
+}
+
+static void testEmissiveVertexLightFloor()
+{
+	Scene s;
+	s.chunk.setVoxel(8, 8, 8, LAVA);
+	BuiltMesh mesh = buildWithMetadataBounds(s.chunk, s.pool);
+	uint8_t emR, emG, emB;
+	lighting::unpackBlockLightRGB4(lighting::blockLightEmissionRGB4(LAVA), emR, emG, emB);
+	const QuadView *top = findQuad(mesh.opaque, 2, LAVA, glm::ivec3(8, 9, 8));
+	CHECK(top != nullptr, "emissive floor: lava top face exists");
+	if (top)
+		for (int i = 0; i < 4; ++i)
+		{
+			uint8_t sky, r, g, b;
+			lighting::unpackLightBits(sectionVertex(*mesh.result, *top, i).packedData, sky, r, g, b);
+			CHECK(r >= emR && g >= emG && b >= emB, "emissive floor: all channels retain the owner's emission");
+		}
 	mesh.release();
 }
 
@@ -1811,6 +1831,7 @@ int main(int argc, char **argv)
 	testOccupiedSpanEdges();
 	testAoCornerSampling();
 	testCaveBorderSkylight();
+	testEmissiveVertexLightFloor();
 	testSectionSeamOwnership();
 
 	// Every scene must also build identically through the forced full-range

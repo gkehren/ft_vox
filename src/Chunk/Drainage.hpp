@@ -24,6 +24,9 @@ inline int drainageCell(int x)
 
 // Fixed storage per worker. Only relief and downstream links are cached.
 // Accumulation is a bounded upstream walk and never depends on cache residency.
+// For a given Relief type and seed, the relief profile and sea level must
+// stay fixed across instances that share this thread-local cache. TerrainGenerator
+// satisfies this with its fixed noise profile and SEA_LEVEL.
 template<class Relief>
 class Drainage
 {

@@ -9,6 +9,7 @@ layout(location = 7) in vec3 vBlockLightRGB;
 #include "frame_ubo.inc.glsl"
 #include "sky_radiance.inc.glsl"
 #include "csm.inc.glsl"
+#include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
 #include "atmosphere_fog.inc.glsl"
 
@@ -398,8 +399,7 @@ void main()
     bool bgSky = isSkyDepth(rawOpaqueDepth(refrUV));
     float column;
     float depthBelow;
-    vec4 background = texture(sceneColor, refrUV);
-    vec3 scene = background.rgb;
+    vec3 scene = texture(sceneColor, refrUV).rgb;
     if (underside)
     {
         // Seen from below, the boundary background must NOT come from the
@@ -445,7 +445,8 @@ void main()
     localLight *= max(localLight.r, max(localLight.g, localLight.b)) * frame.lightingParams.x;
 
     // Beer-Lambert absorption: red dies first -> teal body (shared constants)
-    vec3 transmitted = transmittedRadiance(scene, column, background.a);
+    float opticalAlpha = bgSky ? 0.0 : fetchOpticalAlpha(sceneColor, refrUV);
+    vec3 transmitted = transmittedRadiance(scene, column, opticalAlpha);
     float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
     scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);

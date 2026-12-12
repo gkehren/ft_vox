@@ -14,17 +14,6 @@
 namespace debugui
 {
 
-namespace
-{
-void plotOverviewHistory(const char *id, const MetricHistory &history, float height)
-{
-	const int count = static_cast<int>(history.count());
-	// Keep the plot's height when capture resets or is waiting for samples.
-	ImGui::PlotLines(id, orderedHistory(history), count, 0,
-					 count < 2 ? "Waiting for samples" : nullptr, 0.f, FLT_MAX, ImVec2(-1.f, height));
-}
-}
-
 void drawOverview(UiState &s, DeveloperUiFrame &frame)
 {
 	if (!s.panels.overview)
@@ -56,11 +45,11 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 	ImGui::TextDisabled("Seed %d   |   viewport %d × %d",
 						frame.seed, frame.windowW, frame.windowH);
 	ImGui::TextDisabled(s.frame.cpuCaptureEnabled ? "CPU frame history (up to 10 Hz)" : "CPU capture paused");
-	plotOverviewHistory("##ov_cpu", s.cpuMs, ui::scaled(56.f, scale));
+	plotHistory("##ov_cpu", s.cpuMs, 0.f, ImVec2(-1.f, ui::scaled(56.f, scale)));
 	ImGui::TextDisabled("GPU history (up to 10 Hz)");
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("Delayed GPU timings can include frames captured while Overview was hidden.");
-	plotOverviewHistory("##ov_gpu", s.gpuMs, ui::scaled(56.f, scale));
+	plotHistory("##ov_gpu", s.gpuMs, 0.f, ImVec2(-1.f, ui::scaled(56.f, scale)));
 
 	// --- Streaming ---
 	ImGui::SeparatorText("Streaming");
@@ -74,7 +63,7 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 				s.streaming.uploadBacklog, s.streaming.deferredReleases);
 	ImGui::Text("Mobs: %zu active / %zu visible", frame.mobCount, frame.mobVisible);
 	ImGui::TextDisabled("Mesh queue depth (10 Hz)");
-	plotOverviewHistory("##ov_mesh", s.pendingMesh, ui::scaled(48.f, scale));
+	plotHistory("##ov_mesh", s.pendingMesh, 0.f, ImVec2(-1.f, ui::scaled(48.f, scale)));
 
 	// --- Memory / resources ---
 	ImGui::SeparatorText("Memory");

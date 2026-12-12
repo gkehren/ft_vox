@@ -369,13 +369,14 @@ private:
 		VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas);
 	void ensureLightHalo(Chunk *chunk, const glm::ivec3 &chunkIdx,
 						 telemetry::Family telemetryFamily = telemetry::MeshFamily);
+	void markLightSectionsDirty(const glm::ivec3 &coord, uint16_t mask);
 	/// Light-aware cross-chunk invalidation (issue #141 review fix): when a
 	/// light-relevant edit lands within the 15-voxel halo radius of a border,
 	/// the neighbor(s) on that side must remesh too. Derived render state.
 	void markNeighborLightDirty(const glm::ivec3 &chunkPos, int x, int y, int z,
 								TextureType previousType, TextureType type);
 	/// A chunk just finished generating: scan its halo-radius border bands
-	/// for emissive sources and dirty the side neighbors' affected sections.
+	/// for skylight blockers and emitters and dirty the affected sections.
 	void dirtyNeighborsForArrivedLight(Chunk *chunk, const glm::ivec3 &chunkIdx);
 
 	// --- World event stream consumption (issue #206/#207) --------------------

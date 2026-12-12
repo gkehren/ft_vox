@@ -17,7 +17,6 @@
 #include <imgui/imgui.h>
 
 #include <algorithm>
-#include <vector>
 
 namespace debugui
 {
@@ -94,8 +93,7 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 		float maxY = 33.3f;
 		for (size_t i = 0; i < count; ++i)
 			maxY = std::max(maxY, ordered[i] * 1.1f);
-		ImGui::PlotLines("##ft", ordered.data(), static_cast<int>(count), 0,
-						 nullptr, 0.f, maxY, ImVec2(-1.f, ui::scaled(80.f, scale)));
+		plotHistory("##ft", ordered.data(), static_cast<int>(count), 0.f, maxY, ImVec2(-1.f, ui::scaled(80.f, scale)));
 		ImGui::TextDisabled("Graph scale 0–%.0f ms  (16.7 = 60 FPS, 33.3 = 30 FPS)", maxY);
 	}
 
@@ -285,17 +283,13 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 			}
 			ImGui::TextDisabled("Frame: %.3f ms — pass intervals may overlap; do not sum them.",
 								latest.present[size_t(GpuPass::Frame)] ? latest.ms[size_t(GpuPass::Frame)] : 0.f);
-			const int n = gpu.historyCount();
-			if (n > 0)
-			{
-				std::vector<float> ordered;
-				ordered.reserve(size_t(n));
-				const int start = n < VkGpuProfiler::kHistorySize ? 0 : gpu.historyWrite();
-				for (int i = 0; i < n; ++i)
-					ordered.push_back(gpu.history()[(start + i) % VkGpuProfiler::kHistorySize]);
-				ImGui::PlotLines("##gpu", ordered.data(), n, 0, nullptr, 0.f, FLT_MAX, ImVec2(-1.f, ui::scaled(80.f, scale)));
-			}
 		}
+		const int n = gpu.historyCount();
+		std::array<float, VkGpuProfiler::kHistorySize> ordered;
+		const int start = n < VkGpuProfiler::kHistorySize ? 0 : gpu.historyWrite();
+		for (int i = 0; i < n; ++i)
+			ordered[i] = gpu.history()[(start + i) % VkGpuProfiler::kHistorySize];
+		plotHistory("##gpu", ordered.data(), n, 0.f, FLT_MAX, ImVec2(-1.f, ui::scaled(80.f, scale)));
 	}
 
 	// --- Worker jobs ---

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.inc.glsl"
 // Horizon-based screen-space ambient occlusion (GTAO-inspired slice
 // horizons), rendered at half resolution from the full-res scene depth.
 //
@@ -61,20 +63,6 @@ layout(push_constant) uniform PC {
     mat4 invProj;
 } pc;
 
-const float kSkyDepth = 0.9990;
-
-vec3 viewPosFromDepth(vec2 uv, float depth)
-{
-    vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec4 view = pc.invProj * clip;
-    return view.xyz / max(view.w, 1e-5);
-}
-
-bool isSky(float depth)
-{
-    return depth >= kSkyDepth;
-}
-
 // Depth sample that reports "sky" outside the framebuffer. The sampler
 // clamps to the edge texel, which would combine an edge depth with a
 // reconstruction position outside the frustum and fabricate horizons near
@@ -98,13 +86,13 @@ void main()
 
     float depth = texture(depthBuffer, vUV).r;
     // Sky / far plane: never occluded, never an occluder.
-    if (isSky(depth))
+    if (isSkyDepth(depth))
     {
         outputUnoccluded();
         return;
     }
 
-    vec3 P = viewPosFromDepth(vUV, depth);
+    vec3 P = viewPosFromDepth(vUV, depth, pc.invProj);
     // Reject invalid reconstructions (behind camera / explosion)
     if (P.z > -0.05 || any(isnan(P)))
     {
@@ -121,14 +109,14 @@ void main()
     float dLd = depthAt(vUV - vec2(t.x, 0.0));
     float dUd = depthAt(vUV + vec2(0.0, t.y));
     float dDd = depthAt(vUV - vec2(0.0, t.y));
-    const bool validR = !isSky(dRd);
-    const bool validL = !isSky(dLd);
-    const bool validU = !isSky(dUd);
-    const bool validD = !isSky(dDd);
-    const vec3 vpR = validR ? viewPosFromDepth(vUV + vec2(t.x, 0.0), dRd) : P;
-    const vec3 vpL = validL ? viewPosFromDepth(vUV - vec2(t.x, 0.0), dLd) : P;
-    const vec3 vpU = validU ? viewPosFromDepth(vUV + vec2(0.0, t.y), dUd) : P;
-    const vec3 vpD = validD ? viewPosFromDepth(vUV - vec2(0.0, t.y), dDd) : P;
+    const bool validR = !isSkyDepth(dRd);
+    const bool validL = !isSkyDepth(dLd);
+    const bool validU = !isSkyDepth(dUd);
+    const bool validD = !isSkyDepth(dDd);
+    const vec3 vpR = validR ? viewPosFromDepth(vUV + vec2(t.x, 0.0), dRd, pc.invProj) : P;
+    const vec3 vpL = validL ? viewPosFromDepth(vUV - vec2(t.x, 0.0), dLd, pc.invProj) : P;
+    const vec3 vpU = validU ? viewPosFromDepth(vUV + vec2(0.0, t.y), dUd, pc.invProj) : P;
+    const vec3 vpD = validD ? viewPosFromDepth(vUV - vec2(0.0, t.y), dDd, pc.invProj) : P;
 
     // Per axis: when both neighbors are valid, take the side with the
     // smaller view-z delta; a single valid side wins; with none, the axis
@@ -193,7 +181,7 @@ void main()
         // never serve as an elevation axis (dot(v, zeta) == 0 identically).
         // The in-plane axes are xi = cross(V, zeta) (horizontal) and
         // eta = -V (elevation, toward the camera).
-        vec3 dq = viewPosFromDepth(vUV + a2 * t, depth) - P;
+        vec3 dq = viewPosFromDepth(vUV + a2 * t, depth, pc.invProj) - P;
         vec3 zeta = cross(dq, V);
         float zLen = length(zeta);
         if (zLen < 1e-8)
@@ -244,9 +232,9 @@ void main()
             {
                 vec2 suv = vUV + off;
                 float sd = depthAt(suv);
-                if (!isSky(sd)) // sky / off-screen samples never occlude
+                if (!isSkyDepth(sd)) // sky / off-screen samples never occlude
                 {
-                    vec3 SP = viewPosFromDepth(suv, sd);
+                    vec3 SP = viewPosFromDepth(suv, sd, pc.invProj);
                     vec3 v = SP - P;
                     float dist = length(v);
                     float lat = dot(v, xi); // in-slice horizontal run
@@ -272,9 +260,9 @@ void main()
             {
                 vec2 suv = vUV - off;
                 float sd = depthAt(suv);
-                if (!isSky(sd))
+                if (!isSkyDepth(sd))
                 {
-                    vec3 SP = viewPosFromDepth(suv, sd);
+                    vec3 SP = viewPosFromDepth(suv, sd, pc.invProj);
                     vec3 v = SP - P;
                     float dist = length(v);
                     float lat = -dot(v, xi);

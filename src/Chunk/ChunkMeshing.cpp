@@ -226,14 +226,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
     if (n.y < 0 || n.y >= CHUNK_HEIGHT)
       return lighting::packLightBits(n.y < 0 ? 0 : 15, 0, 0, 0);
     const size_t h = ChunkLightHalo::hidx(n.x, n.y, n.z);
-    const uint8_t sky = skyLight[chunk_detail::skyIndex(n.x, n.y, n.z)];
+    const uint8_t sky = skyLight[h];
     return lighting::packLightBits(sky, blockLightR[h], blockLightG[h], blockLightB[h]);
   };
 
-  // The mesher keeps broad daylight faces merged, but a sky-free cell
-  // cannot inherit daylight and RGB block light cannot span a gradient.
+  // Keep the full signal in shadow, where gradients mark cave entrances.
+  // Near-daylight levels can share large exterior quads.
   auto mergeLight = [](uint32_t light) {
-    return (light & ~15u) | uint32_t((light & 15u) != 0);
+    constexpr uint32_t kBrightSky = 11;
+    return (light & ~15u) | std::min(light & 15u, kBrightSky);
   };
 
   auto &workspace = chunk_detail::s_meshWorkspace;
@@ -273,8 +274,10 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   auto emitGreedyQuad = [&](GreedyQuadTarget target, const glm::vec3 quadVerts[4],
                             const glm::vec2 tc[4], const glm::vec3 &normalDir, int d, int u,
                             int v, uint32_t packedDataBase, uint32_t packedColor,
-                            uint32_t lightBits, bool countAo)
+                            uint32_t lightBits, uint16_t emission, bool countAo)
   {
+    uint8_t emR, emG, emB;
+    lighting::unpackBlockLightRGB4(emission, emR, emG, emB);
     uint32_t vert_indices[4];
     for (int i = 0; i < 4; ++i)
     {
@@ -313,7 +316,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       Vertex vert;
       vert.packedPos = Vertex::packPosition(localPos);
       uint32_t vertexLight = lightBits;
-      if (!countAo || (lightBits >> 18) != 0) {
+      if (!countAo || (lightBits >> 18) != 0 || emission != 0) {
         // Adjacent faces share these four air-side samples at each corner.
         // Interpolate the coloured halo across stone and its water reflection.
         glm::uvec4 sum(0);
@@ -325,8 +328,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           }
         sum = (sum + 2u) / 4u;
         const uint8_t sky = countAo ? uint8_t(lightBits >> 14) : uint8_t(sum.w);
-        vertexLight = lighting::packLightBits(sky, uint8_t(sum.r),
-                                              uint8_t(sum.g), uint8_t(sum.b));
+        vertexLight = lighting::packLightBits(sky,
+            std::max(uint8_t(sum.r), emR), std::max(uint8_t(sum.g), emG),
+            std::max(uint8_t(sum.b), emB));
       }
       vert.packedData = packedDataBase | (ao << 12) | vertexLight;
       vert.texCoordU = static_cast<uint16_t>(std::lround(tc[i].x));
@@ -749,28 +753,10 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           const bool isWater = (quad_type == WATER);
           if (!isWater)
           {
-            // Block-pass light policy: sample the open side of the face
-            // (Minecraft-style), then let an emissive solid glow with its
-            // own RGB emission. (review §4.5/M13: the dead airCell block
-            // and the targetVertices aliases were removed; AO + packing +
-            // winding now live in the shared emitGreedyQuad.)
-            uint8_t faceSky, faceR, faceG, faceB;
-            lighting::unpackLightBits(uint32_t(originLight) << 14, faceSky, faceR, faceG, faceB);
-            const glm::ivec3 solid = quad_origin_voxel_coord;
-            // Emissive solid itself glows (its own RGB emission)
-            if (solid.x >= 0 && solid.x < CHUNK_SIZE && solid.y >= 0 && solid.y < CHUNK_HEIGHT &&
-                solid.z >= 0 && solid.z < CHUNK_SIZE)
-            {
-              uint8_t emR = 0, emG = 0, emB = 0;
-              lighting::unpackBlockLightRGB4(
-                  lighting::blockLightEmissionRGB4(getVoxel(solid.x, solid.y, solid.z).type), emR, emG, emB);
-              faceR = std::max(faceR, emR);
-              faceG = std::max(faceG, emG);
-              faceB = std::max(faceB, emB);
-            }
-            const uint32_t lightBits = lighting::packLightBits(faceSky, faceR, faceG, faceB);
+            const uint32_t lightBits = uint32_t(originLight) << 14;
+            const uint16_t emission = lighting::blockLightEmissionRGB4(static_cast<uint8_t>(quad_type));
             emitGreedyQuad({vertices, indices, indexCounter}, quad_vertices_local, tc,
-                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits,
+                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits, emission,
                            /*countAo=*/true);
           } // !isWater: water quads are emitted by the dedicated fluid pass
 
@@ -1006,7 +992,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
                 emitGreedyQuad({waterVertices, waterIndices, waterIndexCounter},
                                quad_vertices_local, tc, normalDir, d, u, v, packedData,
-                               WATER_COLOR, lightBits, /*countAo=*/false);
+                               WATER_COLOR, lightBits, /*emission=*/0, /*countAo=*/false);
               }
           }
         }
@@ -1029,12 +1015,11 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         const auto type = static_cast<TextureType>(getVoxel(x, y, z).type);
         const auto shape = blockShape(type);
         if (shape == BlockShape::Cube) continue;
-        const size_t li = chunk_detail::skyIndex(x, y, z);
         const bool tint = blockUsesGrassTint(type);
         const size_t hli = ChunkLightHalo::hidx(x, y, z);
         const uint32_t packed = kDetailLightingNormal | (static_cast<uint32_t>(type) << 3)
             | (tint ? 1u << 11 : 0u)
-            | (3u << 12) | lighting::packLightBits(skyLight[li], blockLightR[hli],
+            | (3u << 12) | lighting::packLightBits(skyLight[hli], blockLightR[hli],
                                                    blockLightG[hli], blockLightB[hli]);
         // Detail quads stay a separate emitter (review M13): unlike the two
         // greedy passes they are double-sided (12-index winding), carry a

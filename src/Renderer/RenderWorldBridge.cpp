@@ -35,6 +35,29 @@ namespace
 {
 constexpr int kDeferredReleaseFrames = 3; // >= frames-in-flight
 
+constexpr std::array<glm::ivec3, 8> kLightNeighbors = {{
+    {-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1},
+    {-1, 0, -1}, {1, 0, -1}, {-1, 0, 1}, {1, 0, 1},
+}};
+
+bool lightHaloIncludes(glm::ivec3 offset, int x, int z)
+{
+	constexpr int R = ChunkLightHalo::kRadius;
+	const int dx = offset.x < 0 ? x + 1 : (offset.x > 0 ? CHUNK_SIZE - x : 0);
+	const int dz = offset.z < 0 ? z + 1 : (offset.z > 0 ? CHUNK_SIZE - z : 0);
+	// The corner of the one-voxel face-sampling shell is two steps
+	// closer than the chunk corner itself.
+	return dx <= R && dz <= R && dx + dz <= R + 1;
+}
+
+uint16_t lightSectionMask(int minY, int maxY)
+{
+	constexpr int R = ChunkLightHalo::kRadius;
+	const int first = std::max(0, minY - R) / Chunk::kOccupancySectionSize;
+	const int last = std::min(int(CHUNK_HEIGHT) - 1, maxY + R) / Chunk::kOccupancySectionSize;
+	return static_cast<uint16_t>((1u << (last + 1)) - (1u << first));
+}
+
 /// Worker-profiling seam implementation: forwards the world's generation
 /// job samples to the engine Profiler (the world itself is profiler-free).
 struct ProfilerWorkerObserver final : WorldWorkerObserver
@@ -1679,7 +1702,7 @@ bool RenderWorldBridge::flushWorld()
 }
 
 // ---------------------------------------------------------------------------
-// Cross-chunk light invalidation (derived render scheduling; unchanged)
+// Cross-chunk light invalidation (derived render scheduling)
 // ---------------------------------------------------------------------------
 
 void RenderWorldBridge::ensureLightHalo(Chunk *chunk, const glm::ivec3 &chunkIdx,
@@ -1720,136 +1743,78 @@ void RenderWorldBridge::ensureLightHalo(Chunk *chunk, const glm::ivec3 &chunkIdx
 	}
 }
 
-void RenderWorldBridge::markNeighborLightDirty(const glm::ivec3 &chunkPos, int x, int y, int z,
-										  TextureType previousType, TextureType type)
+void RenderWorldBridge::markLightSectionsDirty(const glm::ivec3 &coord, uint16_t mask)
 {
-	// Same light-relevance predicate as Chunk::markEditDirtySections: only
-	// emissive changes and sky-transmission flips can change a propagated
-	// light field.
-	const bool lightRelevant =
-		blockTransmitsSkyLight(previousType) != blockTransmitsSkyLight(type) ||
-		lighting::blockLightEmission(static_cast<uint8_t>(previousType)) > 0 ||
-		lighting::blockLightEmission(static_cast<uint8_t>(type)) > 0;
-	if (!lightRelevant)
+	Chunk *chunk = getChunk(coord);
+	if (!chunk || chunk->getState() == ChunkState::UNLOADED)
+		return;
+	// The mask survives an in-flight build. Completion re-arms the chunk
+	// after publishing so its older halo snapshot cannot lose this update.
+	chunk->markSectionsDirty(mask);
+	if (!chunk->isInTransit() && chunk->getState() == ChunkState::MESHED)
+		chunk->setState(ChunkState::GENERATED);
+}
+
+void RenderWorldBridge::markNeighborLightDirty(const glm::ivec3 &chunkPos, int x, int y, int z,
+											  TextureType previousType, TextureType type)
+{
+	const bool skyChanged = blockTransmitsSkyLight(previousType) != blockTransmitsSkyLight(type);
+	if (!skyChanged && !lighting::isBlockLightSource(static_cast<uint8_t>(previousType)) &&
+		!lighting::isBlockLightSource(static_cast<uint8_t>(type)))
 		return;
 
-	// The edit dirties every neighbor it can still reach with nonzero
-	// propagated light: those within the halo radius of that border
-	// (conservative - the 15th step carries value 0 and is included).
-	constexpr int R = ChunkLightHalo::kRadius;
-	const bool west = x + 1 <= R;
-	const bool east = CHUNK_SIZE - x <= R;
-	const bool south = z + 1 <= R;
-	const bool north = CHUNK_SIZE - z <= R;
-	const bool southWest = west && south && (x + 1) + (z + 1) <= R;
-	const bool southEast = east && south && (CHUNK_SIZE - x) + (z + 1) <= R;
-	const bool northWest = west && north && (x + 1) + (CHUNK_SIZE - z) <= R;
-	const bool northEast = east && north && (CHUNK_SIZE - x) + (CHUNK_SIZE - z) <= R;
-	if (!west && !east && !south && !north && !southWest && !southEast && !northWest && !northEast)
-		return;
-
-	uint16_t yMask = 0;
-	const int yLo = std::max(0, y - R) / Chunk::kOccupancySectionSize;
-	const int yHi = std::min(static_cast<int>(CHUNK_HEIGHT) - 1, y + R) /
-					Chunk::kOccupancySectionSize;
-	for (int s = yLo; s <= yHi; ++s)
-		yMask |= static_cast<uint16_t>(1u << s);
-
-	auto dirty = [&](const glm::ivec3 &pos) {
-		Chunk *n = getChunk(pos);
-		// UNLOADED chunks have no mesh to invalidate (generation re-arms all
-		// sections anyway). The section mask is recorded even when the
-		// neighbor is IN TRANSIT: the atomic mask persists across the
-		// in-flight job and processFinishedJobs re-arms GENERATED after
-		// publish, so an edit racing a mesh build can never lose its
-		// invalidation (issue #141 review round 2). Only the scheduling
-		// state change is withheld while a job owns the chunk - publish
-		// would overwrite it.
-		if (!n || n->getState() == ChunkState::UNLOADED)
-			return;
-		n->markSectionsDirty(yMask);
-		if (!n->isInTransit() && n->getState() == ChunkState::MESHED)
-			n->setState(ChunkState::GENERATED);
-	};
-	if (west) dirty(chunkPos + glm::ivec3(-1, 0, 0));
-	if (east) dirty(chunkPos + glm::ivec3(+1, 0, 0));
-	if (south) dirty(chunkPos + glm::ivec3(0, 0, -1));
-	if (north) dirty(chunkPos + glm::ivec3(0, 0, +1));
-	if (southWest) dirty(chunkPos + glm::ivec3(-1, 0, -1));
-	if (southEast) dirty(chunkPos + glm::ivec3(+1, 0, -1));
-	if (northWest) dirty(chunkPos + glm::ivec3(-1, 0, +1));
-	if (northEast) dirty(chunkPos + glm::ivec3(+1, 0, +1));
+	// Emission decays in every direction. A change to direct skylight may
+	// first travel to the bottom of the column, then spread sideways and up.
+	const uint16_t mask = lightSectionMask(skyChanged ? 0 : y, y);
+	for (const glm::ivec3 offset : kLightNeighbors)
+		if (lightHaloIncludes(offset, x, z))
+			markLightSectionsDirty(chunkPos + offset, mask);
 }
 
 void RenderWorldBridge::dirtyNeighborsForArrivedLight(Chunk *chunk, const glm::ivec3 &chunkIdx)
 {
 	if (!chunk || !chunk->isVoxelBackingReadable())
 		return;
-	constexpr int R = ChunkLightHalo::kRadius;
-	// One pass classifies every light-relevant cell into the neighbor bands
-	// it can reach - sides AND diagonals, with the same Manhattan reach rule
-	// as markNeighborLightDirty. Light-relevant here means emissive sources
-	// (new light) OR non-air-like content (the halo assumed AIR for this
-	// missing chunk, so arriving blockers/liquids change BFS paths even
-	// without a single emitter - issue #141 review round 2). ~65K cheap
-	// checks per arrival, once per chunk lifetime; a band without relevant
-	// cells dirties nothing.
-	constexpr int kBandCount = 8; // W E S N SW SE NW NE
-	int bandMinY[kBandCount] = {CHUNK_HEIGHT, CHUNK_HEIGHT, CHUNK_HEIGHT, CHUNK_HEIGHT,
-								CHUNK_HEIGHT, CHUNK_HEIGHT, CHUNK_HEIGHT, CHUNK_HEIGHT};
-	int bandMaxY[kBandCount] = {-1, -1, -1, -1, -1, -1, -1, -1};
-	auto note = [&](int side, int y) {
-		if (y < bandMinY[side])
-			bandMinY[side] = y;
-		if (y > bandMaxY[side])
-			bandMaxY[side] = y;
+	struct LightBand
+	{
+		int minY = CHUNK_HEIGHT;
+		int maxY = -1;
 	};
-	for (uint32_t y = 0; y < CHUNK_HEIGHT; ++y)
-		for (uint32_t z = 0; z < CHUNK_SIZE; ++z)
-			for (uint32_t x = 0; x < CHUNK_SIZE; ++x)
+	std::array<LightBand, kLightNeighbors.size()> bands{};
+	// The missing halo was air. The arriving chunk can add emitters and
+	// block both direct skylight and indirect light paths.
+	for (int z = 0; z < CHUNK_SIZE; ++z)
+		for (int x = 0; x < CHUNK_SIZE; ++x)
+		{
+			LightBand column;
+			for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
 			{
-				const auto t = static_cast<TextureType>(chunk->getVoxel(x, y, z).type);
-				const bool lightRelevant =
-					lighting::isBlockLightSource(t) || !blockTransmitsSkyLight(t);
-				if (!lightRelevant)
-					continue;
-				const int xi = static_cast<int>(x);
-				const int zi = static_cast<int>(z);
-				if (xi + 1 <= R) note(0, static_cast<int>(y));
-				if (CHUNK_SIZE - xi <= R) note(1, static_cast<int>(y));
-				if (zi + 1 <= R) note(2, static_cast<int>(y));
-				if (CHUNK_SIZE - zi <= R) note(3, static_cast<int>(y));
-				if (xi + 1 + zi + 1 <= R) note(4, static_cast<int>(y));
-				if (CHUNK_SIZE - xi + zi + 1 <= R) note(5, static_cast<int>(y));
-				if (xi + 1 + (CHUNK_SIZE - zi) <= R) note(6, static_cast<int>(y));
-				if (CHUNK_SIZE - xi + (CHUNK_SIZE - zi) <= R) note(7, static_cast<int>(y));
+				const uint8_t type = chunk->getVoxel(x, y, z).type;
+				if (!blockTransmitsSkyLight(static_cast<TextureType>(type)))
+				{
+					column.minY = 0;
+					column.maxY = std::max(column.maxY, y);
+					break; // all remaining cells are already covered by this range
+				}
+				if (lighting::isBlockLightSource(type))
+				{
+					column.minY = y;
+					column.maxY = std::max(column.maxY, y);
+				}
 			}
+			if (column.maxY < 0)
+				continue;
+			for (size_t i = 0; i < bands.size(); ++i)
+				if (lightHaloIncludes(kLightNeighbors[i], x, z))
+				{
+					bands[i].minY = std::min(bands[i].minY, column.minY);
+					bands[i].maxY = std::max(bands[i].maxY, column.maxY);
+				}
+		}
 
-	// Same mask-persists-through-transit rule as markNeighborLightDirty.
-	auto dirty = [&](int side, const glm::ivec3 &pos) {
-		if (bandMinY[side] > bandMaxY[side])
-			return;
-		Chunk *n = getChunk(pos);
-		if (!n || n->getState() == ChunkState::UNLOADED)
-			return;
-		uint16_t yMask = 0;
-		const int yLo = std::max(0, bandMinY[side] - R) / Chunk::kOccupancySectionSize;
-		const int yHi = std::min(static_cast<int>(CHUNK_HEIGHT) - 1, bandMaxY[side] + R) /
-						Chunk::kOccupancySectionSize;
-		for (int s = yLo; s <= yHi; ++s)
-			yMask |= static_cast<uint16_t>(1u << s);
-		n->markSectionsDirty(yMask);
-		if (!n->isInTransit() && n->getState() == ChunkState::MESHED)
-			n->setState(ChunkState::GENERATED);
-	};
-	dirty(0, chunkIdx + glm::ivec3(-1, 0, 0));
-	dirty(1, chunkIdx + glm::ivec3(+1, 0, 0));
-	dirty(2, chunkIdx + glm::ivec3(0, 0, -1));
-	dirty(3, chunkIdx + glm::ivec3(0, 0, +1));
-	dirty(4, chunkIdx + glm::ivec3(-1, 0, -1));
-	dirty(5, chunkIdx + glm::ivec3(+1, 0, -1));
-	dirty(6, chunkIdx + glm::ivec3(-1, 0, +1));
-	dirty(7, chunkIdx + glm::ivec3(+1, 0, +1));
+	for (size_t i = 0; i < bands.size(); ++i)
+		if (bands[i].maxY >= 0)
+			markLightSectionsDirty(chunkIdx + kLightNeighbors[i], lightSectionMask(bands[i].minY, bands[i].maxY));
 }
 
 TaskPriority RenderWorldBridge::calculateTaskPriority(float distanceSq, float lodThresholdSq) const

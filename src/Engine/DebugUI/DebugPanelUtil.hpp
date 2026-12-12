@@ -18,15 +18,17 @@ inline const float *orderedHistory(const MetricHistory &h)
 	return buf.data();
 }
 
+inline void plotHistory(const char *label, const float *samples, int count,
+                        float scaleMin, float scaleMax, ImVec2 size)
+{
+	// Keep the plot's height when capture resets or is waiting for samples.
+	ImGui::PlotLines(label, samples, count, 0, count < 2 ? "Waiting for samples" : nullptr,
+	                 scaleMin, scaleMax, size);
+}
+
 inline void plotHistory(const char *label, const MetricHistory &h, float scaleMin, ImVec2 size)
 {
-	if (h.count() == 0)
-	{
-		ImGui::TextDisabled("no samples");
-		return;
-	}
-	ImGui::PlotLines(label, orderedHistory(h), static_cast<int>(h.count()), 0,
-					 nullptr, scaleMin, FLT_MAX, size);
+	plotHistory(label, orderedHistory(h), static_cast<int>(h.count()), scaleMin, FLT_MAX, size);
 }
 
 inline ImVec4 healthColor(bool bad)
