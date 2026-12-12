@@ -676,8 +676,8 @@ static void testBorderTrunks()
 static void testReachConnectivity()
 {
 	for (const auto &[seed, x, z] : std::array<std::array<int, 3>, 6>{{
-		{1337, -119, -279}, {863251, 279, -108}, {863251, 290, 40},
-		{4217, 114, -278}, {4217, 275, -209}, {1337, -1083, -1400}}})
+		{1337, -115, 838}, {863251, 1002, 208}, {863251, 1078, 367},
+		{4217, -36, 759}, {4217, 1246, -600}, {1337, -440, 828}}})
 	{
 		TerrainGenerator gen(seed);
 		const int cx = worldgen::drainageCell(x), cz = worldgen::drainageCell(z);

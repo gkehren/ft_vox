@@ -1,6 +1,6 @@
 // CPU-only unit tests for the multi-scale Worldgen Analyzer (issue #339, Epic #338 Phase A).
 // Verifies:
-// - Historical v3 non-regression against base commit 07c60634fbabd1b53c72835c097dee840271ac2f (P2-05)
+// - Version 4 regression anchors
 // - Canonical batch terrain sampling parity, cancellation, and scratch retention
 // - CLI/config validation, minimum grid dimensions, and extreme coordinate guards (P2-06)
 // - Nearest-rank quantiles across N=0,1,2,5,20,100 + extreme outliers (P2-03)
@@ -75,8 +75,8 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 	for (const auto &[ox, oz] : std::array<std::pair<int, int>, 4>{{{0, 0}, {7, 7}, {15, 0}, {0, 15}}})
 	{
 		const auto s = gen.getTerrainSample(cx + ox, cz + oz);
-		CHECK(s.regionId == 0 && s.geologyId == 0 && s.featureMask == 0,
-			  "v3 reserved v4 layer slots remain zero");
+		CHECK(s.regionId != 0 && s.geologyId == 0 && s.featureMask == 0,
+			  "province populated and future slots zero");
 		sh.i32(s.postErosionHeight);
 		sh.u8(static_cast<uint8_t>(s.biome));
 		sh.f32(s.continentality);
@@ -117,28 +117,28 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 		   a.waterLevel == b.waterLevel &&
 		   a.reliefWeights == b.reliefWeights &&
 		   a.regionId == b.regionId &&
+		   a.uplift == b.uplift && a.fragmentation == b.fragmentation &&
+		   a.landFactor == b.landFactor && a.shelfFactor == b.shelfFactor &&
 		   a.geologyId == b.geologyId &&
 		   a.featureMask == b.featureMask;
 }
 
 // ---------------------------------------------------------------------------
-// P2-05: True non-regression against unmodified v3 base commit
-//        07c60634fbabd1b53c72835c097dee840271ac2f.
-//
+// Phase B regression anchors at the same coordinates as the v3 corpus.
 // Compiler/architecture reproducibility note:
 // These golden hashes serialize raw IEEE-754 float32 bits of FastNoise2/relief
 // outputs and were captured on MSVC x64 Release (/O2, FastNoise2 AVX2/SSE).
 // Cross-compiler FMA contraction (-ffp-contract=fast on GCC/Clang) or Debug
 // builds can differ by 1 ULP in raw float bits; therefore the exact bit-level
-// comparison against the 07c60634 MSVC x64 Release corpus is asserted strictly
+// comparison against the v4 MSVC x64 Release corpus is asserted strictly
 // on MSVC x64 Release without relaxing tolerances, while cache-reset, reverse
-// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==3
+// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==4
 // invariants are enforced unconditionally on every compiler and architecture.
 // ---------------------------------------------------------------------------
-void testHistoricalV3NonRegression()
+void testV4NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 3,
-		  "diagnostic-only Phase A keeps generator version at 3");
+	CHECK(TerrainGenerator::kGeneratorVersion == 4,
+		  "Phase B requires version 4");
 
 	struct ReferenceAnchor
 	{
@@ -149,17 +149,16 @@ void testHistoricalV3NonRegression()
 		uint64_t expectedDrainageHash;
 	};
 
-	// Captured directly from unmodified commit 07c60634fbabd1b53c72835c097dee840271ac2f
-	// in an isolated git worktree (MSVC 14.52 x64 Release).
+	// Captured with Phase B geography (MSVC 14.52 x64 Release).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0xaa988d0bb01f0200ull, 0x94f651f8813e8384ull, 0x7f61c5d501a95387ull},
-		{1337, 288, -32, "s1337_mountains", 0x93d6f3f83507d366ull, 0xc057e234e3332230ull, 0x40b34acce5a39b02ull},
-		{1337, 464, -224, "s1337_river_steps", 0x3c9488814a6f0314ull, 0xd2d8a21d544ee8f2ull, 0xfa744930697b2e12ull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x43e7d1e80903a747ull, 0x7069cdaca4d57a28ull, 0x03a62158d544b62full},
-		{42, 384, 560, "s42_badlands", 0x1ee274adb539a456ull, 0xe13aa42e2a869bf2ull, 0x2a4da7da02cd84d9ull},
-		{42, 0, 0, "s42_forest", 0x5f70915216f2e97aull, 0xce5c1244a99176d5ull, 0x3555412fbb8e9803ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x3fd534cbc8dfae3bull, 0x5889727e0dc316a2ull, 0x64a58468a30b386aull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x7c88d7892c386649ull, 0x48b3d6f427963be0ull, 0x3e7801f9835e1840ull},
+		{1337, 0, 0, "s1337_origin", 0xe83a0aae8571ce0dull, 0xe9fb4398ca3915c3ull, 0xafc020c31d67c737ull},
+		{1337, 288, -32, "s1337_mountains", 0xb5850d55e17e751cull, 0x95fb49acebb021bbull, 0x266ee85d6aa0756aull},
+		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0xad44aeb612bfa399ull, 0x66e159a506eb69b6ull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x69c01a65799402e0ull, 0x8bb68663da751a87ull, 0x6582977976ff28c3ull},
+		{42, 384, 560, "s42_badlands", 0x1ee274adb539a456ull, 0x78fb8f7cc4871684ull, 0x2a4da7da02cd84d9ull},
+		{42, 0, 0, "s42_forest", 0x2f76338812816416ull, 0x9f8646c0b039e5fdull, 0xca2244c702688b48ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0x7c59e8a6b86ab8b4ull, 0xcf302cbaf5be343dull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0xbc729cd05e1ca6b8ull, 0x45402e8e83462fedull, 0xa9810a7dbf88a7efull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -170,11 +169,11 @@ void testHistoricalV3NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches base commit 07c60634: " << a.label);
+			  "chunk fingerprint matches v4 reference: " << a.label);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
-			  "TerrainSample fingerprint matches base commit 07c60634: " << a.label);
+			  "TerrainSample fingerprint matches v4 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
-			  "DrainageNode fingerprint matches base commit 07c60634: " << a.label);
+			  "DrainageNode fingerprint matches v4 reference: " << a.label);
 #endif
 	}
 
@@ -196,6 +195,36 @@ void testHistoricalV3NonRegression()
 				  again.drainageHash == forward[rev].drainageHash,
 			  "order, cache-reset, and cross-seed interleaving invariance: " << a.label);
 	}
+}
+
+void testProvinces()
+{
+	TerrainGenerator gen(1337);
+	auto previous = gen.provinceAt(-8192, -1536);
+	int transitions = 0;
+	for (int x = -8191; x <= 8192; ++x)
+	{
+		const auto p = gen.provinceAt(x, -1536);
+		CHECK(p.id != 0 && std::abs(p.uplift) <= 1.001f && std::abs(p.fragmentation) <= 1.001f,
+			  "province traits stay bounded");
+		CHECK(std::abs(p.uplift - previous.uplift) < 0.02f &&
+			  std::abs(p.fragmentation - previous.fragmentation) < 0.02f,
+			  "continuous traits across cell and province boundaries");
+		if (p.id != previous.id)
+		{
+			++transitions;
+			const auto s = gen.getTerrainSample(x, -1536);
+			CHECK(s.regionId == p.id && s.uplift == p.uplift && s.fragmentation == p.fragmentation,
+				  "canonical column exposes the same province");
+		}
+		previous = p;
+	}
+	CHECK(transitions >= 6 && transitions <= 24, "regional scale along a 16k transect");
+	const auto a = gen.getTerrainSample(-3328, 6144);
+	const auto b = gen.getTerrainSample(6848, -5376);
+	CHECK(a.biome == BIOME_PLAINS && b.biome == BIOME_PLAINS && a.regionId != b.regionId &&
+		  b.uplift - a.uplift > 1.5f && b.continentality - a.continentality > 0.2f,
+		  "plains span contrasting provinces");
 }
 
 void testCanonicalBatchSampleParity()
@@ -495,7 +524,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 3, "report records generator version 3");
+	CHECK(r1.generatorVersion == 4, "report records generator version 4");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
@@ -523,7 +552,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 
 	const char *kFiles[] = {
 		"report.json", "summary.md", "samples.csv",
-		"height.png", "shaded_relief.png", "continentality.png",
+		"provinces.png", "geography.png", "height.png", "shaded_relief.png", "continentality.png",
 		"climate.png", "biome.png", "relief_profile.png", "drainage.png"};
 	constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 
@@ -559,7 +588,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 3 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 4 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
@@ -582,7 +611,8 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 
 int main()
 {
-	testHistoricalV3NonRegression();
+	testV4NonRegression();
+	testProvinces();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
 	testActiveFlowSaturation();
@@ -596,6 +626,6 @@ int main()
 		std::cerr << testmain::fails << " check(s) failed\n";
 		return 1;
 	}
-	std::cout << "PASS: WorldgenAnalyzer v3 non-regression, bounds, quantiles, hydrology, and outputs\n";
+	std::cout << "PASS: WorldgenAnalyzer v4 regression, bounds, quantiles, hydrology, and outputs\n";
 	return 0;
 }

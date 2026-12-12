@@ -29,7 +29,7 @@ from typing import Any
 
 
 # ---------------------------------------------------------------------------
-# Schema & Protocol Constants (Diagnostic Schema v2; Generator stays v3)
+# Schema & Protocol Constants (Diagnostic Schema v2, independent of generator version)
 # ---------------------------------------------------------------------------
 
 SUMMARY_SCHEMA_VERSION = 2
@@ -448,6 +448,8 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         ("RELIEF PROFILE", "relief_profile.png"),
         ("DRAINAGE", "drainage.png"),
     ]
+    if (window_dir / "provinces.png").exists():
+        panels.extend([("PROVINCES", "provinces.png"), ("UPLIFT / FRAGMENT / SHELF", "geography.png")])
     loaded = []
     tile_w = tile_h = 0
     for label, fname in panels:
@@ -458,7 +460,7 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         tile_w, tile_h = w, h
         loaded.append((label, data))
 
-    cols, rows = 4, 2
+    cols, rows = (len(panels) + 1) // 2, 2
     pad, label_h = 12, 18
     header_h = 28 if title else 8
     sheet_w = pad + cols * (tile_w + pad)
@@ -483,7 +485,7 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
     report_path = window_dir / "report.json"
     if report_path.exists():
         rep = json.loads(report_path.read_text(encoding="utf-8"))
-        ox = pad + 3 * (tile_w + pad)
+        ox = pad + (cols - 1) * (tile_w + pad)
         oy = header_h + 1 * (tile_h + label_h + pad)
         win = rep["window"]
         frag = rep["fragmentation"]

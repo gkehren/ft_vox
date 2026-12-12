@@ -1851,7 +1851,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			if (!csv) { outError = "cannot open samples.csv"; return false; }
 			csv << "x,z,post_erosion_height,biome,relief,continentality,erosion,weirdness,"
 				   "temperature,humidity,water_level,region_id,geology_id,feature_mask,"
-				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal\n";
+				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor\n";
 			for (int z = 0; z < H; ++z)
 			{
 				for (int x = 0; x < W; ++x)
@@ -1873,7 +1873,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						<< node.x << ',' << node.z << ',' << node.elevation << ','
 						<< node.level << ',' << node.rank << ','
 						<< next.x << ',' << next.z << ',' << node.flow << ','
-						<< node.terminal() << '\n';
+						<< node.terminal() << ',' << s.uplift << ',' << s.fragmentation
+						<< ',' << s.landFactor << ',' << s.shelfFactor << '\n';
 				}
 			}
 			if (!csv) { outError = "failed writing samples.csv"; return false; }
@@ -1883,7 +1884,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		{
 			std::vector<uint8_t> heightImg(N * 3, 0);
 			std::vector<uint8_t> shadedImg(N * 3, 0);
-			std::vector<uint8_t> contImg(N * 3, 0);
+			std::vector<uint8_t> contImg(N * 3, 0), provinces(N * 3), traits(N * 3);
 			std::vector<uint8_t> climateImg(N * 3, 0);
 			std::vector<uint8_t> biomeImg(N * 3, 0);
 			std::vector<uint8_t> reliefImg(N * 3, 0);
@@ -1930,6 +1931,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 							clampByte(hc[2] * shade)});
 					}
 
+					setPixel(provinces, W, H, x, z, {uint8_t(s.regionId), uint8_t(s.regionId >> 8),
+														uint8_t(s.regionId >> 16)});
+					setPixel(traits, W, H, x, z, {uint8_t(127.f * (1.f + s.uplift)),
+												  uint8_t(127.f * (1.f + s.fragmentation)),
+												  uint8_t(255.f * s.shelfFactor)});
 					setPixel(contImg, W, H, x, z, continentalityColor(s.continentality));
 					setPixel(climateImg, W, H, x, z,
 							 climateColor(s.temperature, s.humidity, isOceanBiome(s.biome)));
@@ -1989,6 +1995,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				{"height.png", &heightImg},
 				{"shaded_relief.png", &shadedImg},
 				{"continentality.png", &contImg},
+				{"provinces.png", &provinces},
+				{"geography.png", &traits},
 				{"climate.png", &climateImg},
 				{"biome.png", &biomeImg},
 				{"relief_profile.png", &reliefImg},
@@ -2052,7 +2060,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"biome\": {\"populated\": true, \"kind\": \"canonical_biome\"},\n"
 	   << "    \"relief_profile\": {\"populated\": true, \"kind\": \"canonical_relief_weights\"},\n"
 	   << "    \"drainage\": {\"populated\": true, \"kind\": \"exact_drainage_graph_and_channels\"},\n"
-	   << "    \"regions\": {\"populated\": false, \"status\": \"reserved_v4_phase_b\"},\n"
+	   << "    \"regions\": {\"populated\": true, \"kind\": \"canonical_2d\"},\n"
 	   << "    \"geology\": {\"populated\": false, \"status\": \"reserved_v4_phase_f\"},\n"
 	   << "    \"features\": {\"populated\": false, \"status\": \"reserved_v4_phase_g_h\"}\n"
 	   << "  },\n"

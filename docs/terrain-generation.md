@@ -1,6 +1,8 @@
 # Terrain generation reference
 
-This document is the implementation reference for terrain generator v3.
+This document is the implementation reference for terrain generator v4.
+See [Phase B measurements and atlas](worldgen-v4-geography.md) and the
+[save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
 
@@ -50,7 +52,8 @@ High-level engine ownership remains documented in
 
 | Field | Graph | Octaves | Domain scale | Seed offset |
 |------|-------|---------|--------------|-------------|
-| Continentality | OpenSimplex2 FBm + gradient warp | 5 | 0.00045 | 0 |
+| Macro continent | OpenSimplex2 | 1 | 1/7200 | XOR 0x3175 |
+| Coastline detail | OpenSimplex2 FBm + gradient warp | 5 | 0.00045 | 0 |
 | Erosion | Perlin FBm | 4 | 0.0008 | 1000 |
 | Peaks/valleys | OpenSimplex2 FBm + gradient warp | 6 | 0.0045 | 2000 |
 | Mountain ridge | OpenSimplex2 ridged + gradient warp | 4 | 0.002 | 3000 |
@@ -72,6 +75,31 @@ generation. This reduced the initial dense Phase 4 implementation from roughly
 2.80 ms/chunk to about 1.8â€“1.9 ms/chunk on the Apple M1 Pro reference machine.
 
 ## World geography (`src/Chunk/TerrainProfiles.hpp`)
+
+The generator composes continentality from independent macro and detail
+fields plus the continuous traits of nearby provinces.
+
+```text
+continentality = 0.57 * macro + (0.54 + 0.32 * fragmentation) * detail
+                 + 0.15 * uplift - 0.065
+```
+
+`provinceAt(x,z)` rotates world coordinates using the unit vector (0.8, 0.6)
+and places one seed-hashed site inside each 1,536-block cell. The nearest
+site supplies a nonzero 32-bit diagnostic ID. Hash collisions are possible
+over the infinite domain. Only the weighted traits affect generation. For
+distance d in cells, each weight is `max(0, 1.25² - d²)³`, normalized by the
+sum. A 3×3 neighborhood covers all contributors. The home site is always
+within 1.02 cells. Each worker caches one neighborhood (264 bytes on MSVC
+x64), keyed by seed and cell. Diagnostic reset invalidates it.
+
+Drainage samples the same composition as the dense chunk and map paths.
+`TerrainSample` exposes the traits in [-1,1], the land blend below and
+`shelfFactor = blend(-0.70, -0.45, continentality) * (1 - landFactor)`.
+These are dimensionless continuous inputs for downstream relief, climate,
+hydrology and geology. The shelf factor indicates proximity in noise space.
+Actual water and biome classification still use the canonical height and
+channel rules.
 
 Land/sea shape and regional relief are two independent inputs to
 `calculateHeightFloat`; the discrete biome never feeds back into its own

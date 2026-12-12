@@ -2,6 +2,8 @@
 
 Authoritative Phase A baseline for **Epic #338** (`issue #339`, baseline `main` terrain generator **v3**). Every subsequent phase (#340–#348) compares against these exact seeds, windows, metrics, performance budgets, and visual rubric.
 
+Phase B now uses generator 4. The v3 measurements and commands below describe the historical reference. See [current geography and atlas](worldgen-v4-geography.md).
+
 Related documents:
 - Performance baseline & Epic #338 budgets: [`docs/benchmarks/issue-339-worldgen-v3-baseline.md`](benchmarks/issue-339-worldgen-v3-baseline.md)
 - Generator versioning, save/wire refusal & integration boundaries: [`docs/adr/worldgen-v4-compatibility.md`](adr/worldgen-v4-compatibility.md)

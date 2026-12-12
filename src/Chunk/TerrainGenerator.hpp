@@ -113,7 +113,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 3;
+  static constexpr uint32_t kGeneratorVersion = 4;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -149,6 +149,13 @@ public:
 
   // Calibration/inspection API. Same block-resolution erosion and final
   // channel height as generateChunkInto; no voxels, threads or GPU resources.
+  struct Province
+  {
+    uint32_t id; // nearest site, diagnostic only
+    float uplift, fragmentation; // smoothly weighted traits in [-1,1]
+  };
+  Province provinceAt(int x, int z) const;
+
   struct TerrainSample
   {
     // Canonical post-erosion 2D terrain height used for biome classification.
@@ -159,11 +166,11 @@ public:
     float continentality, erosion, weirdness, temperature, humidity;
     int waterLevel; // surface level in wet columns, zero on dry land
     std::array<float, static_cast<size_t>(worldgen::Relief::Count)> reliefWeights;
-    // Reserved v4 extension slots (zeroed in v3; populated by phases B/F/G/H
-    // for geographic provinces/regions, geological provinces, and feature masks).
+
     uint32_t regionId{0};
     uint32_t geologyId{0};
     uint32_t featureMask{0};
+    float uplift{}, fragmentation{}, landFactor{}, shelfFactor{};
   };
   TerrainSample getTerrainSample(int worldX, int worldZ) const;
   worldgen::DrainageNode drainageNode(int cellX, int cellZ) const;
@@ -316,7 +323,7 @@ private:
   // =============================================
 
   // Terrain shape noise
-  FastNoise::SmartNode<FastNoise::Generator> m_continentalNoise;
+  FastNoise::SmartNode<FastNoise::Generator> m_macroNoise, m_continentalNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_erosionNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_peaksValleysNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_ridgeNoise;
@@ -411,8 +418,7 @@ private:
   void sampleTerrainColumnFields(
       const TerrainColumnBuffers &buffers,
       int extStartX, int extStartZ,
-      int extWidth, int extHeight,
-      float step = 1.0f) const;
+      int extWidth, int extHeight) const;
 
   void calculateTerrainHeights(
       const TerrainColumnBuffers &buffers,
@@ -426,7 +432,7 @@ private:
 
   TerrainSample evaluateSampleAt(
       const TerrainColumnBuffers &buffers,
-      int extIndex) const;
+      int extIndex, int x, int z) const;
 
   template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
   bool sampleRegionTileImpl(const BiomeRegionGrid &grid,

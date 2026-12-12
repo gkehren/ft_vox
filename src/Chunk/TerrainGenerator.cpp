@@ -6,6 +6,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 // =============================================
@@ -295,6 +296,11 @@ void TerrainGenerator::setupTerrainNoise()
   continentalScale->SetSource(continentalWarp);
   continentalScale->SetScale(0.00045f);
   m_continentalNoise = continentalScale;
+
+  auto macro = FastNoise::New<FastNoise::DomainScale>();
+  macro->SetSource(continentalBase);
+  macro->SetScale(1.f / 7200.f);
+  m_macroNoise = macro;
 
   // Erosion noise - Controls terrain smoothness
   auto erosionBase = FastNoise::New<FastNoise::Perlin>();
@@ -921,12 +927,89 @@ ChunkData TerrainGenerator::generateChunkProfiled(
   }
 }
 
+namespace
+{
+  struct ProvinceSite
+  {
+    float x, z, jitterX, jitterZ, uplift, fragmentation;
+    uint32_t id;
+  };
+  // One stencil per worker, keyed by the full seed and rotated cell.
+  struct ProvinceStencil
+  {
+    int seed, x, z;
+    std::array<ProvinceSite, 9> sites;
+  };
+  thread_local ProvinceStencil provinceStencil{0, std::numeric_limits<int>::max(), 0, {}};
+}
+
+TerrainGenerator::Province TerrainGenerator::provinceAt(int x, int z) const
+{
+  // Rotate before flooring so negative coordinates have the same site layout.
+  const double u = (0.8 * x + 0.6 * z) / 1536.0;
+  const double v = (0.8 * z - 0.6 * x) / 1536.0;
+  const int ix = int(std::floor(u)), iz = int(std::floor(v));
+  const float fx = float(u - ix), fz = float(v - iz);
+  Province result{};
+  float total = 0.f, nearest = 2.f;
+  // Site offsets in [0.28,0.72]. The home site is within 1.02 cells,
+  // and every omitted site is >=1.28 away, beyond the smooth cutoff.
+  auto &last = provinceStencil;
+  if (last.seed != m_seed || last.x != ix || last.z != iz)
+  {
+    last.seed = m_seed;
+    last.x = ix;
+    last.z = iz;
+    int index = 0;
+    for (int j = -1; j <= 1; ++j)
+      for (int i = -1; i <= 1; ++i)
+      {
+        uint32_t h = uint32_t(m_seed) ^ (uint32_t(ix + i) * 0x9e3779b9u)
+                                      ^ (uint32_t(iz + j) * 0x85ebca6bu);
+        h ^= h >> 16;
+        h *= 0x7feb352du;
+        h ^= h >> 15;
+        h *= 0x846ca68bu;
+        h ^= h >> 16;
+        auto trait = [h](int shift) { return float((h >> shift) & 255u) * (2.f / 255.f) - 1.f; };
+        last.sites[index++] = {float(i), float(j), 0.22f * trait(0), 0.22f * trait(8),
+                               trait(16), trait(24), h ? h : 1u};
+      }
+  }
+  for (const ProvinceSite &site : last.sites)
+  {
+    const float dx = fx - site.x - 0.5f - site.jitterX;
+    const float dz = fz - site.z - 0.5f - site.jitterZ;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 < nearest)
+    {
+      nearest = d2;
+      result.id = site.id;
+    }
+    const float t = std::max(0.f, 1.5625f - d2);
+    const float weight = t * t * t;
+    total += weight;
+    result.uplift += weight * site.uplift;
+    result.fragmentation += weight * site.fragmentation;
+  }
+  result.uplift /= total;
+  result.fragmentation /= total;
+  return result;
+}
+
+static float composeContinent(float macro, float detail, TerrainGenerator::Province p)
+{
+  // Broken shelves retain more of the warped five-octave coastline.
+  return 0.57f * macro + (0.54f + 0.32f * p.fragmentation) * detail
+         + 0.15f * p.uplift - 0.065f;
+}
+
 void TerrainGenerator::sampleTerrainColumnFields(
     const TerrainColumnBuffers &buffers,
     int extStartX, int extStartZ,
-    int extWidth, int extHeight,
-    float step) const
+    int extWidth, int extHeight) const
 {
+  constexpr float step = 1.f;
   assert(extWidth > 0);
   assert(extHeight > 0);
   assert(buffers.continental != nullptr);
@@ -944,6 +1027,17 @@ void TerrainGenerator::sampleTerrainColumnFields(
 
   m_continentalNoise->GenUniformGrid2D(buffers.continental, extStartX, extStartZ,
                                        extWidth, extHeight, step, m_seed);
+  // Reuse the height destination until calculateTerrainHeights overwrites it.
+  m_macroNoise->GenUniformGrid2D(buffers.heightMap, extStartX, extStartZ,
+                                extWidth, extHeight, step, m_seed ^ 0x3175);
+  for (int z = 0; z < extHeight; ++z)
+    for (int x = 0; x < extWidth; ++x)
+    {
+      const int i = z * extWidth + x;
+      const auto p = provinceAt(extStartX - int(NOISE_OFFSET) + x,
+                                extStartZ - int(NOISE_OFFSET) + z);
+      buffers.continental[i] = composeContinent(buffers.heightMap[i], buffers.continental[i], p);
+    }
   m_erosionNoise->GenUniformGrid2D(buffers.erosion, extStartX, extStartZ,
                                    extWidth, extHeight, step, m_seed + 1000);
   m_peaksValleysNoise->GenUniformGrid2D(buffers.peaksValleys, extStartX, extStartZ,
@@ -967,7 +1061,8 @@ worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) cons
   auto relief = [this](int x, int z) {
     const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
     return calculateHeightFloat(
-        m_continentalNoise->GenSingle2D(px, pz, m_seed),
+        composeContinent(m_macroNoise->GenSingle2D(px, pz, m_seed ^ 0x3175),
+                         m_continentalNoise->GenSingle2D(px, pz, m_seed), provinceAt(x, z)),
         m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
         m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
         m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
@@ -980,6 +1075,7 @@ worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) cons
 
 void TerrainGenerator::resetDiagnosticCaches()
 {
+  provinceStencil.x = std::numeric_limits<int>::max();
   worldgen::resetDrainageCache();
 }
 
@@ -1264,7 +1360,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       buffers,
       static_cast<int>(extendedWorldXf),
       static_cast<int>(extendedWorldZf),
-      EXTENDED_SIZE, EXTENDED_SIZE, 1.0f);
+      EXTENDED_SIZE, EXTENDED_SIZE);
   calculateTerrainHeights(buffers, EXTENDED_SIZE, EXTENDED_SIZE);
   applyCanonicalErosion(buffers.heightMap, EXTENDED_SIZE, EXTENDED_SIZE, buffers.erosionTemp);
   shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE);
@@ -1924,8 +2020,10 @@ BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
 
 TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
     const TerrainColumnBuffers &buffers,
-    int extIndex) const
+    int extIndex, int x, int z) const
 {
+  const auto p = provinceAt(x, z);
+  const float c = buffers.continental[extIndex];
   const auto biome = evaluateBiomeAt(buffers, extIndex);
   const int height = std::clamp(
       static_cast<int>(std::round(buffers.heightMap[extIndex])),
@@ -1942,9 +2040,9 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
           buffers.humidity[extIndex],
           waterLevel,
           worldgen::reliefWeights(buffers.erosion[extIndex], buffers.weirdness[extIndex]),
-          0u,
-          0u,
-          0u};
+          p.id, 0u, 0u, p.uplift, p.fragmentation,
+          worldgen::blend(-0.50f, -0.18f, c),
+          worldgen::blend(-0.70f, -0.45f, c) * (1.f - worldgen::blend(-0.50f, -0.18f, c))};
 }
 
 TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, int worldZ) const
@@ -1980,13 +2078,13 @@ TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, i
   const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
   const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
 
-  sampleTerrainColumnFields(buffers, extStartX, extStartZ, EXT_W, EXT_H, 1.0f);
+  sampleTerrainColumnFields(buffers, extStartX, extStartZ, EXT_W, EXT_H);
   calculateTerrainHeights(buffers, EXT_W, EXT_H);
   applyCanonicalErosion(buffers.heightMap, EXT_W, EXT_H, buffers.erosionTemp);
   shapeRivers(buffers, worldX - HALO, worldZ - HALO, EXT_W, EXT_H);
 
   constexpr int centerIndex = HALO * EXT_W + HALO;
-  return evaluateSampleAt(buffers, centerIndex);
+  return evaluateSampleAt(buffers, centerIndex, worldX, worldZ);
 }
 
 BiomeType TerrainGenerator::evaluateBiomeColumn(int worldX, int worldZ) const
@@ -2139,7 +2237,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
         const int denseZ = col.y - denseStartZ;
         out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
             static_cast<size_t>(xi)] =
-            evalDense(buffers, denseZ * denseW + denseX);
+            evalDense(buffers, denseZ * denseW + denseX, col.x, col.y);
       }
     }
   };
@@ -2189,7 +2287,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
                               denseStartX + static_cast<int>(NOISE_OFFSET),
                               denseStartZ + static_cast<int>(NOISE_OFFSET),
                               static_cast<int>(denseWidth),
-                              static_cast<int>(denseHeight), 1.0f);
+                              static_cast<int>(denseHeight));
     calculateTerrainHeights(buffers, static_cast<int>(denseWidth),
                             static_cast<int>(denseHeight));
     applyCanonicalErosion(buffers.heightMap, static_cast<int>(denseWidth),
@@ -2283,7 +2381,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
                                   tDenseStartX + static_cast<int>(NOISE_OFFSET),
                                   tDenseStartZ + static_cast<int>(NOISE_OFFSET),
                                   static_cast<int>(tDenseW),
-                                  static_cast<int>(tDenseH), 1.0f);
+                                  static_cast<int>(tDenseH));
         calculateTerrainHeights(buffers, static_cast<int>(tDenseW),
                                 static_cast<int>(tDenseH));
         applyCanonicalErosion(buffers.heightMap, static_cast<int>(tDenseW),
@@ -2325,7 +2423,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
 {
   return sampleRegionTileImpl(
       grid, tile, outBiomes, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx) {
+      [this](const TerrainColumnBuffers &buffers, int idx, int, int) {
         return evaluateBiomeAt(buffers, idx);
       },
       [this](int wx, int wz) {
@@ -2342,8 +2440,8 @@ bool TerrainGenerator::getTerrainSampleRegionTile(const BiomeRegionGrid &grid,
 {
   return sampleRegionTileImpl(
       grid, tile, outSamples, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx) {
-        return evaluateSampleAt(buffers, idx);
+      [this](const TerrainColumnBuffers &buffers, int idx, int x, int z) {
+        return evaluateSampleAt(buffers, idx, x, z);
       },
       [this](int wx, int wz) {
         return getTerrainSample(wx, wz);
