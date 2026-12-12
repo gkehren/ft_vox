@@ -11,10 +11,19 @@
 
 #include <imgui/imgui.h>
 
-#include <cmath>
-
 namespace debugui
 {
+
+namespace
+{
+void plotOverviewHistory(const char *id, const MetricHistory &history, float height)
+{
+	const int count = static_cast<int>(history.count());
+	// Keep the plot's height when capture resets or is waiting for samples.
+	ImGui::PlotLines(id, orderedHistory(history), count, 0,
+					 count < 2 ? "Waiting for samples" : nullptr, 0.f, FLT_MAX, ImVec2(-1.f, height));
+}
+}
 
 void drawOverview(UiState &s, DeveloperUiFrame &frame)
 {
@@ -31,9 +40,11 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 	// --- Frame ---
 	ImGui::SeparatorText("Frame");
 	ImGui::Text("%.1f FPS   |   CPU frame %.2f ms", s.frame.fps, s.frame.cpuFrameMs);
-	if (std::abs(s.frame.simulationDtMs - s.frame.cpuFrameMs) > 0.5f)
-		ImGui::TextDisabled("Simulation tick %.2f ms (paced dt diverges from frame time)",
-							s.frame.simulationDtMs);
+	// These timings are sampled separately and can straddle the old 0.5 ms
+	// threshold repeatedly. Keep the simulation row at a fixed position.
+	ImGui::TextDisabled("Simulation delta %.2f ms", s.frame.simulationDtMs);
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Paced delta fed to simulation. It can differ from the measured CPU frame time.");
 	if (s.frame.gpuValid)
 		ImGui::Text("GPU frame: %.2f ms (delayed Engine capture)", s.frame.gpuFrameMs);
 	else
@@ -45,13 +56,11 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 	ImGui::TextDisabled("Seed %d   |   viewport %d × %d",
 						frame.seed, frame.windowW, frame.windowH);
 	ImGui::TextDisabled(s.frame.cpuCaptureEnabled ? "CPU frame history (up to 10 Hz)" : "CPU capture paused");
-	plotHistory("##ov_cpu", s.cpuMs, 0.f, ImVec2(-1.f, ui::scaled(56.f, scale)));
-	if (s.gpuMs.count())
-	{
-		ImGui::TextDisabled("GPU results observed here (up to 10 Hz)");
-		ImGui::TextDisabled("Delayed results can include hidden frames.");
-		plotHistory("##ov_gpu", s.gpuMs, 0.f, ImVec2(-1.f, ui::scaled(56.f, scale)));
-	}
+	plotOverviewHistory("##ov_cpu", s.cpuMs, ui::scaled(56.f, scale));
+	ImGui::TextDisabled("GPU history (up to 10 Hz)");
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Delayed GPU timings can include frames captured while Overview was hidden.");
+	plotOverviewHistory("##ov_gpu", s.gpuMs, ui::scaled(56.f, scale));
 
 	// --- Streaming ---
 	ImGui::SeparatorText("Streaming");
@@ -63,10 +72,9 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 				s.streaming.pendingMesh, s.streaming.pendingLight);
 	ImGui::Text("Upload backlog: %zu chunks   |   deferred releases: %zu",
 				s.streaming.uploadBacklog, s.streaming.deferredReleases);
-	if (frame.mobCount || frame.mobVisible)
-		ImGui::Text("Mobs: %zu active / %zu visible", frame.mobCount, frame.mobVisible);
+	ImGui::Text("Mobs: %zu active / %zu visible", frame.mobCount, frame.mobVisible);
 	ImGui::TextDisabled("Mesh queue depth (10 Hz)");
-	plotHistory("##ov_mesh", s.pendingMesh, 0.f, ImVec2(-1.f, ui::scaled(48.f, scale)));
+	plotOverviewHistory("##ov_mesh", s.pendingMesh, ui::scaled(48.f, scale));
 
 	// --- Memory / resources ---
 	ImGui::SeparatorText("Memory");
