@@ -189,6 +189,8 @@ public:
   {
     float height, ridge, valley, slope;
   };
+  // Clamp centers to the analyzer domain before taking adjacent samples.
+  static constexpr int kReliefColumnLimit = 8000000;
   ReliefSample sampleRelief(int worldX, int worldZ) const;
 
   struct TerrainSample
@@ -355,6 +357,7 @@ public:
   }
 
 private:
+  friend struct TerrainReliefTestAccess; // Inspect the production grid before thermal erosion.
   // =============================================
   // NOISE GENERATORS
   // =============================================

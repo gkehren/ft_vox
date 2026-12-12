@@ -7,7 +7,9 @@ from pathlib import Path
 
 
 def summit_and_span(heights, n, threshold=130):
-    """Flood from high to low. A lower summit dies at the first shared saddle."""
+    """Flood high to low, keeping root a on ties (stable row-major flood,
+    west/east/north/south neighbors). Equal peaks contribute once at merger.
+    """
     parent = [-1] * len(heights)
     bounds = [[i % n, i // n, i % n, i // n] for i in range(len(heights))]
     prominence = span = 0

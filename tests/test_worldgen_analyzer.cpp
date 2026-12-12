@@ -15,7 +15,9 @@
 #include <Chunk/Drainage.hpp>
 #include <Chunk/TerrainGenerator.hpp>
 
+#include <algorithm>
 #include <array>
+#include <utility>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +30,23 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+struct TerrainReliefTestAccess
+{
+	static std::vector<float> heights(const TerrainGenerator &gen, int x, int z, int w, int h)
+	{
+		std::array<std::vector<float>, 10> fields;
+		for (auto &field : fields) field.resize(w * h);
+		TerrainGenerator::TerrainColumnBuffers buffers{
+			fields[0].data(), fields[1].data(), fields[2].data(), fields[3].data(),
+			fields[4].data(), fields[5].data(), fields[6].data(), fields[7].data(),
+			fields[8].data(), fields[9].data()};
+		constexpr int offset = int(TerrainGenerator::NOISE_OFFSET);
+		gen.sampleTerrainColumnFields(buffers, x + offset, z + offset, w, h);
+		gen.calculateTerrainHeights(buffers, w, h);
+		return std::move(fields[8]);
+	}
+};
 
 namespace
 {
@@ -216,8 +235,94 @@ void testV5NonRegression()
 	}
 }
 
+bool sameRelief(TerrainGenerator::ReliefSample a, TerrainGenerator::ReliefSample b)
+{
+	return a.height == b.height && a.slope == b.slope && a.ridge == b.ridge && a.valley == b.valley;
+}
+
+void testStructuralGrid()
+{
+	using Gen = TerrainGenerator;
+	constexpr int limit = Gen::kReliefColumnLimit;
+	static_assert(limit == worldgen_analyzer::kSafeWorldCoordLimit);
+	int transitions = 0, coasts = 0;
+	for (int seed : {1337, 42, 202607, -54321})
+	{
+		Gen gen(seed);
+		for (int edge : {-limit, limit})
+		{
+			const int outside = edge < 0 ? std::numeric_limits<int>::min() : std::numeric_limits<int>::max();
+			const auto ref = gen.sampleRelief(edge, edge);
+			CHECK(std::isfinite(ref.height) && std::isfinite(ref.slope) &&
+				  sameRelief(ref, gen.sampleRelief(outside, edge)) &&
+				  sameRelief(ref, gen.sampleRelief(edge, outside)), "relief clamps before cardinal offsets");
+		}
+		int boundary = -2048;
+		const auto id = gen.provinceAt(boundary, -1536).id;
+		while (boundary < 4096 && gen.provinceAt(boundary, -1536).id == id) ++boundary;
+		CHECK(boundary < 4096, "found province transition");
+		// Compare the seam to its flanks, allowing a sustained steep cliff.
+		// The second pair straddles the rotated u=1 stencil boundary.
+		for (auto [x, z] : std::array<std::pair<int,int>, 2>{{{boundary, -1536}, {1229, 922}}})
+		{
+			const auto west = gen.sampleRelief(x - 2, z);
+			const auto a = gen.sampleRelief(x - 1, z);
+			const auto b = gen.sampleRelief(x, z);
+			const auto east = gen.sampleRelief(x + 1, z);
+			for (auto field : {&Gen::ReliefSample::height, &Gen::ReliefSample::ridge,
+							   &Gen::ReliefSample::valley})
+			{
+				const float flank = std::max(std::abs(a.*field - west.*field),
+											 std::abs(east.*field - b.*field));
+				const float slack = field == &Gen::ReliefSample::height ? 1.f : 0.02f;
+				CHECK(std::abs(a.*field - b.*field) <= 2 * flank + slack,
+					  "no isolated step at province or stencil boundary");
+			}
+		}
+		for (auto [cx, cz] : std::array<std::pair<int,int>, 5>{{
+				{boundary, -1536}, {1229, 922}, {-2304, -1637}, {0, 0}, {592, -96}}})
+		for (auto [w, h] : std::array<std::pair<int,int>, 3>{{{5,5}, {32,18}, {47,29}}})
+		{
+			const int x0 = cx - w / 2, z0 = cz - h / 2;
+			const auto grid = TerrainReliefTestAccess::heights(gen, x0, z0, w, h);
+			for (int j = 1; j < h - 1; ++j)
+			for (int i = 1; i < w - 1; ++i)
+			{
+				const int x = x0 + i, z = z0 + j, k = j * w + i;
+				const auto r = gen.sampleRelief(x, z);
+				const auto geo = gen.sampleGeography(x, z);
+				coasts += geo.landFactor > 0 && geo.landFactor < 1;
+				transitions += geo.regionId != gen.provinceAt(x - 1, z).id;
+				float slope = 0;
+				for (int d : {-w, -1, 1, w})
+					slope = std::max(slope, std::abs(grid[k] - grid[k + d]));
+				CHECK(grid[k] == r.height && slope == r.slope,
+					  "structural grid parity seed=" << seed << " at " << x << "," << z);
+				CHECK(r.ridge >= 0 && r.ridge <= 1 && r.valley >= 0 && r.valley <= 1,
+					  "bounded structural signals");
+			}
+		}
+	}
+	CHECK(transitions && coasts, "grid corpus crosses provinces and coastal blends");
+}
+
 void testRegionalRelief()
 {
+	constexpr float inputs[] = {-1.f, -0.3f, -0.15f, 0.f, 0.18f, 0.38f, 0.62f, 0.75f, 1.f};
+	for (float u : inputs)
+	for (float f : inputs)
+	for (float e : inputs)
+	for (float w : inputs)
+	{
+		float sum = 0;
+		for (float weight : worldgen::reliefWeights(u, f, e, w))
+		{
+			CHECK(weight >= 0 && weight <= 1, "finite unit weight");
+			sum += weight;
+		}
+		CHECK(std::abs(sum - 1.f) <= 6 * std::numeric_limits<float>::epsilon(), "unit partition");
+	}
+
 	// Hold local noise constant and move only the province dimensions.
 	const auto massif = worldgen::reliefWeights(0.9f, 0.f, 0.f, 0.f);
 	const auto plateau = worldgen::reliefWeights(-0.3f, -0.8f, 0.f, -0.5f);
@@ -391,6 +496,14 @@ void testProvinceCacheDeterminism()
 			CHECK(sameGeo(genA2.sampleGeography(probes[0].x, probes[0].z), coldBaseline[0]),
 				  "revisiting cell on second instance matches baseline");
 		}
+	}
+
+	for (size_t i = probes.size(); i-- > 0;)
+	{
+		const auto &p = probes[i];
+		TerrainGenerator gen(p.seed);
+		for (int repeat = 0; repeat < 2; ++repeat)
+			CHECK(sameRelief(gen.sampleRelief(p.x, p.z), relief[i]), "reverse/interleaved warm relief");
 	}
 
 	// 5. Multi-threaded execution: 4 threads evaluate the corpus in distinct orders.
@@ -844,6 +957,7 @@ int main()
 	testV5NonRegression();
 	testProvinces();
 	testRegionalRelief();
+	testStructuralGrid();
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();

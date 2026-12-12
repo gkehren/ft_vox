@@ -8,6 +8,22 @@ from worldgen_relief import measure, summit_and_span
 
 
 class ReliefMetrics(unittest.TestCase):
+    def test_equal_peaks_and_plateaus(self):
+        self.assertEqual(summit_and_span([160, 120, 160] + [100] * 6, 3), (40, 0))
+        self.assertEqual(summit_and_span([160, 160, 160] + [100] * 6, 3), (0, 2))
+        self.assertEqual(summit_and_span([130] * 9, 3), (0, 2))
+
+    def test_multiple_saddles(self):
+        # 170 joins 180 at 150, then the 160 peak joins at 110.
+        self.assertEqual(summit_and_span([180, 150, 170, 110, 160] + [90] * 20, 5),
+                         (50, 2))
+
+    def test_window_edge_and_isolated_high_ground(self):
+        # The edge peak survives, with no inferred parent beyond the crop.
+        self.assertEqual(summit_and_span([180] + [90] * 8, 3), (0, 0))
+        self.assertEqual(summit_and_span([90] * 11 + [140] * 3 + [90] * 11, 5),
+                         (0, 2))
+
     def test_saddle(self):
         # The lower summit at 160 joins the 180 summit through a 120 saddle.
         self.assertEqual(summit_and_span([180, 120, 160, 140, 110, 150, 100, 100, 100], 3),

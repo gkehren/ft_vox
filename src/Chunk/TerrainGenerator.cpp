@@ -1088,6 +1088,8 @@ TerrainGenerator::ReliefSample TerrainGenerator::reliefAt(int x, int z) const
 
 TerrainGenerator::ReliefSample TerrainGenerator::sampleRelief(int x, int z) const
 {
+  x = std::clamp(x, -kReliefColumnLimit, kReliefColumnLimit);
+  z = std::clamp(z, -kReliefColumnLimit, kReliefColumnLimit);
   auto sample = reliefAt(x, z);
   for (int d : {-1, 1})
     sample.slope = std::max({sample.slope, std::abs(sample.height - reliefAt(x + d, z).height),

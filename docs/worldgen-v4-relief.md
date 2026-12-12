@@ -48,6 +48,28 @@ also includes [Phase B](worldgen-v4-geography.md).
   carving follow composition. E owns channel paths, beds, levels and banks.
   Use `getTerrainSample` for the rounded result after both stages.
 
+### Structural sampling contract and checks
+
+`sampleRelief` clamps each center coordinate to ±8,000,000 before adding
+cardinal offsets. This matches the analyzer's safe domain and leaves room
+for ±1 and the 10,000 noise offset within float32 exact integer spacing.
+Edge slopes use the actual adjacent columns, including one just outside
+the center domain. The biome tile path's ±1 billion clamp protects integer
+arithmetic but does not guarantee unit float spacing. This API makes no
+claim of full int32 terrain precision. Drainage still uses the internal
+center evaluator directly.
+
+The analyzer test uses friend access to call the real uniform field and
+height stages, stopping before thermal erosion and channel carving. On
+MSVC Release, 5×5, 32×18 and 47×29 grids agreed exactly with scalar height
+and maximum four-neighbor rise on all interior samples. The 60 grids span
+1337, 42, 202607 and -54321, crossing coasts, negative chunk seams, real
+province transitions and the rotated site stencil. No numerical tolerance
+or runtime grid allocation was added to the generator. Boundary checks
+compare steps with both flanks, allowing steep continuous slopes. The
+profile tests cover 6,561 input tuples and allow six float epsilons for
+summing six weights. The v5 and geography reference hashes are unchanged.
+
 ## Matched windows
 
 MSVC x64 Release. Values below are medians of eight per-window statistics
@@ -68,8 +90,13 @@ separate summit pair. Each cell reads v3 → generator 5.
 [Measurement script](../tests/worldgen_relief.py) uses canonical post-channel
 heights including submerged terrain. Relief is the range per non-overlapping
 32×32 tile. A descending four-neighbor flood measures the drop from each
-secondary summit to its first saddle connecting to higher ground. The
-surviving highest summit has no known parent. Ridge continuity uses the
+secondary summit at the saddle where its component merges into one
+with an equal or higher summit. Equal peaks separated by a saddle count
+one drop. The existing flood retains the current root on ties, activating
+equal cells in row-major order and checking west, east, north, south.
+A connected flat top contributes only zero drops. The last summit has no
+observed parent. Boundary peaks are included, so a higher summit or a
+connecting saddle outside the crop can change the measured prominence. Ridge continuity uses the
 largest X or Z span of a four-connected component at Y≥130, above ordinary
 plateaus. This proxy includes broad summits and clips at window edges.
 Slope uses the larger absolute east/south difference divided by stride.
@@ -84,6 +111,29 @@ The local median share of jumps over two blocks **increased** by 0.608
 percentage points even as p95 fell. Steep banks and individual cliffs still
 need traversal review in E and J. These windows measure combined changes
 since v3 and cannot isolate B from C.
+
+### Isolating Phase C
+
+Here v4 means generator 4 (802d8b5), after Phase B. Each triple reads
+**v3 / v4 / v5**. All three builds use the above windows and unchanged
+flood convention. The middle values come from 17 new CPU Release exports.
+
+| Measure | Regional stride 8 | Local stride 1 | Summit stride 1 |
+|---|---:|---:|---:|
+| Local relief p95 | 115.5 / 112 / 105.5 | 28.5 / 17 / 13 | 31 / 68 / 61 |
+| Secondary prominence | 112 / 119.5 / 92 | 12 / 18 / 10.5 | 48 / 73 / 27 |
+| Connected span | 188 / 208 / 368 | 0 / 0 / 0 | 0 / 82 / 255 |
+| Slope p95 | 1.75 / 1.4375 / 0.875 | 1.5 / 1 / 1 | 1 / 3 / 2 |
+| Valley depth p95 | 12.5 / 12 / 7 | 1.5 / 1.5 / 1 | 1 / 2 / 2 |
+| Slope >2 (%) | 3.218 / 2.3485 / 0.465 | 1.244 / 1.666 / 1.852 | 1.912 / 5.146 / 2.934 |
+| Maximum height | 209.5 / 211.5 / 199 | 121 / 104 / 90.5 | 128 / 206 / 200 |
+
+Phase C alone added 160 blocks to median regional span. Six seeds gained
+span, while 42 fell from 216 to 200 and -54321 from 168 to 136. Regional
+valleys lost five blocks of p95 depth and secondary prominence fell 27.5.
+Dense local steep steps rose by 0.186 percentage points despite a decline
+in the targeted summit window. That window was selected for its v5 crest
+and is not an unbiased regional sample.
 
 ## Camera guide
 
@@ -102,8 +152,8 @@ Heights are sampled west to east. These are inspection targets.
 
 ## Reproduction
 
-Run once per Release binary, with separate output roots for cc07276 and
-this revision. For plateau and escarpment probes use center 0 0 and stride 32.
+Run once per Release binary, with separate output roots for cc07276, 802d8b5 and
+this revision. Build each with `cmake --build <build-dir> --config Release --target test_terrain` and use the current Python script on all exports. For plateau and escarpment probes use center 0 0 and stride 32.
 
 ```powershell
 $exe = "build/tests/Release/test_terrain.exe"
@@ -200,7 +250,33 @@ IMMEDIATE presentation and two seconds of warmup. All times in ms.
 | 42 | 2.42 | 3.23 | 4.07 / 4.89 | 1.47 / 1.92 | 0 |
 | 863251 | 1.60 | 2.49 | 2.67 / 3.16 | 0.91 / 1.19 | 0 |
 
-All three runs stayed within the Phase A streaming budgets. The timed
-flight excludes startup. Time to first playable was not measured. The
-atlas and camera guide support inspection. The final in-engine visual
-review and golden refresh remain with #348.
+### Resource caps and first playable frame
+
+| Seed | Arena peak (bytes) | Staging failures | Pool rejections | First playable (ms) | Indirect commands |
+|---|---:|---:|---:|---:|---:|
+| 1337 | 142,036,216 | 0 | 0 | 1,334.207 | 355 |
+| 42 | 247,503,712 | 0 | 0 | 1,024.722 | 592 |
+| 863251 | 119,389,000 | 0 | 0 | 781.697 | 268 |
+
+The original Phase C flight reports supply `arena.highWaterBytes.peak`,
+`staging.failures.total` and `pool.rejected.total`. Even the largest arena
+was below both 300 MB soft and 400 MB hard limits. Both zero limits held.
+Worst terrain/mesh worker means were 2.42/3.23 ms (caps 3.75/6.20),
+frame p95/p99 4.07/4.89 ms (9/15), GPU mean/p95 1.47/1.92 ms (1.85/2.75).
+No flight exceeded two frames over 33.3 ms. The review change only guards
+the public structural query. The timed streaming and CPU generation paths
+are unchanged, so their recorded measurements above are reused.
+
+The last two columns come from separate local Release launches with
+`ft_vox --seed <seed>`, one fresh process per seed in table order, without
+benchmark mode. A temporary steady-clock probe started on entry to `main`
+and stopped after the first successful `submitAndPresent` with an active
+solo simulation, neither pause flag set and a positive renderer indirect
+command count. By then spawn initialization and the input step had run.
+This includes resource, Vulkan and terrain startup, excludes OS process
+creation and measures presentation submission, not monitor scanout or
+human input latency. No warmup was subtracted. Filesystem and driver
+caches were not flushed. Phase A specifies no time cap. The probe was
+removed after measurement.
+
+The final in-engine visual review and golden refresh remain with #348.

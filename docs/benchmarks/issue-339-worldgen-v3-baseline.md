@@ -109,3 +109,11 @@ Recalibrated to the schema v2 nearest-rank baseline. Crossing a **soft budget** 
 | **In-game Frame p95 / p99** (`ViewDist=512`, RTX 4070 Ti) | 5.83 / 9.95 ms | $\le 7.50$ / $12.50$ ms | $\le 9.00$ / $15.00$ ms (`>33.3ms` frames $\le 2$) |
 | **In-game GPU avg / p95** | 1.15 / 1.73 ms | $\le 1.50$ / $2.20$ ms | $\le 1.85$ / $2.75$ ms |
 | **Shared mesh arena high-water / staging failures** | 201 MB / 0 | $\le 300$ MB / 0 | $\le 400$ MB / **0** (zero staging failures / pool rejections) |
+
+## Phase C follow-up
+
+[Generator 5 resource and startup evidence](../worldgen-v4-relief.md#resource-caps-and-first-playable-frame)
+reports arena high-water and both zero-failure counters against the above
+limits. Direct solo startup runs from main entry to the first successful
+unpaused terrain presentation. This is measured separately from the
+streaming flight and has no numerical Phase A threshold.
