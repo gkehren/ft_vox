@@ -131,7 +131,8 @@ void main()
     // into the full-res ldrColor target and fxaa.frag.glsl (FXAA 3.11) renders
     // the swapchain from it; with AA off this pass targets the swapchain
     // directly. The C++ side picks the pipeline/target and sets p4.z.
-    vec3 hdrColor = texture(hdrBuffer, vUV).rgb;
+    vec4 surface = texture(hdrBuffer, vUV);
+    vec3 hdrColor = surface.rgb;
 
     if (ssaoEnabled)
     {
@@ -197,10 +198,11 @@ void main()
             }
 
             float column = clamp(waterDistance, 0.0, 64.0);
-            vec3 transmittance = exp(-column * WATER_SIGMA);
+            vec3 transmitted = transmittedRadiance(hdrColor, column, surface.a);
             float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
-            float ambient = waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0);
-            vec3 underwaterColor = hdrColor * transmittance
+            float skyReach = frame.waterSurfaceParams.z;
+            float ambient = mix(0.03, waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0), skyReach);
+            vec3 underwaterColor = transmitted
                                  + WATER_SCATTER_COLOR * scatterAmt * ambient;
 
             // Caustics: procedural from reconstructed world XZ, gated by sun
@@ -213,7 +215,7 @@ void main()
             // of the surface seen from a submerged camera.
             if (causticTier > 0.5 && !skyPixel && !hitSurface)
             {
-                float sunUp = smoothstep(0.02, 0.18, frame.sunDir.y) * frame.skyParams.y;
+                float sunUp = smoothstep(0.02, 0.18, frame.sunDir.y) * frame.skyParams.y * skyReach;
                 float effSurfaceY = surfaceY > 1e8 ? frame.viewPos.y + 1.5 : surfaceY;
                 float depthFade = exp(-max(effSurfaceY - worldPos.y, 0.0) * 0.08);
                 if (sunUp > 0.001 && depthFade > 0.004)

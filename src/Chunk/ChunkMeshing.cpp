@@ -16,12 +16,6 @@
 // Packed ABGR water tint colour shared by the full mesh and LOD mesh generators.
 static constexpr uint32_t WATER_COLOR = 0xFF'E6804D;
 
-// Sky-light value sampled OUTSIDE the chunk for a face's open neighbor cell
-// (review §4.5): both greedy passes use the same daylight fallback; the old
-// block pass initialized 15 then overwrote with 12, an inconsistency that
-// read like two different policies. One named constant, one policy.
-static constexpr uint8_t kSkyFallbackBorder = 12;
-
 // Issue #106: per-cell materialization of the greedy mesher's face inputs.
 // The classification pass (phase 1) samples the two voxels of a slice cell
 // exactly once and packs them with their biome owner colors; the greedy
@@ -47,9 +41,9 @@ static constexpr uint8_t kSkyFallbackBorder = 12;
 //       bit  49      set when the face is owned by the cell+q voxel (-q)
 //   hi: bits 0..31   owner color of the cell+q type (same rules, at its
 //                    own column)
-// AO and light are intentionally NOT part of the key: they are sampled at
-// the final merged quad corners and never prevent a merge, exactly as
-// before (issue #106 acceptance criteria).
+//       bits 32..47  open-side light at cell+q (positive face)
+//       bits 48..63  open-side light at cell (negative face)
+// A merged quad can represent only one packed light value.
 inline constexpr uint64_t kFaceKeyHasFace = 1ull << 48;
 inline constexpr uint64_t kFaceKeyNegSide = 1ull << 49;
 inline uint64_t makeFaceKeyLo(uint8_t typeAtCell, uint8_t typeAtCellQ,
@@ -227,6 +221,21 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   auto &blockLightG = chunk_detail::s_blockLightG;
   auto &blockLightB = chunk_detail::s_blockLightB;
 
+  // Both fields include the open-side cell at horizontal chunk borders.
+  auto openLight = [&](glm::ivec3 n) -> uint32_t {
+    if (n.y < 0 || n.y >= CHUNK_HEIGHT)
+      return lighting::packLightBits(n.y < 0 ? 0 : 15, 0, 0, 0);
+    const size_t h = ChunkLightHalo::hidx(n.x, n.y, n.z);
+    const uint8_t sky = skyLight[chunk_detail::skyIndex(n.x, n.y, n.z)];
+    return lighting::packLightBits(sky, blockLightR[h], blockLightG[h], blockLightB[h]);
+  };
+
+  // The mesher keeps broad daylight faces merged, but a sky-free cell
+  // cannot inherit daylight and RGB block light cannot span a gradient.
+  auto mergeLight = [](uint32_t light) {
+    return (light & ~15u) | uint32_t((light & 15u) != 0);
+  };
+
   auto &workspace = chunk_detail::s_meshWorkspace;
   uint32_t indexCounter = 0;
   uint32_t waterIndexCounter = 0;
@@ -274,6 +283,13 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       const int pu = static_cast<int>(std::round(localPos[u]));
       const int pv = static_cast<int>(std::round(localPos[v]));
       const int layerD = (normalDir[d] > 0) ? pd : pd - 1;
+      auto cornerCell = [&](int du, int dv) {
+        glm::ivec3 cell;
+        cell[d] = layerD;
+        cell[u] = pu + du;
+        cell[v] = pv + dv;
+        return cell;
+      };
       auto isSolid = [&](int du, int dv)
       {
         return !TextureManager::isTransparent(getBlockGeometryForMeshing(
@@ -296,7 +312,23 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
       Vertex vert;
       vert.packedPos = Vertex::packPosition(localPos);
-      vert.packedData = packedDataBase | (ao << 12) | lightBits;
+      uint32_t vertexLight = lightBits;
+      if (!countAo || (lightBits >> 18) != 0) {
+        // Adjacent faces share these four air-side samples at each corner.
+        // Interpolate the coloured halo across stone and its water reflection.
+        glm::uvec4 sum(0);
+        for (int dv = -1; dv <= 0; ++dv)
+          for (int du = -1; du <= 0; ++du) {
+            uint8_t sky, r, g, b;
+            lighting::unpackLightBits(openLight(cornerCell(du, dv)), sky, r, g, b);
+            sum += glm::uvec4(r, g, b, sky);
+          }
+        sum = (sum + 2u) / 4u;
+        const uint8_t sky = countAo ? uint8_t(lightBits >> 14) : uint8_t(sum.w);
+        vertexLight = lighting::packLightBits(sky, uint8_t(sum.r),
+                                              uint8_t(sum.g), uint8_t(sum.b));
+      }
+      vert.packedData = packedDataBase | (ao << 12) | vertexLight;
       vert.texCoordU = static_cast<uint16_t>(std::lround(tc[i].x));
       vert.texCoordV = static_cast<uint16_t>(std::lround(tc[i].y));
       vert.packedBiomeColor = packedColor;
@@ -499,7 +531,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           faceKeyLo[cell] = makeFaceKeyLo(t1, t2, color1,
                                           (hasFace ? kFaceKeyHasFace : 0) |
                                               (negSide ? kFaceKeyNegSide : 0));
-          faceKeyHi[cell] = color2;
+          faceKeyHi[cell] = color2 |
+              (uint64_t(openLight(xq) >> 14) << 32) |
+              (uint64_t(openLight(x) >> 14) << 48);
         }
       }
 
@@ -536,6 +570,13 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
               ownerAtX ? static_cast<uint32_t>(keyLo >> 16)
                        : static_cast<uint32_t>(faceKeyHi[cell]);
 
+          const int lightShift = ownerAtX ? 32 : 48;
+          const auto faceLight = [&](size_t index) {
+            return static_cast<uint16_t>(faceKeyHi[index] >> lightShift);
+          };
+          const uint16_t originLight = faceLight(cell);
+          const uint32_t originLightKey = mergeLight(originLight);
+
           auto isMergeableFace = [&](uint8_t ownerType, uint8_t backingType) -> bool
           {
             if (ownerType != originType)
@@ -551,7 +592,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           for (w = 1; x[u] + w < uEnd; ++w)
           {
             const size_t probe = static_cast<size_t>(x[u] + w) * dims[v] + x[v];
-            if (workspace.mask[probe])
+            if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
               break;
             const uint64_t key = faceKeyLo[probe];
             if (ownerAtX)
@@ -582,7 +623,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             { // Check all cells in the current row of width w
               const size_t probe =
                   static_cast<size_t>(x[u] + k) * dims[v] + (x[v] + h);
-              if (workspace.mask[probe])
+              if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
               {
                 h_break = true;
                 break;
@@ -713,27 +754,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             // own RGB emission. (review §4.5/M13: the dead airCell block
             // and the targetVertices aliases were removed; AO + packing +
             // winding now live in the shared emitGreedyQuad.)
-            uint8_t faceSky = kSkyFallbackBorder;
-            uint8_t faceR = 0, faceG = 0, faceB = 0;
+            uint8_t faceSky, faceR, faceG, faceB;
+            lighting::unpackLightBits(uint32_t(originLight) << 14, faceSky, faceR, faceG, faceB);
             const glm::ivec3 solid = quad_origin_voxel_coord;
-            glm::ivec3 sample = solid;
-            sample.x += static_cast<int>(quad_normal_dir.x);
-            sample.y += static_cast<int>(quad_normal_dir.y);
-            sample.z += static_cast<int>(quad_normal_dir.z);
-            // Block light is stored on the halo domain (valid across the
-            // ±1 face-sampling shell), so border faces read the neighbor
-            // side's real propagated light instead of a zero fallback -
-            // no colored-light seams at chunk borders (issue #141).
-            const size_t hli = ChunkLightHalo::hidx(sample.x, sample.y, sample.z);
-            faceR = blockLightR[hli];
-            faceG = blockLightG[hli];
-            faceB = blockLightB[hli];
-            if (sample.x >= 0 && sample.x < CHUNK_SIZE && sample.y >= 0 && sample.y < CHUNK_HEIGHT &&
-                sample.z >= 0 && sample.z < CHUNK_SIZE)
-            {
-              const size_t li = static_cast<size_t>(sample.x + CHUNK_SIZE * (sample.y + CHUNK_HEIGHT * sample.z));
-              faceSky = skyLight[li];
-            }
             // Emissive solid itself glows (its own RGB emission)
             if (solid.x >= 0 && solid.x < CHUNK_SIZE && solid.y >= 0 && solid.y < CHUNK_HEIGHT &&
                 solid.z >= 0 && solid.z < CHUNK_SIZE)
@@ -891,7 +914,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                 n[d] += dir;
                 const bool face =
                     waterOccupied(x[0], x[1], x[2]) && fluidSideOpen(n[0], n[1], n[2], dir);
-                workspace.mask[static_cast<size_t>(x[u]) * dims[v] + x[v]] = face ? 1 : 0;
+                const size_t cell = static_cast<size_t>(x[u]) * dims[v] + x[v];
+                workspace.mask[cell] = face ? 1 : 0;
+                if (face) workspace.faceKeyHi[cell] = openLight(n);
               }
 
             // 2) greedy rectangle merge over the mask (expansion stays inside
@@ -903,9 +928,16 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                 if (workspace.mask[static_cast<size_t>(x[u]) * dims[v] + x[v]] == 0)
                   continue;
 
+                const size_t origin = static_cast<size_t>(x[u]) * dims[v] + x[v];
+                const uint32_t lightBits = static_cast<uint32_t>(workspace.faceKeyHi[origin]);
+                // Preserve intermediate skylight levels across cave entrances.
+                auto sameFluidFace = [&](size_t probe) {
+                  return workspace.mask[probe] &&
+                         workspace.faceKeyHi[probe] == lightBits;
+                };
                 int w = 1;
                 while (x[u] + w < uEnd &&
-                       workspace.mask[static_cast<size_t>(x[u] + w) * dims[v] + x[v]])
+                       sameFluidFace(static_cast<size_t>(x[u] + w) * dims[v] + x[v]))
                   ++w;
                 int h = 1;
                 for (; x[v] + h < vEnd; ++h)
@@ -913,7 +945,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                   bool rowFull = true;
                   for (int iw = 0; iw < w; ++iw)
                   {
-                    if (workspace.mask[static_cast<size_t>(x[u] + iw) * dims[v] + (x[v] + h)] == 0)
+                    const size_t probe = static_cast<size_t>(x[u] + iw) * dims[v] + x[v] + h;
+                    if (!sameFluidFace(probe))
                     {
                       rowFull = false;
                       break;
@@ -971,31 +1004,6 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                                             ((static_cast<uint32_t>(WATER) & 0xFF) << 3) |
                                             (1u << 11); // water takes its WATER_COLOR tint
 
-                // Fluid-pass light policy (review M13): the open neighbor
-                // cell is the SAME for all four corners (it depends only on
-                // the slice origin + dir), so the old per-corner sampling
-                // is hoisted per quad — byte-identical output. Block light
-                // reads the halo domain so the ±1 shell crosses borders;
-                // sky keeps the shared daylight fallback outside the chunk.
-                // AO uses the geometric view (water/details never occlude a
-                // fluid corner) via the shared emitGreedyQuad.
-                uint8_t faceSky = kSkyFallbackBorder;
-                uint8_t faceR = 0, faceG = 0, faceB = 0;
-                {
-                  glm::ivec3 n{x[0], x[1], x[2]};
-                  n[d] += dir;
-                  const size_t hli = ChunkLightHalo::hidx(n.x, n.y, n.z);
-                  faceR = blockLightR[hli];
-                  faceG = blockLightG[hli];
-                  faceB = blockLightB[hli];
-                  if (n.x >= 0 && n.x < CHUNK_SIZE && n.y >= 0 && n.y < CHUNK_HEIGHT &&
-                      n.z >= 0 && n.z < CHUNK_SIZE)
-                  {
-                    const size_t li = static_cast<size_t>(n.x + CHUNK_SIZE * (n.y + CHUNK_HEIGHT * n.z));
-                    faceSky = skyLight[li];
-                  }
-                }
-                const uint32_t lightBits = lighting::packLightBits(faceSky, faceR, faceG, faceB);
                 emitGreedyQuad({waterVertices, waterIndices, waterIndexCounter},
                                quad_vertices_local, tc, normalDir, d, u, v, packedData,
                                WATER_COLOR, lightBits, /*countAo=*/false);
@@ -1021,7 +1029,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         const auto type = static_cast<TextureType>(getVoxel(x, y, z).type);
         const auto shape = blockShape(type);
         if (shape == BlockShape::Cube) continue;
-        const size_t li = static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
+        const size_t li = chunk_detail::skyIndex(x, y, z);
         const bool tint = blockUsesGrassTint(type);
         const size_t hli = ChunkLightHalo::hidx(x, y, z);
         const uint32_t packed = kDetailLightingNormal | (static_cast<uint32_t>(type) << 3)

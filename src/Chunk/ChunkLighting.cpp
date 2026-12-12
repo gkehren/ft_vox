@@ -51,7 +51,7 @@ void Chunk::packLightField(ChunkLightStorage &out) const
         const size_t vi = static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
         const size_t li = ChunkLightHalo::hidx(x, y, z);
         out.voxels[vi] = lighting::packVoxelLight(
-            chunk_detail::s_skyLight[vi], chunk_detail::s_blockLightR[li],
+            chunk_detail::s_skyLight[chunk_detail::skyIndex(x, y, z)], chunk_detail::s_blockLightR[li],
             chunk_detail::s_blockLightG[li], chunk_detail::s_blockLightB[li]);
       }
 }
@@ -198,11 +198,11 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
   auto &blockLightR = chunk_detail::s_blockLightR;
   auto &blockLightG = chunk_detail::s_blockLightG;
   auto &blockLightB = chunk_detail::s_blockLightB;
-  skyLight.assign(static_cast<size_t>(CHUNK_VOLUME), 0);
+  skyLight.assign(chunk_detail::kSkyWidth * CHUNK_HEIGHT * chunk_detail::kSkyWidth, 0);
   // Block light lives on the halo domain (center + 15-voxel ring) so it
   // crosses chunk borders (issue #141 review fix); with no halo attached
   // the ring stays zero and the historical in-chunk-only behavior holds.
-  // Sky light stays chunk-wide (unchanged scope).
+  // Skylight uses the inner one-cell ring of the same snapshot.
   const ChunkLightHalo *halo = m_lightHalo;
   const int lo = halo ? -ChunkLightHalo::kRadius : 0;
   const int hi = halo ? CHUNK_SIZE + ChunkLightHalo::kRadius
@@ -211,9 +211,6 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
   blockLightG.assign(ChunkLightHalo::kVolume, 0);
   blockLightB.assign(ChunkLightHalo::kVolume, 0);
   {
-    auto idxOf = [](int x, int y, int z) -> size_t {
-      return static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
-    };
     auto lightIdx = [](int x, int y, int z) -> size_t {
       return ChunkLightHalo::hidx(x, y, z);
     };
@@ -226,20 +223,31 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       return blockTransmitsSkyLight(static_cast<TextureType>(halo->voxelAt(x, y, z)));
     };
 
+    auto skyOpen = [&](int x, int y, int z) {
+      if (halo)
+        return isAirLike(x, y, z);
+      // Standalone builds may have only a face shell. Missing borders
+      // and its unpopulated diagonals must not seed shafts of daylight.
+      const bool outsideX = x < 0 || x >= CHUNK_SIZE;
+      const bool outsideZ = z < 0 || z >= CHUNK_SIZE;
+      if ((outsideX && outsideZ) || !hasBorderStorage())
+        return isAirLike(std::clamp(x, 0, CHUNK_SIZE - 1), y, std::clamp(z, 0, CHUNK_SIZE - 1));
+      return blockTransmitsSkyLight(sampleForMeshing(x, y, z));
+    };
     // Sky light: per column, cast down until solid (open sky = 15)
-    for (int z = 0; z < CHUNK_SIZE; ++z)
+    for (int z = -1; z <= CHUNK_SIZE; ++z)
     {
-      for (int x = 0; x < CHUNK_SIZE; ++x)
+      for (int x = -1; x <= CHUNK_SIZE; ++x)
       {
         uint8_t light = 15;
         for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
         {
-          if (!isAirLike(x, y, z))
+          if (!skyOpen(x, y, z))
           {
             light = 0;
             continue;
           }
-          skyLight[idxOf(x, y, z)] = light;
+          skyLight[chunk_detail::skyIndex(x, y, z)] = light;
           // The vertical cast keeps FULL sky light down open air — no -1
           // attenuation on this axis; the horizontal flood below does the
           // Minecraft-style decay into caves/overhangs. (review §4.5: the
@@ -254,11 +262,11 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
     {
       auto &skyQ = workspace.skyQ;
       skyQ.clear();
-      for (int z = 0; z < CHUNK_SIZE; ++z)
+      for (int z = -1; z <= CHUNK_SIZE; ++z)
         for (int y = 0; y < CHUNK_HEIGHT; ++y)
-          for (int x = 0; x < CHUNK_SIZE; ++x)
+          for (int x = -1; x <= CHUNK_SIZE; ++x)
           {
-            if (skyLight[idxOf(x, y, z)] > 0 && isAirLike(x, y, z))
+            if (skyLight[chunk_detail::skyIndex(x, y, z)] > 0 && skyOpen(x, y, z))
               skyQ.emplace_back(x, y, z);
           }
       size_t skyHead = 0;
@@ -266,21 +274,21 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       while (skyHead < skyQ.size())
       {
         const glm::ivec3 p = skyQ[skyHead++];
-        const uint8_t cur = skyLight[idxOf(p.x, p.y, p.z)];
+        const uint8_t cur = skyLight[chunk_detail::skyIndex(p.x, p.y, p.z)];
         if (cur <= 1)
           continue;
         const uint8_t next = static_cast<uint8_t>(cur - 1);
         for (auto &d : skyDirs)
         {
           const int nx = p.x + d[0], ny = p.y + d[1], nz = p.z + d[2];
-          if (nx < 0 || nx >= CHUNK_SIZE || ny < 0 || ny >= CHUNK_HEIGHT || nz < 0 || nz >= CHUNK_SIZE)
+          if (nx < -1 || nx > CHUNK_SIZE || ny < 0 || ny >= CHUNK_HEIGHT || nz < -1 || nz > CHUNK_SIZE)
             continue;
-          const size_t i = idxOf(nx, ny, nz);
+          const size_t i = chunk_detail::skyIndex(nx, ny, nz);
           if (skyLight[i] < next)
           {
             skyLight[i] = next;
             // Propagate through air; also write into solids so face sampling sees light
-            if (isAirLike(nx, ny, nz))
+            if (skyOpen(nx, ny, nz))
               skyQ.emplace_back(nx, ny, nz);
           }
         }

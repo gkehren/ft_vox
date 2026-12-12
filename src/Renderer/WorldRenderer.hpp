@@ -58,7 +58,7 @@ public:
 
 	void updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH, float farPlane,
 						float time, const ShaderParameters &params, float shadowCascadeFar = 280.f,
-						bool underwater = false);
+						bool underwater = false, float eyeSkylight = 1.f);
 
 	/// Record full frame into an already-reset command buffer (from VkFrameContext).
 	/// uiDraw runs inside the postprocessing overlay pass.

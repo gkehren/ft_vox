@@ -10,9 +10,12 @@ layout(location = 6) in float vAO;
 layout(location = 7) in float vSkyLight;
 layout(location = 8) in vec3 vBlockLightRGB;
 layout(location = 9) in float vViewDepth;
+layout(location = 10) in vec3 vWindOffset;
 
 #include "frame_ubo.inc.glsl"
 #include "csm.inc.glsl"
+#include "sky_radiance.inc.glsl"
+#include "surface_ambient.inc.glsl"
 #include "colorspace.inc.glsl"
 #include "cutout.inc.glsl"
 #include "atmosphere_fog.inc.glsl"
@@ -20,21 +23,57 @@ layout(location = 9) in float vViewDepth;
 // x=wind, y=emissive, z=iceSpec, w=flags — materials::MaterialTableUBO
 layout(set = 0, binding = 1) uniform MaterialTable {
     vec4 mats[256];
+    vec4 surfaces[256];
 } materialTable;
 
 layout(set = 1, binding = 0) uniform sampler2DArray textureArray;
 
 layout(location = 0) out vec4 outColor;
 
-vec4 materialFor(float texIdx)
+// Estimate height from perceptual brightness. Sampling texel centres at
+// level zero retains pixel-art edges. Fade out before the mip transition.
+float texelHeight(vec2 uv, float layer)
 {
-    uint t = uint(texIdx + 0.5);
-    return materialTable.mats[t];
+    return sqrt(dot(textureLod(textureArray, vec3(uv, layer), 0.0).rgb, kRec709Luma));
+}
+
+vec3 detailNormal(vec3 face, vec2 uv, float strength, vec2 texel)
+{
+    vec2 centre = (floor(uv / texel) + 0.5) * texel;
+    float dx = texelHeight(centre + vec2(texel.x, 0), vTextureIndex)
+             - texelHeight(centre - vec2(texel.x, 0), vTextureIndex);
+    float dy = texelHeight(centre + vec2(0, texel.y), vTextureIndex)
+             - texelHeight(centre - vec2(0, texel.y), vTextureIndex);
+    // Match the greedy mesher's UV axes on both signs of each face.
+    vec3 u = abs(face.x) > 0.5 ? vec3(0,0,1) : vec3(1,0,0);
+    vec3 v = abs(face.y) > 0.5 ? vec3(0,0,1) : vec3(0,1,0);
+    return normalize(face - strength * (u * dx + v * dy));
+}
+
+// Direct dielectric response: GGX distribution with Smith visibility and
+// Schlick Fresnel. Return the specular BRDF times incident cosine.
+float sunSpecular(vec3 n, vec3 l, vec3 v, float roughness, float f0)
+{
+    float nl = clamp(dot(n, l), 0.0, 1.0);
+    float nv = clamp(dot(n, v), 0.0, 1.0);
+    if (nl <= 0.0 || nv <= 0.0 || f0 <= 0.0) return 0.0;
+    vec3 h = normalize(l + v);
+    float nh = clamp(dot(n, h), 0.0, 1.0);
+    float alpha = roughness * roughness;
+    float a2 = alpha * alpha;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float distribution = a2 / (3.14159265 * d * d);
+    float visibility = 0.5 / max(0.001, nl * sqrt(nv * nv * (1.0 - a2) + a2)
+                                      + nv * sqrt(nl * nl * (1.0 - a2) + a2));
+    float fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - dot(v, h), 0.0, 1.0), 5.0);
+    return nl * distribution * visibility * fresnel;
 }
 
 void main()
 {
-    vec4 mat = materialFor(vTextureIndex);
+    uint layer = uint(vTextureIndex + 0.5);
+    vec4 mat = materialTable.mats[layer];
+    vec4 surface = materialTable.surfaces[layer];
     bool lavaSurface = (uint(mat.w + 0.5) & 16u) != 0u;
     vec2 surfaceUV = vTexCoord;
     if (lavaSurface) {
@@ -44,6 +83,9 @@ void main()
         surfaceUV += 0.025 * sin(vTexCoord.yx * 3.0 + vec2(t * 0.35, -t * 0.28));
     }
     vec4 texColor = texture(textureArray, vec3(surfaceUV, vTextureIndex));
+    vec2 texel = 1.0 / vec2(textureSize(textureArray, 0).xy);
+    vec2 footprint = fwidth(surfaceUV) / texel;
+    float resolved = 1.0 - smoothstep(0.5, 1.5, max(footprint.x, footprint.y));
     if (texColor.a < kAlphaCutoutThreshold)
         discard;
 
@@ -70,7 +112,6 @@ void main()
 
     vec3 norm = normalize(vNormal);
     vec3 lightDir = normalize(frame.lightDirection.xyz);
-    float ambientStrength = frame.lightParams.x;
     float diffuseIntensity = frame.lightParams.y;
     float colorBoost = frame.lightParams.w;
     float saturationLevel = frame.visualParams.x;
@@ -141,19 +182,37 @@ void main()
             return;
         }
     }
-    float hemisphere = 0.65 + 0.35 * clamp(norm.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 lightTint = mix(vec3(1.06, 0.98, 0.88), vec3(1.12, 0.78, 0.48), sunsetFactor * 0.72);
     lightTint = mix(lightTint, vec3(0.55, 0.68, 1.0), nightFactor);
     float dayLightFactor = clamp(dayFactor + sunsetFactor * 0.3 + nightFactor * 0.20, 0.0, 1.0);
-    float diff = max(dot(norm, lightDir), 0.0) * diffuseIntensity;
-    vec3 skyFill = mix(vec3(0.82, 0.90, 1.0), vec3(1.0, 0.82, 0.68), sunsetFactor * 0.4);
-    vec3 outdoorAmbient = skyFill * ambientStrength * dayFactor
-                        + frame.moonAmbient.rgb * frame.moonAmbient.w * nightFactor;
-    // Enclosed rock gets a small time-of-day-independent floor, shaped only
-    // by the shared hemisphere term; no night-time multiplier on cave fill.
-    vec3 caveAmbient = vec3(0.085, 0.094, 0.117);
-    vec3 ambient = mix(caveAmbient, outdoorAmbient, sky) * hemisphere;
+    vec3 V = normalize(frame.viewPos.xyz - vFragPos);
+    vec3 shadingNormal = norm;
+    if (resolved * surface.y > 0.001 && sunReach > 0.0)
+        shadingNormal = detailNormal(norm, surfaceUV, resolved * surface.y, texel);
+    if (surface.w > 0.0) {
+        // Tilt the leaf response with the actual branch displacement. A
+        // broad stationary tint breaks up repeated canopy tiles.
+        vec3 rest = vFragPos - vWindOffset;
+        float canopyTone = sin(dot(rest, vec3(0.65, 0.94, 0.38))) *
+                      sin(dot(rest, vec3(-0.49, 0.37, 0.82)));
+        vec3 tilt = vec3(vWindOffset.x, vWindOffset.z, -vWindOffset.y) * 1.65;
+        shadingNormal = normalize(norm + tilt + vec3(0.0, 0.20 + canopyTone * 0.15, 0.0));
+        color *= vec3(1.0) + vec3(0.22, 0.09, -0.07) * canopyTone * surface.w;
+    }
+    float diff = max(dot(shadingNormal, lightDir), 0.0) * diffuseIntensity;
+    vec3 ambient = surfaceAmbient(norm, sky);
     vec3 direct = lightTint * diff * dayLightFactor * sunReach * (1.0 - shadow);
+    if (surface.w > 0.0) {
+        // Thin leaves scatter light through the crown. Dark veins transmit
+        // less than the paler leaf tissue, including in custom packs.
+        float tissue = smoothstep(0.025, 0.48, dot(texColor.rgb, kRec709Luma));
+        float scatter = pow(max(dot(-V, lightDir), 0.0), 3.0);
+        float back = 0.5 - 0.5 * dot(norm, lightDir);
+        float transmission = surface.w * (0.32 + tissue) * (0.22 + 0.96 * scatter);
+        direct += vec3(1.34, 1.05, 0.53) * transmission * back * sunReach
+                * (1.0 - shadow) * diffuseIntensity * (dayFactor + sunsetFactor * 0.65);
+        ambient += vec3(0.075, 0.094, 0.032) * surface.w * sky * dayFactor;
+    }
     // Colored block light (issue #141): per-source linear RGB propagated by
     // the voxel BFS, illuminating albedo in place of the fixed warm scalar
     // tint. Sky/sun/moon terms above stay untouched.
@@ -177,14 +236,21 @@ void main()
         result += color * em * (1.2 + blockLuma);
     }
 
-    // Ice/snow specular from material table (IceSpec flag bit 2)
-    if ((uint(mat.w + 0.5) & 4u) != 0u && mat.z > 0.0)
-    {
-        vec3 V = normalize(frame.viewPos.xyz - vFragPos);
-        vec3 H = normalize(lightDir + V);
-        float iceSpec = pow(max(dot(norm, H), 0.0), 96.0)
-                      * dayLightFactor * (1.0 - shadow * 0.85) * sunReach;
-        result += vec3(0.82, 0.92, 1.05) * iceSpec * mat.z;
+    float roughness = mix(max(surface.x, 0.45), surface.x, resolved);
+    float spec = sunSpecular(shadingNormal, lightDir, V, roughness, surface.z);
+    float visibility = dayLightFactor * sunReach * (1.0 - shadow) * diffuseIntensity;
+    float specScale = (uint(mat.w + 0.5) & 4u) != 0u ? mat.z : 1.0;
+    result += lightTint * specScale * visibility * min(spec, 0.8) * vAO;
+
+    // Smooth dielectrics pick up the same sky gradient as water. Fade the
+    // environment reflection toward rough materials and enclosed surfaces.
+    if (surface.x < 0.5 && sky > 0.0) {
+        vec3 reflected = reflect(-V, shadingNormal);
+        float grazing = 1.0 - clamp(dot(shadingNormal, V), 0.0, 1.0);
+        float fresnel = surface.z + (1.0 - surface.z) * pow(grazing, 5.0);
+        float skyWeight = smoothstep(-0.05, 0.35, reflected.y) * sky * sky * vAO;
+        vec3 radiance = analyticSkyRadiance(reflected, dayFactor, sunsetFactor, nightFactor);
+        result = mix(result, radiance, fresnel * skyWeight * (1.0 - roughness));
     }
 
     result = gradeContrast(result, contrastLevel);
@@ -202,5 +268,7 @@ void main()
     result = gradeSaturation(result, saturationLevel);
     result = applyAtmosphereFog(result, atmo);
 
-    outColor = vec4(result, texColor.a);
+    // The HDR attachment is opaque after cutout. Negative alpha tags lava
+    // radiance for water transport without another render target.
+    outColor = vec4(result, lavaSurface ? -1.0 : texColor.a);
 }

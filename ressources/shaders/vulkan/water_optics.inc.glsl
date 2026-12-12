@@ -5,6 +5,20 @@
 
 // Beer-Lambert absorption: red dies first -> teal body.
 const vec3 WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35;
+// The hot core fades as a warm emitter through water. Applying the full
+// RGB extinction to orange emission isolates its green channel at depth.
+vec3 transmittedRadiance(vec3 source, float metres, float hdrAlpha)
+{
+    float lava = clamp(-hdrAlpha, 0.0, 1.0);
+    vec3 transmitted = source * exp(-metres * mix(WATER_SIGMA, vec3(0.095), lava));
+    // Warm bounce on nearby rock can also cross from orange to green.
+    // Fade those secondary highlights at the red absorption rate once
+    // differential extinction would reverse their red/green ordering.
+    float warmth = smoothstep(0.18, 0.55, (source.r - max(source.g, source.b)) / max(source.r, 0.001));
+    transmitted.g = mix(transmitted.g, min(transmitted.g, transmitted.r * 0.80), warmth);
+    return transmitted;
+}
+
 // In-scatter tint added back as the optical path grows.
 const vec3 WATER_SCATTER_COLOR = vec3(0.015, 0.14, 0.24);
 // Rate of the in-scatter buildup toward WATER_SCATTER_COLOR.

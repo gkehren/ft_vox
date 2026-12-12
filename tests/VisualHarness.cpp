@@ -223,6 +223,7 @@ void VisualHarness::remeshEditedChunks()
 	{
 		if (chunk->getState() != ChunkState::GENERATED)
 			continue;
+		m_world->ensureShellPopulated(chunk->worldChunk());
 		if (!chunk->generateMesh())
 			throw std::runtime_error("visual harness: generateMesh failed during remesh");
 		chunk->uploadToGPU(m_context.getAllocator(), m_imm, m_renderer.arenas());
@@ -278,7 +279,8 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 	}
 	m_renderer.updateFrameUBO(m_frameSlot, m_camera, static_cast<float>(m_extent.width),
 							  static_cast<float>(m_extent.height), farPlane, time, m_shader,
-							  m_renderSettings.shadowCascadeFar, underwater);
+							  m_renderSettings.shadowCascadeFar, underwater,
+                              m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight);
 
 	m_chunkManager->updateVisibility(m_camera, static_cast<int>(m_extent.width),
 									 static_cast<int>(m_extent.height), m_renderSettings);

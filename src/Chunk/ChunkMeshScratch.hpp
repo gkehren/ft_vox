@@ -68,6 +68,13 @@ inline thread_local MeshWorkspace s_meshWorkspace;
 // transient). Planes keep the BFS inner loop on scalar uint8 compares like
 // the historical scalar field; the public RGB4 pack helpers stay the
 // interop format (tests, entities #128).
+// Include the face-neighbour shell in the column cast and flood. Boundary
+// faces then sample the actual open side, just like interior faces.
+inline constexpr int kSkyWidth = CHUNK_SIZE + 2;
+inline constexpr size_t skyIndex(int x, int y, int z)
+{
+  return size_t(x + 1 + kSkyWidth * (y + CHUNK_HEIGHT * (z + 1)));
+}
 inline thread_local std::vector<uint8_t> s_skyLight;
 inline thread_local std::vector<uint8_t> s_blockLightR;
 inline thread_local std::vector<uint8_t> s_blockLightG;

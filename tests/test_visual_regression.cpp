@@ -1359,6 +1359,60 @@ std::vector<SceneSpec> buildSceneTable()
 		return errors;
 	};
 
+	// Look straight down a flooded shaft. The centre sees lava through 20 m
+	// of water, a long enough path to turn orange emission green with RGB
+	// extinction alone. Sample the centre to exclude the dark stone walls.
+	scenes.push_back({});
+	SceneSpec &shaft = scenes.back();
+	shaft.name = "cave_submerged_lava";
+	shaft.seed = 9001;
+	shaft.dayTime = 0.25f;
+	shaft.time = 3.f;
+	shaft.areaRadiusChunks = 2;
+	shaft.spot = [](SceneRun &run) {
+		run.anchor = findCaveAnchor(run.harness.terrain());
+		run.harness.camera().setPosition(run.anchor + glm::vec3(0.5f, 2.f, 0.5f));
+		run.harness.camera().setYawPitch(0.f, -89.f);
+	};
+	shaft.fixture = [](SceneRun &run) {
+		auto &chunks = run.harness.chunks();
+		for (int z = -4; z <= 4; ++z)
+			for (int x = -4; x <= 4; ++x)
+				for (int y = -20; y <= 4; ++y) {
+					const bool wall = std::abs(x) == 4 || std::abs(z) == 4 || y == 4;
+					const auto type = wall ? STONE : y == -20 ? LAVA : y <= 0 ? WATER : AIR;
+					const glm::vec3 pos = run.anchor + glm::vec3(x, y, z);
+					chunks.deleteVoxel(pos);
+					if (type != AIR) chunks.placeVoxel(pos, type);
+				}
+		run.worldEdited = true;
+	};
+	shaft.invariants = [](const RgbaImage &image, const RgbaImage &) {
+		int warm = 0;
+		for (int y = -8; y < 8; ++y)
+			for (int x = -8; x < 8; ++x) {
+				const auto *rgb = &image.pixels[4 * ((image.height / 2 + y) * image.width + image.width / 2 + x)];
+				if (rgb[0] > 45 && rgb[0] > rgb[1] + 8 && rgb[1] > rgb[2]) ++warm;
+			}
+		std::vector<std::string> errors;
+		need(warm >= 192, errors, "submerged lava must retain a visible orange core");
+		return errors;
+	};
+
+	// Natural flooded cavern from the reported world, independent of save files.
+	scenes.push_back({});
+	SceneSpec &lake = scenes.back();
+	lake.name = "deep_cave_lake";
+	lake.seed = 863251;
+	lake.dayTime = 0.3f;
+	lake.time = 11.f;
+	lake.areaRadiusChunks = 5;
+	lake.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition(glm::vec3(-1633.5f, 33.1f, -1080.5f));
+		run.harness.camera().setYawPitch(315.f, -8.f);
+		run.harness.post().qualityPreset = GraphicsQualityPreset::High;
+	};
+
 	return scenes;
 }
 
@@ -3413,6 +3467,7 @@ int main(int argc, char **argv)
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_reflect_edge, water_cave_pool, water_cave_lava,"
+					 " deep_cave_lake, cave_submerged_lava,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, resize_check)\n";

@@ -18,7 +18,7 @@ enum Flags : uint32_t
 	FoliageWind = 1u << 0,
 	Emissive = 1u << 1,
 	IceSpec = 1u << 2,
-    RootedWind = 1u << 3,
+	RootedWind = 1u << 3,
 	LavaSurface = 1u << 4,
 };
 
@@ -41,14 +41,9 @@ inline MaterialInfo infoFor(TextureType t)
 		m.windStrength = 0.14f;
 	}
 	else if (blockShape(t) == BlockShape::Cross && t != SEAGRASS)
-    {
-        m.flags |= FoliageWind | RootedWind;
-        m.windStrength = 0.08f;
-    }
-	else if (t == MOSS_BLOCK)
 	{
-		m.flags |= FoliageWind;
-		m.windStrength = 0.06f;
+		m.flags |= FoliageWind | RootedWind;
+		m.windStrength = 0.08f;
 	}
 	if (t == SNOW || blockIsIce(t))
 	{
@@ -91,10 +86,52 @@ inline float iceSpecStrength(uint8_t texIdx)
 	return infoForIndex(texIdx).iceSpec;
 }
 
+// Perceptual roughness, texel relief, normal-incidence reflectance and
+// diffuse translucency. Ores use the same rough host rock as stone.
+inline glm::vec4 surfaceFor(TextureType type)
+{
+	if (blockIsFoliage(type))
+		return {0.50f, 0.f, 0.028f, 1.f};
+	if (blockIsSmallDetail(type))
+		return {0.78f, 0.f, 0.018f, 0.55f};
+	if (blockIsIce(type) || type == GLASS)
+		return {0.27f, 0.f, 0.04f, 0.f};
+	switch (type)
+	{
+	case LAVA:
+	case MAGMA:
+	case WATER:
+		return {1.f, 0.f, 0.f, 0.f};
+	case SNOW:
+		return {0.59f, 0.10f, 0.025f, 0.f};
+	case MUD:
+		return {0.42f, 0.28f, 0.035f, 0.f};
+	case GRASS_TOP:
+	case GRASS_SIDE:
+	case MOSS_BLOCK:
+	case DIRT:
+	case COARSE_DIRT:
+	case PODZOL:
+	case SAND:
+	case RED_SAND:
+		return {0.94f, 0.24f, 0.015f, 0.f};
+	case BRICKS:
+	case STONE_BRICKS:
+	case COBBLESTONE:
+	case MOSSY_COBBLESTONE:
+		return {0.76f, 0.52f, 0.035f, 0.f};
+	case OAK_PLANKS:
+		return {0.60f, 0.32f, 0.028f, 0.f};
+	default:
+		return {0.82f, 0.36f, 0.032f, 0.f};
+	}
+}
+
 /// GPU-facing table: one vec4 per TextureType (x=wind, y=emissive, z=ice, w=flags as float).
 struct MaterialTableUBO
 {
 	std::array<glm::vec4, 256> entries{};
+	std::array<glm::vec4, 256> surfaces{};
 };
 
 inline MaterialTableUBO buildGpuTable()
@@ -103,6 +140,7 @@ inline MaterialTableUBO buildGpuTable()
 	for (int i = 0; i < static_cast<int>(TextureType::COUNT); ++i)
 	{
 		const MaterialInfo m = infoFor(static_cast<TextureType>(i));
+		t.surfaces[static_cast<size_t>(i)] = surfaceFor(static_cast<TextureType>(i));
 		t.entries[static_cast<size_t>(i)] =
 			glm::vec4(m.windStrength, m.emissive, m.iceSpec, static_cast<float>(m.flags));
 	}

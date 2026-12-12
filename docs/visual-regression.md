@@ -82,6 +82,8 @@ toggle described in §4.)
 | `water_shallow_grazing` | Natural shoreline from 0.4 m above the surface looking along the coast: contact foam band, readable floor at the rives, continuous surface (water surface rework) |
 | `water_deep_horizon` | Open water to the horizon from just above the surface: far field stays water (never overwritten sky) and the field is continuous toward the horizon (water surface rework) |
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
+| `deep_cave_lake` | Natural flooded cavern in seed 863251 with ore-lit rock, grazing reflections and a distant opening |
+| `cave_submerged_lava` | A sealed shaft with lava below twenty metres of water. At least three quarters of its central 16×16 pixels must remain visibly warm |
 | `water_cave_pool` | Sealed cave room with a water puddle under an emissive magma strip: the surface mirrors the dark cave, never a fake bright sky (water surface rework) |
 | `water_cave_lava` | The same room with the puddle split into water (near) and lava (far): emissive lava stays visible in the water reflection under shared local lighting (water surface rework) |
 | `auto_exposure_noon` | The `noon_terrain` inputs (same seed/viewpoint/atmosphere) through the live auto-exposure path: metering, adaptation, composite consumption |

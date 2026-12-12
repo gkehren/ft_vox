@@ -424,7 +424,7 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 
 void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH,
 									 float farPlane, float time, const ShaderParameters &params,
-									 float shadowCascadeFar, bool underwater)
+									 float shadowCascadeFar, bool underwater, float eyeSkylight)
 {
 	m_time = time;
 	m_lastCamPos = camera.getPosition();
@@ -489,7 +489,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.waterParams = glm::vec4(params.waterWaveStrength, params.waterRefraction, params.waterSpecular,
 								params.waterFoamStrength);
 	ubo.waterSurfaceParams = glm::vec4(glm::clamp(params.waterRoughness, 0.04f, 0.35f),
-									   params.waterDebugView, 0.0f, 0.0f);
+									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), 0.0f);
 
 	const auto waterTier = m_postSettings.qualityPreset;
 	ubo.waterQuality = glm::vec4(
@@ -560,7 +560,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 			// so the post UV needs the vertical mirror — the positive-viewport
 			// form mirrored the god-ray scattering center (issue #158).
 			sunScreen = screenspace::ndcToFramebufferUv(glm::vec2(ndc));
-			sunVisibility = glm::smoothstep(-0.10f, 0.04f, ubo->sunDir.y);
+			sunVisibility = glm::smoothstep(-0.10f, 0.04f, ubo->sunDir.y) * ubo->waterSurfaceParams.z;
 			if (sunScreen.x < 0.f || sunScreen.x > 1.f || sunScreen.y < 0.f || sunScreen.y > 1.f)
 				sunVisibility = 0.f;
 		}

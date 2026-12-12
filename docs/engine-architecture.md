@@ -424,8 +424,7 @@ array lookups per probe. The key carries the raw pair (not just the cell's
 classified face) because the merge rules accept a candidate whose own
 visible face is the opposite face of a different transparent block, and they
 merge faces fronting air with faces fronting transparent blocks; a pure
-"same face" equality key cannot express those boundaries. AO and light stay
-out of the key — they are sampled at the final merged quad corners. The
+"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces can merge across daylight levels when they share the same RGB block light and sky exposure (zero or nonzero). Each lit vertex averages the four adjacent open-side RGB samples. AO is sampled at the final quad corners. The
 merge semantics are pinned byte-exact by `tests/test_mesh_facekey.cpp`
 (deterministic scenes plus the `--hash-corpus` dev tool).
 

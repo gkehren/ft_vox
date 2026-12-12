@@ -186,6 +186,8 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 - Then calls **`OverlayRenderer::record`** on the same command buffer before ending the rendering scope (block highlight, chunk borders, demo players).
 - Shaders: `terrain.vert` / `terrain.frag` — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, scotopic night grade, shared aerial perspective (`atmosphere_fog.inc.glsl`), material wind/emissive/ice.
 
+Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light. The face normal blends warm ground bounce with cooler overhead light. Twilight contributes its own diffuse fill while the local sky-light level controls how much reaches each surface. On leaf blocks, the material table enables a warm transmission term that peaks when looking toward the sun through a lit crown.
+
 ### WaterPass (`Renderer/WaterPass.*`)
 
 - Copies previous opaque HDR/depth into **history** images for refraction, and ends with an explicit **Water → Sky barrier** (depth write → depth read, color write → color read|write): separate dynamic-rendering instances have no implicit ordering, and the sky pass re-uses the same depth attachment with `LESS_OR_EQUAL`.
@@ -426,7 +428,7 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
   `mob.vert.glsl` forwards `vSkyLight` and `vBlockLightRGB` to `mob.frag.glsl`, which
   faithfully matches terrain lighting semantics:
   - Directional celestial light gated by local `sunReach * (1.0 - shadow)`
-  - Cave / outdoor ambient transition via `mix(caveAmbient, outdoorAmbient, sky) * hemisphere`
+  - Shared cave-to-outdoor ambient transition via `surfaceAmbient(norm, sky)`
   - Per-source colored linear RGB block light with quadratic falloff `blockFill * blockPeak * blockLightScale`
   - Shared cascaded shadow map (CSM) sampling via `sampleDirectionalShadow`
   - Consistent contrast / saturation / scotopic night vision and `sunReach`-gated distance fog via the shared atmosphere contract (`atmosphere_fog.inc.glsl`, issue #159)
@@ -596,6 +598,10 @@ glitter, foam, scattering and fog are gated by local skylight. SSR still
 reflects visible opaque geometry (including lava), with the existing
 edge/distance confidence fade; offscreen geometry is unavailable.
 
+The sky column cast and flood include the one-cell chunk border. Sun shafts and submerged caustics sample the camera's local skylight. Sheltered pools scale down the wind-driven normals. Reflection filtering projects a roughness cone at the hit distance.
+
+Opaque terrain writes a negative HDR alpha for lava after alpha testing. Water refraction and the submerged composite use that tag to fade the hot core at a neutral extinction rate of 0.095 per metre. Coloured light on surrounding rock still attenuates with the medium, with a hue guard for warm reflected light.
+
 CPU table → GPU UBO (set0 binding 1). Per `TextureType`:
 
 | Flag / field | Examples |
@@ -604,7 +610,9 @@ CPU table → GPU UBO (set0 binding 1). Per `TextureType`:
 | Ice specular | `SNOW` |
 | Emissive | Ores via `lighting::emissiveIntensityForBlock` |
 
-Shaders read material by texture index instead of hardcoding “tex == 8 means leaves” for emissive/wind policy (shadow VS still keeps wind constants matched to the table for the push-constant-only path).
+Terrain and shadow vertices share `foliage_wind.inc.glsl`. A world-space gust travels through crowns with a shorter branch oscillation and a fine ripple. Crossed plants anchor the lower UV edge. Leaf shading follows the resulting displacement while canopy tint stays fixed to the rest position.
+
+The second array in `MaterialTableUBO` supplies roughness, relief strength, dielectric F0 and translucency. Terrain uses GGX with Smith visibility and Schlick Fresnel for directional highlights. Smooth glass, ice and mud also reflect the analytic sky where skylight reaches them. Four neighbouring albedo texels approximate a height gradient on resolved surfaces. The gradient fades with pixel footprint and leaves geometric shadow bias intact. The technique uses the current resource pack and requires no additional texture maps.
 
 ### Lighting (`Renderer/Lighting.hpp`, `namespace lighting`)
 
@@ -715,7 +723,7 @@ What the pipeline implements **now** (not a roadmap):
 | Cinematic night model | Directional blue moonlight + dark ambient + scotopic desaturation (`terrain.frag`), near-black sky |
 | Sky / block light on vertices | Column sky cast + flood; block light BFS; cave fill floor in FS |
 | Water: wave normals, sky reflection, depth absorption, glitter, foam | WaterPass + history; analytic per-phase sky reflection; Beer-Lambert teal body |
-| Procedural sky, sun/moon, stars, clouds | SkyPass — cratered HDR moon, two-layer tinted stars, moon silver lining on night clouds |
+| Procedural sky, sun/moon, stars, clouds | SkyPass — cratered HDR moon, two-layer tinted stars, stepped cloud banks with sunlit faces, translucent edges and moonlit sides |
 | Height + distance fog, aerial-style haze | `atmosphere_fog.inc.glsl` (terrain/water/mob) + `lighting` helpers |
 | SSAO (GTAO-style horizon AO + bilateral upsample), bloom, depth-aware god rays | PostStack half-res AO where applicable |
 | ACES/Reinhard, auto/manual exposure, grain, vignette | `composite.frag`; auto exposure meters the raw scene HDR (issue #140) |

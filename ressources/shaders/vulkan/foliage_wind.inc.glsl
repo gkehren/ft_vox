@@ -7,13 +7,20 @@ vec3 applyFoliageWind(vec3 pos, uint texIdx, float time, vec2 uv)
     if ((flags & 1u) == 0u || wind < 1e-4)
         return pos;
 
-    if ((flags & 8u) != 0u) wind *= 1.0 - uv.y;
-    float h = fract(sin(dot(pos.xz, vec2(12.9898, 78.233))) * 43758.5453);
-    float phase = pos.x * 0.65 + pos.z * 0.55 + h * 6.2831853;
-    float s = sin(time * 1.7 + phase) * 0.65 + sin(time * 2.35 + phase * 1.3) * 0.35;
-    float c = cos(time * 1.4 + phase * 0.9);
-    float heightBoost = 0.70 + 0.30 * clamp((pos.y - 60.0) / 40.0, 0.0, 1.0);
-    pos.x += s * wind * heightBoost;
-    pos.z += c * wind * 0.55 * heightBoost;
+    bool rooted = (flags & 8u) != 0u;
+    if (rooted) wind *= 1.0 - uv.y;
+
+    // A travelling gust moves neighbouring crowns together. Evaluate the
+    // short ripple in world space too, so shared vertices agree across chunks.
+    const vec2 downwind = vec2(0.8, 0.6);
+    float along = dot(pos.xz, downwind);
+    float across = dot(pos.xz, vec2(-0.6, 0.8));
+    float gust = sin(0.31 * along - time * 1.32 + sin(across * 0.23));
+    float branch = sin(along * 0.64 + pos.y * 0.46 - time * 2.10);
+    float tremor = sin(across * 2.21 + pos.y * 1.72 - time * 4.8);
+    float sway = 0.35 + 0.50 * gust + 0.23 * branch;
+    float ripple = (0.08 + 0.05 * gust) * tremor;
+    pos.xz += wind * (downwind * sway + vec2(-0.6, 0.8) * (0.18 * branch + ripple));
+    pos.y -= wind * (rooted ? 0.08 * sway * sway : 0.14 * branch + ripple);
     return pos;
 }

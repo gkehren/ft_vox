@@ -137,134 +137,78 @@ void main()
     vec3 baseSky = skyColor + starsColor + sunComposite + moonComposite;
     float sunTransmission = 1.0;
 
-    // 7. Draw 3D volumetric Minecraft clouds with varying heights
-    float globalBottom = 240.0;
-    float globalTop = 360.0;
-    float scale = 32.0; // Size of a cloud block in XZ
-    
-    if (abs(V.y) > 0.001) {
-        float t1 = (globalBottom - cameraPos.y) / V.y;
-        float t2 = (globalTop - cameraPos.y) / V.y;
-        float tEnter = min(t1, t2);
-        float tExit = max(t1, t2);
+    // Trace a moving layer of stepped cumulus in world space. Neighbours
+    // share a base and build upward toward the dense centre of each bank.
+    const float cellSize = 32.0;
+    const float farCloud = 1600.0;
+    vec2 gridOrigin = (cameraPos.xz - time * vec2(3.0, 0.9)) / cellSize;
+    float enter = 0.0;
+    float leave = farCloud;
+    if (abs(V.y) > 0.00001) {
+        float a = (256.0 - cameraPos.y) / V.y;
+        float b = (332.0 - cameraPos.y) / V.y;
+        enter = max(enter, min(a, b));
+        leave = min(leave, max(a, b));
+    } else if (cameraPos.y < 256.0 || cameraPos.y > 332.0) {
+        leave = 0.0;
+    }
 
-        if (tExit > 0.0 && tEnter < 1600.0) {
-        if (tEnter < 0.0) tEnter = 0.0;
-        tExit = min(tExit, 1600.0);
-        
-        vec2 cloudVel = vec2(8.0, 2.0); // Wind speed
-        vec2 rayStart = (cameraPos.xz + V.xz * tEnter - time * cloudVel) / scale;
-        vec2 rayEnd = (cameraPos.xz + V.xz * tExit - time * cloudVel) / scale;
-        
-        vec2 rayDir = rayEnd - rayStart;
-        float maxDist = length(rayDir);
-        vec2 dirNorm = (maxDist > 0.0001) ? (rayDir / maxDist) : vec2(0.0);
-        
-        if (maxDist > 0.0001) {
-            vec2 mapPos = floor(rayStart);
-            vec2 deltaDist = abs(1.0 / dirNorm);
-            vec2 stepDir = sign(dirNorm);
-            
-            vec2 sideDist;
-            sideDist.x = (stepDir.x > 0.0) ? (mapPos.x + 1.0 - rayStart.x) * deltaDist.x : (rayStart.x - mapPos.x) * deltaDist.x;
-            sideDist.y = (stepDir.y > 0.0) ? (mapPos.y + 1.0 - rayStart.y) * deltaDist.y : (rayStart.y - mapPos.y) * deltaDist.y;
-            
-            bool hit = false;
-            int side = 0; // 0: top/bottom, 1: X-side, 2: Z-side
-            float finalTHit = 0.0;
-            float hitBottom = 0.0;
-            
-            float d0 = 0.0;
-            int lastSide = 0; // 1 for X, 2 for Z
-            
-            for (int i = 0; i < 75; i++) {
-                // Evaluate current block
-                float cNoise = fbm(mapPos * 0.15);
-                if (cNoise > 0.52) {
-                    float h1 = hash2(mapPos);
-                    float h2 = hash2(mapPos + vec2(1.0, -1.0));
-                    
-                    float blockBottom = 250.0 + h1 * 70.0; // Varies between 250 and 320
-                    float blockTop = blockBottom + 10.0 + h2 * 30.0; // Thickness between 10 and 40
-                    
-                    float d1 = min(sideDist.x, sideDist.y);
-                    if (d1 > maxDist) d1 = maxDist;
-                    
-                    float t0 = tEnter + (tExit - tEnter) * (d0 / maxDist);
-                    float t1_3d = tEnter + (tExit - tEnter) * (d1 / maxDist);
-                    
-                    float y0 = cameraPos.y + V.y * t0;
-                    float y1 = cameraPos.y + V.y * t1_3d;
-                    
-                    float yMin = min(y0, y1);
-                    float yMax = max(y0, y1);
-                    
-                    if (yMax >= blockBottom && yMin <= blockTop) {
-                        hit = true;
-                        hitBottom = blockBottom;
-                        
-                        if (V.y > 0.0) { // Ray going UP
-                            if (y0 < blockBottom) {
-                                finalTHit = (blockBottom - cameraPos.y) / V.y;
-                                side = 0;
-                            } else {
-                                finalTHit = t0;
-                                side = lastSide;
-                            }
-                        } else { // Ray going DOWN
-                            if (y0 > blockTop) {
-                                finalTHit = (blockTop - cameraPos.y) / V.y;
-                                side = 0;
-                            } else {
-                                finalTHit = t0;
-                                side = lastSide;
-                            }
-                        }
-                        break;
+    if (enter < leave) {
+        vec2 start = gridOrigin + V.xz * (enter / cellSize);
+        vec2 cell = floor(start);
+        vec2 stepDir = sign(V.xz);
+        vec2 stride = cellSize / max(abs(V.xz), vec2(1e-8));
+        vec2 edge = mix(fract(start), 1.0 - fract(start), greaterThan(V.xz, vec2(0.0)));
+        vec2 next = mix(vec2(1e20), enter + edge * stride, notEqual(stepDir, vec2(0.0)));
+        vec3 entryNormal = vec3(0.0, -sign(V.y), 0.0);
+        for (int i = 0; i < 75; ++i) {
+            float end = min(leave, min(next.x, next.y));
+            float density = fbm(cell * 0.15);
+            if (density > 0.48) {
+                float core = smoothstep(0.48, 0.68, density);
+                float bottom = 264.0 - 4.0 * floor(core * 2.0);
+                float top = bottom + 12.0 + 8.0 * floor(core * 6.0);
+                float hit = enter;
+                vec3 normal = entryNormal;
+                float height = cameraPos.y + V.y * enter;
+                if (height < bottom || height > top) {
+                    if ((height < bottom && V.y > 0.0) || (height > top && V.y < 0.0)) {
+                        hit += ((V.y > 0.0 ? bottom : top) - height) / V.y;
+                        normal = vec3(0.0, -sign(V.y), 0.0);
+                    } else {
+                        hit = end + 1.0;
                     }
                 }
-                
-                // Advance DDA
-                d0 = min(sideDist.x, sideDist.y);
-                if (d0 > maxDist) break;
-                
-                if (sideDist.x < sideDist.y) {
-                    sideDist.x += deltaDist.x;
-                    mapPos.x += stepDir.x;
-                    lastSide = 1;
-                } else {
-                    sideDist.y += deltaDist.y;
-                    mapPos.y += stepDir.y;
-                    lastSide = 2;
+                if (hit <= end) {
+                    float lit = max(dot(normal, sunDir), 0.0);
+                    float thin = 1.0 - core;
+                    vec3 fill = vec3(0.55, 0.66, 0.82) * day
+                              + vec3(0.38, 0.29, 0.47) * sunset
+                              + vec3(0.015, 0.024, 0.047) * night;
+                    vec3 beam = vec3(0.60, 0.55, 0.44) * day
+                              + vec3(1.05, 0.54, 0.24) * sunset;
+                    float lining = thin * pow(sunGlow, 10.0);
+                    vec3 cloud = fill * (0.76 + 0.24 * thin)
+                               + beam * (lit + 0.18 * thin + 0.80 * lining)
+                               + vec3(0.06, 0.08, 0.13) * night * max(dot(normal, moonDir), 0.0);
+                    float alpha = (0.84 + 0.12 * core) * (1.0 - smoothstep(550.0, farCloud, hit));
+                    baseSky = mix(baseSky, cloud, alpha);
+                    sunTransmission = 1.0 - alpha;
+                    break;
                 }
             }
-            
-            if (hit) {
-                vec3 dayCloud = vec3(0.92, 0.95, 0.98);
-                vec3 sunsetCloud = vec3(1.0, 0.58, 0.32);
-                vec3 nightCloud = vec3(0.012, 0.018, 0.035);
-                vec3 cloudColor = dayCloud * day + sunsetCloud * sunset + nightCloud * night;
-
-                if (side == 1) cloudColor *= 0.80;
-                else if (side == 2) cloudColor *= 0.68;
-                else {
-                    if (cameraPos.y < hitBottom) cloudColor *= 0.50;
-                    else cloudColor *= 1.0;
-                }
-
-                // Warm rim on the sun side by day
-                cloudColor += vec3(0.10, 0.06, 0.02) * pow(sunGlow, 6.0) * day;
-                // Silver lining: clouds near the moon catch its light at night
-                cloudColor += vec3(0.30, 0.38, 0.55) * pow(moonGlow, 6.0) * night * 0.35;
-                
-                float fogFactor = smoothstep(600.0, 1600.0, finalTHit);
-                float cloudAlpha = (1.0 - fogFactor) * 0.84;
-                
-                baseSky = mix(baseSky, cloudColor, cloudAlpha);
-                sunTransmission *= 1.0 - cloudAlpha;
+            if (end >= leave) break;
+            enter = end;
+            if (next.x < next.y) {
+                next.x += stride.x;
+                cell.x += stepDir.x;
+                entryNormal = vec3(-stepDir.x, 0.0, 0.0);
+            } else {
+                next.y += stride.y;
+                cell.y += stepDir.y;
+                entryNormal = vec3(0.0, 0.0, -stepDir.y);
             }
         }
-    }
     }
 
     float raySource = sunDisc * 2.0;

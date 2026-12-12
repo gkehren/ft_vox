@@ -240,7 +240,11 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                 // join the average, so the blur never leaks foreground content.
                 vec3 result = texture(sceneColor, uv).rgb;
                 float weight = 1.0;
-                float radiusTexels = 1.0 + roughness * 22.0;
+                // Project the reflection cone at its hit distance. Give elongated
+                // grazing reflections a soft footprint at the display resolution.
+                float cone = roughness * roughness * hi / max(hitDepth, 0.1);
+                float radiusTexels = clamp(1.0 + cone * abs(frame.projection[1][1]) /
+                                           (2.0 * pc.invScreen.y), 1.0, 8.0);
                 vec2 radius = radiusTexels * pc.invScreen;
                 vec2 dirs[4] = vec2[](vec2(0.707, 0.707), vec2(-0.707, 0.707),
                                       vec2(0.707, -0.707), vec2(-0.707, -0.707));
@@ -338,7 +342,10 @@ void main()
     float waveH = 0.0;
     if (topMask > 0.001 && waveStr > 0.0001)
     {
-        N = waveSurface(vFragPos.xz, time, waveStr, foot, waveH);
+        // Sheltered pools have shorter highlights and less wind-driven
+        // distortion than open water. Keep the wave-strength control active.
+        float shelter = mix(0.45, 1.0, smoothstep(0.0, 0.5, vSkyLight));
+        N = waveSurface(vFragPos.xz, time, waveStr * shelter, foot, waveH);
         float farFlatten = 0.85 * smoothstep(40.0, 200.0, dist);
         N = normalize(mix(N, geoN, farFlatten));
     }
@@ -391,7 +398,8 @@ void main()
     bool bgSky = isSkyDepth(rawOpaqueDepth(refrUV));
     float column;
     float depthBelow;
-    vec3 scene = texture(sceneColor, refrUV).rgb;
+    vec4 background = texture(sceneColor, refrUV);
+    vec3 scene = background.rgb;
     if (underside)
     {
         // Seen from below, the boundary background must NOT come from the
@@ -434,19 +442,22 @@ void main()
     localLight *= max(localLight.r, max(localLight.g, localLight.b)) * frame.lightingParams.x;
 
     // Beer-Lambert absorption: red dies first -> teal body (shared constants)
-    vec3 absorb = exp(-column * WATER_SIGMA);
+    vec3 transmitted = transmittedRadiance(scene, column, background.a);
     float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
-    scatterLight = mix(0.03, scatterLight, skyReach);
-    vec3 waterBody = scene * absorb + WATER_SCATTER_COLOR * scatterAmt * (vec3(scatterLight) + localLight * 0.2);
+    scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);
+    vec3 waterBody = transmitted + WATER_SCATTER_COLOR * scatterAmt * (vec3(scatterLight) + localLight * 0.2);
 
     // Fresnel + analytic sky reflection
     vec3 R = reflect(-V, Nf);
     vec3 refl = analyticSkyRadiance(R, dayFactor, sunsetFactor, nightFactor);
     // SSR misses must not reveal a blue outdoor sky inside a sealed cave.
     // A dim local diffuse fallback is not a mirror of offscreen geometry.
-    vec3 caveReflection = vec3(0.006, 0.008, 0.012) + localLight * 0.035;
-    refl = mix(caveReflection, refl, skyReach);
+    vec3 caveReflection = vec3(0.006, 0.008, 0.012) + localLight * 0.014;
+    // Diffuse skylight leaking around a bend is not a view of the sky.
+    // Reserve the bright mirror fallback for exposed water.
+    float skyView = smoothstep(0.15, 0.96, vSkyLight);
+    refl = mix(caveReflection, refl, skyView);
 
     float ssrConfidence = 0.0;
     if (topMask > 0.95 && !underside && frame.lightingParams.w < 0.5)

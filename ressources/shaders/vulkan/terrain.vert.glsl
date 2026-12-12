@@ -32,6 +32,7 @@ layout(location = 6) out float vAO;
 layout(location = 7) out float vSkyLight;
 layout(location = 8) out vec3 vBlockLightRGB;
 layout(location = 9) out float vViewDepth;
+layout(location = 10) out vec3 vWindOffset;
 
 const vec3 NORMALS[6] = vec3[](
     vec3(1.0, 0.0, 0.0),
@@ -85,6 +86,7 @@ void main()
     float time = frame.skyParams.x;
     vec3 pos = applyFoliageWind(worldPos, texIdx, time, vTexCoord);
     vFragPos = pos;
+    vWindOffset = pos - worldPos;
 
     vec4 viewPos4 = frame.view * vec4(pos, 1.0);
     vViewDepth = -viewPos4.z;

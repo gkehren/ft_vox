@@ -1960,7 +1960,8 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 	worldRenderer->updateFrameUBO(frameIndex, camera,
 							static_cast<float>(pixelW), static_cast<float>(pixelH), farPlane,
 							static_cast<float>(currentFrame), shaderParams,
-							renderSettings.shadowCascadeFar, underwater);
+							renderSettings.shadowCascadeFar, underwater,
+                            renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f);
 }
 
 gameui::HudView Engine::playerHudView() const

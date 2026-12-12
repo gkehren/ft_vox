@@ -607,6 +607,30 @@ static void testOccupiedSpanEdges()
 	m.release();
 }
 
+static void testCaveBorderSkylight()
+{
+	// A continuous roof crosses the chunk boundary. The outward face
+	// samples the neighbour column below that roof, including at noon.
+	Scene s;
+	fillSlab(s.chunk, 0, 0, CHUNK_SIZE, CHUNK_SIZE, 25, STONE);
+	for (int i = 0; i < CHUNK_SIZE; ++i)
+	{
+		s.chunk.setVoxel(-1, 25, i, STONE);
+		s.chunk.setVoxel(CHUNK_SIZE, 25, i, STONE);
+		s.chunk.setVoxel(i, 25, -1, STONE);
+		s.chunk.setVoxel(i, 25, CHUNK_SIZE, STONE);
+	}
+	s.chunk.setVoxel(0, 6, 8, BRICKS);
+	BuiltMesh mesh = buildWithMetadataBounds(s.chunk, s.pool);
+	const QuadView *wall = findQuad(mesh.opaque, 1, BRICKS, glm::ivec3(0, 6, 8));
+	CHECK(wall != nullptr, "cave border wall is visible");
+	if (wall)
+		for (int i = 0; i < 4; ++i)
+			CHECK(((sectionVertex(*mesh.result, *wall, i).packedData >> 14) & 15u) == 0,
+				  "sealed border face receives no skylight");
+	mesh.release();
+}
+
 static void testAoCornerSampling()
 {
 	// Pin the AO corner-sampling contract across the greedy merge: corners
@@ -1786,6 +1810,7 @@ int main(int argc, char **argv)
 	testChunkBorders();
 	testOccupiedSpanEdges();
 	testAoCornerSampling();
+	testCaveBorderSkylight();
 	testSectionSeamOwnership();
 
 	// Every scene must also build identically through the forced full-range
