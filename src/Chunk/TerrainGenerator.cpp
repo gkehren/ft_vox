@@ -797,7 +797,7 @@ inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
 } // namespace
 
 // A sediment veneer changes only the top block. Community stays intact.
-BiomeType TerrainGenerator::surfaceMaterial(int i, int x, int z, int seed)
+TerrainGenerator::SurfaceMaterial TerrainGenerator::surfaceMaterial(int i, int x, int z, int seed)
 {
   const auto &b = s_genBuffers;
   if (b.river[i] < -0.90f && b.humidity[i] < 0.25f && b.extHeights[i] < 150)
@@ -805,9 +805,9 @@ BiomeType TerrainGenerator::surfaceMaterial(int i, int x, int z, int seed)
     const auto &cfg = TerrainGenerator::getBiomeConfig(b.extBiomes[i]);
     if (!cfg.hasSnow && cfg.palette != worldgen::Palette::Marine &&
         treeHash(x, z, seed + 35000) % 5u != 0u)
-      return BIOME_BEACH;
+      return {b.extSurfaceBiomes[i], true};
   }
-  return b.extSurfaceBiomes[i];
+  return {b.extSurfaceBiomes[i]};
 }
 
 TerrainGenerator &TerrainGenerator::getThreadLocal(int seed)
@@ -2622,7 +2622,10 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto ground = getVoxelTypeAt(chunkX + x, y, chunkZ + z, y, b.extBiomes[i],
                                          b.temperature[i], columnSlopeAt(b.extHeights.data(), EXT_SIZE, i), 0.f,
                                          surfaceMaterial(i, chunkX + x, chunkZ + z, m_seed), surfaceWaterLevel(i));
-      if (!blockIsPlantableSurface(ground) || ground == SAND || ground == RED_SAND) continue;
+      // Oasis palms can root on the sandy pond margin. Sediment alone
+      // never promotes a temperate tree into a palm.
+      if (!blockIsPlantableSurface(ground) || ground == RED_SAND ||
+          (ground == SAND && surface != BIOME_OASIS)) continue;
       // Broad trunks and exposed roots must be seated, not suspended on a ledge.
       bool seated = true;
       for (int dz = -1; dz <= 1 && seated; ++dz)
@@ -2775,9 +2778,9 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (y <= waterLevel || y > 180 || !blockIsPlantableSurface(ground) || ground == SNOW ||
           ground == PACKED_ICE || ground == BLUE_ICE || columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) > 2.f)
         continue;
-      if (ground == SAND || ground == RED_SAND) continue;
       const float patch = worldgen::blend(-0.65f, 0.55f, b.treeNoiseResults[i]);
       const bool arid = config.decoration == worldgen::Decoration::Desert;
+      if (!arid && (ground == SAND || ground == RED_SAND)) continue;
       const float bank = std::max(0.f, -b.river[i]);
       if (roll < (arid ? 0.035f : 0.08f + 0.30f * patch + 0.20f * bank))
       {
@@ -2945,7 +2948,7 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
 } // namespace
 
 TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight,
-                                             BiomeType biome, float temperature, float slope, float density, BiomeType surfaceBiome, int waterLevel) const
+                                             BiomeType biome, float temperature, float slope, float density, SurfaceMaterial surface, int waterLevel) const
 {
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
@@ -2962,7 +2965,7 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
   {
     const BiomeConfig &config = getBiomeConfig(biome);
 
-    const auto materialBiome = surfaceBiome == BIOME_COUNT ? biome : surfaceBiome;
+    const auto materialBiome = surface.community;
     const auto &materialConfig = getBiomeConfig(materialBiome);
     const auto erodible = [](TextureType block) {
       return block == GRASS_TOP || block == DIRT || block == MUD || block == SNOW || block == PODZOL ||
@@ -2998,7 +3001,7 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
       }
 
       const uint32_t patchHash = treeHash(worldgen::cellAt(worldX), worldgen::cellAt(worldZ), m_seed + 34000);
-      if (materialBiome == BIOME_BEACH && biome != BIOME_BEACH) return SAND;
+      if (surface.sediment) return SAND;
       return surfaceBlockForBiome(materialBiome, patchHash, materialConfig, worldY);
     }
 

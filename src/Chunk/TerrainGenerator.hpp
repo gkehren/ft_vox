@@ -493,7 +493,12 @@ private:
   BiomeType evaluateBiomeColumn(int worldX, int worldZ) const;
 
   // Vegetation generation
-  static BiomeType surfaceMaterial(int i, int x, int z, int seed);
+  struct SurfaceMaterial
+  {
+    BiomeType community;
+    bool sediment{false};
+  };
+  static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
   void placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
@@ -523,7 +528,7 @@ private:
   }
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
-  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density = -1.0f, BiomeType surfaceBiome = BIOME_COUNT, int waterLevel = SEA_LEVEL) const;
+  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density, SurfaceMaterial surface, int waterLevel) const;
 
   // =============================================
   // UTILITY FUNCTIONS

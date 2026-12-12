@@ -37,16 +37,26 @@ struct TerrainReliefTestAccess
 	static void testExposure()
 	{
 		TerrainGenerator gen(1337);
-		auto material = [&](int y, float slope, BiomeType soil, int water) {
+		auto material = [&](int y, float slope, TerrainGenerator::SurfaceMaterial soil, int water) {
 			return gen.getVoxelTypeAt(0, y, 0, y, BIOME_MOUNTAINS, 0.f, slope, 0.f, soil, water);
 		};
-		CHECK(material(122, 1.f, BIOME_PLAINS, 64) == GRASS_TOP, "gentle mountain meadow");
-		CHECK(material(122, 4.f, BIOME_PLAINS, 64) != GRASS_TOP, "rock overrides borrowed grass");
-		CHECK(gen.getVoxelTypeAt(0, 121, 0, 122, BIOME_PLAINS, 0.f, 4.f, 1.f, BIOME_MOUNTAINS, 64) == STONE,
+		CHECK(material(122, 1.f, {BIOME_PLAINS}, 64) == GRASS_TOP, "gentle mountain meadow");
+		CHECK(material(122, 4.f, {BIOME_PLAINS}, 64) != GRASS_TOP, "rock overrides borrowed grass");
+		CHECK(gen.getVoxelTypeAt(0, 121, 0, 122, BIOME_PLAINS, 0.f, 4.f, 1.f, {BIOME_MOUNTAINS}, 64) == STONE,
 			  "rock exposure continues into subsoil");
-		CHECK(material(180, 1.f, BIOME_BEACH, 64) == SNOW, "snow overrides sediment");
-		CHECK(material(110, 1.f, BIOME_BEACH, 112) == material(110, 1.f, BIOME_MOUNTAINS, 112),
+		CHECK(material(180, 1.f, {BIOME_MOUNTAINS, true}, 64) == SNOW, "snow overrides sediment");
+		CHECK(material(110, 1.f, {BIOME_MOUNTAINS, true}, 112) == material(110, 1.f, {BIOME_MOUNTAINS}, 112),
 			  "elevated bed overrides sediment");
+		auto bankBlock = [&](float slope, int depth, bool sediment = true) {
+			// A sandy desert borrows mountain rock before the sediment draw.
+			const auto community = BIOME_MOUNTAINS;
+			return gen.getVoxelTypeAt(0, 115 - depth, 0, 115, BIOME_DESERT, 0.6f, slope,
+									  float(depth), {community, sediment}, 90);
+		};
+		CHECK(bankBlock(1.f, 0, false) != SAND && bankBlock(1.f, 0) == SAND, "gentle bank allows sediment");
+		CHECK(bankBlock(4.f, 0) == STONE || bankBlock(4.f, 0) == GRAVEL,
+			  "borrowed mountain still exposes rock under sediment");
+		CHECK(bankBlock(4.f, 1) == STONE, "same exposure below sediment");
 		float zero = 0.f, raw = 144.f, finalHeight = 75.f, bank = -0.8f, wet = 0.6f;
 		TerrainGenerator::TerrainColumnBuffers b{&zero,&zero,&zero,&zero,&zero,&wet,&zero,&bank,&finalHeight,&raw};
 		CHECK(gen.evaluateBiomeAt(b, 0) == BIOME_SWAMP, "incised valley uses final height");
@@ -54,7 +64,7 @@ struct TerrainReliefTestAccess
 
 	static TextureType waterSurface(const TerrainGenerator &gen, BiomeType owner, BiomeType soil)
 	{
-		return gen.getVoxelTypeAt(0, 64, 0, 60, owner, -0.6f, 0.f, -4.f, soil, 64);
+		return gen.getVoxelTypeAt(0, 64, 0, 60, owner, -0.6f, 0.f, -4.f, {soil}, 64);
 	}
 
 	static std::vector<float> heights(const TerrainGenerator &gen, int x, int z, int w, int h)
@@ -393,19 +403,36 @@ void testCommunityTransects()
 		  ice.voxels[frozen.postErosionHeight * 256 + 8].type == GRAVEL,
 		  "elevated ice crust, water and canonical river bed");
 
-	struct Counts { int cactus{}, savannaCactus{}, savannaBamboo{}, grass{}, sand{}, bamboo{}, acacia{}, trees{}; };
+	struct Counts { int seamShrubs{}, shrubs{}, redShrubs{}, cactus{}, savannaCactus{}, savannaBamboo{}, grass{}, sand{}, bamboo{}, acacia{}, trees{}; };
 	auto survey = [](TerrainGenerator &gen, int x, int z) {
 		Counts n;
 		for (int dx = -32; dx <= 32; dx += 16)
 			for (int dz = -32; dz <= 32; dz += 16)
 			{
 				const auto chunk = gen.generateChunk(x + dx, z + dz);
+				const auto westNeighbor = gen.generateChunk(x + dx - CHUNK_SIZE, z + dz);
 				for (int i = 0; i < 256; ++i)
 				{
 					const int y = chunk.heightMap[i];
 					const auto soil = chunk.voxels[256 * y + i].type;
 					n.grass += soil == GRASS_TOP;
 					n.sand += soil == SAND;
+					const auto plant = chunk.voxels[256 * (y + 1) + i].type;
+					if (soil == SAND || soil == RED_SAND)
+					{
+						CHECK(plant != SHORT_GRASS && plant != FERN && plant != WILDFLOWER,
+							  "no temperate ground cover on sand");
+						if (i % CHUNK_SIZE == 0 && plant == DRY_SHRUB)
+						{
+							const int shell = (y + 1) * 18 * 18 + (i / CHUNK_SIZE + 1) * 18 + 17;
+							CHECK(westNeighbor.borderVoxels[shell] == soil &&
+								  westNeighbor.borderVoxels[shell + 18 * 18] == plant,
+								  "shrub and sandy support match across chunk seam");
+							++n.seamShrubs;
+						}
+						n.shrubs += plant == DRY_SHRUB && soil == SAND && chunk.biomes[i] == BIOME_DESERT;
+						n.redShrubs += plant == DRY_SHRUB && soil == RED_SAND && chunk.biomes[i] == BIOME_BADLANDS;
+					}
 					for (int k = y + 1; k < std::min(y + 20, CHUNK_HEIGHT); ++k)
 					{
 						const auto type = chunk.voxels[256 * k + i].type;
@@ -427,6 +454,10 @@ void testCommunityTransects()
 		return n;
 	};
 	const auto dry = survey(warm, 528, -576);
+	CHECK(dry.shrubs > 0, "desert shrubs on sand");
+	const auto badlands = survey(warm, 416, 128);
+	CHECK(dry.seamShrubs + badlands.seamShrubs > 0, "arid seam exercised");
+	CHECK(badlands.redShrubs > 0, "badlands shrubs on red sand");
 	CHECK(dry.cactus && dry.sand && dry.grass, "desert and savanna soils with cactus");
 	const auto wet = survey(warm, 864, 128);
 	CHECK(dry.savannaCactus > 0 && wet.savannaBamboo > 0,

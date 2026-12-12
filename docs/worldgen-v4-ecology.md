@@ -56,13 +56,22 @@ spruce can precede snow. Bank influence increases ground cover and fern
 eligibility. Phase G (#345) can reuse these weights for stands and spacing.
 
 Cold and marine palettes cannot exchange soil with land in either direction.
-Dry bank sediment is a surface veneer and does not change the community.
-Water beds, high snow and steep rock take priority over sediment. Cliff
-exposure tests both canonical and selected blocks and applies to subsoil.
-Rock and ice formations use canonical geology. Logs and bushes use the
-community and evaluate support along their footprint. Cacti run last and
-require actual sand or red sand. Aquatic plants and coral use the water owner. Underwater floors,
-cliff exposure, high-altitude snow, subsoil and ice crusts use the owner.
+The material query receives the canonical biome, selected community and
+an independent sediment flag. Core, shell, tree and ground-prop support
+queries use the same order. Wet beds take priority, followed by altitude
+snow, cliff exposure, bank sediment and community soil. Both the owner and
+the community can trigger rock exposure, including in the subsoil. The
+regression fixture combines a desert owner, mountain selection and sediment
+at Y=115. A gentle bank takes sand while a cliff retains rock over stone.
+
+Rocks and ice formations use canonical geology. Logs and bushes evaluate
+support along their footprint. Arid communities allow dry shrubs on sand
+and red sand. Neither accepts grass, flowers or ferns. Only oasis palms can
+root on ordinary sand among trees. Sediment never changes species eligibility.
+Cacti require actual sand or red sand after rock placement. The seed 202607
+surveys around (528, −576) and (416, 128) check desert and badlands shrubs,
+their supports across a chunk boundary and cactus rooting.
+Aquatic plants and coral use the water owner.
 Only frozen river and frozen ocean freeze the top water voxel.
 
 ## Local review
@@ -182,6 +191,28 @@ samples two v6 plains from the 1337 macro map with the same thresholds.
 The review corrections required no further anchor changes. The cold gallery test checks 512 generated columns straddling a chunk seam.
 
 ## Performance
+
+### Final support and sediment check
+
+Release, seed 1337. Same binary and command twice. Run one followed the
+Vulkan captures. Run two ran separately. No concurrent compilation.
+Both runs had zero failed calls and zero fallback pixels.
+
+| Measure | 760dab1 | Run one | Run two | Soft target |
+|---|---:|---:|---:|---:|
+| Chunk cold / warm p50 (ms) | 1.467 / 1.386 | 1.975 / 1.950 | 1.462 / 1.383 | 1.85 / 1.75 |
+| Worst dispersed p95 (ms) | 2.197 | 2.802 | 1.972 | 2.50 |
+| Biome point warm p95 (µs) | 6.0 | 7.5 | 5.6 | 8 |
+| Tiled cold / warm p95 (ms) | 835 / 871 | 999 / 1009 | 837 / 896 | 950 |
+| Worker caches (bytes) | 53,512 | 53,512 | 53,512 | 262,144 |
+
+The first run also exceeded the cold point soft target (91.5 vs 90 µs).
+The repeat measured 63.7 µs. The slowdown did not reproduce. Neither run
+establishes its cause. All seven requested CTests passed. All five Vulkan
+images matched the previous captures byte for byte. Climate, classification
+and all regression hashes were unchanged, so the atlas comparison still applies.
+
+### Previous review measurements (760dab1)
 
 Release, seed 1337. Triples show p50 / p95 / p99. Map p99 is the maximum
 of only 20 samples. The CPU run followed compilation and testing and
