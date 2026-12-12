@@ -1,6 +1,6 @@
 // CPU-only unit tests for the multi-scale Worldgen Analyzer (issue #339, Epic #338 Phase A).
 // Verifies:
-// - Version 5 regression anchors
+// - Version 6 regression anchors
 // - Canonical batch terrain sampling parity, cancellation, and scratch retention
 // - CLI/config validation, minimum grid dimensions, and extreme coordinate guards (P2-06)
 // - Nearest-rank quantiles across N=0,1,2,5,20,100 + extreme outliers (P2-03)
@@ -13,6 +13,7 @@
 
 #include <Chunk/BiomeRegionGrid.hpp>
 #include <Chunk/Drainage.hpp>
+#include <Chunk/TerrainEcology.hpp>
 #include <Chunk/TerrainGenerator.hpp>
 
 #include <algorithm>
@@ -33,6 +34,11 @@
 
 struct TerrainReliefTestAccess
 {
+	static TextureType waterSurface(const TerrainGenerator &gen, BiomeType owner, BiomeType soil)
+	{
+		return gen.getVoxelTypeAt(0, 64, 0, 60, owner, -0.6f, 0.f, -4.f, soil, 64);
+	}
+
 	static std::vector<float> heights(const TerrainGenerator &gen, int x, int z, int w, int h)
 	{
 		std::array<std::vector<float>, 10> fields;
@@ -158,21 +164,21 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 }
 
 // ---------------------------------------------------------------------------
-// Phase C regression anchors at the same coordinates as the v3 corpus.
+// Phase D regression anchors at the same coordinates as the v3 corpus.
 // Compiler/architecture reproducibility note:
 // These golden hashes serialize raw IEEE-754 float32 bits of FastNoise2/relief
 // outputs and were captured on MSVC x64 Release (/O2, FastNoise2 AVX2/SSE).
 // Cross-compiler FMA contraction (-ffp-contract=fast on GCC/Clang) or Debug
 // builds can differ by 1 ULP in raw float bits; therefore the exact bit-level
-// comparison against the v5 MSVC x64 Release corpus is asserted strictly
+// comparison against the v6 MSVC x64 Release corpus is asserted strictly
 // on MSVC x64 Release without relaxing tolerances, while cache-reset, reverse
-// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==5
+// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==6
 // invariants are enforced unconditionally on every compiler and architecture.
 // ---------------------------------------------------------------------------
-void testV5NonRegression()
+void testV6NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 5,
-		  "Phase C requires version 5");
+	CHECK(TerrainGenerator::kGeneratorVersion == 6,
+		  "Phase D requires version 6");
 
 	struct ReferenceAnchor
 	{
@@ -184,16 +190,16 @@ void testV5NonRegression()
 		uint64_t expectedGeographyHash;
 	};
 
-	// Captured with Phase C relief (MSVC 14.52 x64 Release).
+	// Captured with Phase D ecology (MSVC 14.52 x64 Release).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0x30e275397663f209ull, 0x05b0302301934498ull, 0x34e3ba036995e889ull, 0x3bb83a87eeb4cfe8ull},
-		{1337, 288, -32, "s1337_mountains", 0x764a23b471efe0beull, 0xde690a0a6ca3d779ull, 0x739c67f3e18247faull, 0xbc763aef867ac0fcull},
-		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0x8802af6684345974ull, 0x66e159a506eb69b6ull, 0xdd19ff894e71c8fbull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x2036c555f2fe5b20ull, 0x313d9786d2f1ba30ull, 0x55e56f4a330e89f6ull, 0x92dc190a2a256e12ull},
-		{42, 384, 560, "s42_badlands", 0xaa147ced67787d36ull, 0xfc8a657340084b71ull, 0x203e8d2e04cceeceull, 0x7a8f3c495f567434ull},
-		{42, 0, 0, "s42_forest", 0x61e8f29e1686cba9ull, 0x5415688ce997ab2full, 0x00ffd286fa2e1770ull, 0xedf191acad16e384ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0xca1f55be3a275b43ull, 0xcf302cbaf5be343dull, 0xaffc05135cbf6c95ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x690e9b6472ead2d4ull, 0x78eaec61bab159b5ull, 0xa40c90ff68fa2ea6ull, 0xaa95514fae6e7561ull},
+		{1337, 0, 0, "s1337_origin", 0x30e275397663f209ull, 0x373fabd80986fe06ull, 0x34e3ba036995e889ull, 0x3bb83a87eeb4cfe8ull},
+		{1337, 288, -32, "s1337_mountains", 0x764a23b471efe0beull, 0x4247cc09d461438dull, 0x739c67f3e18247faull, 0xbc763aef867ac0fcull},
+		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0xddda71f656b6a70bull, 0x66e159a506eb69b6ull, 0xdd19ff894e71c8fbull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0x55e56f4a330e89f6ull, 0x92dc190a2a256e12ull},
+		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x203e8d2e04cceeceull, 0x7a8f3c495f567434ull},
+		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0x00ffd286fa2e1770ull, 0xedf191acad16e384ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0x8a551f4cfdd77001ull, 0xcf302cbaf5be343dull, 0xaffc05135cbf6c95ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0xa40c90ff68fa2ea6ull, 0xaa95514fae6e7561ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -204,13 +210,13 @@ void testV5NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches v5 reference: " << a.label);
+			  "chunk fingerprint matches v6 reference: " << a.label << " got " << std::hex << forward[i].chunkHash << std::dec);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
-			  "TerrainSample fingerprint matches v5 reference: " << a.label);
+			  "TerrainSample fingerprint matches v6 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
-			  "DrainageNode fingerprint matches v5 reference: " << a.label);
+			  "DrainageNode fingerprint matches v6 reference: " << a.label);
 		CHECK(forward[i].geographyHash == a.expectedGeographyHash,
-			  "Geography fingerprint matches v5 reference: " << a.label);
+			  "Geography fingerprint matches v6 reference: " << a.label);
 #endif
 	}
 
@@ -238,6 +244,78 @@ void testV5NonRegression()
 bool sameRelief(TerrainGenerator::ReliefSample a, TerrainGenerator::ReliefSample b)
 {
 	return a.height == b.height && a.slope == b.slope && a.ridge == b.ridge && a.valley == b.valley;
+}
+
+void testRegionalEcology()
+{
+	using namespace worldgen;
+	const auto inland = baseClimate(0.6f, 0.f, 0.f, 0.f, 0.5f, 0.f);
+	const auto peak = baseClimate(0.6f, 0.f, 0.f, 0.f, 0.5f, 100.f);
+	const auto coast = baseClimate(0.6f, 0.f, 0.f, 0.f, -0.45f, 0.f);
+	CHECK(peak.temperature < inland.temperature && peak.humidity < inland.humidity,
+		  "elevation cools and dries the same air mass");
+	CHECK(coast.temperature < inland.temperature && coast.humidity > inland.humidity,
+		  "maritime moderation and moisture");
+	CHECK(riparianMoisture(-0.2f, 0.f) == -0.2f &&
+		  riparianMoisture(-0.2f, 0.5f) < riparianMoisture(-0.2f, 1.f) &&
+		  riparianMoisture(1.f, 1.f) == 1.f, "bounded bank response");
+	CHECK(spruceAffinity(-0.4f) == 1.f && spruceAffinity(-0.35f) > 0.f &&
+		  spruceAffinity(-0.29f) == 0.f, "boreal species extend onto temperate soil");
+	const auto prairie = ecotone(BIOME_PLAINS, -0.05f, 0.f, 0.f, 80.f);
+	const auto forest = ecotone(BIOME_FOREST, 0.05f, 0.f, 0.f, 80.f);
+	CHECK(prairie.neighbor == BIOME_FOREST && forest.neighbor == BIOME_PLAINS &&
+		  prairie.weight > 0.f && prairie.weight < 0.5f &&
+		  std::abs(prairie.weight - forest.weight) < 1e-6f, "two-sided woodland transition");
+	CHECK(ecotone(BIOME_DESERT, -0.32f, 0.f, 0.f, 80.f).weight == 0.f &&
+		  ecotone(BIOME_PLAINS, -0.10f, 0.f, 0.f, 80.f).weight > 0.f,
+		  "dry margin is narrower than woodland margin");
+
+	const auto compatible = [](BiomeType a, BiomeType b) {
+		const auto &x = TerrainGenerator::getBiomeConfig(a);
+		const auto &y = TerrainGenerator::getBiomeConfig(b);
+		return canExchangeSurface(x.palette, x.hasSnow, y.palette, y.hasSnow);
+	};
+	CHECK(compatible(BIOME_DESERT, BIOME_SAVANNA), "dry soils may mix");
+	for (auto protectedBiome : {BIOME_SNOWY_TUNDRA, BIOME_SNOWY_TAIGA, BIOME_GLACIER,
+								BIOME_FROZEN_OCEAN, BIOME_OCEAN, BIOME_BEACH, BIOME_RIVER, BIOME_FROZEN_RIVER})
+	{
+		CHECK(!compatible(protectedBiome, BIOME_PLAINS) && !compatible(BIOME_PLAINS, protectedBiome),
+			  "snow and shore policy stays local in both directions");
+		CHECK(ecotone(protectedBiome, 0.f, 0.f, 0.f, 72.f).weight == 0.f,
+			  "protected lowland has no borrowed community");
+	}
+	TerrainGenerator gen(-54321);
+	for (auto owner : {BIOME_OCEAN, BIOME_RIVER, BIOME_FROZEN_OCEAN, BIOME_FROZEN_RIVER})
+	{
+		const auto expected = owner == BIOME_OCEAN || owner == BIOME_RIVER ? WATER : ICE;
+		for (auto soil : {BIOME_BEACH, BIOME_GLACIER, BIOME_PLAINS})
+			CHECK(TerrainReliefTestAccess::waterSurface(gen, owner, soil) == expected,
+				  "only the canonical water biome determines the ice crust");
+	}
+
+	// The cold/temperate gallery transect crosses a chunk seam at X=496.
+	int snow = 0, grass = 0, edges = 0;
+	for (int cx : {480, 496})
+	{
+		const auto chunk = gen.generateChunk(cx, -80);
+		for (int i = 0; i < CHUNK_SIZE * CHUNK_SIZE; ++i)
+		{
+			const int y = chunk.heightMap[i];
+			const auto biome = chunk.biomes[i];
+			const auto surface = chunk.voxels[y * CHUNK_SIZE * CHUNK_SIZE + i].type;
+			CHECK(y < 100 && (biome == BIOME_SNOWY_TAIGA || biome == BIOME_FOREST),
+				  "lowland forest and taiga fixture");
+			if (i % CHUNK_SIZE && chunk.biomes[i - 1] != biome) ++edges;
+			if (surface == SNOW) ++snow;
+			if (surface == GRASS_TOP) ++grass;
+			CHECK(biome != BIOME_FOREST || (surface != SNOW && surface != ICE && surface != PACKED_ICE),
+				  "no snow or ice imported onto temperate soil");
+			CHECK(biome != BIOME_SNOWY_TAIGA || surface != GRASS_TOP,
+				  "no temperate grass imported onto snow");
+		}
+	}
+	CHECK(snow > 50 && grass > 50 && edges > 0, "both sides of a live low-altitude boundary");
+
 }
 
 void testStructuralGrid()
@@ -374,8 +452,8 @@ void testProvinces()
 		previous = p;
 	}
 	CHECK(transitions >= 6 && transitions <= 24, "regional scale along a 16k transect");
-	const auto a = gen.getTerrainSample(-3328, 6144);
-	const auto b = gen.getTerrainSample(6848, -5376);
+	const auto a = gen.getTerrainSample(-6464, -2816);
+	const auto b = gen.getTerrainSample(3968, 3584);
 	CHECK(a.biome == BIOME_PLAINS && b.biome == BIOME_PLAINS && a.regionId != b.regionId &&
 		  b.uplift - a.uplift > 1.5f && b.continentality - a.continentality > 0.2f,
 		  "plains span contrasting provinces");
@@ -492,7 +570,7 @@ void testProvinceCacheDeterminism()
 			CHECK(sameGeo(genC.sampleGeography(probes[14].x, probes[14].z), coldBaseline[14]),
 				  "negative seed C interleaving does not contaminate cache");
 			// Visit a distant cell on seed 1337, then return to origin on a second instance.
-			(void)genA.sampleGeography(6848, -5376);
+			(void)genA.sampleGeography(3968, 3584);
 			CHECK(sameGeo(genA2.sampleGeography(probes[0].x, probes[0].z), coldBaseline[0]),
 				  "revisiting cell on second instance matches baseline");
 		}
@@ -857,7 +935,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 5, "report records generator version 5");
+	CHECK(r1.generatorVersion == 6, "report records generator version 6");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
@@ -921,7 +999,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 5 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 6 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
@@ -954,10 +1032,11 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 
 int main()
 {
-	testV5NonRegression();
+	testV6NonRegression();
 	testProvinces();
 	testRegionalRelief();
 	testStructuralGrid();
+	testRegionalEcology();
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
@@ -972,6 +1051,6 @@ int main()
 		std::cerr << testmain::fails << " check(s) failed\n";
 		return 1;
 	}
-	std::cout << "PASS: WorldgenAnalyzer v5 regression, bounds, quantiles, hydrology, and outputs\n";
+	std::cout << "PASS: WorldgenAnalyzer v6 regression, bounds, quantiles, hydrology, and outputs\n";
 	return 0;
 }

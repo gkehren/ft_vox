@@ -1,4 +1,5 @@
 #include <Chunk/TerrainGenerator.hpp>
+#include <Chunk/TerrainEcology.hpp>
 #include <Chunk/ChunkBorders.hpp>
 #include <Chunk/StreamHelpers.hpp>
 #include <Block/BlockTraits.hpp>
@@ -355,7 +356,12 @@ void TerrainGenerator::setupTerrainNoise()
 
 void TerrainGenerator::setupBiomeNoise()
 {
-  // Temperature noise - Varies from cold (north) to hot (south) with local variation
+  auto regional = FastNoise::New<FastNoise::DomainScale>();
+  regional->SetSource(FastNoise::New<FastNoise::OpenSimplex2>());
+  regional->SetScale(1.f / 3100.f);
+  m_regionalClimate = regional;
+
+  // Local thermal variation and relief accents
   auto tempBase = FastNoise::New<FastNoise::OpenSimplex2>();
   auto tempFractal = FastNoise::New<FastNoise::FractalFBm>();
   tempFractal->SetSource(tempBase);
@@ -381,7 +387,7 @@ void TerrainGenerator::setupBiomeNoise()
   humidScale->SetScale(0.0009f); // Reduced from 0.002 → ~2× larger humidity zones
   m_humidityNoise = humidScale;
 
-  // Weirdness noise - For rare/unusual biomes
+  // Weirdness shapes relief, channels and associated geological variants.
   auto weirdBase = FastNoise::New<FastNoise::OpenSimplex2>();
   auto weirdFractal = FastNoise::New<FastNoise::FractalFBm>();
   weirdFractal->SetSource(weirdBase);
@@ -1115,6 +1121,19 @@ void TerrainGenerator::resetDiagnosticCaches()
 void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0,
                                    int w, int h) const
 {
+  // Relief has consumed its raw accents and ridge axis. Reuse the three
+  // dead grids for regional air, moisture and an independent floristic field.
+  const int nx = x0 + int(NOISE_OFFSET), nz = z0 + int(NOISE_OFFSET);
+  m_regionalClimate->GenUniformGrid2D(b.river, nx, nz, w, h, 1.f, m_seed ^ 0x4791);
+  m_regionalClimate->GenUniformGrid2D(b.erosionTemp, nx, nz, w, h, 1.f, m_seed ^ 0x53ad);
+  m_regionalClimate->GenUniformGrid2D(b.ridge, nx, nz, w, h, 1.f, m_seed ^ 0x645b);
+  for (int i = 0; i < w * h; ++i)
+  {
+    const auto climate = worldgen::baseClimate(b.river[i], b.erosionTemp[i],
+        b.temperature[i], b.humidity[i], b.continental[i], b.heightMap[i] - SEA_LEVEL);
+    b.temperature[i] = climate.temperature;
+    b.humidity[i] = climate.humidity;
+  }
   std::copy_n(b.heightMap, w * h, b.erosionTemp);
   std::fill_n(b.river, w * h, 0.f);
   const int x1 = x0 + w - 1, z1 = z0 + h - 1;
@@ -1219,6 +1238,9 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
     for (int x = 1; x < w - 1; ++x)
     {
       const int i = z * w + x;
+      // One-way feedback. No channel decision reads enriched moisture.
+      const float proximity = b.river[i] > 0.f ? 1.f : -b.river[i];
+      b.humidity[i] = worldgen::riparianMoisture(b.humidity[i], proximity);
       for (int j : {i - 1, i + 1, i - w, i + w})
       {
         if (b.river[j] <= 0.f) continue;
@@ -1254,35 +1276,57 @@ void TerrainGenerator::calculateTerrainHeights(
   }
 }
 
-BiomeType TerrainGenerator::evaluateBiomeAt(
-    const TerrainColumnBuffers &buffers,
-    int extIndex) const
+BiomeType TerrainGenerator::evaluateBiomeAt(const TerrainColumnBuffers &b, int i) const
 {
-  assert(buffers.continental != nullptr);
-  assert(buffers.temperature != nullptr);
-  assert(buffers.humidity != nullptr);
-  assert(buffers.weirdness != nullptr);
-  assert(buffers.river != nullptr);
-  assert(buffers.erosion != nullptr);
-  assert(buffers.peaksValleys != nullptr);
-  assert(buffers.heightMap != nullptr);
+  const float t = b.temperature[i], wet = b.humidity[i], flora = b.ridge[i];
+  const float h = b.erosionTemp[i]; // pre-channel elevation
+  const float erosion = b.erosion[i];
+  const bool shelf = b.continental[i] < worldgen::kContinentCoastHi;
+  const bool cold = t < -0.40f;
+  if (b.river[i] > 0.f && !(b.river[i] == SEA_LEVEL && h < SEA_LEVEL - 2))
+    return t < -0.36f ? BIOME_FROZEN_RIVER : BIOME_RIVER;
+  if (shelf && h < SEA_LEVEL - 2.5f)
+  {
+    if (cold) return BIOME_FROZEN_OCEAN;
+    if (t > 0.37f && wet > 0.10f && b.continental[i] > worldgen::kContinentOceanLo && flora > 0.15f)
+      return BIOME_CORAL_REEF;
+    return BIOME_OCEAN;
+  }
+  if (shelf && h < SEA_LEVEL + 2.5f)
+    return cold ? BIOME_SNOWY_TUNDRA : BIOME_BEACH;
 
-  const float continental = std::clamp(buffers.continental[extIndex], -1.0f, 1.0f);
-  const float temperature = std::clamp(buffers.temperature[extIndex], -1.0f, 1.0f);
-  const float humidity = std::clamp(buffers.humidity[extIndex], -1.0f, 1.0f);
-  const float weirdness = std::clamp(buffers.weirdness[extIndex], -1.0f, 1.0f);
-  const bool channel = buffers.river[extIndex] > 0.f &&
-      !(buffers.river[extIndex] == SEA_LEVEL && buffers.erosionTemp[extIndex] < SEA_LEVEL - 2);
-  const float erosion = std::clamp(buffers.erosion[extIndex], -1.0f, 1.0f);
-  const float pv = std::clamp(buffers.peaksValleys[extIndex], -1.0f, 1.0f);
-
-  const int height = std::clamp(static_cast<int>(std::round(buffers.heightMap[extIndex])), 1, static_cast<int>(CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN));
-
-  if (buffers.river[extIndex] < -0.75f && humidity > 0.32f &&
-      temperature > -0.25f && height >= SEA_LEVEL && height < SEA_LEVEL + 18)
-    return BIOME_SWAMP;
-  return determineBiome(temperature, humidity, weirdness,
-                        continental, erosion, pv, channel, height);
+  // Keep geologic accents tied to the same signal as their cone/pond.
+  if (h > 120.f)
+  {
+    if (t > 0.18f && b.weirdness[i] > 0.40f && erosion < 0.10f) return BIOME_VOLCANIC;
+    if (t < -0.53f && erosion < -0.16f) return BIOME_GLACIER;
+    return t < -0.17f ? BIOME_SNOWY_MOUNTAINS : BIOME_MOUNTAINS;
+  }
+  const float canopy = worldgen::woodlandScore(wet, erosion, flora);
+  if (!shelf && h < SEA_LEVEL && b.weirdness[i] > 0.44f && !cold) return BIOME_OASIS;
+  if (cold)
+  {
+    if (t < -0.64f && flora > 0.68f && wet < 0.f) return BIOME_ICE_SPIKES;
+    return canopy > -0.04f ? BIOME_SNOWY_TAIGA : BIOME_SNOWY_TUNDRA;
+  }
+  if (t > 0.38f)
+  {
+    if (wet < -0.22f)
+    {
+      if (b.weirdness[i] > 0.44f && erosion < 0.10f) return BIOME_OASIS;
+      return erosion < -0.10f ? BIOME_BADLANDS : BIOME_DESERT;
+    }
+    if (wet < 0.11f) return BIOME_SAVANNA;
+    return flora > 0.18f ? BIOME_BAMBOO_JUNGLE : BIOME_JUNGLE;
+  }
+  if (wet > 0.30f && h < SEA_LEVEL + 17.f)
+  {
+    if (flora > 0.72f) return BIOME_MUSHROOM_FIELDS;
+    return t > 0.09f ? BIOME_MANGROVE_SWAMP : BIOME_SWAMP;
+  }
+  if (canopy > 0.f) return worldgen::temperateForest(wet, flora);
+  if (wet < -0.35f && t < 0.f) return BIOME_MOOR;
+  return flora > 0.32f ? BIOME_FLOWER_MEADOW : BIOME_PLAINS;
 }
 
 void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
@@ -1419,42 +1463,33 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
     for (int extX = 0; extX < EXTENDED_SIZE; ++extX)
     {
       int extIndex = extZ * EXTENDED_SIZE + extX;
-      // (review M21: unused weirdness/erosion locals removed; the biome
-      // evaluation reads the noise buffers itself.)
-
-      BiomeType biome = evaluateBiomeAt(buffers, extIndex);
-      int height = std::clamp(static_cast<int>(std::round(extHeightMap[extIndex])), 1, static_cast<int>(CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN));
-
+      const auto biome = evaluateBiomeAt(buffers, extIndex);
+      const int height = std::clamp(static_cast<int>(std::round(extHeightMap[extIndex])),
+                                    1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
       extBiomes[extIndex] = biome;
       extHeights[extIndex] = height;
 
-      const BiomeConfig &cfg = getBiomeConfig(biome);
-      extGrass[extIndex] = packColor(cfg.grassColor);
-      extFoliage[extIndex] = packColor(cfg.foliageColor);
+      const auto &cfg = getBiomeConfig(biome);
+      const auto edge = worldgen::ecotone(biome, humidityResults[extIndex], buffers.erosion[extIndex],
+                                          buffers.ridge[extIndex], buffers.erosionTemp[extIndex]);
+      const auto &other = getBiomeConfig(edge.neighbor);
+      extGrass[extIndex] = packColor(glm::mix(cfg.grassColor, other.grassColor, edge.weight));
+      extFoliage[extIndex] = packColor(glm::mix(cfg.foliageColor, other.foliageColor, edge.weight));
+
+      const uint32_t hash = treeHash(chunkX + extX - EXT_CORE_OFFSET,
+                                     chunkZ + extZ - EXT_CORE_OFFSET, m_seed + 35000);
+      auto &surface = s_genBuffers.extSurfaceBiomes[extIndex];
+      surface = biome;
+      if (height <= SEA_LEVEL + 2 ||
+          !worldgen::canExchangeSurface(cfg.palette, cfg.hasSnow, other.palette, other.hasSnow))
+        continue;
+      if (riverResults[extIndex] < -0.90f && humidityResults[extIndex] < 0.25f &&
+          height < 150 && hash % 5u != 0u)
+        surface = BIOME_BEACH; // dry bank sediment only
+      else if (float(hash & 0xffffu) < edge.weight * 65536.f)
+        surface = edge.neighbor;
     }
   }
-
-  // A compact stochastic transition band changes materials, not canonical
-  // biome identity. The triangular offset kernel concentrates on the owner
-  // and blends both sides of boundaries without a visible rectangular patch.
-  for (int z = 4; z < EXT_SIZE - 4; ++z)
-    for (int x = 4; x < EXT_SIZE - 4; ++x)
-    {
-      const int i = z * EXT_SIZE + x;
-      const uint32_t hash = treeHash(chunkX + x - EXT_CORE_OFFSET, chunkZ + z - EXT_CORE_OFFSET, m_seed + 35000);
-      const int dx = static_cast<int>(hash % 5u) + static_cast<int>((hash >> 8) % 5u) - 4;
-      const int dz = static_cast<int>((hash >> 16) % 5u) + static_cast<int>((hash >> 24) % 5u) - 4;
-      const auto other = extBiomes[(z + dz) * EXT_SIZE + x + dx];
-      if (riverResults[i] < -0.90f && s_genBuffers.humidity[i] < 0.25f &&
-          extHeights[i] > SEA_LEVEL && extHeights[i] < 150 && hash % 5u != 0u)
-      {
-        s_genBuffers.extSurfaceBiomes[i] = BIOME_BEACH;
-        continue;
-      }
-      // Shore and snow policies stay with their own column.
-      s_genBuffers.extSurfaceBiomes[i] = riverResults[i] == 0.f && extHeights[i] > SEA_LEVEL + 2 &&
-          getBiomeConfig(other).palette != worldgen::Palette::Marine ? other : extBiomes[i];
-    }
 
   // Pass 1b: extract the 16x16 core. Biome grass/foliage colors are smoothed
   // with a 5x5 box blur over the extended window (deterministic across chunk
@@ -1823,228 +1858,6 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         std::chrono::duration<double, std::milli>(Clock::now() -
                                                   decorationStart)
             .count();
-}
-
-// =============================================
-// CONTINENTAL CONSTANTS
-// =============================================
-// Continental smoothstep thresholds: define where each terrain band begins/ends
-// Each pair (lo, hi) is a transition zone in the 0..1 continental factor range.
-static constexpr float CONT_OCEAN_LO = 0.25f;  // Ocean -> Beach transition start
-
-namespace
-{
-
-enum class TerrainBand : uint8_t
-{
-  Ocean,
-  Coast,
-  Flatlands,
-  Hills,
-  Mountains
-};
-
-enum class ClimateBand : size_t
-{
-  Cold,
-  Temperate,
-  Hot,
-  Count
-};
-
-enum class MoistureBand : size_t
-{
-  Arid,
-  Moderate,
-  Humid,
-  Wet,
-  Count
-};
-
-constexpr size_t CLIMATE_COUNT = static_cast<size_t>(ClimateBand::Count);
-constexpr size_t MOISTURE_COUNT = static_cast<size_t>(MoistureBand::Count);
-using ClimateBiomeMatrix =
-    std::array<std::array<BiomeType, MOISTURE_COUNT>, CLIMATE_COUNT>;
-
-constexpr ClimateBiomeMatrix FLATLAND_BIOMES = {{
-    {{BIOME_SNOWY_TUNDRA, BIOME_SNOWY_TUNDRA, BIOME_SNOWY_TUNDRA,
-      BIOME_SNOWY_TUNDRA}},
-    {{BIOME_PLAINS, BIOME_PLAINS, BIOME_PLAINS, BIOME_SWAMP}},
-    {{BIOME_DESERT, BIOME_SAVANNA, BIOME_SAVANNA, BIOME_SAVANNA}},
-}};
-
-constexpr ClimateBiomeMatrix HILL_BIOMES = {{
-    {{BIOME_SNOWY_TAIGA, BIOME_SNOWY_TAIGA, BIOME_SNOWY_TAIGA,
-      BIOME_SNOWY_TAIGA}},
-    {{BIOME_FOREST, BIOME_FOREST, BIOME_DARK_FOREST, BIOME_DARK_FOREST}},
-    {{BIOME_BADLANDS, BIOME_SAVANNA, BIOME_JUNGLE, BIOME_JUNGLE}},
-}};
-
-ClimateBand climateBandFor(float temperature)
-{
-  if (temperature < 0.30f)
-    return ClimateBand::Cold;
-  if (temperature > 0.70f)
-    return ClimateBand::Hot;
-  return ClimateBand::Temperate;
-}
-
-MoistureBand moistureBandFor(float humidity)
-{
-  if (humidity < 0.30f)
-    return MoistureBand::Arid;
-  if (humidity < 0.60f)
-    return MoistureBand::Moderate;
-  if (humidity < 0.65f)
-    return MoistureBand::Humid;
-  return MoistureBand::Wet;
-}
-
-BiomeType matrixBiome(const ClimateBiomeMatrix &matrix, ClimateBand climate,
-                      MoistureBand moisture)
-{
-  return matrix[static_cast<size_t>(climate)][static_cast<size_t>(moisture)];
-}
-
-} // namespace
-
-// =============================================
-// BIOME DETERMINATION
-// =============================================
-
-BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
-                                           float weirdness, float continental,
-                                           float erosion, float pv, bool channel, int height) const
-{
-  const float temp = std::clamp((temperature + 1.0f) * 0.5f, 0.0f, 1.0f);
-  const float humid = std::clamp((humidity + 1.0f) * 0.5f, 0.0f, 1.0f);
-  const float weird = std::clamp((weirdness + 1.0f) * 0.5f, 0.0f, 1.0f);
-  const float contFactor = std::clamp((continental + 1.0f) * 0.5f, 0.0f, 1.0f);
-  const float erosionFactor = std::clamp((erosion + 1.0f) * 0.5f, 0.0f, 1.0f);
-  const float reliefFactor = std::abs(std::clamp(pv, -1.0f, 1.0f));
-
-  // Sub-sea columns on fully blended land are inland ponds, not ocean; only
-  // the shelf, where the ocean->land blend is still active, may classify as
-  // ocean or coast. Same blend endpoints as composeRelief().
-  const bool shelf = continental < worldgen::kContinentCoastHi;
-  const TerrainBand terrainBand = height < SEA_LEVEL - 2 && shelf
-      ? TerrainBand::Ocean : height <= SEA_LEVEL + 2 && shelf && contFactor < 0.53f
-      ? TerrainBand::Coast : height > 120 ? TerrainBand::Mountains
-      : (erosionFactor > 0.39f && erosionFactor < 0.72f && height > SEA_LEVEL + 9)
-      ? TerrainBand::Hills : TerrainBand::Flatlands;
-  const ClimateBand climateBand = climateBandFor(temp);
-  const MoistureBand moistureBand = moistureBandFor(humid);
-
-  // Weirdness remains the primary rare-variant driver. Erosion and local
-  // relief only perturb it slightly so the multi-noise refactor preserves the
-  // established biome distribution and pinned feature locations.
-  const float variantScore = std::clamp(
-      weird + (0.5f - erosionFactor) * 0.06f +
-          (reliefFactor - 0.5f) * 0.04f,
-      0.0f, 1.0f);
-
-  if (channel)
-    return temp < 0.32f ? BIOME_FROZEN_RIVER : BIOME_RIVER;
-
-  switch (terrainBand)
-  {
-  case TerrainBand::Ocean:
-    if (climateBand == ClimateBand::Cold)
-      return BIOME_FROZEN_OCEAN;
-    if (climateBand == ClimateBand::Hot && contFactor > CONT_OCEAN_LO &&
-        humid > 0.55f && variantScore > 0.58f)
-      return BIOME_CORAL_REEF;
-    return BIOME_OCEAN;
-  case TerrainBand::Coast:
-    if (climateBand == ClimateBand::Cold)
-    {
-      if (erosionFactor < 0.35f && reliefFactor > 0.45f)
-        return BIOME_GLACIER;
-      return BIOME_SNOWY_TUNDRA;
-    }
-    return BIOME_BEACH;
-  case TerrainBand::Flatlands:
-    // Preserve the established ice-spike pin exactly; other Phase 3 rare
-    // variants use the multi-noise score below.
-    if (climateBand == ClimateBand::Cold && weird > 0.80f)
-      return BIOME_ICE_SPIKES;
-    if (climateBand == ClimateBand::Temperate)
-    {
-      if (moistureBand == MoistureBand::Wet)
-      {
-        if (weird > 0.84f)
-          return BIOME_MUSHROOM_FIELDS;
-        if (temp > 0.52f && erosionFactor < 0.55f)
-          return BIOME_MANGROVE_SWAMP;
-        return BIOME_SWAMP;
-      }
-      if (moistureBand == MoistureBand::Arid)
-      {
-        if (erosionFactor > 0.55f || variantScore > 0.55f)
-          return BIOME_MOOR;
-        return BIOME_PLAINS;
-      }
-      if (variantScore > 0.62f)
-        return BIOME_FLOWER_MEADOW;
-      return BIOME_PLAINS;
-    }
-    if (climateBand == ClimateBand::Hot && humid < 0.37f)
-    {
-      if (weird > 0.72f && erosionFactor < 0.55f)
-        return BIOME_OASIS;
-      return BIOME_DESERT;
-    }
-    return matrixBiome(FLATLAND_BIOMES, climateBand, moistureBand);
-  case TerrainBand::Hills:
-    if (climateBand == ClimateBand::Cold)
-    {
-      if (erosionFactor < 0.40f && reliefFactor > 0.45f)
-        return BIOME_GLACIER;
-      return BIOME_SNOWY_TAIGA;
-    }
-    if (climateBand == ClimateBand::Temperate)
-    {
-      if (moistureBand == MoistureBand::Wet ||
-          moistureBand == MoistureBand::Humid)
-      {
-        if (weird > 0.84f)
-          return BIOME_MUSHROOM_FIELDS;
-        if (erosionFactor < 0.48f)
-          return BIOME_REDWOOD_FOREST;
-        return BIOME_DARK_FOREST;
-      }
-      if (moistureBand == MoistureBand::Arid)
-        return weird > 0.50f ? BIOME_AUTUMN_FOREST : BIOME_FOREST;
-      if (weird > 0.72f)
-        return BIOME_CHERRY_GROVE;
-      if (variantScore > 0.60f)
-        return BIOME_BIRCH_FOREST;
-      if (erosionFactor > 0.70f)
-        return BIOME_AUTUMN_FOREST;
-      return BIOME_FOREST;
-    }
-    if (climateBand == ClimateBand::Hot)
-    {
-      if (humid < 0.44f)
-        return BIOME_BADLANDS;
-      if (humid > 0.50f)
-        return weird > 0.52f ? BIOME_BAMBOO_JUNGLE : BIOME_JUNGLE;
-      return BIOME_SAVANNA;
-    }
-    return matrixBiome(HILL_BIOMES, climateBand, moistureBand);
-  case TerrainBand::Mountains:
-    if (temp < 0.30f && erosionFactor < 0.40f)
-      return BIOME_GLACIER;
-    if (temp < 0.40f)
-      return BIOME_SNOWY_MOUNTAINS;
-    if (climateBand == ClimateBand::Hot && weird > 0.68f &&
-        erosionFactor < 0.55f)
-      return BIOME_VOLCANIC;
-    return BIOME_MOUNTAINS;
-  }
-
-  // Defensive fallback for compilers that do not prove the enum exhaustive.
-  return BIOME_MOUNTAINS;
 }
 
 TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
@@ -2783,8 +2596,13 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const int x = cx * cell + static_cast<int>((hash >> 16) % cell) - chunkX;
       const int z = cz * cell + static_cast<int>((hash >> 20) % cell) - chunkZ;
       const int i = extIndex(x, z);
-      const auto biome = b.extBiomes[i];
-      const auto &config = getBiomeConfig(biome);
+      // Sample the same community mixture as the surface. Its registry
+      // supplies both the candidate probability and the eligible species.
+      const auto surface = b.extSurfaceBiomes[i];
+      const auto &config = getBiomeConfig(surface);
+      const bool boreal = config.decoration == worldgen::Decoration::Woodland &&
+          unit(treeHash(chunkX + x, chunkZ + z, m_seed + 36000)) < worldgen::spruceAffinity(b.temperature[i]);
+      const auto biome = boreal ? BIOME_SNOWY_TAIGA : surface;
       const float grove = worldgen::blend(-0.5f, 0.5f, b.forestDensityResults[i]);
       const float humidity = std::clamp((b.humidity[i] + 1.f) * 0.5f, 0.f, 1.f);
       const float probability = std::min(0.95f, config.treeDensity * 3.2f * (0.12f + grove)
@@ -2797,7 +2615,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const int y = support(x, z);
       if (y <= surfaceWaterLevel(i) || y + bounds.height >= CHUNK_HEIGHT || y > 195) continue;
       if (columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) > bounds.maxSlope) continue;
-      const auto ground = getVoxelTypeAt(chunkX + x, y, chunkZ + z, y, biome, b.temperature[i], 0.f, 0.f);
+      const auto ground = getVoxelTypeAt(chunkX + x, y, chunkZ + z, y, b.extBiomes[i],
+                                         b.temperature[i], 0.f, 0.f, surface, surfaceWaterLevel(i));
       if (!blockIsPlantableSurface(ground)) continue;
       // Broad trunks and exposed roots must be seated, not suspended on a ledge.
       bool seated = true;
@@ -2906,7 +2725,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     for (int x = -1; x <= CHUNK_SIZE; ++x)
     {
       const int i = extIndex(x, z);
-      const auto biome = b.extBiomes[i];
+      const auto biome = b.extSurfaceBiomes[i];
       const auto &config = getBiomeConfig(biome);
       const int y = support(x, z);
       if (y < 0) continue;
@@ -2933,10 +2752,12 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         continue;
       const float patch = worldgen::blend(-0.65f, 0.55f, b.treeNoiseResults[i]);
       const bool arid = config.decoration == worldgen::Decoration::Desert;
-      if (roll < (arid ? 0.035f : 0.08f + 0.30f * patch))
+      const float bank = std::max(0.f, -b.river[i]);
+      if (roll < (arid ? 0.035f : 0.08f + 0.30f * patch + 0.20f * bank))
       {
         TextureType plant = arid ? DRY_SHRUB : SHORT_GRASS;
-        if (!arid && (config.decoration == worldgen::Decoration::Woodland || config.palette == worldgen::Palette::Wet))
+        if (!arid && (bank > 0.5f || config.decoration == worldgen::Decoration::Woodland ||
+                      config.palette == worldgen::Palette::Wet))
           plant = FERN;
         if (!arid && ((hash >> 16) % (biome == BIOME_FLOWER_MEADOW ? 2u : 9u)) == 0u)
           plant = WILDFLOWER;
@@ -3178,10 +2999,6 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
   {
     if ((biome == BIOME_FROZEN_OCEAN || biome == BIOME_FROZEN_RIVER) &&
         worldY == waterLevel)
-      return TextureType::ICE;
-    // Frozen rivers: ice crust on the water surface in cold climates
-    // (temperature raw < -0.4 matches the cold band in determineBiome).
-    if (biome == BIOME_RIVER && temperature < -0.4f && worldY == waterLevel)
       return TextureType::ICE;
     return TextureType::WATER;
   }
