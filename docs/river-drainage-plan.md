@@ -1,41 +1,69 @@
-# Issue draft — Regional drainage and rivers above sea level
+# Regional drainage and rivers above sea level
 
-## Goal
+Generator v3 replaces the flat river mask. New worlds use v3. Worlds
+recorded with v1 or v2 are rejected because their sparse edits would be
+applied to different terrain. There is no automatic conversion.
 
-Allow upland streams, lakes and waterfalls to feed sea-level rivers while
-keeping terrain generation independent of chunk loading order. The v2 bed
-seals and underground lakes are the starting point. Surface water still uses
-Y=64 and the current river channel still uses Y=62.
+## Phase 4 — Drainage graph
 
-## Phase 4 — Prototype drainage
+Each 80 × 80 block cell has one seed-jittered node. Its rank is eight
+times the rounded pre-channel elevation plus a three-bit tie breaker.
+The lowest strictly lower neighbor among eight receives the flow. Equal
+ranks cannot form cycles. Ocean nodes and local minima terminate the path.
+A bounded upstream walk counts contributing cells up to six, including
+the node itself. This is a width proxy, not a measured volume of water.
+One quarter of potential headwaters are selected by hash. All nodes with
+inflow continue to a downstream link or a terminal pool.
 
-- Sample pre-channel relief on a coarse world-aligned grid. Define stable
-  shared outlets on region edges from the seed and coordinates.
-- Resolve downstream links, ties on flats and depressions. Require a decreasing
-  drainage rank, ending at an ocean outlet or a declared terminal lake.
-- Accumulate catchment area for discharge. Bound the work per region and
-  compare uncached generation cost and peak scratch memory against v2.
-- Export a diagnostic map of elevations, downstream links, basins and flow
-  accumulation before changing the voxel generator.
+Export the terrain and graph together with
+`test_terrain --atlas 256 32 1337 atlas.csv`. Use the downstream coordinates
+to follow a basin and compare node levels with the sampled water surface.
 
 ## Phase 5 — Elevated watercourses
 
-- Convert links to connected reaches with non-increasing integer water levels.
-  Keep level stretches, discrete falls, matching tributary junctions and
-  spillways for lakes. Scale width and depth with accumulated flow.
-- Share the channel bed and local water level between chunk cores, shells,
-  terrain queries, biome maps, freezing, vegetation and bed protection.
-  Distinguish intentional waterfall faces from uncontained banks.
-- Validate water rendering, swimming, spawning and crossings at different
-  elevations. Keep the existing flat-river test until its replacement checks
-  connectivity, downhill flow, containment and sea-level outlets.
+The local surface is three blocks below node elevation, clamped to
+Y=64–124. Curved reaches descend in up to eight steps between flat pools.
+Overlaps take the lower water surface and the deepest bed at equal levels.
+Ocean approaches reach sea level before the endpoint. Marking submerged
+channel cells prevents another bank from closing the mouth.
 
-## Phase 6 — Erosion and integration
+Chunk interiors, shells, point queries and biome maps use the same shaping
+pass. Bed seals, ice, vegetation and water placement use local levels.
+Waterfalls are static voxel columns. Terminal lakes do not overflow or
+respond to excavations. Dynamic flow remains outside this generator.
 
-- Shape valleys, banks, gravel bars, deltas and wetlands according to slope,
-  discharge and biome. Preserve coastlines away from outlets.
-- Compare multi-seed maps and flight captures from source to mouth. Check
-  negative coordinates, region corners, reversed generation order, parallel
-  generation, query parity and headless determinism.
-- Record budgets and decide generator version and save compatibility before
-  enabling new terrain. Dynamic fluid simulation is outside this proposal.
+## Phase 6 — Banks and integration
+
+Catchment size controls channel width and depth. Steep reaches cut sharper
+banks while humidity softens gentler slopes. Large mouths split around a
+bar. The generator leaves deep ocean relief intact at sea-level outlets.
+See [visual regression](visual-regression.md) for the four fixed views of
+steps, a lake, a confluence and a mouth.
+
+A development sweep over cells −23 through 22 on both axes found a
+four-connected path of non-increasing wet surface levels for all 2,187
+active links on seeds 1337, 863251 and 4217. This checked terrain samples,
+not every voxel or every seed. Six cases are retained in the terrain tests.
+
+### Generation cost
+
+Single-threaded MSVC /O2, seed 1337, 400 chunks per run on a 20 × 20 grid
+centered around the origin, median of three paired runs. Times include
+voxel generation and differences in terrain content.
+
+| Origin stride | v2 ms/chunk | v3 ms/chunk | Change |
+| --- | ---: | ---: | ---: |
+| 16 blocks, adjacent | 1.701 | 1.710 | +0.5% |
+| 496 blocks, low cache reuse | 1.463 | 1.596 | +9.1% |
+
+The drainage cache adds 1,024 entries of 52 bytes each per worker on
+this build (52 KiB). The shaping pass reuses the river and erosion scratch
+arrays. The upstream walk is bounded to six stack frames. These are storage
+bounds for the new work, not a process-wide peak memory measurement.
+
+### Follow-up
+
+Investigate the sparse sampling overhead before increasing catchment
+resolution. Extend coverage to long source-to-mouth flights and generated
+worlds with rare overlapping tributaries. A future spillway model would
+need a bounded way to route through depressions across region boundaries.

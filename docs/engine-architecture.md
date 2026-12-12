@@ -574,20 +574,20 @@ File: `src/Chunk/TerrainGenerator.hpp` / `TerrainGenerator.cpp`.
 ### Stack
 
 - **FastNoise2** node graphs (domain-warped continental, peaks/valleys and
-  ridge fields; temperature, humidity, caves and rivers)
+  ridge fields, temperature, humidity and caves)
 - Seeded; **thread-local** generators via `getThreadLocal(seed)` for worker safety  
 - `NOISE_OFFSET` avoids origin symmetry artifacts  
-- A 28x28 extended window keeps thermal erosion, biome tint smoothing,
+- A 56x56 extended window keeps thermal erosion, biome tint smoothing,
   border shells, and cross-chunk vegetation deterministic around the 16x16 core.
 - Terrain shaping includes erosion-driven badlands/cold plateaus, per-biome
-  3D surface perturbation, sharp mountain ridges, and flat two-block-deep
-  river channels with cold-climate ice.
+  3D surface perturbation, sharp mountain ridges and a world-aligned
+  drainage graph with stepped channels, lakes, estuaries and local ice.
 - Underground shaping combines the existing cheese and ravine fields with two
   ridged spaghetti fields and a low-frequency cavern field. The additional
   fields are sampled on a world-aligned half-resolution 3D grid below y=96,
   shared by the chunk core and border shell to bound cost and prevent seams.
-- A low-frequency 2D aquifer field selects dry or water-filled cavities and a
-  stable local water table (y=20..36). Lava owns the deep table through y=11;
+- A low-frequency moisture field and two layers of seeded basins select
+  supported cave lakes. Lava owns the deep table through y=11 and
   volcanic columns may contain deterministic pockets through y=24.
 - Deepslate transitions gradually below y=24. Ore start heights use uniform,
   high-biased, mid-triangular, or deep-triangular distributions; emerald is
@@ -617,7 +617,8 @@ Biome selection is a multi-noise pipeline:
 2. A temperature × humidity matrix selects the primary climate biome.
 3. Weirdness, erosion, and local relief select structured variants and rare
    biomes without changing chunk-order determinism.
-4. River noise overrides land where the carved channel reaches sea level.
+4. River reaches override land at their local level. Deep submerged mouths
+   keep their marine biome. See [regional drainage](river-drainage-plan.md).
 
 The 31 biomes include the original climate set plus flower meadows, cherry
 groves, autumn and redwood forests, mangrove swamps, bamboo jungles, moors,

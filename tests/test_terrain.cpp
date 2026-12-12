@@ -20,6 +20,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <queue>
 #include <string>
 #include <thread>
 #include <vector>
@@ -669,50 +670,123 @@ static void testBorderTrunks()
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 rivers: the biome channel has a stable two-block water column.
-// ---------------------------------------------------------------------------
-
-static void testFlatRiverChannels()
+// Check the rasterized path independently of the abstract drainage rank.
+// A raised bank or an overlapping tributary must not sever a mouth.
+static void testReachConnectivity()
 {
-	constexpr int kSeed = 1337;
-	constexpr int kRiverbedY = TerrainGenerator::SEA_LEVEL - 2;
-	int riverColumns = 0;
-	TerrainGenerator gen(kSeed);
-
-	for (int cx = -4; cx < 4; ++cx)
+	for (const auto &[seed, x, z] : std::array<std::array<int, 3>, 6>{{
+		{1337, -119, -279}, {863251, 279, -108}, {863251, 290, 40},
+		{4217, 114, -278}, {4217, 275, -209}, {1337, -1083, -1400}}})
 	{
-		for (int cz = -4; cz < 4; ++cz)
+		TerrainGenerator gen(seed);
+		const int cx = worldgen::drainageCell(x), cz = worldgen::drainageCell(z);
+		const auto from = gen.drainageNode(cx, cz);
+		const auto to = gen.drainageNode(cx + from.dx, cz + from.dz);
+		CHECK(!from.terminal(), "regression reach has a downstream endpoint");
+		std::map<std::pair<int,int>, int> levels;
+		std::queue<std::pair<int,int>> pending;
+		pending.emplace(from.x, from.z);
+		levels[{from.x, from.z}] = gen.getTerrainSample(from.x, from.z).waterLevel;
+		bool connected = false;
+		while (!pending.empty())
 		{
-			ChunkData data = gen.generateChunk(cx * CHUNK_SIZE, cz * CHUNK_SIZE);
-			for (int z = 0; z < CHUNK_SIZE; ++z)
+			const auto [u,v] = pending.front();
+			pending.pop();
+			if (u == to.x && v == to.z) { connected = true; break; }
+			for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
 			{
-				for (int x = 0; x < CHUNK_SIZE; ++x)
+				const int a = u + delta.x, b = v + delta.y;
+				if (a < std::min(from.x,to.x)-17 || a > std::max(from.x,to.x)+17 ||
+					b < std::min(from.z,to.z)-17 || b > std::max(from.z,to.z)+17) continue;
+				if (levels.contains({a,b})) continue;
+				const int level = gen.getTerrainSample(a,b).waterLevel;
+				if (level < to.level || level > levels.at({u,v})) continue;
+				levels.emplace(std::pair{a,b}, level);
+				pending.emplace(a,b);
+			}
+		}
+		CHECK(connected, "unbroken descending water path to downstream junction");
+	}
+}
+
+// Drainage links and the corresponding generated fluid volumes.
+static void testRiverChannels()
+{
+	constexpr int sea = TerrainGenerator::SEA_LEVEL;
+	int inland = 0, outlets = 0, lakes = 0, junctions = 0, falls = 0, seams = 0;
+	for (int seed : {1337, 4217, 863251})
+	{
+		TerrainGenerator gen(seed);
+		int checked = 0;
+		for (int cz = -12; cz <= 12; ++cz)
+		for (int cx = -12; cx <= 12; ++cx)
+		{
+			const auto n = gen.drainageNode(cx, cz);
+			CHECK(worldgen::drainageCell(n.x) == cx && worldgen::drainageCell(n.z) == cz,
+				  "junction belongs to its world cell");
+			if (n.terminal())
+			{
+				lakes += n.elevation > sea && n.flow > 1;
+				continue;
+			}
+			const auto d = gen.drainageNode(cx + n.dx, cz + n.dz);
+			CHECK(n.rank > d.rank && n.level >= d.level, "strict drainage rank and downhill water");
+			CHECK(d.flow >= std::min(n.flow + 1, 6), "downstream discharge includes upstream catchment");
+			outlets += d.elevation <= sea;
+			junctions += n.flow >= 4;
+			if (n.flow < 2 || n.level <= sea || checked >= 36) continue;
+			++checked;
+			// Alternate between junctions and mid-reach chunks so that the
+			// sample covers both flat tributary pools and steep drops.
+			const int px = checked % 2 ? n.x : (n.x + d.x) / 2;
+			const int pz = checked % 2 ? n.z : (n.z + d.z) / 2;
+			const int x0 = px - int(uint32_t(px) % CHUNK_SIZE);
+			const int z0 = pz - int(uint32_t(pz) % CHUNK_SIZE);
+			const auto data = gen.generateChunk(x0, z0);
+			const auto at = [&](int x, int y, int z) {
+				if (x < 0 || z < 0 || x >= CHUNK_SIZE || z >= CHUNK_SIZE)
+					return TextureType(data.borderVoxels[borderIndex(x, y, z)]);
+				return TextureType(data.voxels[voxelIndex(x, y, z)].type);
+			};
+			CHECK(gen.getTerrainSample(n.x, n.z).waterLevel == n.level, "upstream junction stage matches map");
+			for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int x = 0; x < CHUNK_SIZE; ++x)
+			{
+				const int i = z * CHUNK_SIZE + x;
+				if (data.biomes[i] != BIOME_RIVER && data.biomes[i] != BIOME_FROZEN_RIVER) continue;
+				const auto sample = gen.getTerrainSample(x0 + x, z0 + z);
+				const int y = sample.waterLevel;
+				// The height map includes solid ice. The terrain query gives
+				// the bed before the water column and ice crust are added.
+				const int highest = at(x,y,z) == ICE ? y : sample.postErosionHeight;
+				CHECK(y >= sea && data.heightMap[i] == highest &&
+					  sample.postErosionHeight <= y - 2, "channel bed and point query agree");
+				CHECK(blockContainsWater(at(x,y-1,z)), "water below local surface");
+				CHECK(at(x,y,z) == WATER || at(x,y,z) == ICE, "local surface is water or ice");
+				inland += y > sea;
+				for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
 				{
-					const int column = z * CHUNK_SIZE + x;
-					if (data.biomes[column] != BIOME_RIVER &&
-						data.biomes[column] != BIOME_FROZEN_RIVER)
-						continue;
-
-					++riverColumns;
-					CHECK(data.heightMap[column] <= kRiverbedY,
-						  "river solid surface does not rise into the two-block channel");
-
-					const auto belowSurface = static_cast<TextureType>(
-						data.voxels[voxelIndex(x, TerrainGenerator::SEA_LEVEL - 1, z)].type);
-					const auto surface = static_cast<TextureType>(
-						data.voxels[voxelIndex(x, TerrainGenerator::SEA_LEVEL, z)].type);
-					CHECK(belowSurface == WATER || belowSurface == SEAGRASS,
-						  "river channel contains water below the surface");
-					CHECK(surface == WATER || surface == ICE,
-						  "river surface is water or cold-climate ice");
+					const int u = x + delta.x, v = z + delta.y;
+					if (u < 0 || v < 0 || u >= CHUNK_SIZE || v >= CHUNK_SIZE) ++seams;
+					if (at(u,y,v) != AIR) continue;
+					const auto downstream = gen.getTerrainSample(x0 + u, z0 + v);
+					const int lower = downstream.waterLevel;
+					CHECK(lower >= sea && lower < y, "exposed water only at a descending step");
+					if (lower >= sea && lower < y)
+					{
+						CHECK(blockContainsWater(at(x,lower,z)) &&
+							  (blockContainsWater(at(u,lower,v)) || at(u,lower,v) == ICE),
+							  "waterfall connects to its plunge pool");
+						++falls;
+					}
 				}
 			}
 		}
 	}
-
-	CHECK(riverColumns >= 32, "river regression sample contains enough river columns");
-	std::cout << "flat rivers: " << riverColumns
-			  << " two-block channel columns validated\n";
+	CHECK(inland > 100 && seams && falls && lakes && junctions && outlets,
+		  "river coverage includes uplands, seams, falls, basins, tributaries and mouths");
+	std::cout << "river columns above sea=" << inland << " fall faces=" << falls
+			  << " seam faces=" << seams << " mouths=" << outlets << '\n';
 }
 
 static void testSealedBedsAndCaveLakes()
@@ -968,7 +1042,10 @@ static void testOasisPonds()
 		{
 			if (region[static_cast<size_t>(z) * kRegionSize + x] != BIOME_OASIS)
 				continue;
-
+			// Spend the chunk budget on pond cores, not the dry palm belt.
+			const auto pond = gen.getTerrainSample((x - kHalfRegion) * CHUNK_SIZE,
+												  (z - kHalfRegion) * CHUNK_SIZE);
+			if (pond.waterLevel != TerrainGenerator::SEA_LEVEL) continue;
 			ChunkData data = gen.generateChunk((x - kHalfRegion) * CHUNK_SIZE,
 											  (z - kHalfRegion) * CHUNK_SIZE);
 			++generatedChunks;
@@ -1377,11 +1454,12 @@ static void testWorldInvariants()
 						  (data.foliageColors[col] >> 24) == 255u,
 					  "packed biome colors have alpha 255");
 
-				// No water above sea level
+				// Elevated surface water must belong to a generated channel.
 				for (int y = TerrainGenerator::SEA_LEVEL + 1; y < CHUNK_HEIGHT; ++y)
 				{
-					CHECK(data.voxels[voxelIndex(x, y, z)].type != WATER,
-						  "no water above sea level");
+					CHECK(data.voxels[voxelIndex(x, y, z)].type != WATER ||
+						  data.biomes[col] == BIOME_RIVER || data.biomes[col] == BIOME_FROZEN_RIVER,
+						  "elevated water belongs to a river");
 				}
 			}
 		}
@@ -2803,7 +2881,8 @@ int main(int argc, char **argv)
 	testTerrainProfilingDoesNotChangeOutput();
 	testBorderConsistency();
 	testBorderTrunks();
-	testFlatRiverChannels();
+	testRiverChannels();
+	testReachConnectivity();
 	testSealedBedsAndCaveLakes();
 	testBiomeRegistry();
 	testBiomeQueryConsistency();

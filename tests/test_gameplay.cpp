@@ -2038,7 +2038,8 @@ void testPlaceSelectedBlockMatrix(ThreadPool &pool)
 
 	glm::ivec3 cell{};
 	TextureType type = AIR;
-	CHECK(findLandCell(*sim.world(), static_cast<int>(std::floor(boot.x)),
+	// Reserve the player's spawn column for the overlap case below.
+	CHECK(findLandCell(*sim.world(), static_cast<int>(std::floor(boot.x)) + 3,
 					   static_cast<int>(std::floor(boot.z)), cell, type),
 		  "place fixture: land cell found");
 

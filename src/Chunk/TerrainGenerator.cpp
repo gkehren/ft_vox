@@ -398,15 +398,6 @@ void TerrainGenerator::setupBiomeNoise()
   weirdScale->SetSource(weirdFractal);
   weirdScale->SetScale(0.0015f); // Reduced from 0.003 → larger weirdness patches
   m_weirdnessNoise = weirdScale;
-
-  auto riverBase = FastNoise::New<FastNoise::OpenSimplex2>();
-  auto riverFractal = FastNoise::New<FastNoise::FractalFBm>();
-  riverFractal->SetSource(riverBase);
-  riverFractal->SetOctaveCount(2);
-  auto riverScale = FastNoise::New<FastNoise::DomainScale>();
-  riverScale->SetSource(riverFractal);
-  riverScale->SetScale(0.003f);
-  m_riverNoise = riverScale;
 }
 
 void TerrainGenerator::setupCaveNoise()
@@ -726,25 +717,43 @@ inline bool isMountainBiome(BiomeType biome)
 
 // Protect beds and the sides of abrupt underwater steps. Read the same
 // eroded halo for core voxels, border replicas and vegetation support.
-inline int bedSealBase(int i)
+inline int surfaceWaterLevel(int i)
 {
-  constexpr int sea = TerrainGenerator::SEA_LEVEL;
-  int base = sea + 1;
+  return std::max(TerrainGenerator::SEA_LEVEL, int(s_genBuffers.river[i]));
+}
+
+inline float perturbation(int i)
+{
+  if (s_genBuffers.river[i] != 0.f) return 0.f;
+  return TerrainGenerator::getBiomeConfig(s_genBuffers.extBiomes[i]).surfacePerturbAmp;
+}
+
+struct BedSeal
+{
+  int base = CHUNK_HEIGHT;
+  int top = 0;
+  bool contains(int y) const { return y >= base && y <= top; }
+};
+
+inline BedSeal bedSeal(int i)
+{
+  BedSeal seal;
   for (int offset : {0, -1, 1, -EXT_SIZE, EXT_SIZE})
   {
     const int j = i + offset;
+    const int level = surfaceWaterLevel(j);
     int h = s_genBuffers.extHeights[j];
-    if (h <= sea + 12)
-      h -= int(std::ceil(TerrainGenerator::getBiomeConfig(s_genBuffers.extBiomes[j]).surfacePerturbAmp));
-    if (h < sea)
-      base = std::min(base, h - std::min(12, 5 + (sea - h) / 4) + 1);
+    if (h <= level + 12) h -= int(std::ceil(perturbation(j)));
+    if (h >= level) continue;
+    seal.base = std::min(seal.base, h - std::min(12, 5 + (level - h) / 4) + 1);
+    seal.top = std::max(seal.top, level);
   }
-  return base;
+  return seal;
 }
 
 struct CaveColumn
 {
-  int sealBase;
+  BedSeal seal;
   uint64_t water;
   uint64_t lining;
 
@@ -759,13 +768,13 @@ inline CaveColumn caveColumn(int i)
   // an adjacent column is owned by a different chunk. The top stays open.
   const uint64_t shell = (water >> 1) | lake[i-1] | lake[i+1] |
                          lake[i-EXT_SIZE] | lake[i+EXT_SIZE];
-  return {bedSealBase(i), water, shell & ~water};
+  return {bedSeal(i), water, shell & ~water};
 }
 
 inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
                               const CaveColumn &column, TextureType rock)
 {
-  if (worldY <= TerrainGenerator::SEA_LEVEL && worldY >= column.sealBase)
+  if (column.seal.contains(worldY))
     return rock;
   if (worldY <= 36)
   {
@@ -947,13 +956,147 @@ void TerrainGenerator::sampleTerrainColumnFields(
                                     extWidth, extHeight, step, m_seed + 7000);
   m_weirdnessNoise->GenUniformGrid2D(buffers.weirdness, extStartX, extStartZ,
                                      extWidth, extHeight, step, m_seed + 8000);
-  m_riverNoise->GenUniformGrid2D(buffers.river, extStartX, extStartZ,
-                                 extWidth, extHeight, step, m_seed + 9000);
-
   if (m_activeProfile)
     m_activeProfile->noise2DMs +=
         std::chrono::duration<double, std::milli>(Clock::now() - noise2DStart)
             .count();
+}
+
+worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) const
+{
+  auto relief = [this](int x, int z) {
+    const float px = float(x) + NOISE_OFFSET, pz = float(z) + NOISE_OFFSET;
+    return calculateHeightFloat(
+        m_continentalNoise->GenSingle2D(px, pz, m_seed),
+        m_erosionNoise->GenSingle2D(px, pz, m_seed + 1000),
+        m_peaksValleysNoise->GenSingle2D(px, pz, m_seed + 2000),
+        m_ridgeNoise->GenSingle2D(px, pz, m_seed + 3000),
+        m_weirdnessNoise->GenSingle2D(px, pz, m_seed + 8000),
+        m_temperatureNoise->GenSingle2D(px, pz, m_seed + 6000),
+        m_humidityNoise->GenSingle2D(px, pz, m_seed + 7000));
+  };
+  return worldgen::Drainage(m_seed, SEA_LEVEL, relief).node(cellX, cellZ);
+}
+
+// Rasterize after thermal erosion so a steep bank cannot dump material
+// back into a channel. Positive river values are integer water levels,
+// negative values are dry bank influence. Reuse erosion scratch for relief.
+void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0,
+                                   int w, int h) const
+{
+  std::copy_n(b.heightMap, w * h, b.erosionTemp);
+  std::fill_n(b.river, w * h, 0.f);
+  const int x1 = x0 + w - 1, z1 = z0 + h - 1;
+  // Junctions sit at least 28 blocks inside their cell. Include upstream
+  // neighbors plus the bank shoulder around a bend.
+  constexpr int pad = 40;
+  const int minX = worldgen::drainageCell(x0 - pad) - 1;
+  const int minZ = worldgen::drainageCell(z0 - pad) - 1;
+  const int maxX = worldgen::drainageCell(x1 + pad) + 1;
+  const int maxZ = worldgen::drainageCell(z1 + pad) + 1;
+  for (int cz = minZ; cz <= maxZ; ++cz)
+    for (int cx = minX; cx <= maxX; ++cx)
+    {
+      const auto a = drainageNode(cx, cz);
+      if (a.elevation <= SEA_LEVEL) continue;
+      // Some headwaters remain dry. Every reach receiving inflow continues
+      // to its outlet, including across chunk and region boundaries.
+      if (a.flow == 1 && (a.terminal() || (a.hash & 3u) != 0u)) continue;
+      const auto d = drainageNode(cx + a.dx, cz + a.dz);
+      const int left = std::max(x0, std::min(a.x, d.x) - pad);
+      const int right = std::min(x1, std::max(a.x, d.x) + pad);
+      const int front = std::max(z0, std::min(a.z, d.z) - pad);
+      const int back = std::min(z1, std::max(a.z, d.z) + pad);
+      if (left > right || front > back) continue;
+      const bool lake = a.terminal();
+      const bool mouth = d.elevation <= SEA_LEVEL;
+      const int drop = a.level - d.level;
+      const int steps = std::clamp(drop, 1, 8);
+      const float bend = float(int((a.hash >> 12) % 23) - 11);
+      const float vx = float(d.x - a.x), vz = float(d.z - a.z);
+      const float span = lake ? 1.f : std::sqrt(vx * vx + vz * vz);
+      const float ux = lake ? 1.f : vx / span, uz = vz / span;
+      const float meander = float(int((a.hash >> 20) % 17) - 8);
+      const float width = lake ? 6.f + a.flow : 1.65f + 0.60f * a.flow;
+      const float shoulder = 7.f + 1.25f * a.flow;
+      for (int z = front; z <= back; ++z)
+        for (int x = left; x <= right; ++x)
+        {
+          const int i = (z - z0) * w + x - x0;
+          const float along = float(x - a.x) * ux + float(z - a.z) * uz;
+          const float t = lake ? 0.f : std::clamp(along / span, 0.f, 1.f);
+          const float cross = float(z - a.z) * ux - float(x - a.x) * uz;
+          // Straighten the approaches to a junction. Converging reaches
+          // should share a pool before their banks overlap at unequal levels.
+          const float envelope = 4.f * t * (1.f - t);
+          const float center = (bend + meander * (2.f * t - 1.f)) * envelope * envelope;
+          // Split the largest mouths around a central gravel bar.
+          const float fan = mouth && a.flow >= 4
+              ? worldgen::blend(0.48f, 0.75f, t) * (1.f - worldgen::blend(0.87f, 1.f, t)) : 0.f;
+          const float lateral = std::abs(cross - center) - fan * 7.f;
+          const float end = along - t * span;
+          const float distance = std::sqrt(lateral * lateral + end * end * (lake ? 0.60f : 1.f));
+          // A broad flat reach spills into a narrower channel.
+          const float pool = !lake && a.flow >= 4 ? 4.f * (1.f - worldgen::blend(0.f, 0.17f, t)) : 0.f;
+          const float radius = width + pool + std::clamp(b.weirdness[i], -1.f, 1.f) * 0.65f - fan * 1.3f;
+          const float bank = distance - radius;
+          if (bank > shoulder) continue;
+          // Leave flat pools at both ends so all tributaries meet at the
+          // node's level. The last part of an estuary meets the ocean.
+          const float grade = worldgen::blend(0.14f, mouth ? 0.68f : 0.86f, t);
+          const int step = int(std::round(grade * steps));
+          const int level = a.level - (step * drop + steps / 2) / steps;
+          const float raw = b.erosionTemp[i];
+          // Mark the submerged continuation as wet as well. Otherwise the
+          // bank stencil raises a dam between the last step and open sea.
+          if (raw < SEA_LEVEL - 2 && level == SEA_LEVEL)
+          {
+            if (bank <= 0.f)
+            {
+              b.river[i] = float(SEA_LEVEL);
+              b.heightMap[i] = raw;
+            }
+            continue;
+          }
+          if (bank <= 0.f)
+          {
+            const int depth = 2 + int((1.f - distance / radius) * (a.flow * 0.5f + int(lake)));
+            // Merge at the lower stage so the deeper tributary cannot
+            // dam the other stream as their rasterized footprints meet.
+            if (b.river[i] <= 0.f || level < b.river[i])
+            {
+              b.heightMap[i] = float(level - depth);
+              b.river[i] = float(level);
+            }
+            else if (level == b.river[i])
+              b.heightMap[i] = std::min(b.heightMap[i], float(level - depth));
+          }
+          else
+          {
+            const float influence = 1.f - worldgen::blend(0.f, shoulder, bank);
+            if (b.river[i] > 0.f || influence <= -b.river[i]) continue;
+            b.river[i] = -influence;
+            const float slope = drop > 10 ? 0.8f : 0.24f - 0.18f * b.humidity[i];
+            b.heightMap[i] = std::lerp(raw, level + 0.5f + bank * slope, influence);
+          }
+        }
+    }
+
+  // Close the sides and extend the high column down into the plunge pool
+  // at a fall. Only the immutable level field participates in this stencil.
+  for (int z = 1; z < h - 1; ++z)
+    for (int x = 1; x < w - 1; ++x)
+    {
+      const int i = z * w + x;
+      for (int j : {i - 1, i + 1, i - w, i + w})
+      {
+        if (b.river[j] <= 0.f) continue;
+        if (b.river[i] > 0.f)
+          b.heightMap[i] = std::min(b.heightMap[i], b.river[j] - 1.f);
+        else if (b.river[j] > SEA_LEVEL)
+          b.heightMap[i] = std::max(b.heightMap[i], b.river[j]);
+      }
+    }
 }
 
 void TerrainGenerator::calculateTerrainHeights(
@@ -976,7 +1119,7 @@ void TerrainGenerator::calculateTerrainHeights(
     buffers.heightMap[i] = calculateHeightFloat(
         buffers.continental[i], buffers.erosion[i],
         buffers.peaksValleys[i], buffers.ridge[i],
-        buffers.river[i], buffers.weirdness[i], buffers.temperature[i], buffers.humidity[i]);
+        buffers.weirdness[i], buffers.temperature[i], buffers.humidity[i]);
   }
 }
 
@@ -997,14 +1140,18 @@ BiomeType TerrainGenerator::evaluateBiomeAt(
   const float temperature = std::clamp(buffers.temperature[extIndex], -1.0f, 1.0f);
   const float humidity = std::clamp(buffers.humidity[extIndex], -1.0f, 1.0f);
   const float weirdness = std::clamp(buffers.weirdness[extIndex], -1.0f, 1.0f);
-  const float riverVal = buffers.river[extIndex];
+  const bool channel = buffers.river[extIndex] > 0.f &&
+      !(buffers.river[extIndex] == SEA_LEVEL && buffers.erosionTemp[extIndex] < SEA_LEVEL - 2);
   const float erosion = std::clamp(buffers.erosion[extIndex], -1.0f, 1.0f);
   const float pv = std::clamp(buffers.peaksValleys[extIndex], -1.0f, 1.0f);
 
   const int height = std::clamp(static_cast<int>(std::round(buffers.heightMap[extIndex])), 1, static_cast<int>(CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN));
 
+  if (buffers.river[extIndex] < -0.75f && humidity > 0.32f &&
+      temperature > -0.25f && height >= SEA_LEVEL && height < SEA_LEVEL + 18)
+    return BIOME_SWAMP;
   return determineBiome(temperature, humidity, weirdness,
-                        continental, erosion, pv, riverVal, height);
+                        continental, erosion, pv, channel, height);
 }
 
 void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
@@ -1050,7 +1197,7 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
               sampleCoarseUnderground(s_genBuffers.spaghettiB.data(), x, y, z),
               sampleCoarseUnderground(s_genBuffers.cavern.data(), x, y, z), true);
         };
-        if (level + 1 >= bedSealBase(i) || !openAt(level + 1)) continue;
+        if (level + 1 >= bedSeal(i).base || !openAt(level + 1)) continue;
         // Follow a descending floor within this stratum, leaving headroom
         // above the lower lake and a rock buffer above the lava table.
         while (level - depth >= floorLimit && openAt(level - depth)) ++depth;
@@ -1115,6 +1262,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       EXTENDED_SIZE, EXTENDED_SIZE, 1.0f);
   calculateTerrainHeights(buffers, EXTENDED_SIZE, EXTENDED_SIZE);
   applyCanonicalErosion(buffers.heightMap, EXTENDED_SIZE, EXTENDED_SIZE, buffers.erosionTemp);
+  shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE);
 
   const auto aquiferStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
@@ -1146,11 +1294,6 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       BiomeType biome = evaluateBiomeAt(buffers, extIndex);
       int height = std::clamp(static_cast<int>(std::round(extHeightMap[extIndex])), 1, static_cast<int>(CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN));
 
-      // Only the water channel has a discrete final floor. Regional
-      // terraces and pond transitions are already in the shared height field.
-      if (biome == BIOME_RIVER || biome == BIOME_FROZEN_RIVER)
-        height = SEA_LEVEL - 2;
-
       extBiomes[extIndex] = biome;
       extHeights[extIndex] = height;
 
@@ -1171,8 +1314,14 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       const int dx = static_cast<int>(hash % 5u) + static_cast<int>((hash >> 8) % 5u) - 4;
       const int dz = static_cast<int>((hash >> 16) % 5u) + static_cast<int>((hash >> 24) % 5u) - 4;
       const auto other = extBiomes[(z + dz) * EXT_SIZE + x + dx];
+      if (riverResults[i] < -0.90f && s_genBuffers.humidity[i] < 0.25f &&
+          extHeights[i] > SEA_LEVEL && extHeights[i] < 150 && hash % 5u != 0u)
+      {
+        s_genBuffers.extSurfaceBiomes[i] = BIOME_BEACH;
+        continue;
+      }
       // Shore and snow policies stay with their own column.
-      s_genBuffers.extSurfaceBiomes[i] = extHeights[i] > SEA_LEVEL + 2 &&
+      s_genBuffers.extSurfaceBiomes[i] = riverResults[i] == 0.f && extHeights[i] > SEA_LEVEL + 2 &&
           getBiomeConfig(other).palette != worldgen::Palette::Marine ? other : extBiomes[i];
     }
 
@@ -1191,7 +1340,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
 
       chunkData.biomes[localIndex] = extBiomes[extIndex];
       chunkData.heightMap[localIndex] = extHeights[extIndex];
-      maxSurfaceHeight = std::max(maxSurfaceHeight, extHeights[extIndex]);
+      maxSurfaceHeight = std::max({maxSurfaceHeight, extHeights[extIndex], int(riverResults[extIndex])});
 
       uint32_t rSumG = 0, gSumG = 0, bSumG = 0;
       uint32_t rSumF = 0, gSumF = 0, bSumF = 0;
@@ -1303,7 +1452,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
 
       // 3D surface perturbation amplitude (overhangs/cliffs) for this biome
-      const float perturbAmp = getBiomeConfig(biome).surfacePerturbAmp;
+      const float perturbAmp = perturbation(extIndex);
 
       int actualMaxHeight = 0;
       const auto column = caveColumn(extIndex);
@@ -1355,7 +1504,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         // Single call (review §4.5): both branches of the old density test
         // invoked getVoxelTypeAt with identical arguments; only the cave
         // carve below is density-gated.
-        type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex]);
+        type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex], surfaceWaterLevel(extIndex));
         if (density >= 0.0f && inNoiseBand && type != TextureType::BEDROCK && type != TextureType::WATER)
         {
           if (column.inLake(y) || shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
@@ -1634,7 +1783,7 @@ BiomeType matrixBiome(const ClimateBiomeMatrix &matrix, ClimateBand climate,
 
 BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
                                            float weirdness, float continental,
-                                           float erosion, float pv, float riverVal, int height) const
+                                           float erosion, float pv, bool channel, int height) const
 {
   const float temp = std::clamp((temperature + 1.0f) * 0.5f, 0.0f, 1.0f);
   const float humid = std::clamp((humidity + 1.0f) * 0.5f, 0.0f, 1.0f);
@@ -1664,17 +1813,8 @@ BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
           (reliefFactor - 0.5f) * 0.04f,
       0.0f, 1.0f);
 
-  // Rivers only form in carved valleys that reach the water band. The width
-  // formula is shared with calculateHeightFloat().
-  const float dynamicWidth = worldgen::riverWidth(weirdness);
-  const float waterWidth = dynamicWidth * 0.4f;
-
-  if (std::abs(riverVal) < waterWidth && height <= SEA_LEVEL + 1)
-  {
-    if (terrainBand == TerrainBand::Ocean)
-      return climateBand == ClimateBand::Cold ? BIOME_FROZEN_OCEAN : BIOME_OCEAN;
+  if (channel)
     return temp < 0.32f ? BIOME_FROZEN_RIVER : BIOME_RIVER;
-  }
 
   switch (terrainBand)
   {
@@ -1813,13 +1953,15 @@ TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, i
   sampleTerrainColumnFields(buffers, extStartX, extStartZ, EXT_W, EXT_H, 1.0f);
   calculateTerrainHeights(buffers, EXT_W, EXT_H);
   applyCanonicalErosion(buffers.heightMap, EXT_W, EXT_H, buffers.erosionTemp);
+  shapeRivers(buffers, worldX - HALO, worldZ - HALO, EXT_W, EXT_H);
 
   constexpr int centerIndex = HALO * EXT_W + HALO;
   const auto biome = evaluateBiomeAt(buffers, centerIndex);
-  const int height = biome == BIOME_RIVER || biome == BIOME_FROZEN_RIVER ? SEA_LEVEL - 2 :
+  const int height =
       std::clamp(static_cast<int>(std::round(heightMap[centerIndex])), 1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
   return {height, biome, cont[centerIndex], erosion[centerIndex], weird[centerIndex],
-          temp[centerIndex], humid[centerIndex], river[centerIndex],
+          temp[centerIndex], humid[centerIndex],
+          river[centerIndex] > 0.f ? int(river[centerIndex]) : (height < SEA_LEVEL ? SEA_LEVEL : 0),
           worldgen::reliefWeights(erosion[centerIndex], weird[centerIndex])};
 }
 
@@ -2026,6 +2168,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
     applyCanonicalErosion(buffers.heightMap, static_cast<int>(denseWidth),
                           static_cast<int>(denseHeight), buffers.erosionTemp);
 
+    shapeRivers(buffers, denseStartX, denseStartZ, int(denseWidth), int(denseHeight));
     fillOutputFromDense(buffers, denseStartX, denseStartZ,
                         static_cast<int>(denseWidth),
                         0, tile.width - 1, 0, tile.height - 1);
@@ -2119,6 +2262,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
         applyCanonicalErosion(buffers.heightMap, static_cast<int>(tDenseW),
                               static_cast<int>(tDenseH), buffers.erosionTemp);
 
+        shapeRivers(buffers, tDenseStartX, tDenseStartZ, int(tDenseW), int(tDenseH));
         fillOutputFromDense(buffers, tDenseStartX, tDenseStartZ,
                             static_cast<int>(tDenseW), x0, x1, z0, z1);
         ++stats.denseTiles;
@@ -2157,7 +2301,7 @@ static constexpr float ROCKY_SLOPE_THRESHOLD = 2.0f;
 // static constexpr int   HEIGHT_CEILING_MARGIN =  32; // Moved up
 
 float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
-    float peaksValleys, float ridge, float riverVal, float weirdness,
+    float peaksValleys, float ridge, float weirdness,
     float temperature, float humidity) const
 {
   using worldgen::blend;
@@ -2196,23 +2340,8 @@ float TerrainGenerator::calculateHeightFloat(float continental, float erosion,
   relief = std::lerp(relief, cone, volcanic);
   const float ocean = -28.f + pv * 6.f + 14.f * blend(-0.7f, -0.45f, continental);
   float height = std::lerp(ocean, relief * (0.25f + 0.75f * inland), land);
-  const float valley = 1.f - blend(0.f, worldgen::riverWidth(weirdness) * 2.5f, std::abs(riverVal));
-  const float channel = 1.f - blend(worldgen::riverWidth(weirdness) * 0.25f,
-                                    worldgen::riverWidth(weirdness), std::abs(riverVal));
-  if (height > -2.f)
-    height = std::lerp(height - valley * std::min(24.f, height + 2.f), -2.f, channel);
   return std::clamp(SEA_LEVEL + height, 8.f, 220.f);
 }
-
-int TerrainGenerator::calculateHeight(float continental, float erosion,
-                                      float peaksValleys, float ridge, float riverVal, float weirdness) const
-{
-  float heightFloat = calculateHeightFloat(continental, erosion, peaksValleys, ridge, riverVal, weirdness);
-  return std::clamp(static_cast<int>(std::round(heightFloat)), 1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
-}
-
-// (review §4.5: the dead applyErosion wrapper was removed — every caller
-// uses applyCanonicalErosion directly.)
 
 void TerrainGenerator::applyCanonicalErosion(float *heightMap, int width, int height,
                                             float *tempBuffer) const
@@ -2403,8 +2532,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     const int i = extIndex(x, z);
     if (supports[i] != -2) return supports[i];
     const int h = b.extHeights[i];
-    const auto biome = b.extBiomes[i];
-    const float amp = getBiomeConfig(biome).surfacePerturbAmp;
+    const float amp = perturbation(i);
     const float wx = static_cast<float>(chunkX + x) + NOISE_OFFSET;
     const float wz = static_cast<float>(chunkZ + z) + NOISE_OFFSET;
     for (int y = std::min(CHUNK_HEIGHT - 1, h + static_cast<int>(std::ceil(amp))); y >= h - 5; --y)
@@ -2416,7 +2544,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (density < 0.f) continue;
       const float cave = m_caveNoise->GenSingle3D(wx, static_cast<float>(y), wz, m_seed + 4000);
       const float ravine = m_ravineNoise->GenSingle3D(wx, static_cast<float>(y), wz, m_seed + 5000);
-      if ((y > SEA_LEVEL || y < bedSealBase(i)) &&
+      if (!bedSeal(i).contains(y) &&
           shouldCarveCave(y, h, cave, ravine, 0.f, 0.f, 0.f, false)) continue;
       return supports[i] = y;
     }
@@ -2453,7 +2581,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       auto bounds = mature ? worldgen::matureTree : worldgen::smallTree;
       if (biome == BIOME_REDWOOD_FOREST) bounds.height = 33;
       const int y = support(x, z);
-      if (y <= SEA_LEVEL || y + bounds.height >= CHUNK_HEIGHT || y > 195) continue;
+      if (y <= surfaceWaterLevel(i) || y + bounds.height >= CHUNK_HEIGHT || y > 195) continue;
       if (columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) > bounds.maxSlope) continue;
       const auto ground = getVoxelTypeAt(chunkX + x, y, chunkZ + z, y, biome, b.temperature[i], 0.f, 0.f);
       if (!blockIsPlantableSurface(ground)) continue;
@@ -2506,7 +2634,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
               setIf(x + dx, base + k, z + dz, WATER, coral);
           }
       }
-      if (y <= SEA_LEVEL || y > 210) continue;
+      if (y <= surfaceWaterLevel(i) || y > 210) continue;
       const float slope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, i);
       if (slope > worldgen::groundProp.maxSlope) continue;
       if (biome == BIOME_ICE_SPIKES && unit(hash) < 0.035f)
@@ -2570,22 +2698,23 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (y < 0) continue;
       const uint32_t hash = treeHash(chunkX + x, chunkZ + z, m_seed + 33000);
       const float roll = unit(hash);
-      if (y < SEA_LEVEL && featureVoxel(data, x, y + 1, z) == WATER)
+      const int waterLevel = surfaceWaterLevel(i);
+      if (y < waterLevel && featureVoxel(data, x, y + 1, z) == WATER)
       {
-        if (biome == BIOME_OCEAN && roll < 0.018f && y < SEA_LEVEL - 4)
+        if (biome == BIOME_OCEAN && roll < 0.018f && y < waterLevel - 4)
         {
-          const int h = std::min(SEA_LEVEL - y - 1, 2 + static_cast<int>((hash >> 16) % 5u));
+          const int h = std::min(waterLevel - y - 1, 2 + static_cast<int>((hash >> 16) % 5u));
           for (int k = 1; k <= h; ++k) setIf(x, y + k, z, WATER, k == h ? KELP_TOP : KELP);
         }
         else if (roll < 0.15f && biome != BIOME_FROZEN_OCEAN && biome != BIOME_FROZEN_RIVER)
           setIf(x, y + 1, z, WATER, SEAGRASS);
-        if (y >= SEA_LEVEL - 4 && config.decoration == worldgen::Decoration::Wetland && roll < 0.2f &&
-            featureVoxel(data, x, SEA_LEVEL, z) == WATER)
-          setIf(x, SEA_LEVEL + 1, z, AIR, LILY_PAD);
+        if (y >= waterLevel - 4 && config.decoration == worldgen::Decoration::Wetland && roll < 0.2f &&
+            featureVoxel(data, x, waterLevel, z) == WATER)
+          setIf(x, waterLevel + 1, z, AIR, LILY_PAD);
         continue;
       }
       const auto ground = featureVoxel(data, x, y, z);
-      if (y <= SEA_LEVEL || y > 180 || !blockIsPlantableSurface(ground) || ground == SNOW ||
+      if (y <= waterLevel || y > 180 || !blockIsPlantableSurface(ground) || ground == SNOW ||
           ground == PACKED_ICE || ground == BLUE_ICE || columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) > 2.f)
         continue;
       const float patch = worldgen::blend(-0.65f, 0.55f, b.treeNoiseResults[i]);
@@ -2755,7 +2884,7 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
 } // namespace
 
 TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight,
-                                             BiomeType biome, float temperature, float slope, float density, BiomeType surfaceBiome) const
+                                             BiomeType biome, float temperature, float slope, float density, BiomeType surfaceBiome, int waterLevel) const
 {
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
@@ -2774,7 +2903,9 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
 
     if (density < 1.0f)
     {
-      if (worldY <= SEA_LEVEL + 2 && config.surfaceBlock != TextureType::STONE)
+      if (surfaceBiome == BIOME_BEACH && worldY > SEA_LEVEL + 2)
+        return slope > 2.f ? GRAVEL : SAND;
+      if (worldY <= waterLevel + 2 && config.surfaceBlock != TextureType::STONE)
       {
         const auto floorDiv4 = [](int value) {
           return value >= 0 ? value / 4 : -((-value + 3) / 4);
@@ -2808,7 +2939,7 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
 
     if (density < static_cast<float>(config.subsurfaceDepth + 1))
     {
-      if (worldY <= SEA_LEVEL + 2 && config.subsurfaceBlock != TextureType::STONE)
+      if (worldY <= waterLevel + 2 && config.subsurfaceBlock != TextureType::STONE)
         return config.underwaterBlock;
       // Bare rock under exposed cliff faces (matches the surface override).
       if (slope > ROCKY_SLOPE_THRESHOLD &&
@@ -2829,14 +2960,14 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
     return deepStoneAt(worldY, cellHash);
   }
 
-  if (worldY <= SEA_LEVEL)
+  if (worldY <= waterLevel)
   {
     if ((biome == BIOME_FROZEN_OCEAN || biome == BIOME_FROZEN_RIVER) &&
-        worldY == SEA_LEVEL)
+        worldY == waterLevel)
       return TextureType::ICE;
     // Frozen rivers: ice crust on the water surface in cold climates
     // (temperature raw < -0.4 matches the cold band in determineBiome).
-    if (biome == BIOME_RIVER && temperature < -0.4f && worldY == SEA_LEVEL)
+    if (biome == BIOME_RIVER && temperature < -0.4f && worldY == waterLevel)
       return TextureType::ICE;
     return TextureType::WATER;
   }
@@ -2933,7 +3064,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       int lx = strip.lxStart + (strip.xSize > 1 ? j : 0);
       int lz = strip.lzStart + (strip.zSize > 1 ? j : 0);
       int extIndex = (lz + EXT_CORE_OFFSET) * EXTENDED_SIZE + (lx + EXT_CORE_OFFSET);
-      stripMaxH = std::max(stripMaxH, extHeights[extIndex]);
+      stripMaxH = std::max({stripMaxH, extHeights[extIndex], int(s_genBuffers.river[extIndex])});
     }
     const ChunkYFillBounds borderBounds =
 		computeChunkYFillBounds(stripMaxH, SEA_LEVEL, 16, CHUNK_HEIGHT);
@@ -2964,7 +3095,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       BiomeType biome = extBiomes[extIndex];
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
-      const float perturbAmp = getBiomeConfig(biome).surfacePerturbAmp;
+      const float perturbAmp = perturbation(extIndex);
 
       const auto column = caveColumn(extIndex);
       for (int y = borderYMin; y < borderFillEnd; ++y)
@@ -2986,7 +3117,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
 
         TextureType type;
         if (density >= 0.0f) {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex]);
+            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex], surfaceWaterLevel(extIndex));
 
             if (inNoiseBand && type != TextureType::AIR && type != TextureType::BEDROCK && type != TextureType::WATER)
             {
@@ -3010,7 +3141,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
               }
             }
         } else {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex]);
+            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex], surfaceWaterLevel(extIndex));
         }
 
         if (type != TextureType::AIR)

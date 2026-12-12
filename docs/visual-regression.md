@@ -87,6 +87,10 @@ toggle described in §4.)
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
 | `deep_cave_lake` | Natural v2 cavern in seed 863251 with an elevated lake, ore-lit terraces and a dry lower gallery at fixed exposure 4 |
 | `cave_basin` | Generated pool and moss bank near (504, 36, 14) on seed 863251 at fixed exposure 6, without fixture edits |
+| `river_steps` | Elevated stepped channel and plunge pool viewed upstream on seed 1337 |
+| `river_lake` | Inland lake with eroded banks on seed 1337 |
+| `river_confluence` | Two reaches sharing a pool, with distinct banks and changes of level |
+| `river_mouth` | Coastline and channel connection to open water at Y=64 |
 | `cave_submerged_lava` | A sealed shaft with lava below twenty metres of water. At least three quarters of its central 16×16 pixels must remain visibly warm |
 | `water_cave_pool` | Sealed cave room with a water puddle under an emissive magma strip: the surface mirrors the dark cave, never a fake bright sky (water surface rework) |
 | `water_cave_lava` | The same room with the puddle split into water (near) and lava (far): emissive lava stays visible in the water reflection under shared local lighting (water surface rework) |

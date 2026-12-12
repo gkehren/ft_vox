@@ -12,6 +12,7 @@
 #include <utils.hpp>
 #include <Chunk/BiomeRegionGrid.hpp>
 #include <Chunk/TerrainProfiles.hpp>
+#include <Chunk/Drainage.hpp>
 #include <Chunk/ChunkBorders.hpp>
 #include <Block/BlockTraits.hpp>
 
@@ -112,7 +113,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 2;
+  static constexpr uint32_t kGeneratorVersion = 3;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -155,10 +156,12 @@ public:
     // ores, so it is not the final highest solid voxel of a generated chunk.
     int postErosionHeight;
     BiomeType biome;
-    float continentality, erosion, weirdness, temperature, humidity, river;
+    float continentality, erosion, weirdness, temperature, humidity;
+    int waterLevel; // surface level in wet columns, zero on dry land
     std::array<float, static_cast<size_t>(worldgen::Relief::Count)> reliefWeights;
   };
   TerrainSample getTerrainSample(int worldX, int worldZ) const;
+  worldgen::DrainageNode drainageNode(int cellX, int cellZ) const;
 
   // Optional early-exit hook polled between region tiles; return true to
   // cancel. Kept as a lightweight std::function so TerrainGenerator stays
@@ -297,7 +300,6 @@ private:
   FastNoise::SmartNode<FastNoise::Generator> m_temperatureNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_humidityNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_weirdnessNoise; // For rare biomes
-  FastNoise::SmartNode<FastNoise::Generator> m_riverNoise;
 
   // Cave and structure noise
   FastNoise::SmartNode<FastNoise::Generator> m_caveNoise;
@@ -363,10 +365,7 @@ private:
   void generateChunkBatch(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void generateChunkBorders(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
 
-  // Height calculation (weirdness drives river valley width, matching determineBiome)
-  int calculateHeight(float continental, float erosion, float peaksValleys,
-                      float ridge, float riverVal, float weirdness) const;
-  float calculateHeightFloat(float continental, float erosion, float peaksValleys, float ridge, float riverVal, float weirdness, float temperature = 0.f, float humidity = 0.f) const;
+  float calculateHeightFloat(float continental, float erosion, float peaksValleys, float ridge, float weirdness, float temperature = 0.f, float humidity = 0.f) const;
   void applyCanonicalErosion(float *heightMap, int width, int height, float *tempBuffer = nullptr) const;
 
   // Shared canonical column pipeline stages
@@ -394,6 +393,8 @@ private:
       const TerrainColumnBuffers &buffers,
       int extWidth, int extHeight) const;
 
+  void shapeRivers(const TerrainColumnBuffers &buffers, int x, int z, int w, int h) const;
+
   BiomeType evaluateBiomeAt(
       const TerrainColumnBuffers &buffers,
       int extIndex) const;
@@ -404,7 +405,7 @@ private:
 
   // Biome determination
   BiomeType determineBiome(float temperature, float humidity, float weirdness,
-                           float continental, float erosion, float pv, float riverVal, int height) const;
+                           float continental, float erosion, float pv, bool channel, int height) const;
 
   // Vegetation generation
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
@@ -436,7 +437,7 @@ private:
   }
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
-  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density = -1.0f, BiomeType surfaceBiome = BIOME_COUNT) const;
+  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density = -1.0f, BiomeType surfaceBiome = BIOME_COUNT, int waterLevel = SEA_LEVEL) const;
 
   // =============================================
   // UTILITY FUNCTIONS

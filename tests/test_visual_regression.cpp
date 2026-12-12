@@ -302,7 +302,7 @@ void spotNoonTerrain(SceneRun &run)
 	VisualHarness &h = run.harness;
 	const glm::ivec2 col = findLandColumn(h.terrain(), 70, 100, 8);
 	const float ground = float(h.terrain().getTerrainSample(col.x, col.y).postErosionHeight);
-	h.camera().setPosition(glm::vec3(col.x + 10.f, ground + 14.f, col.y + 10.f));
+	h.camera().setPosition(glm::vec3(col.x + 10.f, ground + 29.f, col.y + 10.f));
 	h.camera().setYawPitch(225.f, -28.f); // look back across the anchor column
 	h.shader().fogStart = 60.f;
 	h.shader().fogEnd = 135.f;
@@ -650,9 +650,9 @@ std::vector<SceneSpec> buildSceneTable()
 			run.mobs.push_back({entities::MobSpecies(k), feet, 25.f * float(k), 0.f, 0.f, 0.f, 0.f});
 			mobCenter = feet;
 		}
-		const glm::vec3 eye(float(int(run.anchor.x)) - 9.5f, topGround + 7.f, float(z) + 0.5f);
+		const glm::vec3 eye(run.anchor.x + 7.f, topGround + 6.f, float(z) - 8.f);
 		h.camera().setPosition(eye);
-		h.camera().setYawPitch(yawToward(eye, mobCenter), -14.f);
+		h.camera().setYawPitch(yawToward(eye, mobCenter - glm::vec3(4.5f, 0.f, 0.f)), -33.f);
 	};
 	mob.invariants = [](const RgbaImage &actual, const RgbaImage &mobFree) {
 		std::vector<std::string> errors;
@@ -1156,8 +1156,8 @@ std::vector<SceneSpec> buildSceneTable()
 		// Eye height 0.4 m above the surface plane (water tops at SEA_LEVEL),
 		// looking ALONG the coast: beach strip on one side, open water on the
 		// other, foam line running through the frame.
-		h.camera().setPosition(glm::vec3(float(shore.x + 14), float(TerrainGenerator::SEA_LEVEL) + 1.4f,
-										float(lane - 16)));
+		h.camera().setPosition(glm::vec3(float(shore.x + 21), float(TerrainGenerator::SEA_LEVEL) + 1.4f,
+										float(lane)));
 		h.camera().setYawPitch(90.f, -4.f);
 		h.shader().fogStart = 300.f;
 		h.shader().fogEnd = 900.f;
@@ -1459,6 +1459,25 @@ std::vector<SceneSpec> buildSceneTable()
 	};
 	addFogScene("fog_frost_dawn", true);
 	addFogScene("fog_dry_sunset", false);
+
+	// Natural v3 reaches. Keep the terrain and fluid geometry unedited.
+	auto addReach = [&](const char *name, glm::vec3 eye, float yaw, float pitch) {
+		scenes.push_back({});
+		auto &s = scenes.back();
+		s.name = name;
+		s.seed = 1337;
+		s.dayTime = 0.39f;
+		s.time = 7.f;
+		s.areaRadiusChunks = 7;
+		s.spot = [=](SceneRun &run) {
+			run.harness.camera().setPosition(eye);
+			run.harness.camera().setYawPitch(yaw, pitch);
+		};
+	};
+	addReach("river_steps", {464.f, 79.f, -232.f}, 110.f, -16.f);
+	addReach("river_lake", {45.f, 111.f, 78.f}, -115.f, -38.f);
+	addReach("river_confluence", {463.f, 110.f, -217.f}, -56.f, -35.f);
+	addReach("river_mouth", {-2204.f, 104.f, -1594.f}, -148.f, -38.f);
 
 	// Flight across the old raw-depth 0.999 cutoff. Keep the seabed in
 	// view on both sides of the cutoff and all the way to the screen edges.
@@ -2871,8 +2890,15 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 
 	// The same six-block column seen from either side of raw depth 0.999
 	// must retain its optical length. Sample the center of the flat shelf.
+	const auto shadedPost = harness.post();
+	harness.post().ssaoEnabled = false;
+	harness.post().godRaysEnabled = false;
+	harness.post().bloomEnabled = false;
+	harness.post().fxaaEnabled = false;
 	auto flightColumn = [&](float altitude) {
-		harness.camera().setPosition({16.f, 105.f + altitude, -15.f});
+		// Compensate for the camera's one-degree pitch limit so both
+		// samples target the same uncluttered shelf column.
+		harness.camera().setPosition({12.5f + altitude * std::tan(glm::radians(1.f)), 105.f + altitude, -8.5f});
 		harness.camera().setYawPitch(180.f, -89.f);
 		const auto frame = harness.renderFrame(kTime, {});
 		if (!frame.valid() || harness.lastNonFiniteSamples() != 0) return -1;
@@ -2880,6 +2906,7 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	};
 	const int low = flightColumn(40.f);
 	const int high = flightColumn(120.f);
+	harness.post() = shadedPost;
 	need(low > 0 && high > 0 && std::abs(low - high) < 6, errors,
 		 "flight changed optical thickness (" + std::to_string(low) + " vs " + std::to_string(high) + ")");
 	harness.camera().setPosition({20.f, 108.f, 0.f});
@@ -3548,6 +3575,7 @@ int main(int argc, char **argv)
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
 					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset,"
+					 " river_steps, river_lake, river_confluence, river_mouth,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, resize_check)\n";

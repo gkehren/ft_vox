@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for the procedural world after
-Phases 0–5. High-level engine ownership remains documented in
+This document is the implementation reference for terrain generator v3.
+High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
 
 ## Invariants
@@ -35,7 +35,7 @@ Phases 0–5. High-level engine ownership remains documented in
    chunks use 56×56 with `EXT_CORE_OFFSET = 2 * maxFeatureRadius + 4` to cover
    the vegetation candidate ring).
 2. Calculate continuous heights and apply one deterministic thermal-erosion
-   pass at block resolution.
+   pass at block resolution. Rasterize the drainage graph into this eroded relief.
 3. Select biomes from terrain band, temperature, humidity, weirdness, erosion,
    relief, and river values. (Point and region queries share this exact
    canonical pipeline.)
@@ -57,7 +57,6 @@ Phases 0–5. High-level engine ownership remains documented in
 | Temperature | OpenSimplex2 FBm | 4 | 0.0007 | 6000 |
 | Humidity | OpenSimplex2 FBm | 4 | 0.0009 | 7000 |
 | Weirdness | OpenSimplex2 FBm | 3 | 0.0015 | 8000 |
-| River | OpenSimplex2 FBm | 2 | 0.003 | 9000 |
 | Surface density | OpenSimplex2 FBm | 2 | 0.015 | 6000 |
 | Cheese cave | OpenSimplex2 FBm | 2 | 0.020 | 4000 |
 | Ravine | OpenSimplex2 ridged | 2 | 0.005 | 5000 |
@@ -92,9 +91,10 @@ height, so canonical queries cannot develop seams.
   fields the biome selector reads: arid duning + terracing, wetland
   flattening, the oasis pond (saturating lerp toward −8 so the core keeps a
   real sub-sea water floor), and volcanic cones.
-- **Rivers** carve the same height field through `worldgen::riverWidth`;
-  valley profile and channel floor are one function shared by chunk
-  generation, point queries, and the biome map.
+- **Rivers** use `worldgen::Drainage` and `TerrainGenerator::shapeRivers`
+  for the same channel floor and water level in chunks, point queries and
+  biome maps. [Regional drainage](river-drainage-plan.md) describes the
+  routing rules and diagnostic atlas.
 - **Surface palettes**: each `BiomeConfig` carries a `worldgen::Palette` and a
   `worldgen::Decoration` set. A stochastic offset kernel blends surface
   *materials* across biome boundaries without changing the canonical biome
@@ -119,7 +119,7 @@ height, so canonical queries cannot develop seams.
 | Warm lowlands | Desert, Savanna, Jungle, Bamboo Jungle | Sandstone/cacti, acacia, jungle trees, bamboo |
 | Dry/rough variants | Badlands, Moor | Terracotta mesas or coarse open heath |
 | Highlands | Mountains, Snowy Mountains, Glacier | Ridges, exposed rock, global snow, packed/blue ice |
-| Rivers | River, Frozen River | Stable two-block channel, clay/gravel bed, optional ice |
+| Rivers | River, Frozen River | Variable depth, stepped local level, clay/gravel bed, optional ice |
 | Rare variants | Volcanic, Oasis, Mushroom Fields | Basalt/magma, palm pond, giant mushrooms |
 
 Ordinary terrestrial biomes target at least 0.5% across representative
@@ -131,9 +131,10 @@ Coral Reef are intentionally rare and are measured separately.
 - Medium cheese caves and ravines remain the base system.
 - Two independently seeded ridged fields are ANDed into winding tunnels.
 - Low-frequency rooms occur mainly below y=48.
-- Generator v2 protects submerged terrain with 5–12 blocks of cover depending
+- Since v2, submerged terrain has 5–12 blocks of protective cover depending
   on water depth. The mask includes the four adjacent beds and a margin for
-  biome surface perturbation. Carving above sea level is unchanged.
+  biome surface perturbation. In v3 this protection also follows elevated
+  river and lake beds above sea level.
 - `prepareCaveLakes` samples two offset grids of 32-block cells. Each cell has
   a seeded center, eccentricity and flat lake surface (Y=18–22 or 29–33).
   Regional moisture governs eligibility, radius and depth. The generator
@@ -143,8 +144,8 @@ Coral Reef are intentionally rare and are measured separately.
   The generator uses static water blocks. Player edits can breach the lining.
 - Dry karst concentrates dripstone along the winding tunnel field. Moist
   galleries grow patches of moss on rock floors and submerged lake beds.
-- River courses and surface levels remain unchanged. The
-  [regional drainage issue draft](river-drainage-plan.md) covers future work.
+- In v3 the seal follows each local water level, including the upper side
+  of a waterfall. The global ocean plane remains at Y=64.
 - The global lava table ends at y=11; volcanic pockets may reach y=24.
 - Deepslate transitions between stone/tuff/deepslate below y=24.
 - Coal is high-biased, iron broad, copper mid-biased, gold deep with badlands
@@ -238,7 +239,7 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 # Per-stage terrain profile
 ./build-vk/tests/test_terrain --profile 32 1337
 
-# Canonical sample atlas (biome, height, all noise fields) as CSV for plots
+# Canonical sample atlas with water levels, drainage nodes and directed links
 ./build-vk/tests/test_terrain --atlas 256 32 1337 atlas.csv
 
 # Multi-seed world report: biomes, heights, features, caves, and ores

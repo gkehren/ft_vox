@@ -485,8 +485,10 @@ static int profileMobs()
     CHECK(natural > 0, "natural mobs spawn on generated meadow voxels");
     {
         WorldMobView world(managerWorld, generator);
-        for (int z = -72; z <= 72 && mobs.mobs().size() < 48; z += 3)
-        for (int x = -72; x <= 72 && mobs.mobs().size() < 48; x += 3) {
+        // Keep benchmark additions within the spawn area so wandering
+        // animals do not hit the retirement radius during the timed run.
+        for (int z = -48; z <= 48 && mobs.mobs().size() < 48; z += 3)
+        for (int x = -48; x <= 48 && mobs.mobs().size() < 48; x += 3) {
             auto feet = world.surface(center.x+x,center.y+z);
             if(feet) mobs.add(entities::MobSpecies(mobs.mobs().size()%4),*feet,
                 100000+mobs.mobs().size(),100000+mobs.mobs().size(),world);

@@ -1862,6 +1862,7 @@ int main()
 				for (int lz = 7; lz <= 9; ++lz)
 					hMax = std::max(hMax, columnSurface(A, 15, lz));
 				hMax = std::max(hMax, columnSurface(B, 0, 8));
+				hMax = std::max(hMax, columnSurface(A, 10, 8)); // superseding edit below
 				CHECK(hMax > 1 && hMax + 5 < static_cast<int>(CHUNK_HEIGHT),
 				      "xchunk: border columns surfaced");
 				const int y0 = hMax + 3;

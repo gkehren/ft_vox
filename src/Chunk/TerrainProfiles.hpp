@@ -34,11 +34,6 @@ inline std::array<float, 6> reliefWeights(float erosion, float weirdness)
     return weights;
 }
 
-inline float riverWidth(float weirdness)
-{
-    return 0.05f + 0.06f * std::clamp((weirdness + 1.f) * 0.5f, 0.f, 1.f);
-}
-
 struct FeatureBounds
 {
     int radius;
