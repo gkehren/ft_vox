@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Dropped item shading (issue #229): the mob lighting model (ambient +
 // directional + hemisphere + block fill + shared atmosphere fog) sampling
 // the BLOCK atlas array per instance layer. Items RECEIVE directional

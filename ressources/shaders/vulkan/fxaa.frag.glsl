@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Dedicated spatial anti-aliasing pass (issue #143): FXAA 3.11, "quality" PC
 // path, preset 12. Ported from the reference Fxaa3_11.h by Timothy Lottes
 // (NVIDIA) — mirrored at

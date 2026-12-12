@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #include "frame_ubo.inc.glsl"
 #include "csm.inc.glsl"
 #include "surface_ambient.inc.glsl"

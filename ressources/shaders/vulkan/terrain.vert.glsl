@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in uint aPackedPos;
 layout(location = 1) in uint aPackedData;

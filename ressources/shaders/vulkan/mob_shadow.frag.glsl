@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 #include "cutout.inc.glsl"
 layout(location=2) in vec2 texCoord;
 layout(location=3) in float vSkyLight;

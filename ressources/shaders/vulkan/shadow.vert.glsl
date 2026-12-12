@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Depth-only shadow pass — cascade matrix + time via push constant (wind match).
 
 layout(location = 0) in uint aPackedPos;

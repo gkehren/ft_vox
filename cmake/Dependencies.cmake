@@ -371,7 +371,11 @@ endif() # FT_VOX_GRAPHICS (miniz)
 # ---------------------------------------------------------------------------
 if(FT_VOX_GRAPHICS)
 find_program(GLSLANG_VALIDATOR glslangValidator
-    HINTS ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}
+    HINTS
+        ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}
+        "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/glslang"
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/glslang"
+    PATH_SUFFIXES tools/glslang bin
     PATHS
         "$ENV{VULKAN_SDK}/bin"
         /usr/bin
@@ -390,7 +394,7 @@ if(NOT GLSLC AND NOT GLSLANG_VALIDATOR)
         "Neither glslc nor glslangValidator found.\n"
         "  Linux:   sudo apt install glslang-tools   OR   sudo dnf install glslang\n"
         "  macOS:   brew install glslang   OR shaderc\n"
-        "  Windows: vcpkg glslang / LunarG Vulkan SDK\n"
+        "  Windows: vcpkg glslang[tools] / LunarG Vulkan SDK\n"
         "  CPU-only: cmake -DFT_VOX_GRAPHICS=OFF skips shader compilers (issue #210)")
 endif()
 

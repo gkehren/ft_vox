@@ -13,7 +13,10 @@
     "vulkan-loader",
     "volk",
     "vulkan-memory-allocator",
-    "glslang",
+    {
+      "name": "glslang",
+      "features": ["tools"]
+    },
     "miniz"
   ]
 }

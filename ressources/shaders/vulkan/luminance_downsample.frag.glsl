@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // HDR luminance metering downsample (issue #140). One stage of the
 // HDR -> 64x64 -> 16x16 -> 4x4 reduction feeding exposure_adapt.frag.
