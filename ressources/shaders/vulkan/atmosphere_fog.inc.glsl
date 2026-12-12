@@ -9,7 +9,7 @@
 //
 // The model: linear smoothstep fog from frame.fogParams.xy, exponential
 // density fog with height falloff toward frame.lightingParams.z (fogBaseY),
-// capped at kAtmosphereFogCap, gated by local skylight (sealed caves get no
+// capped at kAtmosphereFogCap, gated by skylight at both ends (sealed caves get no
 // outdoor haze), and a day/sunset/night aerial haze color blended with
 // frame.fogColor. Surface composition (desaturate + lift toward the haze) is
 // shared too, so terrain, water and entities at the same world position
@@ -73,8 +73,13 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     float densityFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity *
                                  kAtmosphereFogDensityScale * heightTerm);
     float airMediumWeight = 1.0 - clamp(frame.lightingParams.w, 0.0, 1.0);
+    // A black cave wall still has outdoor air in front of it. Fade in the
+    // eye's contribution over three chunks, keeping nearby recesses dark.
+    // Take the maximum so open terrain receives the original curve once.
+    float outdoorPath = frame.waterSurfaceParams.z * smoothstep(4.0, 48.0, dist);
+    float airReach = max(clamp(skyReach, 0.0, 1.0), outdoorPath);
     f.amount = clamp(max(linearFog, densityFog), 0.0, kAtmosphereFogCap) *
-               clamp(skyReach, 0.0, 1.0) * airMediumWeight;
+               airReach * airMediumWeight;
 
     // Sky aerial color: cool blue day → warm sunset → dark-blue night (lifted
     // from near-black so night fog doesn't swallow the world)

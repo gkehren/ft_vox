@@ -76,8 +76,8 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 // side by side.
 
 /// Fog amount of the shared atmosphere contract: the ungated curve gated by
-/// the caller's local skylight reach (smoothstep(0.05, 0.45, skyLight), see
-/// sunShadowWeight) and by the air-medium weight (1 - underwater, where
+/// surface and eye skylight reach (FrameUBO::waterSurfaceParams.z)
+/// and by the air-medium weight (1 - underwater, where
 /// `underwater` is the camera-underwater flag of FrameUBO::lightingParams.w).
 /// Same function for every material family: at an equal world position the
 /// amount is identical regardless of which shader evaluates it, and a
@@ -85,14 +85,15 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 inline float atmosphereFogAmount(float distance, float worldY, float cameraY,
 								 float fogStart, float fogEnd, float fogDensity,
 								 float heightFalloff, float fogBaseY, float skyReach,
-								 float airMediumWeight,
+								 float eyeReach, float airMediumWeight,
 								 float densityScale = kAtmosphereFogDensityScale,
 								 float amountCap = kAtmosphereFogAmountCap)
 {
+	const float outdoorPath = eyeReach * glm::smoothstep(4.f, 48.f, distance);
 	return ungatedAtmosphereFogAmount(distance, worldY, cameraY, fogStart, fogEnd,
 									  fogDensity, heightFalloff, fogBaseY,
 									  densityScale, amountCap) *
-		   std::clamp(skyReach, 0.0f, 1.0f) *
+		   std::max(std::clamp(skyReach, 0.0f, 1.0f), outdoorPath) *
 		   std::clamp(airMediumWeight, 0.0f, 1.0f);
 }
 

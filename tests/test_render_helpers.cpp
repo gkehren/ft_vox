@@ -687,9 +687,9 @@ int main()
 			// (FrameUBO::lightingParams.w, set by WorldRenderer from the
 			// Engine's voxel-medium sample at the eye).
 			const auto amount = [&](float dist, float worldY, float camY, float reach,
-									float airMediumWeight = 1.0f) {
+									float airMediumWeight = 1.0f, float eyeReach = 0.f) {
 				return lighting::atmosphereFogAmount(dist, worldY, camY, fs, fe, fd, hf, fb,
-													 reach, airMediumWeight);
+													 reach, eyeReach, airMediumWeight);
 			};
 
 			// Fog amount is monotonic (non-decreasing) with air-path distance
@@ -722,10 +722,19 @@ int main()
 			if (!(amount(dProbe, 110.f, 110.f, 1.0f) < amount(dProbe, 40.f, 40.f, 1.0f)))
 				ok = fail("height falloff ordering broken near fogBaseY");
 
-			// Sealed-cave gate: no local skylight → no outdoor haze at any
-			// distance; open sky gets the full capped curve.
+			// A sealed cave has no skylight at either endpoint.
 			if (amount(900.f, 80.f, 80.f, 0.0f) > 1e-6f)
-				ok = fail("skyReach 0 must zero the outdoor atmosphere (sealed caves)");
+				ok = fail("sealed caves must receive no outdoor atmosphere");
+			const float outside = amount(900.f, 80.f, 80.f, 1.f);
+			if (amount(900.f, 80.f, 80.f, 0.f, 1.f, 1.f) != outside ||
+				amount(900.f, 80.f, 80.f, 0.f, 1.f, 0.5f) != outside * 0.5f ||
+				amount(900.f, 80.f, 80.f, 0.f, 0.f, 1.f) != 0.f)
+				ok = fail("distant cave mouths must retain the air path from the eye only above water");
+			const auto darkWall = [](float d) {
+				return lighting::atmosphereFogAmount(d, 80.f, 80.f, 0.f, 4.f, 0.f, 0.f, 80.f, 0.f, 1.f, 1.f);
+			};
+			if (darkWall(4.f) != 0.f || darkWall(26.f) != darkWall(48.f) * 0.5f)
+				ok = fail("eye skylight should fade in smoothly over distance");
 			if (!(amount(900.f, 80.f, 80.f, 1.0f) > amount(900.f, 80.f, 80.f, 0.3f)))
 				ok = fail("haze must increase with local skylight reach");
 
@@ -839,7 +848,9 @@ int main()
 					// the camera is submerged (issue #159 review).
 					assertContains("float airMediumWeight = 1.0 - clamp(frame.lightingParams.w, 0.0, 1.0);",
 								   "air-medium weight from frame.lightingParams.w");
-					assertContains("clamp(skyReach, 0.0, 1.0) * airMediumWeight;",
+					assertContains("frame.waterSurfaceParams.z * smoothstep(4.0, 48.0, dist)", "eye reach along the air path");
+					assertContains("max(clamp(skyReach, 0.0, 1.0), outdoorPath)", "outdoor path to dark surfaces");
+					assertContains("airReach * airMediumWeight;",
 								   "amount gated by skylight AND air-medium weight");
 					// Pin the full haze palette + composition blend constants
 					// (exact C++ mirror contract in Lighting.hpp).

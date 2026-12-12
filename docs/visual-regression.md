@@ -72,6 +72,7 @@ toggle described in §4.)
 | `water_shore` | Refraction, absorption, foam and the deep → shallow → shoreline → terrain transition (camera stands in the water looking back at a low beach) |
 | `sunset` | Low sun angle, god rays, fog/horizon gradient |
 | `fog_frost_dawn` | Cold morning haze over snowy terrain at 128 blocks of view distance |
+| `fog_cave_entrance` | Outdoor view into a 22-block tunnel, checking that the unlit back wall receives distance fog |
 | `fog_dry_sunset` | Warm forward scattering toward sunset in a dry biome at the same distance |
 | `midnight` | Moon/stars, night exposure |
 | `mob_lighting` | Entity vs terrain lighting consistency |

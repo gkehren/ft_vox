@@ -1460,6 +1460,43 @@ std::vector<SceneSpec> buildSceneTable()
 	addFogScene("fog_frost_dawn", true);
 	addFogScene("fog_dry_sunset", false);
 
+	// A straight sight line from open sky to a wall beyond skylight BFS
+	// range. Keep the whole fixture above terrain and the aperture centered.
+	scenes.push_back({});
+	auto &mouth = scenes.back();
+	mouth.name = "fog_cave_entrance";
+	mouth.seed = 1337;
+	mouth.dayTime = 0.5f;
+	mouth.areaRadiusChunks = 5;
+	mouth.spot = [](SceneRun &run) {
+		auto &h = run.harness;
+		h.camera().setPosition({8.5f, 182.5f, 56.5f});
+		h.camera().setYawPitch(-90.f, 0.f);
+		h.shader().fogStart = 16.f;
+		h.shader().fogEnd = 80.f;
+	};
+	mouth.fixture = [](SceneRun &run) {
+		run.worldEdited = true;
+		auto &chunks = run.harness.chunks();
+		for (int z = -14; z <= 8; ++z)
+			for (int x = -12; x <= 12; ++x)
+				for (int y = -10; y <= 10; ++y)
+					if (z == -14 || std::abs(x) > 6 || std::abs(y) > 5)
+						chunks.placeVoxel(glm::vec3(8 + x, 182 + y, z), STONE);
+	};
+	mouth.invariants = [](const RgbaImage &image, const RgbaImage &) {
+		std::vector<std::string> errors;
+		double mean = 0.0;
+		for (int y = -4; y <= 4; ++y)
+			for (int x = -4; x <= 4; ++x)
+			{
+				const auto *p = &image.pixels[((image.height / 2 + y) * image.width + image.width / 2 + x) * 4];
+				mean += (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 81.0;
+			}
+		need(mean > 55.0 && mean < 200.0, errors, "unexpected distant cave luma " + std::to_string(mean));
+		return errors;
+	};
+
 	// Natural v3 reaches. Keep the terrain and fluid geometry unedited.
 	auto addReach = [&](const char *name, glm::vec3 eye, float yaw, float pitch) {
 		scenes.push_back({});
@@ -3574,7 +3611,7 @@ int main(int argc, char **argv)
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
-					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset,"
+					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
 					 " river_steps, river_lake, river_confluence, river_mouth,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
