@@ -464,8 +464,8 @@ void TerrainGenerator::setupCaveNoise()
   cavernScale->SetScale(0.008f);
   m_cavernNoise = cavernScale;
 
-  // Low-frequency 2D regions select dry caves, water aquifers, and their
-  // stable local water table. Sampling in world space avoids fluid seams.
+  // Low-frequency 2D regions control underground moisture and volcanic
+  // pockets. Independent basin cells set the water levels.
   auto aquiferBase = FastNoise::New<FastNoise::OpenSimplex2>();
   auto aquiferFractal = FastNoise::New<FastNoise::FractalFBm>();
   aquiferFractal->SetSource(aquiferBase);
@@ -582,6 +582,8 @@ struct GenBuffers
   std::array<float, EXT_SIZE * EXT_SIZE> weirdness;
   std::array<float, EXT_SIZE * EXT_SIZE> river;
   std::array<float, EXT_SIZE * EXT_SIZE> aquifer;
+  // Bits are world Y. The two underground lake bands fit below Y=36.
+  std::array<uint64_t, EXT_SIZE * EXT_SIZE> lake;
 
   // Extended heightmap for erosion (28x28)
   std::array<float, EXT_SIZE * EXT_SIZE> extendedHeightMap;
@@ -722,9 +724,55 @@ inline bool isMountainBiome(BiomeType biome)
          biome == BIOME_GLACIER;
 }
 
-inline TextureType caveFillAt(int worldY, int terrainHeight, BiomeType biome,
-                              float aquifer)
+// Protect beds and the sides of abrupt underwater steps. Read the same
+// eroded halo for core voxels, border replicas and vegetation support.
+inline int bedSealBase(int i)
 {
+  constexpr int sea = TerrainGenerator::SEA_LEVEL;
+  int base = sea + 1;
+  for (int offset : {0, -1, 1, -EXT_SIZE, EXT_SIZE})
+  {
+    const int j = i + offset;
+    int h = s_genBuffers.extHeights[j];
+    if (h <= sea + 12)
+      h -= int(std::ceil(TerrainGenerator::getBiomeConfig(s_genBuffers.extBiomes[j]).surfacePerturbAmp));
+    if (h < sea)
+      base = std::min(base, h - std::min(12, 5 + (sea - h) / 4) + 1);
+  }
+  return base;
+}
+
+struct CaveColumn
+{
+  int sealBase;
+  uint64_t water;
+  uint64_t lining;
+
+  bool inLake(int y) const { return y <= 36 && (water & (uint64_t{1} << y)); }
+};
+
+inline CaveColumn caveColumn(int i)
+{
+  const auto &lake = s_genBuffers.lake;
+  const uint64_t water = lake[i];
+  // Preserve native rock on every side and underneath, including where
+  // an adjacent column is owned by a different chunk. The top stays open.
+  const uint64_t shell = (water >> 1) | lake[i-1] | lake[i+1] |
+                         lake[i-EXT_SIZE] | lake[i+EXT_SIZE];
+  return {bedSealBase(i), water, shell & ~water};
+}
+
+inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
+                              const CaveColumn &column, TextureType rock)
+{
+  if (worldY <= TerrainGenerator::SEA_LEVEL && worldY >= column.sealBase)
+    return rock;
+  if (worldY <= 36)
+  {
+    const uint64_t bit = uint64_t{1} << worldY;
+    if (column.lining & bit) return rock;
+    if (column.water & bit) return TextureType::WATER;
+  }
   // A global deep lava table creates lakes without ever overlapping water.
   if (worldY <= 11)
     return TextureType::LAVA;
@@ -733,11 +781,6 @@ inline TextureType caveFillAt(int worldY, int terrainHeight, BiomeType biome,
   if (biome == BIOME_VOLCANIC && worldY <= 24 && aquifer < -0.58f)
     return TextureType::LAVA;
 
-  const int cover = terrainHeight - worldY;
-  const int localWaterLevel =
-      std::clamp(20 + static_cast<int>((aquifer + 1.0f) * 8.0f), 20, 36);
-  if (aquifer > 0.10f && cover >= 10 && worldY <= localWaterLevel)
-    return TextureType::WATER;
   return TextureType::AIR;
 }
 
@@ -964,6 +1007,59 @@ BiomeType TerrainGenerator::evaluateBiomeAt(
                         continental, erosion, pv, riverVal, height);
 }
 
+void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
+{
+  // Two independently offset layers of closed basins. One block for the
+  // border replicas plus one for their rock lining. Each basin has a
+  // single level and tapers toward its shore. Only carve into supported cave floors.
+  for (int z = -2; z < CHUNK_SIZE + 2; ++z)
+    for (int x = -2; x < CHUNK_SIZE + 2; ++x)
+    {
+      const int i = (z + EXT_CORE_OFFSET) * EXT_SIZE + x + EXT_CORE_OFFSET;
+      uint64_t &lake = s_genBuffers.lake[i];
+      lake = 0;
+      const float moisture = s_genBuffers.aquifer[i];
+      if (moisture < -0.25f) continue;
+      for (int layer = 0; layer < 2; ++layer)
+      {
+        // Unsigned low bits give Euclidean remainders at negative coords.
+        const uint32_t wx = uint32_t(chunkX + x) + 17u * layer;
+        const uint32_t wz = uint32_t(chunkZ + z) + 13u * layer;
+        const uint32_t hash = treeHash(int(wx >> 5), int(wz >> 5), m_seed ^ (layer ? 0x37591 : 0x51729));
+        const int level = (layer ? 29 : 18) + int(hash % 5u);
+        if (s_genBuffers.extHeights[i] - level < 10) continue;
+        const int dx = int(wx & 31u) - 13 - int((hash >> 3) % 6u);
+        const int dz = int(wz & 31u) - 13 - int((hash >> 8) % 6u);
+        const float radius = std::clamp(9.f + moisture * 7.f + float((hash >> 15) & 3u), 5.f, 13.f);
+        const float stretch = float((hash >> 20) & 3u) * 0.18f;
+        const int minor = (hash & 0x400000u) ? dx : dz;
+        const float r2 = (float(dx * dx + dz * dz) + stretch * float(minor * minor)) / (radius * radius);
+        if (r2 >= 1.f) continue;
+        const int floorLimit = layer ? 25 : 12;
+        int depth = 1 + int((1.f - r2) * (moisture > 0.42f ? 5.f : 3.f));
+        // The entire candidate halo shares the same world-space probes.
+        // Test the natural floor before adding any artificial lining so a
+        // large open chamber cannot acquire a suspended disk of water.
+        const auto openAt = [&](int y) {
+          const float px = float(chunkX + x) + NOISE_OFFSET;
+          const float pz = float(chunkZ + z) + NOISE_OFFSET;
+          return shouldCarveCave(y, s_genBuffers.extHeights[i],
+              m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000),
+              m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000),
+              sampleCoarseUnderground(s_genBuffers.spaghettiA.data(), x, y, z),
+              sampleCoarseUnderground(s_genBuffers.spaghettiB.data(), x, y, z),
+              sampleCoarseUnderground(s_genBuffers.cavern.data(), x, y, z), true);
+        };
+        if (level + 1 >= bedSealBase(i) || !openAt(level + 1)) continue;
+        // Follow a descending floor within this stratum, leaving headroom
+        // above the lower lake and a rock buffer above the lava table.
+        while (level - depth >= floorLimit && openAt(level - depth)) ++depth;
+        if (level - depth < floorLimit) continue;
+        lake |= ((uint64_t{1} << depth) - 1) << (level + 1 - depth);
+      }
+    }
+}
+
 void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData, int chunkX,
                                           int chunkZ)
 {
@@ -1184,6 +1280,12 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
               .count();
   }
 
+  const auto lakesStart = m_activeProfile ? Clock::now() : Clock::time_point{};
+  prepareCaveLakes(chunkX, chunkZ);
+  if (m_activeProfile)
+    m_activeProfile->aquiferNoiseMs +=
+        std::chrono::duration<double, std::milli>(Clock::now() - lakesStart).count();
+
   // Pass 2: Generate voxel columns
   const auto voxelFillStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
@@ -1204,6 +1306,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       const float perturbAmp = getBiomeConfig(biome).surfacePerturbAmp;
 
       int actualMaxHeight = 0;
+      const auto column = caveColumn(extIndex);
       for (int y = caveYMin; y < yFillEnd; ++y)
       {
         int voxelIndex = getVoxelIndex(localX, y, localZ);
@@ -1255,12 +1358,11 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, columnSlope, density, s_genBuffers.extSurfaceBiomes[extIndex]);
         if (density >= 0.0f && inNoiseBand && type != TextureType::BEDROCK && type != TextureType::WATER)
         {
-          if (shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
+          if (column.inLake(y) || shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
                               spaghettiAVal, spaghettiBVal, cavernVal,
                               hasUndergroundNoise))
           {
-            type = caveFillAt(y, terrainHeight, biome,
-                              aquiferResults[extIndex]);
+            type = caveFillAt(y, biome, aquiferResults[extIndex], column, type);
           }
         }
 
@@ -1376,6 +1478,8 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         const TextureType current =
             static_cast<TextureType>(chunkData.voxels[index].type);
 
+        // Humid galleries grow moss in patches. Drier karst galleries
+        // concentrate dripstone along the same 3D field as the tunnels.
         if (current == AIR)
         {
           const TextureType above = static_cast<TextureType>(
@@ -1385,7 +1489,16 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
           const uint32_t h =
               treeHash(worldX, worldZ, m_seed + 24000 + y * 977);
 
-          if (blockIsOreHost(above) && (h & 63u) == 0u)
+          const float moisture = aquiferResults[(z + EXT_CORE_OFFSET) * EXT_SIZE + x + EXT_CORE_OFFSET];
+          const float formation = sampleCoarseUnderground(spaghettiAResults, x, y, z);
+          const bool karst = moisture < 0.1f && formation > 0.35f;
+          const uint32_t mask = karst ? 15u : 127u;
+          if (moisture > 0.22f && formation < -0.15f && biome != BIOME_VOLCANIC &&
+              blockIsOreHost(below) && (h & 3u) != 0u)
+          {
+            chunkData.voxels[getVoxelIndex(x, y - 1, z)].type = MOSS_BLOCK;
+          }
+          else if (blockIsOreHost(above) && (h & mask) == 0u)
           {
             const int length = 1 + static_cast<int>((h >> 8) % 3u);
             for (int d = 0; d < length && y - d > BEDROCK_LEVEL; ++d)
@@ -1396,7 +1509,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
               chunkData.voxels[dripIndex].type = DRIPSTONE_BLOCK;
             }
           }
-          else if (blockIsOreHost(below) && ((h >> 6) & 63u) == 0u)
+          else if (blockIsOreHost(below) && ((h >> 7) & mask) == 0u)
           {
             const int length = 1 + static_cast<int>((h >> 14) % 3u);
             for (int d = 0; d < length && y + d < maxY; ++d)
@@ -1419,7 +1532,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
               chunkData.voxels[getVoxelIndex(x, y - 1, z)].type);
           const uint32_t h =
               treeHash(worldX, worldZ, m_seed + 25000 + y * 991);
-          if (blockIsOreHost(below) && (h & 15u) == 0u)
+          if (blockIsOreHost(below) && (h & 3u) == 0u)
             chunkData.voxels[getVoxelIndex(x, y - 1, z)].type = MOSS_BLOCK;
         }
       }
@@ -2303,7 +2416,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (density < 0.f) continue;
       const float cave = m_caveNoise->GenSingle3D(wx, static_cast<float>(y), wz, m_seed + 4000);
       const float ravine = m_ravineNoise->GenSingle3D(wx, static_cast<float>(y), wz, m_seed + 5000);
-      if (shouldCarveCave(y, h, cave, ravine, 0.f, 0.f, 0.f, false)) continue;
+      if ((y > SEA_LEVEL || y < bedSealBase(i)) &&
+          shouldCarveCave(y, h, cave, ravine, 0.f, 0.f, 0.f, false)) continue;
       return supports[i] = y;
     }
     return supports[i] = -1; // cave mouth: no floating surface decoration
@@ -2852,6 +2966,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
       const float perturbAmp = getBiomeConfig(biome).surfacePerturbAmp;
 
+      const auto column = caveColumn(extIndex);
       for (int y = borderYMin; y < borderFillEnd; ++y)
       {
         const bool inNoiseBand = (y >= borderYMin && y < borderNoiseEnd);
@@ -2875,7 +2990,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
 
             if (inNoiseBand && type != TextureType::AIR && type != TextureType::BEDROCK && type != TextureType::WATER)
             {
-              if (shouldCarveCave(
+              if (column.inLake(y) || shouldCarveCave(
                       y, height, bCave[noiseIdx], bRavine[noiseIdx],
                       hasUndergroundNoise
                           ? sampleCoarseUnderground(
@@ -2891,8 +3006,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
                           : 0.0f,
                       hasUndergroundNoise))
               {
-                type = caveFillAt(y, height, biome,
-                                  s_genBuffers.aquifer[extIndex]);
+                type = caveFillAt(y, biome, s_genBuffers.aquifer[extIndex], column, type);
               }
             }
         } else {

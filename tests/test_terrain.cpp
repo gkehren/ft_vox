@@ -715,6 +715,54 @@ static void testFlatRiverChannels()
 			  << " two-block channel columns validated\n";
 }
 
+static void testSealedBedsAndCaveLakes()
+{
+	int beds = 0, dry = 0, wet = 0, lower = 0, upper = 0, seams = 0;
+	for (int seed : {863251, 4217, 1337})
+	{
+		TerrainGenerator gen(seed);
+		// Include the known open seabed at (-3472,42,-1488) and the
+		// perturbed pond bank at (-2473,64,-2472). Sample both signs.
+		for (int cz = -7; cz <= 7; cz += 2)
+		for (int cx = -7; cx <= 7; cx += 2)
+		{
+			const auto d = gen.generateChunk(cx * 496, cz * 496);
+			auto at = [&](int x, int y, int z) {
+				if (x < 0 || z < 0 || x >= CHUNK_SIZE || z >= CHUNK_SIZE)
+					return TextureType(d.borderVoxels[borderIndex(x, y, z)]);
+				return TextureType(d.voxels[voxelIndex(x, y, z)].type);
+			};
+			for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int x = 0; x < CHUNK_SIZE; ++x)
+			{
+				const int height = d.heightMap[z * CHUNK_SIZE + x];
+				for (int y = TerrainGenerator::SEA_LEVEL; y >= 12; --y)
+				{
+					const auto type = at(x, y, z);
+					if (y <= 36 && y <= height - 8)
+					{
+						dry += type == AIR;
+						wet += type == WATER;
+						lower += type == WATER && y <= 22;
+						upper += type == WATER && y >= 26;
+					}
+					if (!blockContainsWater(type)) continue;
+					const auto below = at(x, y - 1, z);
+					CHECK(below != AIR && below != LAVA, "water has a supported bed");
+					beds += !blockContainsWater(below) && y > 36;
+					seams += x == 0 || z == 0 || x == CHUNK_SIZE - 1 || z == CHUNK_SIZE - 1;
+					for (auto neighbor : {at(x-1,y,z), at(x+1,y,z), at(x,y,z-1), at(x,y,z+1)})
+						CHECK(neighbor != AIR && neighbor != LAVA, "no exposed fluid wall, including chunk seams");
+				}
+			}
+		}
+	}
+	CHECK(beds > 1000 && seams > 1000, "sample includes extensive water surfaces and seams");
+	CHECK(lower > 0 && upper > 0 && dry > wet * 4, "both lake strata exist and deep caves remain explorable");
+	std::cout << "sealed beds=" << beds << " lower lake voxels=" << lower
+			  << " upper=" << upper << " dry=" << dry << '\n';
+}
+
 static void testBiomeRegistry()
 {
 	for (int i = 0; i < BIOME_COUNT; ++i)
@@ -2756,6 +2804,7 @@ int main(int argc, char **argv)
 	testBorderConsistency();
 	testBorderTrunks();
 	testFlatRiverChannels();
+	testSealedBedsAndCaveLakes();
 	testBiomeRegistry();
 	testBiomeQueryConsistency();
 	testWorldToVoxelColumnConvention();

@@ -131,7 +131,20 @@ Coral Reef are intentionally rare and are measured separately.
 - Medium cheese caves and ravines remain the base system.
 - Two independently seeded ridged fields are ANDed into winding tunnels.
 - Low-frequency rooms occur mainly below y=48.
-- Aquifer water tables vary regionally between y=20 and y=36.
+- Generator v2 protects submerged terrain with 5–12 blocks of cover depending
+  on water depth. The mask includes the four adjacent beds and a margin for
+  biome surface perturbation. Carving above sea level is unchanged.
+- `prepareCaveLakes` samples two offset grids of 32-block cells. Each cell has
+  a seeded center, eccentricity and flat lake surface (Y=18–22 or 29–33).
+  Regional moisture governs eligibility, radius and depth. The generator
+  requires open space over a pool and searches downward for a natural floor
+  within its stratum. A two-column halo supplies the neighbor masks needed to
+  retain rock below and around water, including across chunk boundaries.
+  The generator uses static water blocks. Player edits can breach the lining.
+- Dry karst concentrates dripstone along the winding tunnel field. Moist
+  galleries grow patches of moss on rock floors and submerged lake beds.
+- River courses and surface levels remain unchanged. The
+  [regional drainage issue draft](river-drainage-plan.md) covers future work.
 - The global lava table ends at y=11; volcanic pockets may reach y=24.
 - Deepslate transitions between stone/tuff/deepslate below y=24.
 - Coal is high-biased, iron broad, copper mid-biased, gold deep with badlands

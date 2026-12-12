@@ -1408,9 +1408,25 @@ std::vector<SceneSpec> buildSceneTable()
 	lake.time = 11.f;
 	lake.areaRadiusChunks = 5;
 	lake.spot = [](SceneRun &run) {
-		run.harness.camera().setPosition(glm::vec3(-1633.5f, 33.1f, -1080.5f));
-		run.harness.camera().setYawPitch(315.f, -8.f);
+		run.harness.camera().setPosition(glm::vec3(-1633.5f, 36.1f, -1080.5f));
+		run.harness.camera().setYawPitch(315.f, -16.f);
+		run.harness.post().exposure = 4.f;
 		run.harness.post().qualityPreset = GraphicsQualityPreset::High;
+	};
+
+	// Natural v2 basin with walkable banks. Fixed exposure reveals the
+	// shoreline without editing terrain or placing artificial lights.
+	scenes.push_back({});
+	auto &basin = scenes.back();
+	basin.name = "cave_basin";
+	basin.seed = 863251;
+	basin.dayTime = 0.5f;
+	basin.time = 11.f;
+	basin.areaRadiusChunks = 4;
+	basin.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({504.5f, 36.5f, 14.5f});
+		run.harness.camera().setYawPitch(-90.f, -13.f);
+		run.harness.post().exposure = 6.f;
 	};
 
 	// Automatic fog at a short view distance, using the same view scaling
@@ -3531,7 +3547,7 @@ int main(int argc, char **argv)
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
-					 " deep_cave_lake, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset,"
+					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, resize_check)\n";

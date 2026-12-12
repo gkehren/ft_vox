@@ -85,7 +85,8 @@ toggle described in §4.)
 | `water_deep_horizon` | Open water to the horizon from just above the surface: far field stays water (never overwritten sky) and the field is continuous toward the horizon (water surface rework) |
 | `water_flight` | Night flight above the ocean on seed 863251. Checks distant seabed continuity, screen edges and the transition to surface-only water. The optical diagnostic also compares a fixed lake column from 40 and 120 blocks above it. |
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
-| `deep_cave_lake` | Natural flooded cavern in seed 863251 with ore-lit rock, grazing reflections and a distant opening |
+| `deep_cave_lake` | Natural v2 cavern in seed 863251 with an elevated lake, ore-lit terraces and a dry lower gallery at fixed exposure 4 |
+| `cave_basin` | Generated pool and moss bank near (504, 36, 14) on seed 863251 at fixed exposure 6, without fixture edits |
 | `cave_submerged_lava` | A sealed shaft with lava below twenty metres of water. At least three quarters of its central 16×16 pixels must remain visibly warm |
 | `water_cave_pool` | Sealed cave room with a water puddle under an emissive magma strip: the surface mirrors the dark cave, never a fake bright sky (water surface rework) |
 | `water_cave_lava` | The same room with the puddle split into water (near) and lava (far): emissive lava stays visible in the water reflection under shared local lighting (water surface rework) |

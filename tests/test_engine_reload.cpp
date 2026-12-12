@@ -9,6 +9,7 @@
 #include <Engine/Engine.hpp>
 #include <World/WorldPersistence.hpp>
 #include <Chunk/Chunk.hpp>
+#include <Chunk/TerrainGenerator.hpp>
 #include <utils.hpp>
 
 #include <cmath>
@@ -246,7 +247,7 @@ int main(int argc, char **argv)
 		{
 			WorldPersistence verify;
 			const WorldPersistence::OpenInfo info =
-				verify.openOrCreate(root, kWorldName, 42, 1);
+				verify.openOrCreate(root, kWorldName, 42, TerrainGenerator::kGeneratorVersion);
 			CHECK(info.ok && !info.created, "save reopens with seed 42 after both sessions");
 			verify.shutdown();
 		}
@@ -297,7 +298,8 @@ int main(int argc, char **argv)
 
 		{
 			WorldPersistence writer;
-			CHECK(writer.openOrCreate(farRoot, kFarWorld, 42, 1).ok, "far world created");
+			CHECK(writer.openOrCreate(farRoot, kFarWorld, 42, TerrainGenerator::kGeneratorVersion).ok,
+				  "far world created");
 			PlayerPersistState state;
 			state.x = savedX;
 			state.y = savedY;
