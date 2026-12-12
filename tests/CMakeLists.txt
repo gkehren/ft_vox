@@ -506,6 +506,8 @@ add_test(NAME WorldgenComparator
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_comparator.py)
 add_test(NAME WorldgenGeography
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_geography.py)
+add_test(NAME WorldgenRelief
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_relief.py)
 
 # ---------------------------------------------------------------------------
 # Biome map generation: lifetime safety, cancellation, stale result rejection
