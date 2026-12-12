@@ -474,7 +474,7 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertIn("WARNING: non-zero fallback", report)
         self.assertIn("+296000", report)
         self.assertIn("10/10 -> 1/1", report)
-        self.assertIn("| `local_fixed` | 1 | `raster_links_tested_total` | 10 | 1 | -9 |", report)
+        self.assertIn("| `local_fixed` | 1 | 1/1 | `raster_links_tested_total` | 10 | 1 | -9 |", report)
         self.assertIn("DISAPPEARED", report)
         self.assertIn("RARE_SHIFT", report)
 
@@ -490,6 +490,10 @@ class WorldgenComparatorTests(unittest.TestCase):
         base["windows"]["regional_s42_southeast"]["relief"]["height_land"]["count"] = 0
         cand["windows"]["regional_s42_southeast"]["relief"]["height_land"]["count"] = 0
 
+        base["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(base["windows"]).items()
+        }
         cand["aggregates"] = {
             b: wa.aggregate_group(ws)
             for b, ws in wa._group_windows_by_bucket(cand["windows"]).items()
@@ -516,8 +520,9 @@ class WorldgenComparatorTests(unittest.TestCase):
         rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=True)
         self.assertEqual(rc, 0, f"expected partial pass, got {msgs}")
         # Both baseline and candidate regional_fixed must be recomputed on the 1 shared window (land_pct = 75.0 -> delta +0.000).
-        self.assertIn("| `regional_fixed` | 1 | `land_pct_median` | 75.000 | 75.000 | +0.000 |", report)
+        self.assertIn("| `regional_fixed` | 1 | 1/1 | `land_pct_median` | 75.000 | 75.000 | +0.000 |", report)
         self.assertTrue(any("recomputed on shared subset" in m for m in msgs))
+        self.assertTrue(any("fallback_pixels_total" in m for m in msgs))
         self.assertIn("| `1337` | `map_biome_256_zoom1.0_dense_cold` | `fallback_pixels_total` | 0 | missing | N/A | — |", report)
 
         # Perf category mismatch always fails.
@@ -527,6 +532,159 @@ class WorldgenComparatorTests(unittest.TestCase):
         rc_cat, _, msgs_cat = wa.compare_summaries(make_summary(3), cand_cat, allow_partial=True)
         self.assertNotEqual(rc_cat, 0)
         self.assertTrue(any("category mismatch" in m for m in msgs_cat))
+
+    def test_p2_01_strict_completeness_and_partial_warnings(self) -> None:
+        base = make_summary(3)
+
+        # 1. Missing region_stats on map_region -> strict fail, partial warn.
+        cand_no_rs = make_summary(3)
+        del cand_no_rs["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]
+        rc_s, _, msgs_s = wa.compare_summaries(base, cand_no_rs, allow_partial=False)
+        self.assertNotEqual(rc_s, 0)
+        self.assertTrue(any("region_stats" in m for m in msgs_s))
+        rc_p, rep_p, msgs_p = wa.compare_summaries(base, cand_no_rs, allow_partial=True)
+        self.assertEqual(rc_p, 0)
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+        self.assertTrue(any("region_stats" in m for m in msgs_p))
+
+        # 2. Missing fallback_pixels_total -> strict fail, partial warn.
+        cand_no_fb = make_summary(3)
+        del cand_no_fb["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]["fallback_pixels_total"]
+        rc_s, _, _ = wa.compare_summaries(base, cand_no_fb, allow_partial=False)
+        self.assertNotEqual(rc_s, 0)
+        rc_p, rep_p, _ = wa.compare_summaries(base, cand_no_fb, allow_partial=True)
+        self.assertEqual(rc_p, 0)
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+
+        # 3. Negative fallback_pixels_total -> fails BOTH strict and partial.
+        cand_neg_fb = make_summary(3)
+        cand_neg_fb["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]["fallback_pixels_total"] = -1
+        rc_neg, _, msgs_neg = wa.compare_summaries(base, cand_neg_fb, allow_partial=True)
+        self.assertNotEqual(rc_neg, 0)
+        self.assertTrue(any("fallback_pixels_total" in m for m in msgs_neg))
+
+        # 4. Missing required memory metric -> strict fail, partial warn.
+        cand_no_mem = make_summary(3)
+        del cand_no_mem["perf"]["1337"]["memory_bytes"]["process_peak_rss"]
+        rc_s, _, msgs_s = wa.compare_summaries(base, cand_no_mem, allow_partial=False)
+        self.assertNotEqual(rc_s, 0)
+        self.assertTrue(any("process_peak_rss" in m for m in msgs_s))
+        rc_p, rep_p, msgs_p = wa.compare_summaries(base, cand_no_mem, allow_partial=True)
+        self.assertEqual(rc_p, 0)
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+        self.assertIn("| `1337` | `process_peak_rss` | `process_peak_rss` | 16000000 | missing | N/A |", rep_p)
+
+        # 5. Missing biomes distribution -> strict fail, partial warn + paired-only biome comparison.
+        cand_no_bio = make_summary(3)
+        del cand_no_bio["windows"]["macro_s1337_origin"]["biomes"]
+        rc_s, _, msgs_s = wa.compare_summaries(base, cand_no_bio, allow_partial=False)
+        self.assertNotEqual(rc_s, 0)
+        self.assertTrue(any("biomes" in m for m in msgs_s))
+        rc_p, rep_p, msgs_p = wa.compare_summaries(base, cand_no_bio, allow_partial=True)
+        self.assertEqual(rc_p, 0)
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+        self.assertTrue(any("missing required 'biomes'" in m for m in msgs_p))
+
+        # 6. Duplicate biome id -> fails BOTH strict and partial.
+        cand_dup_bio = make_summary(3)
+        cand_dup_bio["windows"]["macro_s1337_origin"]["biomes"]["Plains"]["id"] = 4
+        rc_dup, _, msgs_dup = wa.compare_summaries(base, cand_dup_bio, allow_partial=True)
+        self.assertNotEqual(rc_dup, 0)
+        self.assertTrue(any("duplicate biome id" in m for m in msgs_dup))
+
+    def test_p2_02_empty_distributions_excluded_and_coverage_tracked(self) -> None:
+        # Mandatory 4-window test case: A(85, 100), B(95, 100), C(0, 0), D(0, 0) -> defined=2, median=90.0.
+        wa_win = make_window("w_a", "fixed", "regional", 1337)
+        wb_win = make_window("w_b", "fixed", "regional", 42)
+        wc_win = make_window("w_c", "fixed", "regional", 1337)
+        wd_win = make_window("w_d", "fixed", "regional", 42)
+
+        wa_win["relief"]["height_land"] = {"count": 100, "p50": 85.0, "p95": 110.0, "p99": 120.0, "max": 130.0}
+        wb_win["relief"]["height_land"] = {"count": 100, "p50": 95.0, "p95": 130.0, "p99": 140.0, "max": 150.0}
+        wc_win["relief"]["height_land"] = {"count": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0}
+        wd_win["relief"]["height_land"] = {"count": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0}
+        wc_win["relief"]["land_above_160_pct"] = 0.0
+        wd_win["relief"]["land_above_160_pct"] = 0.0
+
+        # Genuine measured zero on prominence (must be preserved) vs unavailable slope/chains.
+        wa_win["relief"]["prominence_available"] = True
+        wa_win["relief"]["peaks_above_30_per_km2"] = 0.0
+        wb_win["relief"]["prominence_available"] = True
+        wb_win["relief"]["peaks_above_30_per_km2"] = 0.0
+        wc_win["relief"]["prominence_available"] = False
+        wd_win["relief"]["prominence_available"] = False
+
+        wc_win["relief"]["slope_available"] = False
+        wd_win["relief"]["slope_max_delta"]["count"] = 0
+        wc_win["relief"]["local_relief_available"] = False
+        wd_win["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["count"] = 0
+
+        agg = wa.aggregate_group([wa_win, wb_win, wc_win, wd_win])
+        self.assertEqual(agg["window_count"], 4)
+        self.assertEqual(agg["height_land_defined_windows"], 2)
+        self.assertEqual(agg["height_land_p50_median"], 90.0)
+        self.assertEqual(agg["prominence_defined_windows"], 2)
+        self.assertEqual(agg["peaks_above_30_per_km2_median"], 0.0)
+        self.assertEqual(agg["slope_defined_windows"], 2)
+        self.assertEqual(agg["local_relief_defined_windows"], 3)
+        self.assertEqual(agg["chain_length_defined_windows"], 3)
+
+        # Entirely unavailable population -> None.
+        agg_empty = wa.aggregate_group([wc_win, wd_win])
+        self.assertEqual(agg_empty["height_land_defined_windows"], 0)
+        self.assertIsNone(agg_empty["height_land_p50_median"])
+        self.assertIsNone(agg_empty["land_above_160_pct_median"])
+        self.assertIsNone(agg_empty["peaks_above_30_per_km2_median"])
+
+        # Coverage shift between baseline and candidate surfaced explicitly in A/B report.
+        base = make_summary(3)
+        cand = make_summary(4)
+        cand["windows"]["regional_s1337_origin"]["relief"]["height_land"]["count"] = 0
+        cand["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(cand["windows"]).items()
+        }
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=False)
+        self.assertEqual(rc, 0, f"expected valid comparison with coverage shift, got {msgs}")
+        self.assertIn("STATISTICAL COVERAGE SHIFT", report)
+        self.assertIn("height_land_defined_windows", report)
+        self.assertIn("| `regional_fixed` | 1 | 1/0 | `height_land_p50_median` | 80.000 | N/A | N/A |", report)
+
+    def test_p3_01_malformed_json_types_never_raise_unhandled_exceptions(self) -> None:
+        base = make_summary(3)
+        malformed_docs = [
+            [],
+            "not-an-object",
+            {"schema_version": []},
+            {"schema_version": {}},
+            {"schema_version": True},
+            {"schema_version": 2, "quantile_method": "nearest_rank", "generator_version": 3, "aggregates": None, "windows": {}},
+            {"schema_version": 2, "quantile_method": "nearest_rank", "generator_version": 3, "aggregates": [], "windows": {}},
+        ]
+        for bad in malformed_docs:
+            rc, _, msgs = wa.compare_summaries(base, bad, allow_partial=True)
+            self.assertNotEqual(rc, 0, f"malformed doc should fail: {bad!r}")
+            self.assertTrue(len(msgs) > 0)
+
+        # Nested malformed schema_version in window & perf + huge int OverflowError guard.
+        for bad_sv in ([], {}, True):
+            c_win = make_summary(3)
+            c_win["windows"]["regional_s1337_origin"]["schema_version"] = bad_sv
+            rc, _, msgs = wa.compare_summaries(base, c_win, allow_partial=True)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(any("schema_version" in m for m in msgs))
+
+            c_perf = make_summary(3)
+            c_perf["perf"]["1337"]["schema_version"] = bad_sv
+            rc, _, msgs = wa.compare_summaries(base, c_perf, allow_partial=True)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(any("schema_version" in m for m in msgs))
+
+        c_ovf = make_summary(3)
+        c_ovf["windows"]["regional_s1337_origin"]["relief"]["height_land"]["p50"] = 10 ** 400
+        rc, _, msgs = wa.compare_summaries(base, c_ovf, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("finite" in m for m in msgs))
 
 
 if __name__ == "__main__":
