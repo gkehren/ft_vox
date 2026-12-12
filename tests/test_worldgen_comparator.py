@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Automated unit tests for the strict Worldgen A/B comparator (P2-01, issue #339)."""
+"""Automated unit tests for the strict Worldgen A/B comparator (P2-01, P2-02, P3-01, P3-02, issue #339)."""
 
 from __future__ import annotations
 
 import copy
+import json
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -43,13 +45,21 @@ def make_window(
         },
         "fragmentation": {
             "terrestrial_components_per_km2": 100.0,
+            "terrestrial_interior_components_per_km2": 82.5,
             "terrestrial_interior_area_blocks2": {"p50": 128.0, "p90": 1024.0},
             "terrestrial_single_sample_fraction": 0.25,
             "terrestrial_boundary_transition_rate": 0.15,
             "effective_biome_count": 8.0,
         },
+        "biomes": {
+            "Ocean": {"id": 4, "samples": 1024, "coverage_pct": 25.0},
+            "Plains": {"id": 6, "samples": 2048, "coverage_pct": 50.0},
+            "Forest": {"id": 7, "samples": 983, "coverage_pct": 24.0},
+            "Ice Spikes": {"id": 3, "samples": 20, "coverage_pct": 0.5},
+            "Oasis": {"id": 28, "samples": 21, "coverage_pct": 0.5},
+        },
         "relief": {
-            "height_land": {"p50": 80.0, "p95": 120.0, "p99": 140.0, "max": 180.0},
+            "height_land": {"count": 3072, "p50": 80.0, "p95": 120.0, "p99": 140.0, "max": 180.0},
             "land_above_160_pct": 1.0,
             "local_relief_amplitude": {"p95": 70.0},
             "peaks_above_30_per_km2": 2.0,
@@ -78,8 +88,8 @@ def make_window(
                 "river_pct": 3.0,
                 "elevated_water_pct": 2.0,
                 "raster_link_connectivity_status": "measured" if step == 1 else "no_eligible_links",
-                "raster_links_tested": 2 if step == 1 else 0,
-                "raster_links_connected": 2 if step == 1 else 0,
+                "raster_links_tested": 10 if step == 1 else 0,
+                "raster_links_connected": 10 if step == 1 else 0,
                 "raster_link_connectivity_pct": 100.0 if step == 1 else None,
             },
         },
@@ -134,6 +144,22 @@ def make_perf(seed: int = 1337, gen_v: int = 3) -> dict:
                 "failed_calls": 0,
                 "stats": {"count": 100, "p50": 1.5, "p95": 1.9, "p99": 2.1, "max": 2.4},
             },
+            "micro_point_getBiomeAt_cold": {
+                "category": "micro_cache",
+                "unit": "us/sample",
+                "p95_representative": True,
+                "p99_representative": True,
+                "failed_calls": 0,
+                "stats": {"count": 500, "p50": 0.8, "p95": 1.2, "p99": 1.4, "max": 1.8},
+            },
+            "stream_chunk_adjacent_pass1_empty_cache": {
+                "category": "streaming",
+                "unit": "ms/chunk",
+                "p95_representative": True,
+                "p99_representative": True,
+                "failed_calls": 0,
+                "stats": {"count": 256, "p50": 1.4, "p95": 1.8, "p99": 2.0, "max": 2.3},
+            },
             "map_biome_256_zoom1.0_dense_cold": {
                 "category": "map_region",
                 "unit": "ms/map",
@@ -141,16 +167,25 @@ def make_perf(seed: int = 1337, gen_v: int = 3) -> dict:
                 "p99_representative": False,
                 "failed_calls": 0,
                 "stats": {"count": 20, "p50": 10.0, "p95": 11.0, "p99": 11.5, "max": 11.5},
+                "region_stats": {
+                    "dense_tiles_total": 20,
+                    "fallback_pixels_total": 0,
+                    "peak_scratch_bytes": 2704000,
+                },
             },
         },
     }
 
 
 def make_summary(gen_v: int = 3) -> dict:
+    w_mfix = make_window("macro_s1337_origin", "fixed", "macro", 1337, (0, 0), 64, gen_v, True)
+    w_mho = make_window("macro_s202607_origin", "held_out", "macro", 202607, (0, 0), 64, gen_v, False)
     w_fix = make_window("regional_s1337_origin", "fixed", "regional", 1337, (0, 0), 8, gen_v, True)
     w_extra = make_window("regional_s42_southeast", "fixed_extra", "regional", 42, (2560, -2560), 8, gen_v, False)
     w_loc = make_window("local_s1337_river_steps", "fixed", "local", 1337, (464, -224), 1, gen_v, False)
     wins = {
+        w_mfix["protocol_id"]: w_mfix,
+        w_mho["protocol_id"]: w_mho,
         w_fix["protocol_id"]: w_fix,
         w_extra["protocol_id"]: w_extra,
         w_loc["protocol_id"]: w_loc,
@@ -160,8 +195,10 @@ def make_summary(gen_v: int = 3) -> dict:
         "quantile_method": "nearest_rank",
         "generator_version": gen_v,
         "fixed_seeds": [1337, 42],
-        "held_out_seeds": [],
+        "held_out_seeds": [202607],
         "aggregates": {
+            "macro_fixed": wa.aggregate_group([w_mfix]),
+            "macro_held_out": wa.aggregate_group([w_mho]),
             "regional_fixed": wa.aggregate_group([w_fix]),
             "regional_fixed_extra": wa.aggregate_group([w_extra]),
             "local_fixed": wa.aggregate_group([w_loc]),
@@ -176,11 +213,39 @@ class WorldgenComparatorTests(unittest.TestCase):
         base = make_summary(3)
         rc, report, msgs = wa.compare_summaries(base, copy.deepcopy(base), allow_partial=False)
         self.assertEqual(rc, 0, f"expected pass, got {msgs}")
+        self.assertEqual(msgs, [])
+        self.assertNotIn("PARTIAL COMPARISON", report)
         self.assertIn("regional_s42_southeast", report)
+        self.assertIn("terrestrial_interior_components_per_km2_median", report)
+        self.assertIn("terrestrial_interior_area_p90_median", report)
+        self.assertIn("ocean_pct_median", report)
+        self.assertIn("height_land_p99_median", report)
+        self.assertIn("height_land_max_median", report)
+        self.assertIn("chain_len_max_median", report)
+        self.assertIn("inland_terminal_lakes_mean", report)
+        self.assertIn("confluences_mean", report)
+        self.assertIn("raster_links_tested_total", report)
+        self.assertIn("Individual Biome Coverage Distribution", report)
+        self.assertIn("Fixed (macro_fixed)", report)
+        self.assertIn("Held-Out (macro_held_out)", report)
         self.assertIn("Base p99", report)
         self.assertIn("Cand Max", report)
+        self.assertIn("Map / Region Generation Statistics", report)
+        self.assertIn("peak_scratch_bytes", report)
         self.assertIn("Memory Accounting Deltas", report)
+        self.assertIn("theoretical_cap", report)
+        self.assertIn("retained_cap", report)
+        self.assertIn("observed_peak_scratch", report)
+        self.assertIn("process_peak_rss", report)
         self.assertIn("voxel.canopy_column_pct_median", report)
+
+    def test_committed_v3_fixture_self_comparison_clean(self) -> None:
+        fixture = Path(__file__).resolve().parent / "fixtures" / "worldgen-v3-baseline.json"
+        doc = json.loads(fixture.read_text(encoding="utf-8"))
+        rc, report, msgs = wa.compare_summaries(doc, copy.deepcopy(doc), allow_partial=False)
+        self.assertEqual(rc, 0, f"fixture self-compare failed: {msgs}")
+        self.assertEqual(msgs, [])
+        self.assertIn("(32 windows)", report)
 
     def test_cross_generator_version_allowed(self) -> None:
         base = make_summary(3)
@@ -205,6 +270,115 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertTrue(any("schema_version" in m for m in msgs))
 
+    def test_protocol_group_and_id_and_preset_validation(self) -> None:
+        # protocol_id mismatch with dictionary key.
+        base = make_summary(3)
+        cand = make_summary(3)
+        cand["windows"]["regional_s1337_origin"]["protocol_id"] = "wrong_id"
+        rc, _, msgs = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("protocol_id" in m for m in msgs))
+
+        # protocol_group modification detected (even when seed is valid for new group).
+        cand2 = make_summary(3)
+        cand2["windows"]["regional_s1337_origin"]["protocol_group"] = "fixed_extra"
+        cand2["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(cand2["windows"]).items()
+        }
+        rc2, _, msgs2 = wa.compare_summaries(base, cand2, allow_partial=True)
+        self.assertNotEqual(rc2, 0)
+        self.assertTrue(any("protocol_group mismatch" in m for m in msgs2))
+
+        # Held-out seed reclassified into fixed group rejected.
+        cand3 = make_summary(3)
+        cand3["windows"]["macro_s202607_origin"]["protocol_group"] = "fixed"
+        rc3, _, msgs3 = wa.compare_summaries(base, cand3, allow_partial=True)
+        self.assertNotEqual(rc3, 0)
+        self.assertTrue(any("held-out seed" in m for m in msgs3))
+
+        # Preset mismatch rejected.
+        cand4 = make_summary(3)
+        cand4["windows"]["regional_s1337_origin"]["window"]["preset"] = "macro"
+        cand4["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(cand4["windows"]).items()
+        }
+        rc4, _, msgs4 = wa.compare_summaries(base, cand4, allow_partial=True)
+        self.assertNotEqual(rc4, 0)
+        self.assertTrue(any("mismatch on preset" in m for m in msgs4))
+
+    def test_quantile_method_and_perf_integrity_validation(self) -> None:
+        base = make_summary(3)
+
+        # Incompatible quantile_method rejected.
+        cand_q = make_summary(3)
+        cand_q["quantile_method"] = "linear"
+        rc, _, msgs = wa.compare_summaries(base, cand_q, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("quantile_method" in m for m in msgs))
+
+        # perf.ok == False rejected even with --allow-partial.
+        cand_ok = make_summary(3)
+        cand_ok["perf"]["1337"]["ok"] = False
+        rc, _, msgs = wa.compare_summaries(base, cand_ok, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("ok=False" in m for m in msgs))
+
+        # failed_calls > 0 rejected even with --allow-partial.
+        cand_fc = make_summary(3)
+        cand_fc["perf"]["1337"]["cases"]["micro_chunk_cold"]["failed_calls"] = 1
+        rc, _, msgs = wa.compare_summaries(base, cand_fc, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("failed_calls" in m for m in msgs))
+
+        # stats.count inconsistent with config rejected.
+        cand_cnt = make_summary(3)
+        cand_cnt["perf"]["1337"]["cases"]["stream_chunk_adjacent_pass1_empty_cache"]["stats"]["count"] = 64
+        rc, _, msgs = wa.compare_summaries(base, cand_cnt, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("stats.count" in m for m in msgs))
+
+        # p95_representative inconsistent with count rejected.
+        cand_rep = make_summary(3)
+        cand_rep["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["p95_representative"] = False
+        rc, _, msgs = wa.compare_summaries(base, cand_rep, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("p95_representative" in m for m in msgs))
+
+        # Perf seed key vs internal seed mismatch rejected.
+        cand_sk = make_summary(3)
+        cand_sk["perf"]["1337"]["seed"] = 42
+        rc, _, msgs = wa.compare_summaries(base, cand_sk, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("does not match perf key" in m for m in msgs))
+
+    def test_inconsistent_stored_aggregate_rejected(self) -> None:
+        base = make_summary(3)
+        cand = make_summary(3)
+        cand["aggregates"]["regional_fixed"]["land_pct_median"] = 12.34
+        rc, _, msgs = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("disagrees with source windows" in m for m in msgs))
+
+    def test_missing_required_fields_and_non_finite_values_rejected_cleanly(self) -> None:
+        base = make_summary(3)
+
+        # Missing required nested field -> explicit error, no KeyError.
+        cand_miss = make_summary(3)
+        del cand_miss["windows"]["regional_s1337_origin"]["relief"]["height_land"]["p95"]
+        rc, _, msgs = wa.compare_summaries(base, cand_miss, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("relief.height_land.p95" in m for m in msgs))
+
+        # Non-finite float (NaN / Inf) -> explicit error.
+        for bad in (math.nan, math.inf, -math.inf):
+            cand_nf = make_summary(3)
+            cand_nf["windows"]["regional_s1337_origin"]["relief"]["height_land"]["p50"] = bad
+            rc, _, msgs = wa.compare_summaries(base, cand_nf, allow_partial=True)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(any("finite" in m for m in msgs))
+
     def test_missing_window_fails_strict_and_warns_partial(self) -> None:
         base = make_summary(3)
         cand = make_summary(3)
@@ -219,6 +393,22 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertEqual(rc_part, 0)
         self.assertIn("PARTIAL COMPARISON", report_part)
         self.assertTrue(any("regional_s42_southeast" in m for m in msgs_part))
+
+    def test_multiple_partial_warnings_all_rendered_in_header(self) -> None:
+        # P3-01: missing window + missing aggregate metric + missing perf case must ALL appear in header.
+        base = make_summary(3)
+        cand = make_summary(3)
+        del cand["windows"]["regional_s42_southeast"]
+        del cand["aggregates"]["regional_fixed_extra"]
+        del cand["aggregates"]["regional_fixed"]["slope_p95_median"]
+        del cand["perf"]["1337"]["cases"]["micro_chunk_cold"]
+
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertEqual(rc, 0, f"expected partial pass, got {msgs}")
+        self.assertGreaterEqual(len(msgs), 3)
+        self.assertIn("PARTIAL COMPARISON", report)
+        for m in msgs:
+            self.assertIn(m, report, f"warning missing from markdown report: {m}")
 
     def test_window_parameter_mismatches_always_fail(self) -> None:
         for field, bad_val in [("seed", 9999), ("center_x", 16), ("step_blocks", 16)]:
@@ -247,12 +437,96 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertNotEqual(rc_u, 0)
         self.assertTrue(any("unit mismatch" in m for m in msgs_u))
 
-        # Perf config mismatch always fails.
+        # Perf config mismatch always fails (with internally consistent count).
         cand3 = make_summary(3)
         cand3["perf"]["1337"]["config"]["map_iterations"] = 5
+        cand3["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["stats"]["count"] = 5
+        cand3["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["p95_representative"] = False
         rc_c, _, msgs_c = wa.compare_summaries(base, cand3, allow_partial=True)
         self.assertNotEqual(rc_c, 0)
         self.assertTrue(any("config.map_iterations" in m for m in msgs_c))
+
+    def test_p2_02_regressions_visible_in_report(self) -> None:
+        base = make_summary(3)
+        cand = make_summary(4)
+
+        # Non-zero fallback_pixels_total + peak_scratch_bytes growth.
+        cand["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]["fallback_pixels_total"] = 12
+        cand["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]["peak_scratch_bytes"] = 3000000
+
+        # Hydrology link coverage drop (10/10 -> 1/1 keeps 100%, but counts must show -9).
+        cand["windows"]["local_s1337_river_steps"]["hydrology"]["rasterized_water"]["raster_links_tested"] = 1
+        cand["windows"]["local_s1337_river_steps"]["hydrology"]["rasterized_water"]["raster_links_connected"] = 1
+
+        # Biome distribution shift: Ice Spikes disappears, Oasis doubles.
+        cand["windows"]["macro_s1337_origin"]["biomes"]["Ice Spikes"]["coverage_pct"] = 0.0
+        cand["windows"]["macro_s1337_origin"]["biomes"]["Oasis"]["coverage_pct"] = 1.0
+
+        # Recompute candidate aggregates so stored aggregates remain valid.
+        cand["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(cand["windows"]).items()
+        }
+
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=False)
+        self.assertEqual(rc, 0, f"expected valid comparison, got {msgs}")
+        self.assertIn("FALLBACK CONTRACT WARNING", report)
+        self.assertIn("WARNING: non-zero fallback", report)
+        self.assertIn("+296000", report)
+        self.assertIn("10/10 -> 1/1", report)
+        self.assertIn("| `local_fixed` | 1 | `raster_links_tested_total` | 10 | 1 | -9 |", report)
+        self.assertIn("DISAPPEARED", report)
+        self.assertIn("RARE_SHIFT", report)
+
+    def test_p3_02_height_percentiles_not_mixed_and_zero_land_handled(self) -> None:
+        base = make_summary(3)
+        cand = make_summary(4)
+
+        # Distinct distributions: Base 80 / 120, Cand 90 / 145 -> Δp50/Δp95 = +10 / +25.
+        cand["windows"]["regional_s1337_origin"]["relief"]["height_land"]["p50"] = 90.0
+        cand["windows"]["regional_s1337_origin"]["relief"]["height_land"]["p95"] = 145.0
+
+        # Zero-land window: count == 0 must render N/A.
+        base["windows"]["regional_s42_southeast"]["relief"]["height_land"]["count"] = 0
+        cand["windows"]["regional_s42_southeast"]["relief"]["height_land"]["count"] = 0
+
+        cand["aggregates"] = {
+            b: wa.aggregate_group(ws)
+            for b, ws in wa._group_windows_by_bucket(cand["windows"]).items()
+        }
+
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=False)
+        self.assertEqual(rc, 0, f"expected pass, got {msgs}")
+        self.assertIn("| 80 / 120 | 90 / 145 | +10 / +25 |", report)
+        self.assertIn("| `regional_s42_southeast` | `fixed_extra` | 75.0 (+0.0) | 100.0 (+0.0) | 15.0 (+0.0) | N/A | N/A | N/A |", report)
+
+    def test_partial_mode_compares_equivalent_window_population_and_missing_region_stat_not_zero(self) -> None:
+        base = make_summary(3)
+        w2 = make_window("regional_s42_origin", "fixed", "regional", 42, (0, 0), 8, 3, False)
+        w2["hydrology"]["rasterized_water"]["land_pct"] = 15.0
+        base["windows"][w2["protocol_id"]] = w2
+        base["aggregates"]["regional_fixed"] = wa.aggregate_group(
+            [base["windows"]["regional_s1337_origin"], w2]
+        )
+
+        # Candidate lacks regional_s42_origin and drops fallback_pixels_total from region_stats.
+        cand = make_summary(3)
+        del cand["perf"]["1337"]["cases"]["map_biome_256_zoom1.0_dense_cold"]["region_stats"]["fallback_pixels_total"]
+
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertEqual(rc, 0, f"expected partial pass, got {msgs}")
+        # Both baseline and candidate regional_fixed must be recomputed on the 1 shared window (land_pct = 75.0 -> delta +0.000).
+        self.assertIn("| `regional_fixed` | 1 | `land_pct_median` | 75.000 | 75.000 | +0.000 |", report)
+        self.assertTrue(any("recomputed on shared subset" in m for m in msgs))
+        self.assertIn("| `1337` | `map_biome_256_zoom1.0_dense_cold` | `fallback_pixels_total` | 0 | missing | N/A | — |", report)
+
+        # Perf category mismatch always fails.
+        cand_cat = make_summary(3)
+        cand_cat["perf"]["1337"]["cases"]["micro_chunk_cold"]["category"] = "streaming"
+        cand_cat["perf"]["1337"]["cases"]["micro_chunk_cold"]["stats"]["count"] = 256
+        rc_cat, _, msgs_cat = wa.compare_summaries(make_summary(3), cand_cat, allow_partial=True)
+        self.assertNotEqual(rc_cat, 0)
+        self.assertTrue(any("category mismatch" in m for m in msgs_cat))
 
 
 if __name__ == "__main__":

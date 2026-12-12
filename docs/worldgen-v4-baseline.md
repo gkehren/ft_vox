@@ -153,7 +153,7 @@ Multi-scale contact sheets (7 canonical layers + metrics summary):
 - Regional (`2.05 km`, `step=8`, seed `1337`): [`regional_s1337_origin.png`](images/worldgen-v3-baseline/regional_s1337_origin.png)
 - Local dense (`256 m`, `step=1`, seed `1337` @ `464,-224`): [`local_s1337_river_steps.png`](images/worldgen-v3-baseline/local_s1337_river_steps.png)
 
-In-engine fixed camera baseline gallery (8 deterministic views captured in strict **`--camera-mode fixed`** mode — exact XYZ/yaw/pitch with zero terrain-height relocation — on **NVIDIA GeForce RTX 4070 Ti**, Vulkan 1.4.357, `ft_vox_visual_tests --worldgen-baseline --camera-mode fixed`, 640×360 packed 2×4, valid JSON manifest with 8/8 `status="success"`, `below_terrain=false`, zero validation errors, zero non-finite HDR samples; `--camera-mode adaptive` remains available for aesthetic inspection if v4 relief shifts):
+In-engine fixed camera baseline gallery (8 deterministic views captured in strict **`--camera-mode fixed`** mode — exact XYZ/yaw/pitch with zero terrain-height relocation — on **NVIDIA GeForce RTX 4070 Ti**, Vulkan 1.4.357, `ft_vox_visual_tests --worldgen-baseline --camera-mode fixed`, 640×360 packed 2×4, valid JSON manifest with 8/8 `status="success"`, `below_terrain=false`, `inside_solid_voxel=false`, `voxel_occupancy_verified=true` via `WorldCollisionView` after `buildArea()`, zero validation errors, zero non-finite HDR samples; `--camera-mode adaptive` remains available for aesthetic inspection if v4 relief shifts):
 - [`fixed_camera_views_v3.png`](images/worldgen-v3-baseline/fixed_camera_views_v3.png)
 
 ---

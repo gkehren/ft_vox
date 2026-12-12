@@ -24,6 +24,7 @@
 
 #include "Chunk/TerrainGenerator.hpp"
 #include "Renderer/ScreenSpace.hpp"
+#include "World/WorldCollisionView.hpp"
 #include "utils.hpp"
 
 #include <algorithm>
@@ -3368,9 +3369,16 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		std::string status = "success";
 		std::string errorReason;
 		glm::vec3 actualEye = v.eye;
+		glm::ivec3 cameraVoxel(
+			static_cast<int>(std::floor(v.eye.x)),
+			static_cast<int>(std::floor(v.eye.y)),
+			static_cast<int>(std::floor(v.eye.z)));
 		int anchorGroundY = 0;
 		const char *anchorBiome = "unknown";
 		bool belowTerrain = false;
+		bool insideSolidVoxel = false;
+		bool voxelOccupancyVerified = false;
+		const char *cameraMedium = "unknown";
 		float gpuFrameMs = 0.f;
 
 		try
@@ -3397,15 +3405,41 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 			{
 				// Fixed mode (P3-02): never move the camera; report if below terrain.
 				actualEye = v.eye;
-				belowTerrain = (actualEye.y <= static_cast<float>(sample.postErosionHeight + 1));
-				if (belowTerrain)
-					std::cout << "  warning: fixed camera eye.y=" << actualEye.y
-							  << " is at/below anchor groundY=" << sample.postErosionHeight << "\n";
 			}
+			belowTerrain = (actualEye.y <= static_cast<float>(sample.postErosionHeight + 1));
+			cameraVoxel = glm::ivec3(
+				static_cast<int>(std::floor(actualEye.x)),
+				static_cast<int>(std::floor(actualEye.y)),
+				static_cast<int>(std::floor(actualEye.z)));
 
 			harness.camera().setPosition(actualEye);
 			harness.camera().setYawPitch(v.yaw, v.pitch);
 			harness.buildArea(actualEye, v.radiusChunks);
+
+			// P3-03: Verify real volumetric voxel occupancy at the camera position
+			// after buildArea() using the existing WorldCollisionView / blockCell rules.
+			{
+				WorldCollisionView collisionView(harness.world());
+				const physics::Cell cell = collisionView.sample(cameraVoxel);
+				voxelOccupancyVerified = cell.available;
+				if (cell.available)
+				{
+					insideSolidVoxel = cell.solid;
+					switch (cell.medium)
+					{
+					case physics::Medium::Air: cameraMedium = "air"; break;
+					case physics::Medium::Water: cameraMedium = "water"; break;
+					case physics::Medium::Lava: cameraMedium = "lava"; break;
+					}
+				}
+			}
+
+			if (belowTerrain && voxelOccupancyVerified && !insideSolidVoxel)
+			{
+				std::cout << "  note: camera eye.y=" << actualEye.y
+						  << " is at/below 2D postErosionHeight=" << anchorGroundY
+						  << " but in open voxel space (medium=" << cameraMedium << ")\n";
+			}
 
 			const RgbaImage first = harness.renderFrame(7.f, {});
 			const RgbaImage second = harness.renderFrame(7.f, {});
@@ -3425,6 +3459,20 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 				status = "failed";
 				errorReason = "HDR NaN/Inf or Vulkan validation error";
 			}
+			else if (!voxelOccupancyVerified)
+			{
+				status = "failed";
+				errorReason = "camera voxel occupancy could not be verified at (" +
+							  std::to_string(cameraVoxel.x) + "," + std::to_string(cameraVoxel.y) + "," +
+							  std::to_string(cameraVoxel.z) + ")";
+			}
+			else if (insideSolidVoxel)
+			{
+				status = "failed";
+				errorReason = "camera is inside a solid voxel at (" +
+							  std::to_string(cameraVoxel.x) + "," + std::to_string(cameraVoxel.y) + "," +
+							  std::to_string(cameraVoxel.z) + ") (mode=" + std::string(modeStr) + ")";
+			}
 			else
 			{
 				const fs::path pngPath = outDir / (std::string(v.name) + ".png");
@@ -3436,7 +3484,8 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 				else
 				{
 					std::cout << "  OK " << pngPath.string() << " (gpu=" << gpuFrameMs
-							  << " ms, biome=" << anchorBiome << ", groundY=" << anchorGroundY << ")\n";
+							  << " ms, biome=" << anchorBiome << ", groundY=" << anchorGroundY
+							  << ", voxel_ok=true, solid=false, medium=" << cameraMedium << ")\n";
 				}
 			}
 		}
@@ -3460,7 +3509,11 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 			  << ",\"camera_mode\":\"" << modeStr << "\""
 			  << ",\"requested_eye\":[" << v.eye.x << "," << v.eye.y << "," << v.eye.z << "]"
 			  << ",\"actual_eye\":[" << actualEye.x << "," << actualEye.y << "," << actualEye.z << "]"
+			  << ",\"camera_voxel\":[" << cameraVoxel.x << "," << cameraVoxel.y << "," << cameraVoxel.z << "]"
 			  << ",\"below_terrain\":" << (belowTerrain ? "true" : "false")
+			  << ",\"inside_solid_voxel\":" << (insideSolidVoxel ? "true" : "false")
+			  << ",\"voxel_occupancy_verified\":" << (voxelOccupancyVerified ? "true" : "false")
+			  << ",\"camera_medium\":\"" << cameraMedium << "\""
 			  << ",\"yaw\":" << v.yaw << ",\"pitch\":" << v.pitch
 			  << ",\"day_time\":" << v.dayTime
 			  << ",\"radius_chunks\":" << v.radiusChunks
