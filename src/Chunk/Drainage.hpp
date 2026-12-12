@@ -27,16 +27,28 @@ inline int drainageCell(int x)
 // For a given Relief type and seed, the relief profile and sea level must
 // stay fixed across instances that share this thread-local cache. TerrainGenerator
 // satisfies this with its fixed noise profile and SEA_LEVEL.
+struct DrainageCacheEntry
+{
+  int seed{}, cx{}, cz{};
+  bool valid{}, routed{};
+  DrainageNode node{};
+};
+
+inline constexpr size_t kDrainageCacheEntries = 32 * 32;
+inline constexpr size_t kDrainageCacheBytes = sizeof(DrainageCacheEntry) * kDrainageCacheEntries;
+inline thread_local std::array<DrainageCacheEntry, kDrainageCacheEntries> g_drainageCache{};
+
+// Diagnostic helper for cold-cache performance measurements. Never changes
+// deterministic drainage output (accumulation does not depend on residency).
+inline void resetDrainageCache()
+{
+  g_drainageCache.fill(DrainageCacheEntry{});
+}
+
 template<class Relief>
 class Drainage
 {
-  struct Entry
-  {
-    int seed{}, cx{}, cz{};
-    bool valid{}, routed{};
-    DrainageNode node{};
-  };
-  static inline thread_local std::array<Entry, 32 * 32> cache{};
+  using Entry = DrainageCacheEntry;
   static constexpr std::array<std::array<int, 2>, 8> offsets{{
       {1, 0}, {-1, 0}, {0, 1}, {0, -1},
       {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}};
@@ -45,7 +57,7 @@ class Drainage
 
   Entry &sample(int cx, int cz) const
   {
-    auto &e = cache[(uint32_t(cz) & 31u) * 32 + (uint32_t(cx) & 31u)];
+    auto &e = g_drainageCache[(uint32_t(cz) & 31u) * 32 + (uint32_t(cx) & 31u)];
     if (e.valid && e.cx == cx && e.cz == cz && e.seed == seed) return e;
     uint32_t h = uint32_t(cx) * 0x9e3779b9u ^ uint32_t(cz) * 0x85ebca6bu ^ uint32_t(seed);
     h ^= h >> 16;

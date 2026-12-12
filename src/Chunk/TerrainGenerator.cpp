@@ -978,6 +978,11 @@ worldgen::DrainageNode TerrainGenerator::drainageNode(int cellX, int cellZ) cons
   return worldgen::Drainage(m_seed, SEA_LEVEL, relief).node(cellX, cellZ);
 }
 
+void TerrainGenerator::resetDiagnosticCaches()
+{
+  worldgen::resetDrainageCache();
+}
+
 // Rasterize after thermal erosion so a steep bank cannot dump material
 // back into a channel. Positive river values are integer water levels,
 // negative values are dry bank influence. Reuse erosion scratch for relief.
@@ -1917,6 +1922,31 @@ BiomeType TerrainGenerator::determineBiome(float temperature, float humidity,
   return BIOME_MOUNTAINS;
 }
 
+TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
+    const TerrainColumnBuffers &buffers,
+    int extIndex) const
+{
+  const auto biome = evaluateBiomeAt(buffers, extIndex);
+  const int height = std::clamp(
+      static_cast<int>(std::round(buffers.heightMap[extIndex])),
+      1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
+  const int waterLevel = buffers.river[extIndex] > 0.f
+                             ? int(buffers.river[extIndex])
+                             : (height < SEA_LEVEL ? SEA_LEVEL : 0);
+  return {height,
+          biome,
+          buffers.continental[extIndex],
+          buffers.erosion[extIndex],
+          buffers.weirdness[extIndex],
+          buffers.temperature[extIndex],
+          buffers.humidity[extIndex],
+          waterLevel,
+          worldgen::reliefWeights(buffers.erosion[extIndex], buffers.weirdness[extIndex]),
+          0u,
+          0u,
+          0u};
+}
+
 TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, int worldZ) const
 {
   constexpr int HALO = 2;
@@ -1956,13 +1986,7 @@ TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, i
   shapeRivers(buffers, worldX - HALO, worldZ - HALO, EXT_W, EXT_H);
 
   constexpr int centerIndex = HALO * EXT_W + HALO;
-  const auto biome = evaluateBiomeAt(buffers, centerIndex);
-  const int height =
-      std::clamp(static_cast<int>(std::round(heightMap[centerIndex])), 1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
-  return {height, biome, cont[centerIndex], erosion[centerIndex], weird[centerIndex],
-          temp[centerIndex], humid[centerIndex],
-          river[centerIndex] > 0.f ? int(river[centerIndex]) : (height < SEA_LEVEL ? SEA_LEVEL : 0),
-          worldgen::reliefWeights(erosion[centerIndex], weird[centerIndex])};
+  return evaluateSampleAt(buffers, centerIndex);
 }
 
 BiomeType TerrainGenerator::evaluateBiomeColumn(int worldX, int worldZ) const
@@ -2020,14 +2044,17 @@ TerrainGenerator::buildBiomeRegionPlan(const BiomeRegionGrid &grid)
   return plan;
 }
 
-bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
-                                      const BiomeRegionTile &tile,
-                                      std::vector<BiomeType> &outBiomes,
-                                      BiomeRegionScratch *scratch,
-                                      const BiomeCancelCheck &shouldCancel,
-                                      BiomeRegionStats *outStats) const
+template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
+                                            const BiomeRegionTile &tile,
+                                            std::vector<OutElem> &out,
+                                            BiomeRegionScratch *scratch,
+                                            const BiomeCancelCheck &shouldCancel,
+                                            BiomeRegionStats *outStats,
+                                            EvalDenseFn &&evalDense,
+                                            EvalFallbackFn &&evalFallback) const
 {
-  outBiomes.clear();
+  out.clear();
 
   // Scratch owned by the caller when provided; otherwise a dedicated
   // thread-local so region capacity never lands in the shared chunk
@@ -2110,9 +2137,9 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
         const glm::ivec2 col = canonicalColumn(xi, zi);
         const int denseX = col.x - denseStartX;
         const int denseZ = col.y - denseStartZ;
-        outBiomes[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
-                  static_cast<size_t>(xi)] =
-            evaluateBiomeAt(buffers, denseZ * denseW + denseX);
+        out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
+            static_cast<size_t>(xi)] =
+            evalDense(buffers, denseZ * denseW + denseX);
       }
     }
   };
@@ -2140,7 +2167,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
     if (checkCancelled())
       return false;
 
-    outBiomes.resize(outputCount);
+    out.resize(outputCount);
     ensureScratch(totalDensePoints);
 
     TerrainColumnBuffers buffers{
@@ -2178,7 +2205,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
     // Late cancellation: never return a fully-sampled but rejected result.
     if (checkCancelled())
     {
-      outBiomes.clear();
+      out.clear();
       return false;
     }
     return true;
@@ -2198,7 +2225,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
   const int tilesX = (tile.width + tileDim - 1) / tileDim;
   const int tilesZ = (tile.height + tileDim - 1) / tileDim;
 
-  outBiomes.resize(outputCount);
+  out.resize(outputCount);
 
   // Tiles are processed sequentially in fixed order: the result depends only
   // on the grid and the seed, never on scheduling. TerrainGenerator does not
@@ -2213,7 +2240,7 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
       // zoomed-out map build can be abandoned promptly.
       if (checkCancelled())
       {
-        outBiomes.clear();
+        out.clear();
         return false;
       }
 
@@ -2276,8 +2303,8 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
           for (int xi = x0; xi <= x1; ++xi)
           {
             const glm::ivec2 col = canonicalColumn(xi, zi);
-            outBiomes[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
-                      static_cast<size_t>(xi)] = evaluateBiomeColumn(col.x, col.y);
+            out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
+                static_cast<size_t>(xi)] = evalFallback(col.x, col.y);
           }
         }
         stats.fallbackPixels += static_cast<uint64_t>(x1 - x0 + 1) *
@@ -2287,6 +2314,50 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
   }
 
   return true;
+}
+
+bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
+                                          const BiomeRegionTile &tile,
+                                          std::vector<BiomeType> &outBiomes,
+                                          BiomeRegionScratch *scratch,
+                                          const BiomeCancelCheck &shouldCancel,
+                                          BiomeRegionStats *outStats) const
+{
+  return sampleRegionTileImpl(
+      grid, tile, outBiomes, scratch, shouldCancel, outStats,
+      [this](const TerrainColumnBuffers &buffers, int idx) {
+        return evaluateBiomeAt(buffers, idx);
+      },
+      [this](int wx, int wz) {
+        return evaluateBiomeColumn(wx, wz);
+      });
+}
+
+bool TerrainGenerator::getTerrainSampleRegionTile(const BiomeRegionGrid &grid,
+                                                  const BiomeRegionTile &tile,
+                                                  std::vector<TerrainSample> &outSamples,
+                                                  BiomeRegionScratch *scratch,
+                                                  const BiomeCancelCheck &shouldCancel,
+                                                  BiomeRegionStats *outStats) const
+{
+  return sampleRegionTileImpl(
+      grid, tile, outSamples, scratch, shouldCancel, outStats,
+      [this](const TerrainColumnBuffers &buffers, int idx) {
+        return evaluateSampleAt(buffers, idx);
+      },
+      [this](int wx, int wz) {
+        return getTerrainSample(wx, wz);
+      });
+}
+
+bool TerrainGenerator::getTerrainSampleRegion(const BiomeRegionGrid &grid,
+                                              std::vector<TerrainSample> &outSamples,
+                                              BiomeRegionScratch *scratch,
+                                              const BiomeCancelCheck &shouldCancel,
+                                              BiomeRegionStats *outStats) const
+{
+  return getTerrainSampleRegionTile(grid, {0, 0, grid.width, grid.height},
+                                    outSamples, scratch, shouldCancel, outStats);
 }
 
 // =============================================

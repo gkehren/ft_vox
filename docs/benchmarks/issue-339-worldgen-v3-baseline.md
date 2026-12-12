@@ -1,0 +1,111 @@
+# Issue #339 — World Generation v3 CPU & GPU Performance Baseline and v4 Budgets
+
+Authoritative performance and memory baseline for **Epic #338 (World Generation v4)** captured on terrain generator **v3** (`kGeneratorVersion = 3`, diagnostic **schema v2**, nearest-rank quantiles).
+
+---
+
+## 1. Environment & Methodology
+
+- **Machine:** Windows 11, x64, 16-worker ThreadPool, **NVIDIA GeForce RTX 4070 Ti** (Vulkan API 1.4.357, VMA, `multiDrawIndirect=yes`)
+- **Build:** MSVC 14.52 Release (`/O2 /W4`), vcpkg toolchain
+- **Quantile convention (schema v2):** All latency percentiles use the **nearest-rank** method ($\text{idx} = \lceil p \cdot N \rceil - 1$, clamped to $[0, N-1]$), preventing underestimation of high percentiles on small sample counts. Every case exports `count`, `p95_representative` ($N \ge 20$), and `p99_representative` ($N \ge 100$).
+- **CPU harness (`test_terrain --analyze-perf`, schema v2):**
+  - **A. Strict cache microbenchmarks (`micro_cache`):** Identical seed, identical coordinates, and identical reusable buffers; `TerrainGenerator::resetDiagnosticCaches()` (cold) and pre-warming (warm) happen strictly **outside** timed sections (`N = 100` chunks, `N = 500` point queries -> both `p95` and `p99` representative).
+  - **B. Representative streaming passes (`streaming`):** 16×16 (`N = 256` chunks) adjacent and dispersed (stride 31 = 496 blocks) traversals — pass 1 starting from an empty drainage cache, pass 2 with the cache reused.
+  - **C. Map / region benchmarks (`map_region`):** `256×256` maps across zooms `1.0` (dense), `0.25` (tiled), and `0.10` (tiled) with **pre-warmed** scratch/output allocations to isolate cache vs allocation costs, `N = 20` iterations (`p95` representative; `p99` flagged as low-N), checking every return status and aggregating `denseTiles` / `fallbackPixels` / `peakScratchBytes` across all iterations.
+- **Graphical streaming harness (`ft_vox --seed <S> --benchmark 15`):** `1920×1080`, view distance `512`, VSync off (`IMMEDIATE`), bundled resource pack, validation off, 2 s warmup + 15 s measured flight per seed (`1337`, `42`, `863251`). Raw reports remain local in gitignored `benchmark-results/` per `docs/benchmarks/README.md`.
+
+*(Note: differences vs the initial PR #359 draft numbers reflect the schema v2 methodological fixes — strict identical-coordinate cold/warm isolation, nearest-rank percentiles, and `N = 20` map iterations — not any change to v3 terrain generation.)*
+
+---
+
+## 2. CPU Single-Threaded Baseline (`test_terrain --analyze-perf`, schema v2)
+
+### 2.1 Strict Cache Microbenchmarks (identical coordinates; cold vs warm)
+
+| Case (`N`) | Seed 1337 (p50 / p95 / p99) | Seed 42 (p50 / p95 / p99) | Seed 863251 (p50 / p95 / p99) | Cross-Seed Median p50 / p95 / p99 |
+| --- | ---: | ---: | ---: | ---: |
+| `micro_chunk_cold` (`N=100`, ms/chunk) | 1.514 / 1.780 / 1.909 | 1.461 / 1.712 / 1.896 | 1.479 / 1.855 / 2.158 | **1.479 / 1.780 / 1.909** |
+| `micro_chunk_warm` (`N=100`, ms/chunk) | 1.440 / 1.693 / 1.839 | 1.392 / 1.669 / 1.858 | 1.399 / 1.775 / 1.999 | **1.399 / 1.693 / 1.858** |
+| `micro_point_getBiomeAt_cold` (`N=500`, µs) | 45.2 / 58.7 / 64.7 | 47.7 / 61.6 / 67.2 | 46.3 / 58.0 / 125.5 | **46.3 / 58.7 / 67.2** |
+| `micro_point_getBiomeAt_warm` (`N=500`, µs) | **3.5 / 4.1 / 4.4** | **3.5 / 4.6 / 5.4** | **3.4 / 4.2 / 5.0** | **3.5 / 4.2 / 5.0** |
+| `micro_point_getTerrainSample_cold` (`N=500`, µs) | 45.9 / 59.6 / 66.5 | 46.4 / 58.3 / 65.9 | 46.1 / 56.8 / 62.9 | **46.1 / 58.3 / 65.9** |
+| `micro_point_getTerrainSample_warm` (`N=500`, µs) | **3.4 / 4.3 / 5.3** | **3.4 / 4.1 / 4.4** | **3.3 / 4.1 / 4.6** | **3.4 / 4.1 / 4.6** |
+
+**Key finding:** On exact identical coordinates, warm drainage cache accelerates full chunk generation by **~5%** (`1.48 → 1.40 ms` p50) and accelerates point queries by **~13.2×** (`46.3 → 3.5 µs` p50) because cold point queries trigger unbatched `GenSingle2D` relief evaluations over surrounding 80-block drainage cells. Any Phase E regional drainage replacement must bound worst-case cold point fan-out.
+
+### 2.2 Representative Streaming Traversals (`16×16`, `N=256` chunks, ms/chunk)
+
+| Streaming Case | Seed 1337 (p50 / p95 / p99) | Seed 42 (p50 / p95 / p99) | Seed 863251 (p50 / p95 / p99) | Cross-Seed Median p50 / p95 / p99 |
+| --- | ---: | ---: | ---: | ---: |
+| `stream_chunk_adjacent_pass1_empty_cache` | 1.663 / 2.065 / 2.212 | 1.419 / 2.087 / 2.242 | 1.012 / 1.166 / 1.232 | **1.419 / 2.065 / 2.212** |
+| `stream_chunk_adjacent_pass2_reused_cache` | 1.629 / 2.054 / 2.264 | 1.408 / 1.680 / 2.015 | 0.995 / 1.139 / 1.199 | **1.408 / 1.680 / 2.015** |
+| `stream_chunk_dispersed_pass1_empty_cache` | 1.493 / 1.872 / 2.255 | 1.481 / 2.085 / 2.372 | 1.458 / 1.793 / 1.862 | **1.481 / 1.872 / 2.255** |
+| `stream_chunk_dispersed_pass2_reused_cache` | 1.535 / 2.222 / 2.549 | 1.461 / 1.801 / 1.959 | 1.471 / 1.843 / 2.143 | **1.471 / 1.843 / 2.143** |
+
+*(Seed `863251` around `(0,0)` has substantial ocean cover, lowering adjacent chunk cost to ~1.00 ms/chunk; dispersed stride-31 spans 7.9 km and reflects the true multi-biome median of ~1.47–1.48 ms/chunk.)*
+
+### 2.3 Map / Region Queries (`256×256` maps, `N=20` iterations, ms/map, `fallbackPixels = 0` on all iterations)
+
+| Map Case (`p95` representative; `p99` low-N) | Seed 1337 (p50 / p95 / max) | Seed 42 (p50 / p95 / max) | Seed 863251 (p50 / p95 / max) |
+| --- | ---: | ---: | ---: |
+| `map_biome_256_zoom1.0_dense` (cold / warm) | 10.67 / 11.00 / 11.06 · 10.28 / 11.17 / 13.27 | 9.56 / 9.77 / 10.01 · 9.46 / 9.60 / 9.72 | 9.19 / 9.53 / 9.82 · 9.15 / 9.56 / 9.86 |
+| `map_biome_256_zoom0.25_tiled` (cold / warm) | 116.48 / 122.56 / 126.10 · 116.61 / 120.21 / 121.43 | 119.02 / 126.02 / 128.26 · 124.60 / 139.10 / 142.52 | 113.87 / 118.11 / 118.98 · 116.56 / 129.76 / 132.38 |
+| `map_biome_256_zoom0.10_tiled` (cold / warm) | 657.77 / 710.81 / 713.62 · 712.19 / 814.74 / 818.32 | 676.30 / 750.22 / 785.08 · 665.84 / 684.78 / 686.48 | 659.37 / 668.03 / 669.05 · 660.08 / 672.74 / 678.10 |
+| `map_sample_256_zoom1.0_dense` (cold / warm) | 11.26 / 13.04 / 13.21 · 11.10 / 11.65 / 11.82 | 10.61 / 10.93 / 11.21 · 10.45 / 10.73 / 10.91 | 10.32 / 11.47 / 12.27 · 10.20 / 10.89 / 11.52 |
+| `map_sample_256_zoom0.10_tiled` (cold / warm) | 668.92 / 694.20 / 705.10 · 664.15 / 682.10 / 691.40 | 669.12 / 682.41 / 735.04 · 665.51 / 675.99 / 676.43 | 663.78 / 673.66 / 678.00 · 660.25 / 672.87 / 679.56 |
+
+### 2.4 CPU Memory Footprint (Exact Bounds + OS Peak RSS)
+
+| Structure | Baseline Size |
+| --- | ---: |
+| Drainage cache per worker (`32×32` entries) | **52 KiB** (53,248 B) |
+| `BiomeRegionScratch` tiled retention cap (`132² × 10 × 4 B`) | **680.6 KiB** (696,960 B) |
+| `BiomeRegionScratch` dedicated UI dense cap (`516² × 10 × 4 B`) | **10.16 MiB** (10,650,240 B) |
+| Reusable `ChunkGenerationTarget` buffers (voxels + borders + columns) | **85 KiB** (87,040 B) |
+| Analyzer process peak RSS / working set (`GetProcessMemoryInfo`) | **15.56 MiB** (16.31 MB) |
+
+---
+
+## 3. In-Game Vulkan Streaming, Mesh & Frame Baseline (RTX 4070 Ti)
+
+Captured via `ft_vox.exe --seed <S> --benchmark 15` (`1920×1080`, `ViewDist = 512`, `VSync = off`). Note that the aggregate benchmark score (`9735–9803 / 10000`, Grade S) is near saturation and **must not** be used alone to judge regressions; track the underlying CPU/GPU/worker/memory metrics below.
+
+| Metric | Seed 1337 | Seed 42 | Seed 863251 | 3-Seed Median |
+| --- | ---: | ---: | ---: | ---: |
+| Frame avg / p50 / p95 / p99 (ms) | 2.29 / 1.77 / 4.98 / 8.32 | 2.50 / 1.89 / 5.83 / 9.95 | 2.56 / 1.91 / 6.15 / 10.75 | **2.50 / 1.89 / 5.83 / 9.95** |
+| Frames > 16.7 ms / > 33.3 ms | 10 / 0 | 10 / 2 | 16 / 0 | **10 / 0** |
+| Streaming CPU avg (ms) | 1.33 | 1.54 | 1.65 | **1.54** |
+| Record CPU avg / p95 / p99 (ms) | 0.34 / 0.70 / 1.47 | 0.37 / 0.85 / 1.88 | 0.38 / 0.96 / 2.08 | **0.37 / 0.85 / 1.88** |
+| **TerrainGen worker avg (ms/job)** | **2.48** (n=8,128) | **2.49** (n=7,940) | **2.36** (n=7,960) | **2.48** |
+| **MeshBuild worker avg (ms/job)** | **4.54** (n=7,178) | **4.60** (n=6,863) | **4.83** (n=6,863) | **4.60** |
+| LightCache worker avg (ms/job) | 2.34 (n=1,402) | 2.43 (n=1,350) | 2.54 (n=1,337) | **2.43** |
+| GPU frame avg / p95 / p99 (ms) | 1.26 / 1.80 / 2.18 | 1.15 / 1.73 / 2.06 | 1.06 / 1.62 / 2.03 | **1.15 / 1.73 / 2.06** |
+| GPU Shadow / Opaque avg (ms) | 0.25 / 0.55 | 0.22 / 0.49 | 0.18 / 0.40 | **0.22 / 0.49** |
+| Peak active chunks / draw chunks | 2,113 / 666 | 2,114 / 652 | 2,120 / 652 | **2,114 / 652** |
+| `indirect.commands.peak` | 10,278 | 10,212 | 9,049 | **10,212** |
+| Shared arena pages peak / high-water (MB) | 5 / 201.3 MB | 5 / 208.2 MB | 5 / 192.7 MB | **5 / 201.3 MB** |
+| `staging.failures` / `pool.rejected` | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| *(Informational only)* Aggregate score | 9803 (S) | 9758 (S) | 9735 (S) | 9758 (S) |
+
+---
+
+## 4. Explicit Epic #338 Performance & Memory Budgets (Phases B–J)
+
+Recalibrated to the schema v2 nearest-rank baseline. Crossing a **soft budget** requires an explicit optimization note in the PR; crossing a **hard cap** blocks merge unless justified with A/B visual/architectural evidence and explicitly approved.
+
+| Metric | v3 Baseline (median, nearest_rank) | v4 Soft Budget (warn) | v4 Hard Cap (must justify/approve) |
+| --- | ---: | ---: | ---: |
+| **Chunk micro cold / warm p50** (`N=100`) | 1.48 / 1.40 ms | $\le 1.85$ / $1.75$ ms (+25%) | $\le 2.25$ / $2.10$ ms (+50%) |
+| **Chunk streaming dispersed p95 / p99** (`N=256`) | 1.87 / 2.26 ms | $\le 2.50$ / $3.00$ ms | $\le 3.10$ / $3.75$ ms |
+| **Point query `getBiomeAt` micro warm p50 / p95** (`N=500`) | 3.5 / 4.2 µs | $\le 6.0$ / $8.0$ µs | $\le 10.0$ / $15.0$ µs |
+| **Point query `getBiomeAt` micro cold p95** (`N=500`) | 58.7 µs | $\le 90.0$ µs | $\le 150.0$ µs |
+| **UI Biome map `256×256` zoom `1.0` dense p95** (`N=20`) | 9.77 ms | $\le 16.0$ ms | $\le 25.0$ ms |
+| **UI Biome map `256×256` zoom `0.10` tiled p95** (`N=20`) | 710.8 ms (cold) / 684.8 ms (warm) | $\le 950$ ms | $\le 1,250$ ms (`fallbackPixels == 0`, responsive cancel) |
+| **Per-worker worldgen cache memory** (drainage + regional) | 52 KiB | $\le 256$ KiB / worker | $\le 512$ KiB / worker (strictly bounded, no unbounded maps) |
+| **Dedicated UI map scratch retention cap** | 10.16 MiB | $\le 14$ MiB | $\le 16$ MiB |
+| **In-game `TerrainGen` worker avg** (16 workers, RTX 4070 Ti) | 2.48 ms | $\le 3.10$ ms (+25%) | $\le 3.75$ ms (+50%) |
+| **In-game `MeshBuild` worker avg** | 4.60 ms | $\le 5.50$ ms (+20%) | $\le 6.20$ ms (+35%) |
+| **In-game Frame p95 / p99** (`ViewDist=512`, RTX 4070 Ti) | 5.83 / 9.95 ms | $\le 7.50$ / $12.50$ ms | $\le 9.00$ / $15.00$ ms (`>33.3ms` frames $\le 2$) |
+| **In-game GPU avg / p95** | 1.15 / 1.73 ms | $\le 1.50$ / $2.20$ ms | $\le 1.85$ / $2.75$ ms |
+| **Shared mesh arena high-water / staging failures** | 201 MB / 0 | $\le 300$ MB / 0 | $\le 400$ MB / **0** (zero staging failures / pool rejections) |

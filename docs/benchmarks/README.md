@@ -43,6 +43,7 @@ into `benchmark-results/` (gitignored), not here.
 - [pr145/](pr145/validation/README.md) — VSync pacing
 - [pr157-water/](pr157-water/README.md) — water rendering
 - [worldgen-rework/](worldgen-rework/README.md) — terrain generator rework
+- [issue-339-worldgen-v3-baseline.md](issue-339-worldgen-v3-baseline.md) — Epic #338 Phase A v3 CPU/GPU worldgen baseline and v4 performance budgets
 
 Historical raw reports removed by the retention policy remain reachable in
 Git history (files deleted under `docs/benchmarks/**`). Syntheses that cited

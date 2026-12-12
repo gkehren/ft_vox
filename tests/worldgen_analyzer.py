@@ -1,0 +1,2005 @@
+#!/usr/bin/env python3
+"""Multi-scale Worldgen Analyzer orchestration, contact-sheet packer, and strict A/B comparator.
+
+Stdlib-only (no third-party packages). Drives `test_terrain --analyze` and
+`test_terrain --analyze-perf` over the Epic #338 fixed + held-out seed sets and
+multi-scale geographic windows, aggregates machine-readable baselines (schema v2),
+packs compact zlib-compressed contact sheets for visual review, and strictly
+compares two baseline summaries (e.g., v3 baseline vs Phase B-J candidates).
+
+Usage:
+    python tests/worldgen_analyzer.py baseline --exe build/tests/Release/test_terrain.exe --out-dir out/v3
+    python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/v4/baseline_summary.json
+    python tests/worldgen_analyzer.py compare base.json cand.json --allow-partial --out diff.md
+    python tests/worldgen_analyzer.py pack-sheet out/v3/windows/macro_s1337_origin out/macro_1337.png
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import statistics
+import struct
+import subprocess
+import sys
+import zlib
+from pathlib import Path
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# Schema & Protocol Constants (Diagnostic Schema v2; Generator stays v3)
+# ---------------------------------------------------------------------------
+
+SUMMARY_SCHEMA_VERSION = 2
+SUPPORTED_SUMMARY_SCHEMAS = {2}
+SUPPORTED_WINDOW_SCHEMAS = {2}
+SUPPORTED_PERF_SCHEMAS = {2}
+
+FIXED_SEEDS = [1337, 42, 4217, 863251, 9001]
+HELD_OUT_SEEDS = [202607, 733199, -54321]
+
+PROTOCOL_WINDOWS: list[dict[str, Any]] = [
+    # --- 28 Core Protocol Windows (preserved identically for cross-phase comparability) ---
+    # Macro continental views: 256x256 @ step 64 -> 16,384 x 16,384 blocks (268.4 km^2)
+    *[
+        {
+            "id": f"macro_s{s}_origin",
+            "group": "fixed",
+            "preset": "macro",
+            "seed": s,
+            "center": [0, 0],
+            "size": 256,
+            "step": 64,
+            "chunks": 12,
+            "chunk_stride": 31,
+        }
+        for s in FIXED_SEEDS
+    ],
+    *[
+        {
+            "id": f"macro_s{s}_origin",
+            "group": "held_out",
+            "preset": "macro",
+            "seed": s,
+            "center": [0, 0],
+            "size": 256,
+            "step": 64,
+            "chunks": 12,
+            "chunk_stride": 31,
+        }
+        for s in HELD_OUT_SEEDS
+    ],
+    {
+        "id": "macro_s1337_neg_quadrant",
+        "group": "fixed_extra",
+        "preset": "macro",
+        "seed": 1337,
+        "center": [-12288, -12288],
+        "size": 256,
+        "step": 64,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    # Regional landform/watershed views: 256x256 @ step 8 -> 2,048 x 2,048 blocks (4.19 km^2)
+    *[
+        {
+            "id": f"regional_s{s}_origin",
+            "group": "fixed",
+            "preset": "regional",
+            "seed": s,
+            "center": [0, 0],
+            "size": 256,
+            "step": 8,
+            "chunks": 0,
+            "chunk_stride": 1,
+        }
+        for s in FIXED_SEEDS
+    ],
+    *[
+        {
+            "id": f"regional_s{s}_origin",
+            "group": "held_out",
+            "preset": "regional",
+            "seed": s,
+            "center": [0, 0],
+            "size": 256,
+            "step": 8,
+            "chunks": 0,
+            "chunk_stride": 1,
+        }
+        for s in HELD_OUT_SEEDS
+    ],
+    {
+        "id": "regional_s1337_river_confluence",
+        "group": "fixed_extra",
+        "preset": "regional",
+        "seed": 1337,
+        "center": [512, -256],
+        "size": 256,
+        "step": 8,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "regional_s1337_river_mouth",
+        "group": "fixed_extra",
+        "preset": "regional",
+        "seed": 1337,
+        "center": [-2048, -1536],
+        "size": 256,
+        "step": 8,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "regional_s863251_west_highlands",
+        "group": "fixed_extra",
+        "preset": "regional",
+        "seed": 863251,
+        "center": [-3072, 2048],
+        "size": 256,
+        "step": 8,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "regional_s42_southeast",
+        "group": "fixed_extra",
+        "preset": "regional",
+        "seed": 42,
+        "center": [2560, -2560],
+        "size": 256,
+        "step": 8,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    # Local dense exact-block views: 256x256 @ step 1 -> 256 x 256 blocks (0.0655 km^2)
+    {
+        "id": "local_s1337_river_steps",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 1337,
+        "center": [464, -224],
+        "size": 256,
+        "step": 1,
+        "chunks": 8,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s1337_river_mouth",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 1337,
+        "center": [-2204, -1594],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s1337_river_lake",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 1337,
+        "center": [45, 78],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s42_origin",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 42,
+        "center": [0, 0],
+        "size": 256,
+        "step": 1,
+        "chunks": 8,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s4217_origin",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 4217,
+        "center": [0, 0],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s863251_origin",
+        "group": "fixed",
+        "preset": "local",
+        "seed": 863251,
+        "center": [0, 0],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s202607_origin",
+        "group": "held_out",
+        "preset": "local",
+        "seed": 202607,
+        "center": [0, 0],
+        "size": 256,
+        "step": 1,
+        "chunks": 8,
+        "chunk_stride": 1,
+    },
+    # --- 4 Supplementary Multi-Seed Hydrology Connectivity Windows (P3-01) ---
+    {
+        "id": "local_s42_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 42,
+        "center": [-594, -997],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s4217_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 4217,
+        "center": [759, -928],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s863251_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 863251,
+        "center": [-3079, 993],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s202607_confluence_supp",
+        "group": "held_out_hydrology",
+        "preset": "local",
+        "seed": 202607,
+        "center": [-998, -838],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+]
+
+PERF_SEEDS = [1337, 42, 863251]
+
+
+# ---------------------------------------------------------------------------
+# Minimal stdlib RGB PNG reader/writer + crisp 3x5 bitmap font for labels
+# ---------------------------------------------------------------------------
+
+FONT_3X5: dict[str, list[str]] = {
+    "A": ["010", "101", "111", "101", "101"],
+    "B": ["110", "101", "110", "101", "110"],
+    "C": ["011", "100", "100", "100", "011"],
+    "D": ["110", "101", "101", "101", "110"],
+    "E": ["111", "100", "110", "100", "111"],
+    "F": ["111", "100", "110", "100", "100"],
+    "G": ["011", "100", "101", "101", "011"],
+    "H": ["101", "101", "111", "101", "101"],
+    "I": ["111", "010", "010", "010", "111"],
+    "J": ["001", "001", "001", "101", "010"],
+    "K": ["101", "101", "110", "101", "101"],
+    "L": ["100", "100", "100", "100", "111"],
+    "M": ["101", "111", "111", "101", "101"],
+    "N": ["110", "101", "101", "101", "101"],
+    "O": ["010", "101", "101", "101", "010"],
+    "P": ["110", "101", "110", "100", "100"],
+    "Q": ["010", "101", "101", "111", "011"],
+    "R": ["110", "101", "110", "101", "101"],
+    "S": ["011", "100", "010", "001", "110"],
+    "T": ["111", "010", "010", "010", "010"],
+    "U": ["101", "101", "101", "101", "111"],
+    "V": ["101", "101", "101", "101", "010"],
+    "W": ["101", "101", "111", "111", "101"],
+    "X": ["101", "101", "010", "101", "101"],
+    "Y": ["101", "101", "010", "010", "010"],
+    "Z": ["111", "001", "010", "100", "111"],
+    "0": ["111", "101", "101", "101", "111"],
+    "1": ["010", "110", "010", "010", "111"],
+    "2": ["110", "001", "010", "100", "111"],
+    "3": ["110", "001", "010", "001", "110"],
+    "4": ["101", "101", "111", "001", "001"],
+    "5": ["111", "100", "110", "001", "110"],
+    "6": ["011", "100", "111", "101", "111"],
+    "7": ["111", "001", "010", "010", "010"],
+    "8": ["111", "101", "111", "101", "111"],
+    "9": ["111", "101", "111", "001", "110"],
+    "-": ["000", "000", "111", "000", "000"],
+    "_": ["000", "000", "000", "000", "111"],
+    ":": ["000", "010", "000", "010", "000"],
+    ".": ["000", "000", "000", "000", "010"],
+    ",": ["000", "000", "000", "010", "100"],
+    "=": ["000", "111", "000", "111", "000"],
+    "/": ["001", "001", "010", "100", "100"],
+    "(": ["010", "100", "100", "100", "010"],
+    ")": ["010", "001", "001", "001", "010"],
+    " ": ["000", "000", "000", "000", "000"],
+}
+
+
+def read_rgb_png(path: Path) -> tuple[int, int, bytearray]:
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Not a PNG file: {path}")
+    pos = 8
+    width = height = 0
+    color_type = 2
+    idat_chunks: list[bytes] = []
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        payload = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", payload[:10])
+            if bit_depth != 8 or color_type not in (2, 6):
+                raise ValueError(f"Unsupported PNG format ({bit_depth}, {color_type}) in {path}")
+        elif ctype == b"IDAT":
+            idat_chunks.append(payload)
+        elif ctype == b"IEND":
+            break
+    raw = zlib.decompress(b"".join(idat_chunks))
+    bpp = 3 if color_type == 2 else 4
+    stride = width * bpp
+    rgb = bytearray(width * height * 3)
+    prev = bytearray(stride)
+    idx = 0
+    for y in range(height):
+        filt = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if filt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif filt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif filt == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif filt == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        prev = row
+        dst_off = y * width * 3
+        if bpp == 3:
+            rgb[dst_off : dst_off + width * 3] = row
+        else:
+            for x in range(width):
+                rgb[dst_off + x * 3 : dst_off + x * 3 + 3] = row[x * 4 : x * 4 + 3]
+    return width, height, rgb
+
+
+def write_rgb_png(path: Path, width: int, height: int, rgb: bytes | bytearray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = bytearray()
+    row_bytes = width * 3
+    for y in range(height):
+        raw.append(0)
+        raw.extend(rgb[y * row_bytes : (y + 1) * row_bytes])
+    compressed = zlib.compress(bytes(raw), level=9)
+
+    def chunk(ctype: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", compressed) + chunk(b"IEND", b"")
+    path.write_bytes(png)
+
+
+def draw_text(
+    rgb: bytearray, width: int, height: int, x0: int, y0: int, text: str,
+    color: tuple[int, int, int] = (238, 242, 248), scale: int = 2
+) -> None:
+    x = x0
+    for ch in text.upper():
+        glyph = FONT_3X5.get(ch, FONT_3X5[" "])
+        for gy, row in enumerate(glyph):
+            for gx, bit in enumerate(row):
+                if bit == "1":
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            px = x + gx * scale + sx
+                            py = y0 + gy * scale + sy
+                            if 0 <= px < width and 0 <= py < height:
+                                off = (py * width + px) * 3
+                                rgb[off] = color[0]
+                                rgb[off + 1] = color[1]
+                                rgb[off + 2] = color[2]
+        x += 4 * scale
+
+
+def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None) -> None:
+    panels = [
+        ("HEIGHT", "height.png"),
+        ("SHADED RELIEF", "shaded_relief.png"),
+        ("CONTINENTALITY", "continentality.png"),
+        ("CLIMATE (T X H)", "climate.png"),
+        ("BIOME", "biome.png"),
+        ("RELIEF PROFILE", "relief_profile.png"),
+        ("DRAINAGE", "drainage.png"),
+    ]
+    loaded = []
+    tile_w = tile_h = 0
+    for label, fname in panels:
+        p = window_dir / fname
+        if not p.exists():
+            raise FileNotFoundError(f"Missing expected map {p}")
+        w, h, data = read_rgb_png(p)
+        tile_w, tile_h = w, h
+        loaded.append((label, data))
+
+    cols, rows = 4, 2
+    pad, label_h = 12, 18
+    header_h = 28 if title else 8
+    sheet_w = pad + cols * (tile_w + pad)
+    sheet_h = header_h + rows * (tile_h + label_h + pad) + pad
+    canvas = bytearray([22, 26, 32] * (sheet_w * sheet_h))
+
+    if title:
+        draw_text(canvas, sheet_w, sheet_h, pad, 8, title, (240, 244, 250), scale=2)
+
+    for idx, (label, data) in enumerate(loaded):
+        col = idx % cols
+        row = idx // cols
+        ox = pad + col * (tile_w + pad)
+        oy = header_h + row * (tile_h + label_h + pad)
+        draw_text(canvas, sheet_w, sheet_h, ox, oy + 2, label, (195, 206, 220), scale=2)
+        img_y0 = oy + label_h
+        for y in range(tile_h):
+            src_off = y * tile_w * 3
+            dst_off = ((img_y0 + y) * sheet_w + ox) * 3
+            canvas[dst_off : dst_off + tile_w * 3] = data[src_off : src_off + tile_w * 3]
+
+    report_path = window_dir / "report.json"
+    if report_path.exists():
+        rep = json.loads(report_path.read_text(encoding="utf-8"))
+        ox = pad + 3 * (tile_w + pad)
+        oy = header_h + 1 * (tile_h + label_h + pad)
+        win = rep["window"]
+        frag = rep["fragmentation"]
+        rel = rep["relief"]
+        hyd = rep["hydrology"]
+        sat = hyd["drainage_graph_exact"]["active_flow_saturation"]
+        sat_str = f"{sat['saturation_pct']:.1f}" if sat.get("defined") else "NA"
+        lines = [
+            f"GEN V{rep['generator_version']} SEED {win['seed']}",
+            f"PRESET {win['preset']} STEP {win['step_blocks']}",
+            f"CENTER {win['center_x']},{win['center_z']}",
+            f"LAND {hyd['rasterized_water']['land_pct']:.1f} OCEAN {hyd['rasterized_water']['ocean_pct']:.1f}",
+            f"RIVER {hyd['rasterized_water']['river_pct']:.2f} ELEV {hyd['rasterized_water']['elevated_water_pct']:.2f}",
+            f"COMP/KM2 {frag['terrestrial_components_per_km2']:.1f}",
+            f"1-PX {frag['terrestrial_single_sample_fraction']*100:.1f} EDGE {frag['terrestrial_boundary_transition_rate']*100:.1f}",
+            f"H P50/P99 {rel['height_land']['p50']:.0f}/{rel['height_land']['p99']:.0f}",
+            f"SLOPE P95 {rel['slope_max_delta']['p95']:.2f}",
+            f"CHAINS {hyd['drainage_graph_exact']['active_chains']} MAX {hyd['drainage_graph_exact']['chain_length_blocks']['max']:.0f}",
+            f"OCEAN OUT {hyd['drainage_graph_exact']['chain_reaching_ocean_pct']:.1f}",
+            f"ACT CAP6 {sat_str}",
+        ]
+        draw_text(canvas, sheet_w, sheet_h, ox, oy + 2, "METRICS SUMMARY", (225, 200, 130), scale=2)
+        for li, line in enumerate(lines):
+            draw_text(canvas, sheet_w, sheet_h, ox + 4, oy + label_h + 6 + li * 18, line, (215, 224, 236), scale=2)
+
+    write_rgb_png(out_png, sheet_w, sheet_h, canvas)
+
+
+# ---------------------------------------------------------------------------
+# Baseline Runner & Aggregator
+# ---------------------------------------------------------------------------
+
+def aggregate_group(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    if not reports:
+        return {}
+
+    def med(vals: list[float]) -> float:
+        return round(statistics.median(vals), 4) if vals else 0.0
+
+    def med_or_none(vals: list[float]) -> float | None:
+        return round(statistics.median(vals), 4) if vals else None
+
+    def mean(vals: list[float]) -> float:
+        return round(statistics.fmean(vals), 4) if vals else 0.0
+
+    def extract(path: tuple[str, ...], subset: list[dict[str, Any]] | None = None) -> list[float]:
+        src = reports if subset is None else subset
+        out = []
+        for r in src:
+            cur: Any = r
+            for k in path:
+                cur = cur[k]
+            out.append(float(cur))
+        return out
+
+    # P2-02: Exclude empty / unavailable distributions from aggregate medians while
+    # preserving genuinely measured zeros (e.g. peaks_above_30_per_km2 == 0.0 on valid land).
+    hl_reports = [
+        r for r in reports
+        if int(r["relief"]["height_land"].get("count", 1)) > 0
+    ]
+    lr_reports = [
+        r for r in reports
+        if r["relief"].get("local_relief_available", True)
+        and int(r["relief"]["local_relief_amplitude"].get("count", 1)) > 0
+    ]
+    prom_reports = [
+        r for r in reports
+        if r["relief"].get("prominence_available", True)
+    ]
+    slope_reports = [
+        r for r in reports
+        if r["relief"].get("slope_available", True)
+        and int(r["relief"]["slope_max_delta"].get("count", 1)) > 0
+    ]
+    chain_reports = [
+        r for r in reports
+        if int(r["hydrology"]["drainage_graph_exact"]["chain_length_blocks"].get("count", 1)) > 0
+    ]
+
+    agg: dict[str, Any] = {
+        "window_count": len(reports),
+        "land_pct_median": med(extract(("hydrology", "rasterized_water", "land_pct"))),
+        "ocean_pct_median": med(extract(("hydrology", "rasterized_water", "ocean_pct"))),
+        "river_pct_median": med(extract(("hydrology", "rasterized_water", "river_pct"))),
+        "elevated_water_pct_median": med(extract(("hydrology", "rasterized_water", "elevated_water_pct"))),
+        "terrestrial_components_per_km2_median": med(extract(("fragmentation", "terrestrial_components_per_km2"))),
+        "terrestrial_interior_area_p50_median": med(extract(("fragmentation", "terrestrial_interior_area_blocks2", "p50"))),
+        "terrestrial_interior_area_p90_median": med(extract(("fragmentation", "terrestrial_interior_area_blocks2", "p90"))),
+        "single_sample_fraction_median": med(extract(("fragmentation", "terrestrial_single_sample_fraction"))),
+        "terrestrial_edge_rate_median": med(extract(("fragmentation", "terrestrial_boundary_transition_rate"))),
+        "effective_biome_count_median": med(extract(("fragmentation", "effective_biome_count"))),
+        "height_land_defined_windows": len(hl_reports),
+        "height_land_p50_median": med_or_none(extract(("relief", "height_land", "p50"), hl_reports)),
+        "height_land_p95_median": med_or_none(extract(("relief", "height_land", "p95"), hl_reports)),
+        "height_land_p99_median": med_or_none(extract(("relief", "height_land", "p99"), hl_reports)),
+        "height_land_max_median": med_or_none(extract(("relief", "height_land", "max"), hl_reports)),
+        "land_above_160_pct_median": med_or_none(extract(("relief", "land_above_160_pct"), hl_reports)),
+        "local_relief_defined_windows": len(lr_reports),
+        "local_relief_p95_median": med_or_none(extract(("relief", "local_relief_amplitude", "p95"), lr_reports)),
+        "prominence_defined_windows": len(prom_reports),
+        "peaks_above_30_per_km2_median": med_or_none(extract(("relief", "peaks_above_30_per_km2"), prom_reports)),
+        "slope_defined_windows": len(slope_reports),
+        "slope_p95_median": med_or_none(extract(("relief", "slope_max_delta", "p95"), slope_reports)),
+        "chain_length_defined_windows": len(chain_reports),
+        "chain_len_p50_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_length_blocks", "p50"), chain_reports)),
+        "chain_len_p90_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_length_blocks", "p90"), chain_reports)),
+        "chain_len_max_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_length_blocks", "max"), chain_reports)),
+        "chain_ocean_pct_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_reaching_ocean_pct"), chain_reports)),
+        "inland_terminal_lakes_mean": mean(extract(("hydrology", "drainage_graph_exact", "inland_terminal_lakes"))),
+        "confluences_mean": mean(extract(("hydrology", "drainage_graph_exact", "confluences"))),
+    }
+
+    interior_comp_vals = [
+        float(r["fragmentation"]["terrestrial_interior_components_per_km2"])
+        for r in reports
+        if "terrestrial_interior_components_per_km2" in r.get("fragmentation", {})
+    ]
+    if len(interior_comp_vals) == len(reports):
+        agg["terrestrial_interior_components_per_km2_median"] = med(interior_comp_vals)
+    else:
+        agg["terrestrial_interior_components_per_km2_median"] = None
+
+    # P2-04: Active flow saturation computed strictly over active nodes.
+    sat_vals = [
+        float(r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]["saturation_pct"])
+        for r in reports
+        if r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"].get("defined")
+    ]
+    agg["active_flow_saturation_defined_windows"] = len(sat_vals)
+    agg["active_flow_cap_saturation_pct_median"] = med(sat_vals) if sat_vals else None
+
+    # P3-01: Aggregate rasterized link connectivity across all tested links in the group.
+    tested = sum(int(r["hydrology"]["rasterized_water"]["raster_links_tested"]) for r in reports)
+    connected = sum(int(r["hydrology"]["rasterized_water"]["raster_links_connected"]) for r in reports)
+    agg["raster_links_tested_total"] = tested
+    agg["raster_links_connected_total"] = connected
+    agg["raster_link_connectivity_pct"] = round(100.0 * connected / tested, 3) if tested > 0 else None
+
+    voxel_reports = [r["voxel_audit_exact"] for r in reports if r["voxel_audit_exact"].get("enabled")]
+    if voxel_reports:
+        agg["voxel_audit_exact"] = {
+            "runs": len(voxel_reports),
+            "canopy_column_pct_median": med([v["vegetation"]["canopy_column_pct"] for v in voxel_reports]),
+            "logs_per_chunk_median": med([v["vegetation"]["logs_per_chunk"] for v in voxel_reports]),
+            "foliage_per_chunk_median": med([v["vegetation"]["foliage_per_chunk"] for v in voxel_reports]),
+            "small_veg_per_chunk_median": med([v["vegetation"]["small_veg_per_chunk"] for v in voxel_reports]),
+            "cave_air_pct_median": med([v["underground"]["cave_air_pct"] for v in voxel_reports]),
+            "mean_abs_height_delta_median": med([v["surface_vs_post_erosion_height_delta"]["mean_abs"] for v in voxel_reports]),
+        }
+    return agg
+
+
+def run_baseline(args: argparse.Namespace) -> int:
+    exe = Path(args.exe).resolve()
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not exe.exists():
+        print(f"error: executable not found: {exe}", file=sys.stderr)
+        return 2
+
+    windows_out: dict[str, Any] = {}
+    for w in PROTOCOL_WINDOWS:
+        win_dir = out_dir / "windows" / w["id"]
+        cmd = [
+            str(exe),
+            "--analyze",
+            "--preset", w["preset"],
+            "--seed", str(w["seed"]),
+            "--center", str(w["center"][0]), str(w["center"][1]),
+            "--size", str(w["size"]),
+            "--step", str(w["step"]),
+            "--out-dir", str(win_dir),
+        ]
+        if w["chunks"] > 0 and not args.skip_chunks:
+            cmd += ["--chunks", str(w["chunks"]), "--chunk-stride", str(w["chunk_stride"])]
+        if args.no_maps:
+            cmd.append("--no-maps")
+        if args.csv:
+            cmd.append("--csv")
+
+        print(f"[analyze] {w['id']} (seed={w['seed']} {w['preset']} step={w['step']} center={w['center']})")
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            print(res.stderr, file=sys.stderr)
+            return res.returncode
+        report = json.loads((win_dir / "report.json").read_text(encoding="utf-8"))
+        report["protocol_id"] = w["id"]
+        report["protocol_group"] = w["group"]
+        windows_out[w["id"]] = report
+
+    perf_out: dict[str, Any] = {}
+    if not args.skip_perf:
+        for seed in PERF_SEEDS:
+            pjson = out_dir / "perf" / f"perf_seed_{seed}.json"
+            cmd = [
+                str(exe),
+                "--analyze-perf",
+                "--seed", str(seed),
+                "--chunk-grid", str(args.perf_chunk_grid),
+                "--micro-chunks", str(args.perf_micro_chunks),
+                "--point-samples", str(args.perf_point_samples),
+                "--map-iters", str(args.perf_map_iters),
+                "--out-json", str(pjson),
+            ]
+            print(f"[perf] seed={seed}")
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                print(res.stderr, file=sys.stderr)
+                return res.returncode
+            perf_out[str(seed)] = json.loads(pjson.read_text(encoding="utf-8"))
+
+    aggregates: dict[str, Any] = {}
+    for preset in ("macro", "regional", "local"):
+        for group in ("fixed", "held_out", "fixed_extra", "supplementary_hydrology", "held_out_hydrology"):
+            subset = [
+                r for r in windows_out.values()
+                if r["window"]["preset"] == preset and r["protocol_group"] == group
+            ]
+            if subset:
+                aggregates[f"{preset}_{group}"] = aggregate_group(subset)
+
+    summary = {
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+        "quantile_method": "nearest_rank",
+        "generator_version": next(iter(windows_out.values()))["generator_version"],
+        "fixed_seeds": FIXED_SEEDS,
+        "held_out_seeds": HELD_OUT_SEEDS,
+        "aggregates": aggregates,
+        "windows": windows_out,
+        "perf": perf_out,
+    }
+    summary_path = out_dir / "baseline_summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {summary_path}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Strict A/B Comparator (P2-01 + P2-02 + P2-03 + P2-04 + P3-01 + P3-02)
+# ---------------------------------------------------------------------------
+
+VALID_PROTOCOL_GROUPS = {
+    "fixed",
+    "held_out",
+    "fixed_extra",
+    "supplementary_hydrology",
+    "held_out_hydrology",
+}
+FIXED_PROTOCOL_GROUPS = {"fixed", "fixed_extra", "supplementary_hydrology"}
+HELD_OUT_PROTOCOL_GROUPS = {"held_out", "held_out_hydrology"}
+VALID_PRESETS = {"macro", "regional", "local"}
+SUPPORTED_QUANTILE_METHODS = {"nearest_rank"}
+
+MEMORY_METRIC_KINDS: dict[str, str] = {
+    "biome_region_dense_scratch_cap": "theoretical_cap",
+    "biome_region_tiled_scratch_cap": "theoretical_cap",
+    "drainage_cache_per_worker": "retained_cap",
+    "chunk_target_buffers": "retained_cap",
+    "process_peak_rss": "process_peak_rss",
+}
+
+REQUIRED_REGION_STATS_KEYS = (
+    "dense_tiles_total",
+    "fallback_pixels_total",
+    "peak_scratch_bytes",
+)
+
+REQUIRED_MEMORY_KEYS = (
+    "drainage_cache_per_worker",
+    "biome_region_dense_scratch_cap",
+    "biome_region_tiled_scratch_cap",
+    "chunk_target_buffers",
+    "process_peak_rss",
+)
+
+METRIC_DEFINED_COUNTER: dict[str, str] = {
+    "height_land_p50_median": "height_land_defined_windows",
+    "height_land_p95_median": "height_land_defined_windows",
+    "height_land_p99_median": "height_land_defined_windows",
+    "height_land_max_median": "height_land_defined_windows",
+    "land_above_160_pct_median": "height_land_defined_windows",
+    "local_relief_p95_median": "local_relief_defined_windows",
+    "peaks_above_30_per_km2_median": "prominence_defined_windows",
+    "slope_p95_median": "slope_defined_windows",
+    "chain_len_p50_median": "chain_length_defined_windows",
+    "chain_len_p90_median": "chain_length_defined_windows",
+    "chain_len_max_median": "chain_length_defined_windows",
+    "chain_ocean_pct_median": "chain_length_defined_windows",
+    "active_flow_cap_saturation_pct_median": "active_flow_saturation_defined_windows",
+}
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_finite_num(v: Any) -> bool:
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
+def _get_path(obj: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    cur = obj
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return False, None
+        cur = cur[key]
+    return True, cur
+
+
+def _require_finite(obj: Any, path: tuple[str, ...], ctx: str, errs: list[str]) -> float | None:
+    found, val = _get_path(obj, path)
+    dotted = ".".join(path)
+    if not found:
+        errs.append(f"{ctx}: missing required field '{dotted}'")
+        return None
+    if not _is_finite_num(val):
+        errs.append(f"{ctx}: field '{dotted}' must be a finite number (got {val!r})")
+        return None
+    return float(val)
+
+
+def _require_int(
+    obj: Any,
+    path: tuple[str, ...],
+    ctx: str,
+    errs: list[str],
+    min_val: int | None = None,
+) -> int | None:
+    found, val = _get_path(obj, path)
+    dotted = ".".join(path)
+    if not found:
+        errs.append(f"{ctx}: missing required integer field '{dotted}'")
+        return None
+    if not _is_int(val):
+        errs.append(f"{ctx}: field '{dotted}' must be an integer (got {val!r})")
+        return None
+    if min_val is not None and val < min_val:
+        errs.append(f"{ctx}: field '{dotted}' must be >= {min_val} (got {val})")
+        return None
+    return int(val)
+
+
+def _expected_perf_count(cname: str, category: str, cfg: dict[str, Any]) -> int | None:
+    if category == "micro_cache":
+        if cname.startswith("micro_chunk_"):
+            return int(cfg["micro_chunk_samples"])
+        if cname.startswith("micro_point_"):
+            return int(cfg["point_samples"])
+        return None
+    if category == "streaming":
+        grid = int(cfg["chunk_grid"])
+        return grid * grid
+    if category == "map_region":
+        return int(cfg["map_iterations"])
+    return None
+
+
+def _validate_window(
+    wid: str,
+    w: Any,
+    label: str,
+    gen_v: int,
+    qmethod: str,
+    fixed_seeds: set[int],
+    held_out_seeds: set[int],
+    completeness_issues: list[str],
+    biome_id_registry: dict[int, str],
+) -> list[str]:
+    errs: list[str] = []
+    ctx = f"{label}: window '{wid}'"
+    if not isinstance(w, dict):
+        return [f"{ctx}: must be an object"]
+
+    wsv = w.get("schema_version")
+    if not _is_int(wsv) or wsv not in SUPPORTED_WINDOW_SCHEMAS:
+        errs.append(f"{ctx}: unsupported schema_version={wsv!r}")
+
+    wqm = w.get("quantile_method")
+    if not isinstance(wqm, str) or wqm != qmethod:
+        errs.append(f"{ctx}: quantile_method={wqm!r} differs from summary quantile_method={qmethod!r}")
+
+    if not _is_int(w.get("generator_version")) or w.get("generator_version") != gen_v:
+        errs.append(
+            f"{ctx}: generator_version={w.get('generator_version')!r} "
+            f"differs from summary generator_version={gen_v}"
+        )
+
+    pid = w.get("protocol_id")
+    if pid != wid:
+        errs.append(f"{ctx}: protocol_id={pid!r} does not match window key '{wid}'")
+
+    pgroup = w.get("protocol_group")
+    if not isinstance(pgroup, str) or pgroup not in VALID_PROTOCOL_GROUPS:
+        errs.append(
+            f"{ctx}: invalid or missing protocol_group={pgroup!r} "
+            f"(expected one of {sorted(VALID_PROTOCOL_GROUPS)})"
+        )
+
+    win = w.get("window")
+    expected_samples: int | None = None
+    if not isinstance(win, dict):
+        errs.append(f"{ctx}: missing or non-object 'window'")
+    else:
+        preset = win.get("preset")
+        if not isinstance(preset, str) or preset not in VALID_PRESETS:
+            errs.append(f"{ctx}: invalid or missing window.preset={preset!r}")
+        seed = _require_int(w, ("window", "seed"), ctx, errs)
+        _require_int(w, ("window", "center_x"), ctx, errs)
+        _require_int(w, ("window", "center_z"), ctx, errs)
+        win_w = _require_int(w, ("window", "width"), ctx, errs, min_val=1)
+        win_h = _require_int(w, ("window", "height"), ctx, errs, min_val=1)
+        if win_w is not None and win_h is not None:
+            expected_samples = win_w * win_h
+        _require_int(w, ("window", "step_blocks"), ctx, errs, min_val=1)
+        _require_int(w, ("window", "world_min_x"), ctx, errs)
+        _require_int(w, ("window", "world_max_x"), ctx, errs)
+        _require_int(w, ("window", "world_min_z"), ctx, errs)
+        _require_int(w, ("window", "world_max_z"), ctx, errs)
+
+        if seed is not None and isinstance(pgroup, str):
+            if pgroup in HELD_OUT_PROTOCOL_GROUPS:
+                if seed in fixed_seeds:
+                    errs.append(f"{ctx}: held-out group '{pgroup}' uses fixed seed {seed}")
+                elif held_out_seeds and seed not in held_out_seeds:
+                    errs.append(f"{ctx}: held-out group '{pgroup}' seed {seed} not in held_out_seeds")
+            elif pgroup in FIXED_PROTOCOL_GROUPS:
+                if seed in held_out_seeds:
+                    errs.append(f"{ctx}: fixed group '{pgroup}' uses held-out seed {seed}")
+                elif fixed_seeds and seed not in fixed_seeds:
+                    errs.append(f"{ctx}: fixed group '{pgroup}' seed {seed} not in fixed_seeds")
+
+    # Required geographic, relief, and hydrology metrics.
+    for path in (
+        ("fragmentation", "terrestrial_components_per_km2"),
+        ("fragmentation", "terrestrial_interior_area_blocks2", "p50"),
+        ("fragmentation", "terrestrial_interior_area_blocks2", "p90"),
+        ("fragmentation", "terrestrial_single_sample_fraction"),
+        ("fragmentation", "terrestrial_boundary_transition_rate"),
+        ("fragmentation", "effective_biome_count"),
+        ("relief", "height_land", "p50"),
+        ("relief", "height_land", "p95"),
+        ("relief", "height_land", "p99"),
+        ("relief", "height_land", "max"),
+        ("relief", "land_above_160_pct"),
+        ("relief", "local_relief_amplitude", "p95"),
+        ("relief", "peaks_above_30_per_km2"),
+        ("relief", "slope_max_delta", "p95"),
+        ("hydrology", "drainage_graph_exact", "chain_length_blocks", "p50"),
+        ("hydrology", "drainage_graph_exact", "chain_length_blocks", "p90"),
+        ("hydrology", "drainage_graph_exact", "chain_length_blocks", "max"),
+        ("hydrology", "drainage_graph_exact", "chain_reaching_ocean_pct"),
+        ("hydrology", "drainage_graph_exact", "inland_terminal_lakes"),
+        ("hydrology", "drainage_graph_exact", "confluences"),
+        ("hydrology", "rasterized_water", "land_pct"),
+        ("hydrology", "rasterized_water", "ocean_pct"),
+        ("hydrology", "rasterized_water", "river_pct"),
+        ("hydrology", "rasterized_water", "elevated_water_pct"),
+    ):
+        _require_finite(w, path, ctx, errs)
+
+    # Optional availability / count fields: if present, must be properly typed.
+    for bpath in (
+        ("relief", "local_relief_available"),
+        ("relief", "prominence_available"),
+        ("relief", "slope_available"),
+    ):
+        found_b, val_b = _get_path(w, bpath)
+        if found_b and not isinstance(val_b, bool):
+            errs.append(f"{ctx}: {'.'.join(bpath)} must be boolean (got {val_b!r})")
+
+    for cpath in (
+        ("relief", "height_land", "count"),
+        ("relief", "local_relief_amplitude", "count"),
+        ("relief", "slope_max_delta", "count"),
+        ("hydrology", "drainage_graph_exact", "chain_length_blocks", "count"),
+    ):
+        found_c, val_c = _get_path(w, cpath)
+        if found_c and (not _is_int(val_c) or val_c < 0):
+            errs.append(f"{ctx}: {'.'.join(cpath)} must be a non-negative integer (got {val_c!r})")
+
+    # Optional interior components density: if present, must be finite.
+    found_ic, val_ic = _get_path(w, ("fragmentation", "terrestrial_interior_components_per_km2"))
+    if found_ic and not _is_finite_num(val_ic):
+        errs.append(f"{ctx}: fragmentation.terrestrial_interior_components_per_km2 must be finite (got {val_ic!r})")
+
+    # Active flow saturation.
+    found_sat, sat = _get_path(w, ("hydrology", "drainage_graph_exact", "active_flow_saturation"))
+    if not found_sat or not isinstance(sat, dict):
+        errs.append(f"{ctx}: missing required object 'hydrology.drainage_graph_exact.active_flow_saturation'")
+    else:
+        sat_def = sat.get("defined")
+        if not isinstance(sat_def, bool):
+            errs.append(f"{ctx}: active_flow_saturation.defined must be boolean (got {sat_def!r})")
+        elif sat_def:
+            _require_finite(sat, ("saturation_pct",), f"{ctx}.active_flow_saturation", errs)
+
+    # Raster link connectivity.
+    tested = _require_int(w, ("hydrology", "rasterized_water", "raster_links_tested"), ctx, errs, min_val=0)
+    conn = _require_int(w, ("hydrology", "rasterized_water", "raster_links_connected"), ctx, errs, min_val=0)
+    if tested is not None and conn is not None and conn > tested:
+        errs.append(f"{ctx}: raster_links_connected ({conn}) > raster_links_tested ({tested})")
+    found_st, st_val = _get_path(w, ("hydrology", "rasterized_water", "raster_link_connectivity_status"))
+    if not found_st or not isinstance(st_val, str) or not st_val:
+        errs.append(f"{ctx}: missing or invalid 'hydrology.rasterized_water.raster_link_connectivity_status'")
+
+    # Voxel audit exact.
+    va = w.get("voxel_audit_exact")
+    if not isinstance(va, dict) or not isinstance(va.get("enabled"), bool):
+        errs.append(f"{ctx}: missing or invalid 'voxel_audit_exact.enabled'")
+    elif va["enabled"]:
+        _require_int(va, ("chunk_grid",), f"{ctx}.voxel_audit_exact", errs, min_val=1)
+        _require_int(va, ("chunk_stride",), f"{ctx}.voxel_audit_exact", errs, min_val=1)
+        for vpath in (
+            ("vegetation", "canopy_column_pct"),
+            ("vegetation", "logs_per_chunk"),
+            ("vegetation", "foliage_per_chunk"),
+            ("vegetation", "small_veg_per_chunk"),
+            ("underground", "cave_air_pct"),
+            ("surface_vs_post_erosion_height_delta", "mean_abs"),
+        ):
+            _require_finite(va, vpath, f"{ctx}.voxel_audit_exact", errs)
+
+    # Biomes distribution (P2-01: missing distribution fails strict / warns partial;
+    # any present but incomplete/inconsistent distribution is an integrity error in both modes).
+    if "biomes" not in w or w["biomes"] is None:
+        completeness_issues.append(f"{ctx}: missing required 'biomes' distribution")
+    else:
+        biomes = w["biomes"]
+        if not isinstance(biomes, dict):
+            errs.append(f"{ctx}: 'biomes' must be an object (got {type(biomes).__name__})")
+        elif not biomes:
+            errs.append(f"{ctx}: empty 'biomes' distribution (expected {expected_samples} samples)")
+        else:
+            seen_ids: dict[int, str] = {}
+            total_samples = 0
+            total_cov = 0.0
+            all_entries_valid = True
+            for bname, binfo in biomes.items():
+                if not isinstance(bname, str) or not bname:
+                    errs.append(f"{ctx}: invalid biome name key {bname!r}")
+                    all_entries_valid = False
+                    continue
+                if not isinstance(binfo, dict):
+                    errs.append(f"{ctx}: biome '{bname}' must be an object")
+                    all_entries_valid = False
+                    continue
+                bid = _require_int(binfo, ("id",), f"{ctx}.biomes[{bname}]", errs, min_val=0)
+                samples = _require_int(binfo, ("samples",), f"{ctx}.biomes[{bname}]", errs, min_val=0)
+                cov = _require_finite(binfo, ("coverage_pct",), f"{ctx}.biomes[{bname}]", errs)
+                if cov is not None and (cov < 0.0 or cov > 100.0):
+                    errs.append(
+                        f"{ctx}.biomes[{bname}]: coverage_pct={cov} out of valid range [0, 100]"
+                    )
+                    all_entries_valid = False
+                if samples is None or cov is None:
+                    all_entries_valid = False
+                else:
+                    total_samples += samples
+                    total_cov += cov
+                    if expected_samples is not None:
+                        if samples > expected_samples:
+                            errs.append(
+                                f"{ctx}.biomes[{bname}]: samples={samples} exceeds window samples ({expected_samples})"
+                            )
+                            all_entries_valid = False
+                        else:
+                            expected_cov = 100.0 * samples / expected_samples
+                            if abs(cov - expected_cov) > 1e-4:
+                                errs.append(
+                                    f"{ctx}.biomes[{bname}]: coverage_pct={cov} inconsistent with "
+                                    f"samples={samples}/{expected_samples} (expected {expected_cov:.4f}%)"
+                                )
+                if bid is not None:
+                    if bid in seen_ids and seen_ids[bid] != bname:
+                        errs.append(
+                            f"{ctx}: duplicate biome id={bid} for '{seen_ids[bid]}' and '{bname}'"
+                        )
+                    else:
+                        seen_ids[bid] = bname
+                    if bid in biome_id_registry and biome_id_registry[bid] != bname:
+                        errs.append(
+                            f"{ctx}: inconsistent biome id={bid} mapped to '{bname}' "
+                            f"(previously '{biome_id_registry[bid]}')"
+                        )
+                    else:
+                        biome_id_registry[bid] = bname
+
+            if all_entries_valid and expected_samples is not None:
+                if total_samples != expected_samples:
+                    errs.append(
+                        f"{ctx}: biome samples sum ({total_samples}) != expected window samples ({expected_samples})"
+                    )
+                sum_tol = max(1e-4, len(biomes) * 1e-4)
+                if abs(total_cov - 100.0) > sum_tol:
+                    errs.append(
+                        f"{ctx}: biome coverage_pct sum ({total_cov:.4f}%) != 100.0% (tol={sum_tol:.4f}%)"
+                    )
+
+    return errs
+
+
+def _validate_perf_entry(
+    seed_k: str,
+    p: Any,
+    label: str,
+    gen_v: int,
+    qmethod: str,
+    completeness_issues: list[str],
+) -> list[str]:
+    errs: list[str] = []
+    ctx = f"{label}: perf seed '{seed_k}'"
+    if not isinstance(p, dict):
+        return [f"{ctx}: must be an object"]
+
+    psv = p.get("schema_version")
+    if not _is_int(psv) or psv not in SUPPORTED_PERF_SCHEMAS:
+        errs.append(f"{ctx}: unsupported schema_version={psv!r}")
+
+    pqm = p.get("quantile_method")
+    if not isinstance(pqm, str) or pqm != qmethod:
+        errs.append(f"{ctx}: quantile_method={pqm!r} differs from summary quantile_method={qmethod!r}")
+
+    if not _is_int(p.get("generator_version")) or p.get("generator_version") != gen_v:
+        errs.append(
+            f"{ctx}: generator_version={p.get('generator_version')!r} "
+            f"differs from summary generator_version={gen_v}"
+        )
+
+    if p.get("ok") is not True:
+        errs.append(f"{ctx}: benchmark reported ok={p.get('ok')!r} (failed benchmarks are never valid)")
+
+    seed = _require_int(p, ("seed",), ctx, errs)
+    if seed is not None and str(seed) != str(seed_k):
+        errs.append(f"{ctx}: internal seed={seed} does not match perf key '{seed_k}'")
+
+    cfg = p.get("config")
+    cfg_valid = False
+    if not isinstance(cfg, dict):
+        errs.append(f"{ctx}: missing or non-object 'config'")
+    else:
+        cfg_before = len(errs)
+        for field in (
+            "chunk_grid",
+            "dispersed_stride",
+            "micro_chunk_samples",
+            "point_samples",
+            "map_iterations",
+            "map_size",
+        ):
+            _require_int(p, ("config", field), ctx, errs, min_val=1)
+        cfg_valid = len(errs) == cfg_before
+
+    cases = p.get("cases")
+    if not isinstance(cases, dict) or not cases:
+        errs.append(f"{ctx}: missing or empty 'cases'")
+    else:
+        for cname, c in cases.items():
+            cctx = f"{ctx} case '{cname}'"
+            if not isinstance(c, dict):
+                errs.append(f"{cctx}: must be an object")
+                continue
+            cat = c.get("category")
+            unit = c.get("unit")
+            if not isinstance(cat, str) or not cat:
+                errs.append(f"{cctx}: missing or invalid 'category'")
+            if not isinstance(unit, str) or not unit:
+                errs.append(f"{cctx}: missing or invalid 'unit'")
+
+            fc = _require_int(c, ("failed_calls",), cctx, errs, min_val=0)
+            if fc is not None and fc > 0:
+                errs.append(f"{cctx}: failed_calls={fc} > 0 (failed benchmarks are never valid)")
+
+            stats = c.get("stats")
+            if not isinstance(stats, dict):
+                errs.append(f"{cctx}: missing or non-object 'stats'")
+            else:
+                cnt = _require_int(stats, ("count",), f"{cctx}.stats", errs, min_val=1)
+                for skey in ("p50", "p95", "p99", "max"):
+                    _require_finite(stats, (skey,), f"{cctx}.stats", errs)
+                if cnt is not None and cfg_valid and isinstance(cat, str):
+                    expected_cnt = _expected_perf_count(cname, cat, cfg)
+                    if expected_cnt is not None and cnt != expected_cnt:
+                        errs.append(
+                            f"{cctx}: stats.count={cnt} does not match config-derived expected count {expected_cnt}"
+                        )
+                if cnt is not None:
+                    p95r = c.get("p95_representative")
+                    p99r = c.get("p99_representative")
+                    if not isinstance(p95r, bool):
+                        errs.append(f"{cctx}: p95_representative must be boolean (got {p95r!r})")
+                    elif p95r != (cnt >= 20):
+                        errs.append(
+                            f"{cctx}: p95_representative={p95r} inconsistent with stats.count={cnt} (expected {cnt >= 20})"
+                        )
+                    if not isinstance(p99r, bool):
+                        errs.append(f"{cctx}: p99_representative must be boolean (got {p99r!r})")
+                    elif p99r != (cnt >= 100):
+                        errs.append(
+                            f"{cctx}: p99_representative={p99r} inconsistent with stats.count={cnt} (expected {cnt >= 100})"
+                        )
+
+            # P2-01 A: region_stats is mandatory for map_region cases in strict mode.
+            if cat == "map_region":
+                if "region_stats" not in c or c["region_stats"] is None:
+                    completeness_issues.append(f"{cctx}: missing required 'region_stats'")
+                else:
+                    rs = c["region_stats"]
+                    if not isinstance(rs, dict):
+                        errs.append(f"{cctx}: 'region_stats' must be an object (got {type(rs).__name__})")
+                    else:
+                        for rkey in REQUIRED_REGION_STATS_KEYS:
+                            if rkey not in rs or rs[rkey] is None:
+                                completeness_issues.append(f"{cctx}: missing required 'region_stats.{rkey}'")
+                            else:
+                                _require_int(rs, (rkey,), f"{cctx}.region_stats", errs, min_val=0)
+            elif "region_stats" in c and c["region_stats"] is not None:
+                rs = c["region_stats"]
+                if not isinstance(rs, dict):
+                    errs.append(f"{cctx}: 'region_stats' must be an object (got {type(rs).__name__})")
+                else:
+                    for rkey in REQUIRED_REGION_STATS_KEYS:
+                        if rkey in rs and rs[rkey] is not None:
+                            _require_int(rs, (rkey,), f"{cctx}.region_stats", errs, min_val=0)
+
+    # P2-01 A: Required memory_bytes metrics mandatory in strict mode.
+    if "memory_bytes" not in p or p["memory_bytes"] is None:
+        completeness_issues.append(f"{ctx}: missing required 'memory_bytes'")
+    else:
+        mem = p["memory_bytes"]
+        if not isinstance(mem, dict):
+            errs.append(f"{ctx}: 'memory_bytes' must be an object (got {type(mem).__name__})")
+        else:
+            for req_mk in REQUIRED_MEMORY_KEYS:
+                if req_mk not in mem or mem[req_mk] is None:
+                    completeness_issues.append(f"{ctx}: missing required memory_bytes['{req_mk}']")
+            for mk, mv in mem.items():
+                if mv is None:
+                    continue
+                if not _is_int(mv) or mv < 0:
+                    errs.append(f"{ctx}: memory_bytes['{mk}'] must be a non-negative integer (got {mv!r})")
+
+    return errs
+
+
+def _group_windows_by_bucket(windows: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for wid in sorted(windows.keys()):
+        w = windows[wid]
+        bname = f"{w['window']['preset']}_{w['protocol_group']}"
+        buckets.setdefault(bname, []).append(w)
+    return buckets
+
+
+def _validate_aggregates_against_windows(
+    doc: dict[str, Any],
+    label: str,
+) -> list[str]:
+    errs: list[str] = []
+    if "aggregates" not in doc:
+        return errs
+    aggs = doc["aggregates"]
+    if not isinstance(aggs, dict):
+        return [f"{label}: 'aggregates' must be an object (got {type(aggs).__name__})"]
+
+    recomputed = {
+        bname: aggregate_group(subset)
+        for bname, subset in _group_windows_by_bucket(doc["windows"]).items()
+    }
+    for bname, stored in aggs.items():
+        ctx = f"{label}: aggregate '{bname}'"
+        if not isinstance(stored, dict):
+            errs.append(f"{ctx}: must be an object (got {type(stored).__name__})")
+            continue
+        if bname not in recomputed:
+            errs.append(f"{ctx}: no matching source windows for aggregate bucket")
+            continue
+        expected = recomputed[bname]
+        for key, sval in stored.items():
+            if key == "voxel_audit_exact":
+                exp_v = expected.get("voxel_audit_exact")
+                if sval is None and exp_v is None:
+                    continue
+                if not isinstance(sval, dict) or not isinstance(exp_v, dict):
+                    errs.append(f"{ctx}: voxel_audit_exact mismatch against source windows")
+                    continue
+                for vkey, vval in sval.items():
+                    if vkey not in exp_v:
+                        continue
+                    if not _is_finite_num(vval):
+                        errs.append(f"{ctx}: voxel_audit_exact.{vkey} must be finite (got {vval!r})")
+                    elif abs(float(vval) - float(exp_v[vkey])) > 1e-3:
+                        errs.append(
+                            f"{ctx}: voxel_audit_exact.{vkey}={vval} disagrees with source windows ({exp_v[vkey]})"
+                        )
+                continue
+            if key not in expected:
+                continue
+            eval_v = expected[key]
+            if sval is None or eval_v is None:
+                if sval is not eval_v:
+                    errs.append(f"{ctx}: metric '{key}'={sval!r} disagrees with source windows ({eval_v!r})")
+            elif not _is_finite_num(sval):
+                errs.append(f"{ctx}: metric '{key}' must be finite (got {sval!r})")
+            elif abs(float(sval) - float(eval_v)) > 1e-3:
+                errs.append(
+                    f"{ctx}: metric '{key}'={sval} disagrees with source windows ({eval_v})"
+                )
+    return errs
+
+
+def _validate_summary(doc: Any, label: str) -> tuple[list[str], list[str]]:
+    errs: list[str] = []
+    completeness_issues: list[str] = []
+    if not isinstance(doc, dict):
+        return [f"{label}: root JSON value must be an object (got {type(doc).__name__})"], completeness_issues
+
+    sv = doc.get("schema_version")
+    if not _is_int(sv) or sv not in SUPPORTED_SUMMARY_SCHEMAS:
+        errs.append(
+            f"{label}: unsupported summary schema_version={sv!r} "
+            f"(supported: {sorted(SUPPORTED_SUMMARY_SCHEMAS)})"
+        )
+        return errs, completeness_issues
+
+    qmethod = doc.get("quantile_method")
+    if not isinstance(qmethod, str) or qmethod not in SUPPORTED_QUANTILE_METHODS:
+        errs.append(
+            f"{label}: unsupported or missing quantile_method={qmethod!r} "
+            f"(supported: {sorted(SUPPORTED_QUANTILE_METHODS)})"
+        )
+        qmethod = "nearest_rank"
+
+    gen_v = doc.get("generator_version")
+    if not _is_int(gen_v) or gen_v < 1:
+        errs.append(f"{label}: invalid top-level generator_version={gen_v!r}")
+        gen_v = -1
+
+    fixed_seeds: set[int] = set()
+    held_out_seeds: set[int] = set()
+    for field, target in (("fixed_seeds", fixed_seeds), ("held_out_seeds", held_out_seeds)):
+        raw = doc.get(field, [])
+        if not isinstance(raw, list) or not all(_is_int(s) for s in raw):
+            errs.append(f"{label}: '{field}' must be a list of integers")
+        else:
+            target.update(int(s) for s in raw)
+    overlap = sorted(fixed_seeds & held_out_seeds)
+    if overlap:
+        errs.append(f"{label}: fixed_seeds and held_out_seeds overlap on {overlap}")
+
+    if "aggregates" in doc and not isinstance(doc["aggregates"], dict):
+        errs.append(f"{label}: 'aggregates' must be an object (got {type(doc['aggregates']).__name__})")
+
+    windows = doc.get("windows")
+    windows_valid = False
+    biome_id_registry: dict[int, str] = {}
+    if not isinstance(windows, dict) or not windows:
+        errs.append(f"{label}: missing or empty 'windows' map")
+    else:
+        win_errs_before = len(errs)
+        for wid, w in windows.items():
+            errs.extend(
+                _validate_window(
+                    wid,
+                    w,
+                    label,
+                    gen_v,
+                    qmethod,
+                    fixed_seeds,
+                    held_out_seeds,
+                    completeness_issues,
+                    biome_id_registry,
+                )
+            )
+        windows_valid = len(errs) == win_errs_before
+
+    if windows_valid and isinstance(doc.get("aggregates"), dict):
+        errs.extend(_validate_aggregates_against_windows(doc, label))
+
+    perf = doc.get("perf", {})
+    if not isinstance(perf, dict):
+        errs.append(f"{label}: 'perf' must be an object (got {type(perf).__name__})")
+    else:
+        for seed_k, p in perf.items():
+            errs.extend(_validate_perf_entry(seed_k, p, label, gen_v, qmethod, completeness_issues))
+
+    return errs, completeness_issues
+
+
+def _check_window_compat(wid: str, bw: dict[str, Any], cw: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    if bw.get("protocol_group") != cw.get("protocol_group"):
+        errs.append(
+            f"window '{wid}' protocol_group mismatch: "
+            f"base={bw.get('protocol_group')!r} vs cand={cw.get('protocol_group')!r}"
+        )
+    bwin, cwin = bw["window"], cw["window"]
+    for field in (
+        "preset",
+        "seed",
+        "center_x",
+        "center_z",
+        "width",
+        "height",
+        "step_blocks",
+        "world_min_x",
+        "world_max_x",
+        "world_min_z",
+        "world_max_z",
+    ):
+        if bwin.get(field) != cwin.get(field):
+            errs.append(f"window '{wid}' mismatch on {field}: base={bwin.get(field)!r} vs cand={cwin.get(field)!r}")
+    bva, cva = bw["voxel_audit_exact"], cw["voxel_audit_exact"]
+    if bva.get("enabled") != cva.get("enabled"):
+        errs.append(f"window '{wid}' voxel_audit_exact.enabled mismatch: base={bva.get('enabled')} vs cand={cva.get('enabled')}")
+    elif bva.get("enabled"):
+        for field in ("chunk_grid", "chunk_stride"):
+            if bva.get(field) != cva.get(field):
+                errs.append(f"window '{wid}' voxel_audit_exact.{field} mismatch: base={bva.get(field)} vs cand={cva.get(field)}")
+    return errs
+
+
+def _check_perf_compat(seed_k: str, bp: dict[str, Any], cp: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    if bp.get("quantile_method") != cp.get("quantile_method"):
+        errs.append(
+            f"perf '{seed_k}' quantile_method mismatch: "
+            f"base={bp.get('quantile_method')!r} vs cand={cp.get('quantile_method')!r}"
+        )
+    if bp.get("seed") != cp.get("seed"):
+        errs.append(f"perf '{seed_k}' seed mismatch: base={bp.get('seed')} vs cand={cp.get('seed')}")
+    bcfg, ccfg = bp["config"], cp["config"]
+    for field in (
+        "chunk_grid",
+        "dispersed_stride",
+        "micro_chunk_samples",
+        "point_samples",
+        "map_iterations",
+        "map_size",
+    ):
+        if bcfg.get(field) != ccfg.get(field):
+            errs.append(f"perf '{seed_k}' config.{field} mismatch: base={bcfg.get(field)} vs cand={ccfg.get(field)}")
+    return errs
+
+
+def _format_height_pair(hl: dict[str, Any]) -> tuple[str, float | None, float | None]:
+    if hl.get("count", 1) == 0:
+        return "N/A", None, None
+    p50 = float(hl["p50"])
+    p95 = float(hl["p95"])
+    return f"{p50:.0f} / {p95:.0f}", p50, p95
+
+
+def _collect_biome_distribution(
+    windows_base: list[dict[str, Any]],
+    windows_cand: list[dict[str, Any]],
+) -> tuple[list[tuple[int, str, float, float]], int]:
+    if not windows_base or not windows_cand:
+        return [], 0
+    # P2-01 C: Compare biomes strictly on paired windows populated in BOTH reports.
+    pairs = [
+        (bw, cw)
+        for bw, cw in zip(windows_base, windows_cand)
+        if isinstance(bw.get("biomes"), dict) and bw["biomes"]
+        and isinstance(cw.get("biomes"), dict) and cw["biomes"]
+    ]
+    if not pairs:
+        return [], 0
+
+    biome_ids: dict[str, int] = {}
+    b_sums: dict[str, float] = {}
+    c_sums: dict[str, float] = {}
+    n = len(pairs)
+    for bw, cw in pairs:
+        for name, info in bw["biomes"].items():
+            biome_ids.setdefault(name, int(info["id"]))
+            b_sums[name] = b_sums.get(name, 0.0) + float(info["coverage_pct"])
+        for name, info in cw["biomes"].items():
+            biome_ids.setdefault(name, int(info["id"]))
+            c_sums[name] = c_sums.get(name, 0.0) + float(info["coverage_pct"])
+
+    rows: list[tuple[int, str, float, float]] = []
+    for name in biome_ids:
+        rows.append((biome_ids[name], name, b_sums.get(name, 0.0) / n, c_sums.get(name, 0.0) / n))
+    rows.sort(key=lambda t: (t[0], t[1]))
+    return rows, n
+
+
+def compare_summaries(
+    base: Any,
+    cand: Any,
+    allow_partial: bool = False,
+) -> tuple[int, str, list[str]]:
+    hard_errors: list[str] = []
+    partial_warnings: list[str] = []
+
+    b_errs, b_comp = _validate_summary(base, "baseline")
+    c_errs, c_comp = _validate_summary(cand, "candidate")
+    hard_errors.extend(b_errs)
+    hard_errors.extend(c_errs)
+    if allow_partial:
+        partial_warnings.extend(b_comp)
+        partial_warnings.extend(c_comp)
+    else:
+        hard_errors.extend(b_comp)
+        hard_errors.extend(c_comp)
+    if hard_errors:
+        return 1, "", hard_errors
+
+    if base.get("quantile_method") != cand.get("quantile_method"):
+        hard_errors.append(
+            f"quantile_method mismatch: base={base.get('quantile_method')!r} "
+            f"vs cand={cand.get('quantile_method')!r}"
+        )
+
+    # Window set & per-window compatibility checks.
+    b_wins = base["windows"]
+    c_wins = cand["windows"]
+    b_wids = set(b_wins.keys())
+    c_wids = set(c_wins.keys())
+    missing_wins = sorted(b_wids - c_wids)
+    extra_wins = sorted(c_wids - b_wids)
+    shared_wins = sorted(b_wids & c_wids)
+
+    if missing_wins:
+        msg = f"missing window(s) in candidate: {', '.join(missing_wins)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_wins:
+        msg = f"extra window(s) in candidate not in baseline: {', '.join(extra_wins)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if not shared_wins:
+        hard_errors.append("no shared windows between baseline and candidate")
+
+    for wid in shared_wins:
+        hard_errors.extend(_check_window_compat(wid, b_wins[wid], c_wins[wid]))
+
+    # Aggregate bucket & stored-key presence checks.
+    b_aggs_stored = base.get("aggregates", {})
+    c_aggs_stored = cand.get("aggregates", {})
+    missing_aggs = sorted(set(b_aggs_stored.keys()) - set(c_aggs_stored.keys()))
+    extra_aggs = sorted(set(c_aggs_stored.keys()) - set(b_aggs_stored.keys()))
+    if missing_aggs:
+        msg = f"missing aggregate bucket(s) in candidate: {', '.join(missing_aggs)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_aggs:
+        msg = f"extra aggregate bucket(s) in candidate: {', '.join(extra_aggs)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+
+    for bucket in sorted(set(b_aggs_stored.keys()) & set(c_aggs_stored.keys())):
+        ba, ca = b_aggs_stored[bucket], c_aggs_stored[bucket]
+        for k in sorted(set(ba.keys()) ^ set(ca.keys())):
+            side = "candidate" if k in ba else "baseline"
+            msg = f"aggregate '{bucket}' missing metric '{k}' in {side}"
+            (partial_warnings if allow_partial else hard_errors).append(msg)
+
+    # Perf seed & case checks.
+    b_perf = base.get("perf", {})
+    c_perf = cand.get("perf", {})
+    missing_pseeds = sorted(set(b_perf.keys()) - set(c_perf.keys()))
+    extra_pseeds = sorted(set(c_perf.keys()) - set(b_perf.keys()))
+    shared_pseeds = sorted(set(b_perf.keys()) & set(c_perf.keys()))
+    if missing_pseeds:
+        msg = f"missing perf seed(s) in candidate: {', '.join(missing_pseeds)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_pseeds:
+        msg = f"extra perf seed(s) in candidate: {', '.join(extra_pseeds)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+
+    for sk in shared_pseeds:
+        hard_errors.extend(_check_perf_compat(sk, b_perf[sk], c_perf[sk]))
+        bcases = b_perf[sk]["cases"]
+        ccases = c_perf[sk]["cases"]
+        m_cases = sorted(set(bcases.keys()) - set(ccases.keys()))
+        e_cases = sorted(set(ccases.keys()) - set(bcases.keys()))
+        if m_cases:
+            msg = f"perf seed '{sk}' missing case(s): {', '.join(m_cases)}"
+            (partial_warnings if allow_partial else hard_errors).append(msg)
+        if e_cases:
+            msg = f"perf seed '{sk}' extra case(s): {', '.join(e_cases)}"
+            (partial_warnings if allow_partial else hard_errors).append(msg)
+        for cname in sorted(set(bcases.keys()) & set(ccases.keys())):
+            if bcases[cname]["unit"] != ccases[cname]["unit"]:
+                hard_errors.append(
+                    f"perf seed '{sk}' case '{cname}' unit mismatch: "
+                    f"base={bcases[cname]['unit']!r} vs cand={ccases[cname]['unit']!r}"
+                )
+            if bcases[cname]["category"] != ccases[cname]["category"]:
+                hard_errors.append(
+                    f"perf seed '{sk}' case '{cname}' category mismatch: "
+                    f"base={bcases[cname]['category']!r} vs cand={ccases[cname]['category']!r}"
+                )
+
+    if hard_errors:
+        return 1, "", hard_errors
+
+    # Recompute aggregates strictly over the SHARED window population per bucket
+    # so partial comparisons never compare medians across unequal populations (P2-01 C).
+    shared_buckets_b: dict[str, list[dict[str, Any]]] = {}
+    shared_buckets_c: dict[str, list[dict[str, Any]]] = {}
+    for wid in shared_wins:
+        bw, cw = b_wins[wid], c_wins[wid]
+        bname = f"{bw['window']['preset']}_{bw['protocol_group']}"
+        shared_buckets_b.setdefault(bname, []).append(bw)
+        shared_buckets_c.setdefault(bname, []).append(cw)
+
+    all_buckets_b = _group_windows_by_bucket(b_wins)
+    all_buckets_c = _group_windows_by_bucket(c_wins)
+    for bname in sorted(shared_buckets_b.keys()):
+        n_shared = len(shared_buckets_b[bname])
+        n_base = len(all_buckets_b.get(bname, []))
+        n_cand = len(all_buckets_c.get(bname, []))
+        if n_shared != n_base or n_shared != n_cand:
+            partial_warnings.append(
+                f"aggregate '{bname}' recomputed on shared subset ({n_shared} windows; "
+                f"base had {n_base}, cand had {n_cand})"
+            )
+
+    # Build all Markdown body sections FIRST so every warning is collected before
+    # rendering the PARTIAL COMPARISON header (P3-01).
+    body_lines: list[str] = []
+
+    # 1. Aggregate deltas (fixed, held_out, fixed_extra, supplementary hydrology).
+    agg_rows: list[str] = []
+    coverage_shifts: list[str] = []
+    agg_keys = [
+        "land_pct_median",
+        "ocean_pct_median",
+        "river_pct_median",
+        "elevated_water_pct_median",
+        "terrestrial_components_per_km2_median",
+        "terrestrial_interior_components_per_km2_median",
+        "terrestrial_interior_area_p50_median",
+        "terrestrial_interior_area_p90_median",
+        "single_sample_fraction_median",
+        "terrestrial_edge_rate_median",
+        "effective_biome_count_median",
+        "height_land_p50_median",
+        "height_land_p95_median",
+        "height_land_p99_median",
+        "height_land_max_median",
+        "land_above_160_pct_median",
+        "local_relief_p95_median",
+        "peaks_above_30_per_km2_median",
+        "slope_p95_median",
+        "chain_len_p50_median",
+        "chain_len_p90_median",
+        "chain_len_max_median",
+        "chain_ocean_pct_median",
+        "inland_terminal_lakes_mean",
+        "confluences_mean",
+        "active_flow_cap_saturation_pct_median",
+        "raster_links_tested_total",
+        "raster_links_connected_total",
+        "raster_link_connectivity_pct",
+    ]
+    for bucket in sorted(shared_buckets_b.keys()):
+        b_agg = aggregate_group(shared_buckets_b[bucket])
+        c_agg = aggregate_group(shared_buckets_c[bucket])
+        n_win = b_agg["window_count"]
+        seen_shift_counters: set[str] = set()
+        for k in agg_keys:
+            bv, cv = b_agg.get(k), c_agg.get(k)
+            cnt_key = METRIC_DEFINED_COUNTER.get(k)
+            if cnt_key is not None:
+                b_def = int(b_agg.get(cnt_key, n_win))
+                c_def = int(c_agg.get(cnt_key, n_win))
+                def_str = f"{b_def}/{c_def}"
+                if b_def != c_def and cnt_key not in seen_shift_counters:
+                    seen_shift_counters.add(cnt_key)
+                    coverage_shifts.append(
+                        f"bucket `{bucket}` `{cnt_key}` changed: baseline={b_def}/{n_win} vs candidate={c_def}/{n_win}"
+                    )
+            else:
+                def_str = f"{n_win}/{n_win}"
+            if bv is None and cv is None:
+                agg_rows.append(f"| `{bucket}` | {n_win} | {def_str} | `{k}` | N/A | N/A | N/A |")
+            elif bv is None or cv is None:
+                b_str = "N/A" if bv is None else f"{float(bv):.3f}"
+                c_str = "N/A" if cv is None else f"{float(cv):.3f}"
+                agg_rows.append(f"| `{bucket}` | {n_win} | {def_str} | `{k}` | {b_str} | {c_str} | N/A |")
+            elif k in ("raster_links_tested_total", "raster_links_connected_total"):
+                agg_rows.append(
+                    f"| `{bucket}` | {n_win} | {def_str} | `{k}` | {int(bv)} | {int(cv)} | {int(cv) - int(bv):+d} |"
+                )
+            else:
+                agg_rows.append(
+                    f"| `{bucket}` | {n_win} | {def_str} | `{k}` | {float(bv):.3f} | {float(cv):.3f} | {float(cv) - float(bv):+.3f} |"
+                )
+        bva, cva = b_agg.get("voxel_audit_exact"), c_agg.get("voxel_audit_exact")
+        if bva and cva:
+            v_def = f"{int(bva['runs'])}/{int(cva['runs'])}"
+            for vk in (
+                "canopy_column_pct_median",
+                "logs_per_chunk_median",
+                "foliage_per_chunk_median",
+                "small_veg_per_chunk_median",
+                "cave_air_pct_median",
+                "mean_abs_height_delta_median",
+            ):
+                bv, cv = float(bva[vk]), float(cva[vk])
+                agg_rows.append(f"| `{bucket}` | {n_win} | {v_def} | `voxel.{vk}` | {bv:.3f} | {cv:.3f} | {cv - bv:+.3f} |")
+
+    body_lines += [
+        "## 1. Aggregate Geographic, Hydrology & Voxel Deltas",
+        "",
+    ]
+    if coverage_shifts:
+        body_lines.append("> **STATISTICAL COVERAGE SHIFT**: defined window populations differ between baseline and candidate:")
+        for cs_msg in coverage_shifts:
+            body_lines.append(f"> - {cs_msg}")
+        body_lines.append("")
+    body_lines += [
+        "| Bucket | N | Defined (B/C) | Metric | Baseline | Candidate | Delta |",
+        "|---|---:|---:|---|---:|---:|---:|",
+    ]
+    body_lines.extend(agg_rows)
+
+    # 2. Individual per-window comparison (ALL shared windows, incl. fixed_extra & supplementary).
+    body_lines += [
+        "",
+        f"## 2. Per-Window Detailed Comparison ({len(shared_wins)} windows)",
+        "",
+        "| Window | Group | Land % (Δ) | Comp/km² (Δ) | Edge % (Δ) | Base H p50/p95 | Cand H p50/p95 | Δp50/Δp95 | Chain p50/max | ActSat % (Δ) | RasterConn (Base -> Cand) | Voxel Canopy/Cave |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+    ]
+    for wid in shared_wins:
+        bw, cw = b_wins[wid], c_wins[wid]
+        grp = bw["protocol_group"]
+        bl = float(bw["hydrology"]["rasterized_water"]["land_pct"])
+        cl = float(cw["hydrology"]["rasterized_water"]["land_pct"])
+        bc = float(bw["fragmentation"]["terrestrial_components_per_km2"])
+        cc = float(cw["fragmentation"]["terrestrial_components_per_km2"])
+        be = float(bw["fragmentation"]["terrestrial_boundary_transition_rate"]) * 100.0
+        ce = float(cw["fragmentation"]["terrestrial_boundary_transition_rate"]) * 100.0
+
+        # P3-02: Extract all 4 height percentile values cleanly without mixing base & cand.
+        bh_str, bhp50, bhp95 = _format_height_pair(bw["relief"]["height_land"])
+        ch_str, chp50, chp95 = _format_height_pair(cw["relief"]["height_land"])
+        if bhp50 is not None and chp50 is not None and bhp95 is not None and chp95 is not None:
+            dh_str = f"{chp50 - bhp50:+.0f} / {chp95 - bhp95:+.0f}"
+        else:
+            dh_str = "N/A"
+
+        ch_p50 = float(cw["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["p50"])
+        ch_max = float(cw["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["max"])
+        bsat = bw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
+        csat = cw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
+        if bsat["defined"] and csat["defined"]:
+            sat_str = f"{float(csat['saturation_pct']):.1f} ({float(csat['saturation_pct']) - float(bsat['saturation_pct']):+.1f})"
+        else:
+            sat_str = "N/A"
+
+        brw = bw["hydrology"]["rasterized_water"]
+        crw = cw["hydrology"]["rasterized_water"]
+        bt, bc_l = int(brw["raster_links_tested"]), int(brw["raster_links_connected"])
+        ct, cc_l = int(crw["raster_links_tested"]), int(crw["raster_links_connected"])
+        if bt > 0 or ct > 0:
+            conn_str = f"{bc_l}/{bt} -> {cc_l}/{ct} ({crw['raster_link_connectivity_status']})"
+        else:
+            conn_str = "n/a"
+
+        cva = cw["voxel_audit_exact"]
+        vox_str = (
+            f"{float(cva['vegetation']['canopy_column_pct']):.1f}% / {float(cva['underground']['cave_air_pct']):.1f}%"
+            if cva["enabled"]
+            else "—"
+        )
+        body_lines.append(
+            f"| `{wid}` | `{grp}` | {cl:.1f} ({cl - bl:+.1f}) | {cc:.1f} ({cc - bc:+.1f}) | "
+            f"{ce:.1f} ({ce - be:+.1f}) | {bh_str} | {ch_str} | {dh_str} | "
+            f"{ch_p50:.0f}/{ch_max:.0f} | {sat_str} | {conn_str} | {vox_str} |"
+        )
+
+    # 3. Individual Per-Biome Coverage Distribution (Fixed vs Held-Out, P2-02 C).
+    biome_sections: list[tuple[str, list[tuple[int, str, float, float]], int, int]] = []
+    for label_g, preferred_bucket, fallback_group in (
+        ("Fixed (macro_fixed)", "macro_fixed", "fixed"),
+        ("Held-Out (macro_held_out)", "macro_held_out", "held_out"),
+    ):
+        if preferred_bucket in shared_buckets_b:
+            bw_list = shared_buckets_b[preferred_bucket]
+            cw_list = shared_buckets_c[preferred_bucket]
+            sec_title = label_g
+        else:
+            bw_list = [b_wins[wid] for wid in shared_wins if b_wins[wid]["protocol_group"] == fallback_group]
+            cw_list = [c_wins[wid] for wid in shared_wins if c_wins[wid]["protocol_group"] == fallback_group]
+            sec_title = f"{fallback_group} (shared windows)"
+        rows, n_paired = _collect_biome_distribution(bw_list, cw_list)
+        if n_paired < len(bw_list):
+            partial_warnings.append(
+                f"biome distribution '{sec_title}' compared on {n_paired}/{len(bw_list)} paired windows with biomes"
+            )
+        if rows:
+            biome_sections.append((sec_title, rows, n_paired, len(bw_list)))
+
+    if biome_sections:
+        body_lines += [
+            "",
+            "## 3. Individual Biome Coverage Distribution (Fixed vs Held-Out)",
+        ]
+        for sec_title, rows, n_paired, n_total in biome_sections:
+            body_lines += [
+                "",
+                f"### {sec_title} ({n_paired}/{n_total} shared windows)",
+                "",
+                "| ID | Biome | Base % | Cand % | Δ (pp) | Notes |",
+                "|---:|---|---:|---:|---:|---|",
+            ]
+            for bid, bname, bpct, cpct in rows:
+                delta = cpct - bpct
+                notes: list[str] = []
+                if bpct > 0.0 and cpct == 0.0:
+                    notes.append("DISAPPEARED")
+                elif bpct == 0.0 and cpct > 0.0:
+                    notes.append("NEW")
+                elif 0.0 < bpct < 1.0 and abs(delta) >= 0.5 * bpct:
+                    notes.append("RARE_SHIFT")
+                note_str = ", ".join(notes) if notes else "—"
+                body_lines.append(
+                    f"| {bid} | `{bname}` | {bpct:.4f} | {cpct:.4f} | {delta:+.4f} | {note_str} |"
+                )
+
+    # 4. CPU Performance Deltas + Map/Region Stats + Memory Accounting.
+    if shared_pseeds:
+        body_lines += [
+            "",
+            "## 4. CPU Performance Deltas (nearest_rank: p50 / p95 / p99 / max)",
+            "",
+            "| Seed | Case | N | Base p50 | Cand p50 | Base p95 | Cand p95 | p95 Δ% | Base p99 | Cand p99 | Cand Max | Repr(p95/p99) |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        ]
+        for sk in shared_pseeds:
+            bcases = b_perf[sk]["cases"]
+            ccases = c_perf[sk]["cases"]
+            for cname in sorted(set(bcases.keys()) & set(ccases.keys())):
+                bs = bcases[cname]["stats"]
+                cs = ccases[cname]["stats"]
+                bp95, cp95 = float(bs["p95"]), float(cs["p95"])
+                pct = ((cp95 - bp95) / bp95 * 100.0) if bp95 > 0 else 0.0
+                repr_str = f"{'Y' if ccases[cname]['p95_representative'] else 'low'}/{'Y' if ccases[cname]['p99_representative'] else 'low'}"
+                body_lines.append(
+                    f"| `{sk}` | `{cname}` | {cs['count']} | {float(bs['p50']):.3f} | {float(cs['p50']):.3f} | "
+                    f"{bp95:.3f} | {cp95:.3f} | {pct:+.1f}% | {float(bs['p99']):.3f} | {float(cs['p99']):.3f} | "
+                    f"{float(cs['max']):.3f} | {repr_str} |"
+                )
+
+        # 5. Map / Region Generation Statistics (region_stats, P2-02 A).
+        region_rows: list[str] = []
+        fallback_alerts: list[str] = []
+        observed_peak_scratch: dict[str, tuple[int | None, int | None]] = {}
+        for sk in shared_pseeds:
+            bcases = b_perf[sk]["cases"]
+            ccases = c_perf[sk]["cases"]
+            b_peak_max: int | None = None
+            c_peak_max: int | None = None
+            for cname in sorted(set(bcases.keys()) & set(ccases.keys())):
+                bc = bcases[cname]
+                cc = ccases[cname]
+                if bc["category"] != "map_region" and "region_stats" not in bc and "region_stats" not in cc:
+                    continue
+                brs = bc.get("region_stats")
+                crs = cc.get("region_stats")
+                for metric in ("dense_tiles_total", "fallback_pixels_total", "peak_scratch_bytes"):
+                    bv = brs.get(metric) if isinstance(brs, dict) else None
+                    cv = crs.get(metric) if isinstance(crs, dict) else None
+                    if bv is None and cv is None:
+                        region_rows.append(f"| `{sk}` | `{cname}` | `{metric}` | missing | missing | N/A | — |")
+                        continue
+                    b_disp = "missing" if bv is None else str(int(bv))
+                    c_disp = "missing" if cv is None else str(int(cv))
+                    d_disp = "N/A" if (bv is None or cv is None) else f"{int(cv) - int(bv):+d}"
+                    flag = "—"
+                    if metric == "fallback_pixels_total":
+                        if cv is not None and int(cv) > 0:
+                            flag = "WARNING: non-zero fallback"
+                            fallback_alerts.append(
+                                f"seed '{sk}' case '{cname}': candidate fallback_pixels_total={int(cv)} > 0 "
+                                "(potential performance contract violation)"
+                            )
+                        elif bv is not None and int(bv) > 0:
+                            flag = "baseline non-zero fallback"
+                    if metric == "peak_scratch_bytes":
+                        if bv is not None:
+                            b_peak_max = int(bv) if b_peak_max is None else max(b_peak_max, int(bv))
+                        if cv is not None:
+                            c_peak_max = int(cv) if c_peak_max is None else max(c_peak_max, int(cv))
+                    region_rows.append(f"| `{sk}` | `{cname}` | `{metric}` | {b_disp} | {c_disp} | {d_disp} | {flag} |")
+            observed_peak_scratch[sk] = (b_peak_max, c_peak_max)
+
+        if region_rows:
+            body_lines += [
+                "",
+                "## 5. Map / Region Generation Statistics (`region_stats`)",
+                "",
+            ]
+            if fallback_alerts:
+                body_lines.append("> **FALLBACK CONTRACT WARNING**: non-zero `fallback_pixels_total` detected:")
+                for alert in fallback_alerts:
+                    body_lines.append(f"> - {alert}")
+                body_lines.append("")
+            body_lines += [
+                "| Seed | Case | Metric | Baseline | Candidate | Delta | Status |",
+                "|---|---|---|---:|---:|---:|---|",
+            ]
+            body_lines.extend(region_rows)
+
+        # 6. Memory accounting deltas (static caps vs observed peak scratch vs process RSS, P2-02 E).
+        body_lines += [
+            "",
+            "## 6. Memory Accounting Deltas (bytes)",
+            "",
+            "| Seed | Metric | Kind | Baseline | Candidate | Delta |",
+            "|---|---|---|---:|---:|---:|",
+        ]
+        for sk in shared_pseeds:
+            bmem = b_perf[sk].get("memory_bytes") or {}
+            cmem = c_perf[sk].get("memory_bytes") or {}
+            mem_keys = sorted(set(bmem.keys()) | set(cmem.keys()) | set(REQUIRED_MEMORY_KEYS))
+            for mk in mem_keys:
+                kind = MEMORY_METRIC_KINDS.get(mk, "other")
+                bv = bmem.get(mk)
+                cv = cmem.get(mk)
+                b_disp = "missing" if bv is None else str(int(bv))
+                c_disp = "missing" if cv is None else str(int(cv))
+                d_disp = "N/A" if (bv is None or cv is None) else f"{int(cv) - int(bv):+d}"
+                body_lines.append(f"| `{sk}` | `{mk}` | `{kind}` | {b_disp} | {c_disp} | {d_disp} |")
+            b_obs, c_obs = observed_peak_scratch.get(sk, (None, None))
+            if b_obs is not None or c_obs is not None:
+                b_disp = "missing" if b_obs is None else str(b_obs)
+                c_disp = "missing" if c_obs is None else str(c_obs)
+                d_disp = "N/A" if (b_obs is None or c_obs is None) else f"{c_obs - b_obs:+d}"
+                body_lines.append(
+                    f"| `{sk}` | `region_stats.peak_scratch_bytes (max)` | `observed_peak_scratch` | "
+                    f"{b_disp} | {c_disp} | {d_disp} |"
+                )
+
+    # Assemble header AFTER all warnings have been collected (P3-01).
+    header_lines = [
+        f"# Worldgen A/B Comparison (v{base['generator_version']} -> v{cand['generator_version']}, schema v{SUMMARY_SCHEMA_VERSION})",
+        "",
+    ]
+    if partial_warnings:
+        header_lines.append("> **PARTIAL COMPARISON (`--allow-partial`)**: coverage is incomplete:")
+        for wmsg in partial_warnings:
+            header_lines.append(f"> - {wmsg}")
+        header_lines.append("")
+
+    return 0, "\n".join(header_lines + body_lines) + "\n", partial_warnings
+
+
+def compare_baselines_cli(args: argparse.Namespace) -> int:
+    try:
+        base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        cand = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"ERROR: failed to read JSON input: {exc}", file=sys.stderr)
+        return 1
+    rc, report, messages = compare_summaries(base, cand, allow_partial=args.allow_partial)
+    if rc != 0:
+        for m in messages:
+            print(f"ERROR: {m}", file=sys.stderr)
+        return rc
+    if messages:
+        for m in messages:
+            print(f"WARNING: {m}", file=sys.stderr)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(report, encoding="utf-8")
+        print(f"Wrote {out_path}")
+    else:
+        print(report)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="ft_vox multi-scale Worldgen Analyzer CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_base = sub.add_parser("baseline", help="Capture full multi-scale baseline + perf")
+    p_base.add_argument("--exe", required=True, help="Path to test_terrain executable")
+    p_base.add_argument("--out-dir", required=True, help="Output directory")
+    p_base.add_argument("--no-maps", action="store_true", help="Skip PNG map export")
+    p_base.add_argument("--csv", action="store_true", help="Also export per-sample CSVs")
+    p_base.add_argument("--skip-chunks", action="store_true", help="Skip exact chunk voxel audits")
+    p_base.add_argument("--skip-perf", action="store_true", help="Skip CPU perf benchmarks")
+    p_base.add_argument("--perf-chunk-grid", type=int, default=16)
+    p_base.add_argument("--perf-micro-chunks", type=int, default=100)
+    p_base.add_argument("--perf-point-samples", type=int, default=500)
+    p_base.add_argument("--perf-map-iters", type=int, default=20)
+    p_base.set_defaults(func=run_baseline)
+
+    p_cmp = sub.add_parser("compare", help="Strictly compare two baseline_summary.json files")
+    p_cmp.add_argument("baseline", help="Reference baseline_summary.json")
+    p_cmp.add_argument("candidate", help="Candidate baseline_summary.json")
+    p_cmp.add_argument("--allow-partial", action="store_true",
+                       help="Allow missing/extra windows or perf cases and mark output as PARTIAL")
+    p_cmp.add_argument("--out", default="", help="Optional markdown output path")
+    p_cmp.set_defaults(func=compare_baselines_cli)
+
+    p_sheet = sub.add_parser("pack-sheet", help="Pack 7 map layers into one compact PNG sheet")
+    p_sheet.add_argument("window_dir", help="Analyzer window output dir")
+    p_sheet.add_argument("out_png", help="Destination PNG path")
+    p_sheet.add_argument("--title", default="", help="Header title text")
+    p_sheet.set_defaults(
+        func=lambda a: (pack_contact_sheet(Path(a.window_dir), Path(a.out_png), a.title or None), 0)[1]
+    )
+
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

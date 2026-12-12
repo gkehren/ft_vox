@@ -159,9 +159,19 @@ public:
     float continentality, erosion, weirdness, temperature, humidity;
     int waterLevel; // surface level in wet columns, zero on dry land
     std::array<float, static_cast<size_t>(worldgen::Relief::Count)> reliefWeights;
+    // Reserved v4 extension slots (zeroed in v3; populated by phases B/F/G/H
+    // for geographic provinces/regions, geological provinces, and feature masks).
+    uint32_t regionId{0};
+    uint32_t geologyId{0};
+    uint32_t featureMask{0};
   };
   TerrainSample getTerrainSample(int worldX, int worldZ) const;
   worldgen::DrainageNode drainageNode(int cellX, int cellZ) const;
+
+  // Diagnostic helpers for cold-cache latency benchmarks and memory accounting.
+  // Clearing the thread-local drainage cache never changes generated output.
+  static void resetDiagnosticCaches();
+  static constexpr size_t drainageCacheBytes() { return worldgen::kDrainageCacheBytes; }
 
   // Optional early-exit hook polled between region tiles; return true to
   // cancel. Kept as a lightweight std::function so TerrainGenerator stays
@@ -244,6 +254,21 @@ public:
                          BiomeRegionScratch *scratch = nullptr,
                          const BiomeCancelCheck &shouldCancel = {},
                          BiomeRegionStats *outStats = nullptr) const;
+
+  // Canonical batch terrain sampling over a BiomeRegionGrid (or tile). Shares
+  // the exact dense/tiled/fallback pipeline, cancellation checks, and scratch
+  // retention contract as getBiomeRegion(). Every output entry is bit-for-bit
+  // equivalent to getTerrainSample(col.x, col.y) for the pixel's canonical column.
+  bool getTerrainSampleRegionTile(const BiomeRegionGrid &grid, const BiomeRegionTile &tile,
+                                  std::vector<TerrainSample> &outSamples,
+                                  BiomeRegionScratch *scratch = nullptr,
+                                  const BiomeCancelCheck &shouldCancel = {},
+                                  BiomeRegionStats *outStats = nullptr) const;
+  bool getTerrainSampleRegion(const BiomeRegionGrid &grid,
+                              std::vector<TerrainSample> &outSamples,
+                              BiomeRegionScratch *scratch = nullptr,
+                              const BiomeCancelCheck &shouldCancel = {},
+                              BiomeRegionStats *outStats = nullptr) const;
 
   // Batch biome sampling for map visualization. `grid` is the single source
   // of truth for the pixel <-> world <-> voxel-column mapping (see
@@ -398,6 +423,20 @@ private:
   BiomeType evaluateBiomeAt(
       const TerrainColumnBuffers &buffers,
       int extIndex) const;
+
+  TerrainSample evaluateSampleAt(
+      const TerrainColumnBuffers &buffers,
+      int extIndex) const;
+
+  template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+  bool sampleRegionTileImpl(const BiomeRegionGrid &grid,
+                            const BiomeRegionTile &tile,
+                            std::vector<OutElem> &out,
+                            BiomeRegionScratch *scratch,
+                            const BiomeCancelCheck &shouldCancel,
+                            BiomeRegionStats *outStats,
+                            EvalDenseFn &&evalDense,
+                            EvalFallbackFn &&evalFallback) const;
 
   // Canonical column biome evaluation primitive (5x5 halo window at
   // step = 1.0f). Private: external callers must use getBiomeAt().

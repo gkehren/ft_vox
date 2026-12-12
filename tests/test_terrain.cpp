@@ -3,6 +3,7 @@
 //   ./test_terrain --histogram [size] [step]   (default 2048 blocks, step 4)
 #include <Chunk/TerrainGenerator.hpp>
 #include "TerrainAtlas.hpp"
+#include "WorldgenAnalyzer.hpp"
 #include <Chunk/ChunkBorders.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 
@@ -2860,6 +2861,10 @@ static void testBiomeRegionMultiStepAndZoomConsistency()
 int main(int argc, char **argv)
 {
     if (argc > 1 && std::strcmp(argv[1], "--atlas") == 0) return exportTerrainAtlas(argc, argv);
+	if (argc > 1 && std::strcmp(argv[1], "--analyze") == 0)
+		return worldgen_analyzer::runAnalyzeCli(argc, argv);
+	if (argc > 1 && std::strcmp(argv[1], "--analyze-perf") == 0)
+		return worldgen_analyzer::runAnalyzePerfCli(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--histogram") == 0)
 		return runHistogram(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--height-histogram") == 0)
