@@ -29,7 +29,7 @@ from typing import Any
 
 
 # ---------------------------------------------------------------------------
-# Schema & Protocol Constants (Diagnostic Schema v2; Generator stays v3)
+# Schema & Protocol Constants (Diagnostic Schema v2, independent of generator version)
 # ---------------------------------------------------------------------------
 
 SUMMARY_SCHEMA_VERSION = 2
@@ -448,6 +448,8 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         ("RELIEF PROFILE", "relief_profile.png"),
         ("DRAINAGE", "drainage.png"),
     ]
+    if (window_dir / "provinces.png").exists():
+        panels.extend([("PROVINCES", "provinces.png"), ("UPLIFT / FRAGMENT / SHELF", "geography.png")])
     loaded = []
     tile_w = tile_h = 0
     for label, fname in panels:
@@ -458,7 +460,7 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         tile_w, tile_h = w, h
         loaded.append((label, data))
 
-    cols, rows = 4, 2
+    cols, rows = (len(panels) + 1) // 2, 2
     pad, label_h = 12, 18
     header_h = 28 if title else 8
     sheet_w = pad + cols * (tile_w + pad)
@@ -483,7 +485,7 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
     report_path = window_dir / "report.json"
     if report_path.exists():
         rep = json.loads(report_path.read_text(encoding="utf-8"))
-        ox = pad + 3 * (tile_w + pad)
+        ox = pad + (cols - 1) * (tile_w + pad)
         oy = header_h + 1 * (tile_h + label_h + pad)
         win = rep["window"]
         frag = rep["fragmentation"]
@@ -742,6 +744,8 @@ MEMORY_METRIC_KINDS: dict[str, str] = {
     "biome_region_dense_scratch_cap": "theoretical_cap",
     "biome_region_tiled_scratch_cap": "theoretical_cap",
     "drainage_cache_per_worker": "retained_cap",
+    "province_cache_per_worker": "retained_cap",
+    "worldgen_cache_total_per_worker": "retained_cap",
     "chunk_target_buffers": "retained_cap",
     "process_peak_rss": "process_peak_rss",
 }
@@ -759,6 +763,18 @@ REQUIRED_MEMORY_KEYS = (
     "chunk_target_buffers",
     "process_peak_rss",
 )
+
+# Additional worker-cache memory metrics mandatory for generator v4+.
+REQUIRED_MEMORY_KEYS_V4_EXTRA = (
+    "province_cache_per_worker",
+    "worldgen_cache_total_per_worker",
+)
+
+# Per-version worker-cache components whose sum must equal
+# worldgen_cache_total_per_worker (extend when future phases add caches).
+WORKER_CACHE_COMPONENTS_BY_VERSION: dict[int, tuple[str, ...]] = {
+    4: ("drainage_cache_per_worker", "province_cache_per_worker"),
+}
 
 METRIC_DEFINED_COUNTER: dict[str, str] = {
     "height_land_p50_median": "height_land_defined_windows",
@@ -1222,7 +1238,8 @@ def _validate_perf_entry(
         if not isinstance(mem, dict):
             errs.append(f"{ctx}: 'memory_bytes' must be an object (got {type(mem).__name__})")
         else:
-            for req_mk in REQUIRED_MEMORY_KEYS:
+            req_mem_keys = REQUIRED_MEMORY_KEYS + (REQUIRED_MEMORY_KEYS_V4_EXTRA if gen_v >= 4 else ())
+            for req_mk in req_mem_keys:
                 if req_mk not in mem or mem[req_mk] is None:
                     completeness_issues.append(f"{ctx}: missing required memory_bytes['{req_mk}']")
             for mk, mv in mem.items():
@@ -1230,6 +1247,21 @@ def _validate_perf_entry(
                     continue
                 if not _is_int(mv) or mv < 0:
                     errs.append(f"{ctx}: memory_bytes['{mk}'] must be a non-negative integer (got {mv!r})")
+            components = WORKER_CACHE_COMPONENTS_BY_VERSION.get(gen_v)
+            if (
+                components
+                and "worldgen_cache_total_per_worker" in mem
+                and mem["worldgen_cache_total_per_worker"] is not None
+            ):
+                total = mem["worldgen_cache_total_per_worker"]
+                comp_vals = [mem.get(ck) for ck in components]
+                if _is_int(total) and total >= 0 and all(_is_int(v) and v >= 0 for v in comp_vals):
+                    expected_total = sum(comp_vals)
+                    if total != expected_total:
+                        errs.append(
+                            f"{ctx}: inconsistent memory_bytes['worldgen_cache_total_per_worker']={total} "
+                            f"!= sum({', '.join(components)})={expected_total}"
+                        )
 
     return errs
 

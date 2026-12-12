@@ -534,16 +534,32 @@ public:
     void restorePlayerFlight(PlayerId id, bool enabled, glm::dvec3 feet);
 
     /// Surface spawn scan around `around`: closest columns first, bounded by
-    /// the bootstrapped region. Success: walking reset at the safe feet.
-    /// Fallback: flight at y=100 with a status message. Returns the eye
-    /// position the host camera should take. The per-player form answers
-    /// `around` unchanged for an invalid/unknown id (the no-world fallback).
+    /// the bootstrapped region. Preference order:
+    ///   1. Dry terrestrial surface with solid support (walking).
+    ///   2. Validated open-water surface when the loaded region is oceanic
+    ///      (walking/swimming, shared with multiplayer).
+    ///   3. Validated clear-and-dry flight fallback above any local terrain
+    ///      when neither dry land nor open water is available.
+    /// Returns the eye position the host camera should take. The per-player
+    /// form answers `around` unchanged for an invalid/unknown id.
     glm::dvec3 spawnPlayerOnSurface(glm::dvec3 around);
     glm::dvec3 spawnPlayerOnSurface(PlayerId id, glm::dvec3 around);
 
-    /// Walking-only surface spawn for server admissions. Failure leaves the
-    /// session untouched, including whether it participates in spatial gameplay.
+    /// Walking-only dry terrestrial surface spawn. Rejects water, lava, and
+    /// unknown chunks. Failure leaves the session untouched.
     bool trySpawnWalkingPlayerOnSurface(PlayerId id, glm::dvec3 around);
+
+    /// Bounded non-flight fallback for oceanic regions: locates the closest
+    /// loaded open-water surface whose full player body volume above the water
+    /// is clear and dry (never lava, never solid, never unknown chunks).
+    /// Failure leaves the session untouched.
+    bool trySpawnPlayerOnWaterSurface(PlayerId id, glm::dvec3 around);
+
+    /// Shared non-flight admission spawn for multiplayer (and remote restore
+    /// fallback): tries dry terrestrial surface first, then validated
+    /// open-water surface. Never grants flight and never spawns on unknown
+    /// chunks. Failure leaves the session untouched.
+    bool trySpawnPlayerForAdmission(PlayerId id, glm::dvec3 around);
 
     /// Saved-state restore (issue #180 review round 6): exact position when
     /// usable, physics::recover() fixes embedding up to one block, a

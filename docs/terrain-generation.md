@@ -1,6 +1,8 @@
 # Terrain generation reference
 
-This document is the implementation reference for terrain generator v3.
+This document is the implementation reference for terrain generator v4.
+See [Phase B measurements and atlas](worldgen-v4-geography.md) and the
+[save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
 
@@ -24,7 +26,7 @@ High-level engine ownership remains documented in
   worlds store only the seed plus a sparse diff of player edits, so saved-world
   override compatibility depends on the generator reproducing byte-identical
   terrain for an existing seed. Any change that would alter generated voxels
-  for a seed must bump `kGeneratorVersion` — worlds saved with a different
+  for a seed must bump `kGeneratorVersion` â€” worlds saved with a different
   version are refused on open (see "World persistence" in
   [`engine-architecture.md`](engine-architecture.md)). Additive biome/block
   entries that leave existing seeds' output untouched do not require a bump.
@@ -32,14 +34,14 @@ High-level engine ownership remains documented in
 ## Pipeline
 
 1. Batch the 2D terrain and climate graphs over an extended window (halo = 20;
-   chunks use 56×56 with `EXT_CORE_OFFSET = 2 * maxFeatureRadius + 4` to cover
+   chunks use 56Ã—56 with `EXT_CORE_OFFSET = 2 * maxFeatureRadius + 4` to cover
    the vegetation candidate ring).
 2. Calculate continuous heights and apply one deterministic thermal-erosion
    pass at block resolution. Rasterize the drainage graph into this eroded relief.
 3. Select biomes from terrain band, temperature, humidity, weirdness, erosion,
    relief, and river values. (Point and region queries share this exact
    canonical pipeline.)
-4. Produce the 16×16 core height/color data and bounded 3D noise ranges.
+4. Produce the 16Ã—16 core height/color data and bounded 3D noise ranges.
 5. Fill voxel columns, carve caves, and assign deterministic aquifer fluids.
 6. Place depth- and biome-aware ore veins.
 7. Decorate caves with dripstone, wet moss, and volcanic magma.
@@ -50,7 +52,8 @@ High-level engine ownership remains documented in
 
 | Field | Graph | Octaves | Domain scale | Seed offset |
 |------|-------|---------|--------------|-------------|
-| Continentality | OpenSimplex2 FBm + gradient warp | 5 | 0.00045 | 0 |
+| Macro continent | OpenSimplex2 | 1 | 1/7200 | XOR 0x3175 |
+| Coastline detail | OpenSimplex2 FBm + gradient warp | 5 | 0.00045 | 0 |
 | Erosion | Perlin FBm | 4 | 0.0008 | 1000 |
 | Peaks/valleys | OpenSimplex2 FBm + gradient warp | 6 | 0.0045 | 2000 |
 | Mountain ridge | OpenSimplex2 ridged + gradient warp | 4 | 0.002 | 3000 |
@@ -69,27 +72,67 @@ High-level engine ownership remains documented in
 The spaghetti and cavern fields use a world-aligned half-resolution grid below
 y=96. The grid includes a two-block halo and is reused by both core and shell
 generation. This reduced the initial dense Phase 4 implementation from roughly
-2.80 ms/chunk to about 1.8–1.9 ms/chunk on the Apple M1 Pro reference machine.
+2.80 ms/chunk to about 1.8â€“1.9 ms/chunk on the Apple M1 Pro reference machine.
 
 ## World geography (`src/Chunk/TerrainProfiles.hpp`)
+
+The generator composes continentality from independent macro and detail
+fields plus the continuous traits of nearby provinces.
+
+```text
+continentality = 0.57 * macro + (0.54 + 0.32 * fragmentation) * detail
+                 + 0.15 * uplift - 0.065
+```
+
+`provinceAt(x,z)` rotates world coordinates using the unit vector (0.8, 0.6)
+and places one seed-hashed site inside each 1,536-block cell. The nearest
+site supplies a nonzero 32-bit diagnostic ID. Hash collisions are possible
+over the infinite domain. Only the weighted traits affect generation. For
+distance d in cells, each weight is `max(0, 1.25² - d²)³`, normalized by the
+sum. A 3×3 neighborhood covers all contributors. The home site is always
+within 1.02 cells. Each worker caches one neighborhood (264 bytes on MSVC
+x64), keyed by seed and cell. Diagnostic reset invalidates it.
+
+Drainage samples the same composition as the dense chunk and map paths.
+Downstream phases (C: relief, D: climate, E: hydrology, F: geology) consume the
+pure geographic contract via `TerrainGenerator::sampleGeography(worldX, worldZ)`
+without running the full erosion/river pipeline of `getTerrainSample()`, while
+dense chunk and map batches reuse `geographyFrom()` directly with zero extra
+noise evaluations. All continental transition thresholds (`kContinentOceanLo =
+-0.50`, `kContinentCoastHi = -0.18`, `kContinentInlandHi = 0.12`,
+`kContinentShelfLo = -0.70`, `kContinentShelfHi = -0.45`) and factor helpers
+(`worldgen::landFactor`, `worldgen::inlandFactor`, `worldgen::shelfFactor`) live
+in `src/Chunk/TerrainProfiles.hpp`.
+
+| Field (`GeographySample`) | Range | Semantics |
+|---|---|---|
+| `continentality` | ~`[-1.2, +1.2]` | Composed v4 macro + warped detail + province continentality (`<= -0.50` ocean, `>= -0.18` inland) |
+| `regionId` | nonzero `uint32_t` | Nearest rotated Voronoi site hash (diagnostic identity only; never drives terrain directly) |
+| `uplift` | `[-1, 1]` | Smoothly weighted regional uplift across the 9-site stencil |
+| `fragmentation` | `[-1, 1]` | Smoothly weighted coastline fragmentation controlling detail-noise weight |
+| `landFactor` | `[0, 1]` | `worldgen::landFactor(continentality)` (`blend(-0.50, -0.18, c)`) |
+| `shelfFactor` | `[0, 1]` | `worldgen::shelfFactor(continentality)` — influence in **continentality noise space**, NOT a physical block distance to the coastline |
+
+Actual water and biome classification still use the canonical height and
+channel rules, with no circular dependencies back into geography.
 
 Land/sea shape and regional relief are two independent inputs to
 `calculateHeightFloat`; the discrete biome never feeds back into its own
 height, so canonical queries cannot develop seams.
 
 - **Continental shelf**: `land = blend(-0.50, -0.18, continental)` drives the
-  ocean→land interpolation, and `inland = blend(-0.18, 0.12, continental)`
+  oceanâ†’land interpolation, and `inland = blend(-0.18, 0.12, continental)`
   attenuates relief amplitude near coasts. Only columns where that blend is
   still active (`continental < -0.18`) may classify as Ocean or Beach; deeper
   water inside continents is an inland pond (oasis), never ocean.
 - **Regional relief profiles**: `reliefWeights(erosion, weirdness)` blends the
-  six `worldgen::Relief` profiles — Rolling, Plateau, Massif, Canyon, Cliffs,
-  Basin — into one continuous field. Adjacent profiles interpolate instead of
+  six `worldgen::Relief` profiles â€” Rolling, Plateau, Massif, Canyon, Cliffs,
+  Basin â€” into one continuous field. Adjacent profiles interpolate instead of
   switching at classification thresholds; the extreme shapes (massifs,
   canyons, cliffs) occupy identifiable low-erosion / high-weirdness regions.
 - **Climate signatures** are continuous height modifiers sharing the same
   fields the biome selector reads: arid duning + terracing, wetland
-  flattening, the oasis pond (saturating lerp toward −8 so the core keeps a
+  flattening, the oasis pond (saturating lerp toward âˆ’8 so the core keeps a
   real sub-sea water floor), and volcanic cones.
 - **Rivers** use `worldgen::Drainage` and `TerrainGenerator::shapeRivers`
   for the same channel floor and water level in chunks, point queries and
@@ -114,7 +157,7 @@ height, so canonical queries cannot develop seams.
 | Ocean/coast | Frozen Ocean, Ocean, Coral Reef, Beach | Ice, kelp, coral, sand/gravel/clay seabed patches |
 | Cold lowlands | Snowy Tundra, Snowy Taiga, Ice Spikes | Snow caps, spruce, packed-ice spikes |
 | Temperate lowlands | Plains, Flower Meadow, Forest, Birch Forest, Dark Forest | Distinct density, tint, species, and ground cover |
-| Seasonal forests | Cherry Grove, Autumn Forest, Redwood Forest | Cherry crowns, mixed autumn canopy, giant 2×2 redwoods |
+| Seasonal forests | Cherry Grove, Autumn Forest, Redwood Forest | Cherry crowns, mixed autumn canopy, giant 2Ã—2 redwoods |
 | Wetlands | Swamp, Mangrove Swamp | Mud/clay/moss surfaces and mangroves |
 | Warm lowlands | Desert, Savanna, Jungle, Bamboo Jungle | Sandstone/cacti, acacia, jungle trees, bamboo |
 | Dry/rough variants | Badlands, Moor | Terracotta mesas or coarse open heath |
@@ -131,12 +174,12 @@ Coral Reef are intentionally rare and are measured separately.
 - Medium cheese caves and ravines remain the base system.
 - Two independently seeded ridged fields are ANDed into winding tunnels.
 - Low-frequency rooms occur mainly below y=48.
-- Since v2, submerged terrain has 5–12 blocks of protective cover depending
+- Since v2, submerged terrain has 5â€“12 blocks of protective cover depending
   on water depth. The mask includes the four adjacent beds and a margin for
   biome surface perturbation. In v3 this protection also follows elevated
   river and lake beds above sea level.
 - `prepareCaveLakes` samples two offset grids of 32-block cells. Each cell has
-  a seeded center, eccentricity and flat lake surface (Y=18–22 or 29–33).
+  a seeded center, eccentricity and flat lake surface (Y=18â€“22 or 29â€“33).
   Regional moisture governs eligibility, radius and depth. The generator
   requires open space over a pool and searches downward for a natural floor
   within its stratum. A two-column halo supplies the neighbor masks needed to
@@ -174,19 +217,19 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
   `foliage_wind.inc.glsl` wind (rooted wind is damped by UV height).
 - They are non-solid for physics; `physics::blockCell` is an explicit
   gameplay policy switch (seagrass keeps its Water medium), deliberately
-  independent of `BlockShape` — changing a render shape never changes
+  independent of `BlockShape` â€” changing a render shape never changes
   collision. Semantic traits shared with worldgen live in
   `Block/BlockTraits.hpp`, which no renderer header may own.
 - Water-containing details (SEAGRASS, KELP, KELP_TOP) coexist with their
-  fluid (issue #120): fluid occupancy follows `blockContainsWater()` — a
+  fluid (issue #120): fluid occupancy follows `blockContainsWater()` â€” a
   neutral medium trait independent of `BlockShape`. Geometry and medium are
   separate meshing views: the block pass emits each block's own geometry
   (KELP and KELP_TOP render as double-sided cross details, SEAGRASS its
   cross quads) while a
   dedicated binary fluid pass meshes the water volume from
-  `blockContainsWater` only — WATER<->WATER (any water-containing type
+  `blockContainsWater` only â€” WATER<->WATER (any water-containing type
   included) emits nothing, so no holes open in the surrounding volume. Dry
-  details (SHORT_GRASS, WILDFLOWER, LILY_PAD, …) carry `BlockMedium::None`
+  details (SHORT_GRASS, WILDFLOWER, LILY_PAD, â€¦) carry `BlockMedium::None`
   and behave exactly as before.
 - The LOD drops detail geometry but never the contained medium (the
   contained-medium check runs before the geometry check in the column
@@ -214,7 +257,7 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 3. Append the matching `kBlockLayers` row in the same ordinal position.
 4. Append the item-domain rows in `src/Items/` (issue #224): the `ItemId`
    ordinal (bump `kItemCount`), its `ItemDefinition` row and the explicit
-   block→drop entry — the alignment `static_assert`s fail closed on a missing
+   blockâ†’drop entry â€” the alignment `static_assert`s fail closed on a missing
    or misaligned row. A new **per-face variant** (never stored as a voxel)
    needs no item of its own, but must update all three pinned mappings
    together: `canonicalBlock` (`Items/ItemRegistry.cpp`), the render face
@@ -269,7 +312,7 @@ Biome sampling is unified across the engine via a canonical erosion-aware pipeli
 4. Select biomes using `determineBiome` with post-erosion height and clamped parameters.
 
 - **Coordinate conventions (canonical)**: A continuous world position maps to
-  a voxel column with `floor()` — everywhere: HUD, `getBiomeAt()`,
+  a voxel column with `floor()` â€” everywhere: HUD, `getBiomeAt()`,
   `getBiomeRegion()`, the biome map, and the player marker
   (`worldToVoxelColumn()` in `src/Chunk/BiomeRegionGrid.hpp`). Map *rendering*
   additionally uses a separate, display-only rounding: the player marker is
@@ -282,19 +325,19 @@ Biome sampling is unified across the engine via a canonical erosion-aware pipeli
   (`TerrainSample::postErosionHeight`). It does not represent the final
   highest solid voxel after 3D surface perturbation, cave carving, and
   feature placement.
-- **Point queries (`getBiomeAt(worldX, worldZ)`)**: Evaluates a 5×5 cell window (halo = 2) centered on the world column via `evaluateBiomeColumn`, running thermal erosion on the neighborhood. This guarantees bit-for-bit equivalence with chunk generation without heap allocations.
+- **Point queries (`getBiomeAt(worldX, worldZ)`)**: Evaluates a 5Ã—5 cell window (halo = 2) centered on the world column via `evaluateBiomeColumn`, running thermal erosion on the neighborhood. This guarantees bit-for-bit equivalence with chunk generation without heap allocations.
 - **Region queries (`getBiomeRegion(grid, ...)`)**: The sampling domain is described by a
-  `BiomeRegionGrid` (`src/Chunk/BiomeRegionGrid.hpp`) — the single source of truth mapping
-  pixels ↔ world positions ↔ voxel columns for the generator and the GameUI biome map.
+  `BiomeRegionGrid` (`src/Chunk/BiomeRegionGrid.hpp`) â€” the single source of truth mapping
+  pixels â†” world positions â†” voxel columns for the generator and the GameUI biome map.
   Pixel `(0,0)` samples `worldAt(0,0)` (the minimum corner) and pixel `(width-1,height-1)`
   samples `worldAt(width-1,height-1)`. The even/odd parity contract is explicit and
   intentional: with `worldAt = center + (pixel - size*0.5) * step`, an even size puts the
-  center exactly on pixel `size/2` (width=4, center=0, step=1 → pixels sample
+  center exactly on pixel `size/2` (width=4, center=0, step=1 â†’ pixels sample
   `-2, -1, 0, 1`), while an odd size straddles it between the two central pixels
-  (width=5 → `-2.5, -1.5, -0.5, 0.5, 1.5`; no pixel samples the center itself).
+  (width=5 â†’ `-2.5, -1.5, -0.5, 0.5, 1.5`; no pixel samples the center itself).
   Columns discretize via the canonical `floor()` convention
   (`col = floor(sampleWorldCoord)`), ensuring adjacent pixels on the same column resolve
-  identically. Erosion always runs at `step = 1.0f` — `grid.step` only selects which
+  identically. Erosion always runs at `step = 1.0f` â€” `grid.step` only selects which
   canonical columns are sampled, never the erosion resolution. The call runs sequentially
   on the calling thread (no internal threads) and is deterministic: tile order never
   influences the output. The Engine uses `buildBiomeRegionPlan()` and
@@ -302,25 +345,25 @@ Biome sampling is unified across the engine via a canonical erosion-aware pipeli
   Rectangles are never recentered, preserving canonical column rounding exactly.
   Returns `false` (with the output cleared) when the grid is invalid or the optional
   cancellation callback fires; partial results are never produced:
-  - Small dense domains (≤ 516×516 haloed block bounding box): sampled in a single
+  - Small dense domains (â‰¤ 516Ã—516 haloed block bounding box): sampled in a single
     vectorized pass at `step = 1.0f` with halo = 2. Peak scratch is bounded at roughly
-    10 MiB: 266K points × 10 float fields × 4 bytes (not per buffer).
+    10 MiB: 266K points Ã— 10 float fields Ã— 4 bytes (not per buffer).
   - Larger domains / zoom-outs: memory-bounded tiled processing. The tile dimension is
     derived from `grid.step` (`floor((132 - 2*halo - 1) / step) + 1`, capped at 32) so
-    every tile's haloed dense domain stays within the per-tile cap (~132² points ≈
-    68 KB per float buffer), keeping all pixels — including `zoom = 0.1` — on the
+    every tile's haloed dense domain stays within the per-tile cap (~132Â² points â‰ˆ
+    68 KB per float buffer), keeping all pixels â€” including `zoom = 0.1` â€” on the
     vectorized dense path. A direct per-column `evaluateBiomeColumn` fallback remains as
     a safety net only. An optional cancellation callback is polled before every tile.
   - Scratch is a dedicated `BiomeRegionScratch` owned by the caller (pass `nullptr` to
     use an internal thread-local fallback). The retention contract after **every**
-    `getBiomeRegion()` exit — success, cancellation, invalid request, or exception — is
+    `getBiomeRegion()` exit â€” success, cancellation, invalid request, or exception â€” is
     `capacity() <= min(retainedPointsCap, kMaxDenseDomainPoints)` for every field:
     - default owner: tiled retention (`kMaxTileDensePoints` per field);
     - dedicated biome-map owner: dense retention (one process-wide scratch with
       `retainedPointsCap = kMaxDenseDomainPoints`, so dense builds reuse capacity
-      across refreshes without allocation churn — never one per pool worker);
+      across refreshes without allocation churn â€” never one per pool worker);
     - absolute maximum: `kMaxDenseDomainPoints` per field, a logical retained payload
-      of ~10 MiB per scratch (516² points × 10 float fields × 4 bytes).
+      of ~10 MiB per scratch (516Â² points Ã— 10 float fields Ã— 4 bytes).
     `BiomeRegionStats` reports `denseTiles`, `fallbackPixels`, `peakDensePoints`, and
     `peakScratchBytes` to keep the bound verifiable.
 - **Engine scheduling**: `submitBiomeMap()` schedules at most eight tile lanes on the

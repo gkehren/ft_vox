@@ -422,16 +422,90 @@ void testMovement(const fs::path &root)
 		host.leaveRemote(id);
 	CHECK(host.stop(error), error);
 }
+
+void testOceanAdmission(const fs::path &root)
+{
+	namespace udp = net::udp;
+	server::HostConfig config;
+	config.world = {.seed = 19, .worldName = "ocean_admission", .savesRoot = root};
+	config.workers = 0;
+	config.interestRadiusChunks = 2;
+	server::ServerHost host(config);
+	std::string error;
+	if (!host.start(error))
+	{
+		CHECK(false, error);
+		return;
+	}
+	auto &sim = server::ServerHostProbe::simulation(host);
+	// Cover every bootstrapped column with an open-water layer at y=250 (with
+	// open air above at y=251..255) so no dry terrestrial surface exists
+	// anywhere in the loaded region.
+	const int r = sim::GameSimulation::kBootstrapRadiusChunks * static_cast<int>(CHUNK_SIZE);
+	for (int z = 8 - r; z <= 8 + r; ++z)
+		for (int x = 8 - r; x <= 8 + r; ++x)
+			sim.placeVoxel({x + 0.5f, 250.5f, z + 0.5f}, WATER);
+	sim.pumpWorld();
+
+	udp::ServerTransport transport(udp::parseAddress("127.0.0.1", 0), 2, host.sessionWorld());
+	udp::ClientTransport client(transport.address());
+	auto now = udp::ServerTransport::Clock::time_point{};
+	const auto boundary = [&]() {
+		transport.poll(now);
+		transport.serviceOwner(host, host.ticks(), false);
+		transport.poll(now);
+		client.poll(now);
+	};
+	client.connect(now);
+	client.poll(now);
+	boundary(); // Welcome
+	if (!client.welcome())
+	{
+		CHECK(false, "ocean client did not receive welcome");
+		transport.stop(host);
+		CHECK(host.stop(error), error);
+		return;
+	}
+	const auto id = client.welcome()->player;
+	CHECK_EXPR(!sim.trySpawnWalkingPlayerOnSurface(id, {8.0, 100.0, 8.0}));
+	boundary(); // Confirmation -> ServerHost::activateRemote via open-water fallback
+
+	CHECK_EXPR(client.status() == udp::ClientStatus::Connected);
+	CHECK_EXPR(client.latestPlayerSnapshot() && client.latestPlayerSnapshot()->count == 1);
+	CHECK_EXPR(sim.playerPositioned(id) && !sim.playerFlight(id));
+	{
+		WorldCollisionView world(*sim.world());
+		physics::Body body;
+		body.position = sim.playerFeet(id);
+		physics::QueryStats qs;
+		CHECK_EXPR(physics::clearAndDry(world, body.bounds(), qs));
+		const auto below = world.sample({static_cast<int>(std::floor(body.position.x)),
+										 static_cast<int>(std::floor(body.position.y)) - 1,
+										 static_cast<int>(std::floor(body.position.z))});
+		CHECK_EXPR(below.available && below.medium == physics::Medium::Water);
+	}
+	transport.stop(host);
+	CHECK(host.stop(error), error);
+}
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
-	testSchedule();
+	const bool oceanOnly = (argc > 1 && std::string_view(argv[1]) == "--ocean-only");
 	const auto temp = fs::temp_directory_path() /
 		("ft_vox_server_host_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	testHost(temp);
-	testAnchorParticipation(temp);
-	testMovement(temp);
+	if (oceanOnly)
+	{
+		testOceanAdmission(temp);
+	}
+	else
+	{
+		testSchedule();
+		testHost(temp);
+		testAnchorParticipation(temp);
+		testMovement(temp);
+		testOceanAdmission(temp);
+	}
 	std::error_code error;
 	fs::remove_all(temp, error);
 	CHECK_EXPR(!error);

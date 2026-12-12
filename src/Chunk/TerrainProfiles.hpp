@@ -17,6 +17,34 @@ inline float blend(float lo, float hi, float value)
     return t * t * (3.f - 2.f * t);
 }
 
+// Canonical continental-transition thresholds in composed continentality noise space.
+// Shared across geography sampling, height generation, and biome classification.
+inline constexpr float kContinentOceanLo = -0.50f;
+inline constexpr float kContinentCoastHi = -0.18f;
+inline constexpr float kContinentInlandHi = 0.12f;
+inline constexpr float kContinentShelfLo = -0.70f;
+inline constexpr float kContinentShelfHi = -0.45f;
+
+// Smooth ocean -> land transition in [0, 1].
+inline float landFactor(float continentality)
+{
+    return blend(kContinentOceanLo, kContinentCoastHi, continentality);
+}
+
+// Smooth coast -> interior transition in [0, 1] used to attenuate relief near shores.
+inline float inlandFactor(float continentality)
+{
+    return blend(kContinentCoastHi, kContinentInlandHi, continentality);
+}
+
+// Continental-shelf influence in [0, 1] in *continentality noise space*,
+// NOT a physical block distance to the coastline.
+inline float shelfFactor(float continentality)
+{
+    const float land = landFactor(continentality);
+    return blend(kContinentShelfLo, kContinentShelfHi, continentality) * (1.f - land);
+}
+
 // Regional relief is independent of the land/sea field. Adjacent profiles
 // interpolate instead of changing height at a biome classification threshold.
 inline std::array<float, 6> reliefWeights(float erosion, float weirdness)

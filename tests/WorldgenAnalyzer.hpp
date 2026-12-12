@@ -316,6 +316,8 @@ struct PerfBenchmarkReport
 	std::vector<PerfCaseResult> cases;
 	TerrainGenerationProfile stageProfile{};
 	size_t drainageCacheBytesPerWorker{0};
+	size_t provinceCacheBytesPerWorker{0};
+	size_t workerCacheBytesPerWorker{0};
 	size_t denseScratchCapBytes{0};
 	size_t tiledScratchCapBytes{0};
 	size_t chunkTargetBytes{0};

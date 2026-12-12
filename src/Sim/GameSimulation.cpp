@@ -690,12 +690,82 @@ glm::dvec3 GameSimulation::spawnPlayerOnSurface(PlayerId id, glm::dvec3 around)
         return around;
     if (trySpawnWalkingPlayerOnSurface(id, around))
         return player->controller.eye();
-    const glm::dvec3 fallbackEye(around.x, 100.0, around.z);
-    player->resetMotion(fallbackEye - glm::dvec3(0, player->controller.settings.eyeHeight, 0));
+    if (trySpawnPlayerOnWaterSurface(id, around))
+        return player->controller.eye();
+
+    // Validated solo flight fallback: scan vertically at the requested column
+    // so the player's full body volume never intersects high terrain, lava, or
+    // unknown voxels (y >= CHUNK_HEIGHT is guaranteed open sky in
+    // WorldCollisionView).
+    WorldCollisionView world(*m_world);
+    physics::QueryStats queries;
+    const int fx = std::clamp(static_cast<int>(std::floor(around.x)),
+                              static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
+    const int fz = std::clamp(static_cast<int>(std::floor(around.z)),
+                              static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
+    const int startY = std::clamp(static_cast<int>(std::floor(around.y)), 100, static_cast<int>(CHUNK_HEIGHT));
+    physics::Body candidate;
+    candidate.size = player->controller.body.size;
+    glm::dvec3 fallbackFeet(fx + 0.5, static_cast<double>(CHUNK_HEIGHT) + physics::skin, fz + 0.5);
+    for (int y = startY; y <= static_cast<int>(CHUNK_HEIGHT); ++y)
+    {
+        candidate.position = {fx + 0.5, static_cast<double>(y) + physics::skin, fz + 0.5};
+        if (physics::clearAndDry(world, candidate.bounds(), queries))
+        {
+            fallbackFeet = candidate.position;
+            break;
+        }
+    }
+    player->resetMotion(fallbackFeet);
     player->flight = true;
     player->status = "No safe spawn in loaded terrain: fly to an open area.";
     player->positioned = true;
-    return fallbackEye;
+    return player->controller.eye();
+}
+
+bool GameSimulation::trySpawnPlayerOnWaterSurface(PlayerId id, glm::dvec3 around)
+{
+    PlayerState *player = findPlayer(id);
+    if (!player || !m_world)
+        return false;
+    WorldCollisionView world(*m_world);
+    physics::QueryStats queries;
+    for (int radius = 0; radius < kBootstrapRadiusChunks * int(CHUNK_SIZE); ++radius)
+    for (int dx = -radius; dx <= radius; ++dx)
+    for (int dz = -radius; dz <= radius; ++dz)
+    {
+        if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
+        const int x = static_cast<int>(std::floor(around.x)) + dx;
+        const int z = static_cast<int>(std::floor(around.z)) + dz;
+        if (x < SHRT_MIN || x >= SHRT_MAX || z < SHRT_MIN || z >= SHRT_MAX) continue;
+        for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
+        {
+            const auto cell = world.sample({x, y, z});
+            if (!cell.available) break;
+            if (cell.solid) break;
+            if (cell.medium == physics::Medium::Lava) break;
+            if (cell.medium != physics::Medium::Water) continue;
+            physics::Body candidate;
+            candidate.size = player->controller.body.size;
+            candidate.position = {x + 0.5, y + 1.0 + physics::skin, z + 0.5};
+            if (physics::clearAndDry(world, candidate.bounds(), queries))
+            {
+                player->resetMotion(candidate.position);
+                player->flight = false;
+                player->status = "No dry land in loaded terrain: spawned at open water surface.";
+                player->positioned = true;
+                return true;
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+bool GameSimulation::trySpawnPlayerForAdmission(PlayerId id, glm::dvec3 around)
+{
+    return trySpawnWalkingPlayerOnSurface(id, around) ||
+           trySpawnPlayerOnWaterSurface(id, around);
 }
 
 bool GameSimulation::trySpawnWalkingPlayerOnSurface(PlayerId id, glm::dvec3 around)
@@ -718,10 +788,18 @@ bool GameSimulation::trySpawnWalkingPlayerOnSurface(PlayerId id, glm::dvec3 arou
         {
             const auto cell = world.sample({x, y, z});
             if (!cell.available) break;
-            if (!cell.solid) continue;
+            // Once descending from the sky into water or lava, stop scanning
+            // this column: never spawn underwater, in lava, or in a buried
+            // cave beneath an ocean/lava pool.
+            if (!cell.solid)
+            {
+                if (cell.medium != physics::Medium::Air) break;
+                continue;
+            }
             physics::Body candidate;
+            candidate.size = player->controller.body.size;
             candidate.position = {x + 0.5, y + 1.0 + physics::skin, z + 0.5};
-            if (physics::clear(world, candidate.bounds(), queries))
+            if (physics::clearAndDry(world, candidate.bounds(), queries))
             {
                 player->resetMotion(candidate.position);
                 player->flight = false;
@@ -870,7 +948,7 @@ bool GameSimulation::restoreRemotePlayerState(const worldsave::RemotePlayerState
     }
     else
     {
-        if (!trySpawnWalkingPlayerOnSurface(saved.id, spawnCenter))
+        if (!trySpawnPlayerForAdmission(saved.id, spawnCenter))
             return false;
         player->flight = saved.pose.flight;
         player->selectedBlock = static_cast<TextureType>(saved.pose.selectedBlock);

@@ -842,6 +842,20 @@ static void testOpenCreateSemantics()
 		      "generator mismatch error message");
 	}
 
+	// A sparse v3 world must remain readable by its original generator only.
+	{
+		{
+			WorldPersistence legacy;
+			CHECK(legacy.openOrCreate(root, "legacy", 42, 3).ok, "create v3 metadata");
+		}
+		WorldPersistence current;
+		const auto result = current.openOrCreate(root, "legacy", 42, genVersion);
+		CHECK(!result.ok && result.error.find("generator version mismatch") != std::string::npos,
+		      "refuse v3 before regenerating terrain");
+		WorldPersistence verify;
+		CHECK(verify.openOrCreate(root, "legacy", 42, 3).ok, "refusal leaves v3 identity intact");
+	}
+
 	// Unknown NEWER format version (hand-written meta) -> UnsupportedVersion.
 	{
 		const auto metaPath = root / "alpha" / "world.meta";
