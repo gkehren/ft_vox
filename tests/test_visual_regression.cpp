@@ -3295,7 +3295,33 @@ int runExposureMeterCheck(VisualHarness &harness)
 // Normal `VisualRegression` runs never execute this path.
 // ---------------------------------------------------------------------------
 
-int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir)
+enum class WorldgenCameraMode
+{
+	Fixed,
+	Adaptive
+};
+
+std::string jsonEscapeVisual(const std::string &s)
+{
+	std::string out;
+	out.reserve(s.size() + 8);
+	for (char c : s)
+	{
+		switch (c)
+		{
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default: out.push_back(c); break;
+		}
+	}
+	return out;
+}
+
+int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
+							   WorldgenCameraMode cameraMode)
 {
 	struct BaselineView
 	{
@@ -3320,83 +3346,161 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir)
 		{"s863251_coastal_highland", 863251, {-3040.f, 118.f, 1340.f}, -145.f, -22.f, 0.38f, 9, "coast_highland_transition"},
 	};
 
-	fs::create_directories(outDir);
-	std::ostringstream manifest;
-	manifest << "{\n"
-			 << "  \"generator_version\": " << TerrainGenerator::kGeneratorVersion << ",\n"
-			 << "  \"width\": " << harness.extent().width << ",\n"
-			 << "  \"height\": " << harness.extent().height << ",\n"
-			 << "  \"views\": [\n";
+	const char *modeStr = (cameraMode == WorldgenCameraMode::Fixed) ? "fixed" : "adaptive";
+	std::error_code dirEc;
+	fs::create_directories(outDir, dirEc);
+	if (dirEc)
+	{
+		std::cerr << "FAIL: cannot create output directory " << outDir << ": " << dirEc.message() << "\n";
+		return 1;
+	}
 
+	std::vector<std::string> viewEntries;
+	viewEntries.reserve(std::size(kViews));
 	int failures = 0;
+
 	for (size_t i = 0; i < std::size(kViews); ++i)
 	{
 		const auto &v = kViews[i];
-		std::cout << "[worldgen-baseline] " << v.name << " (seed " << v.seed
+		std::cout << "[worldgen-baseline:" << modeStr << "] " << v.name << " (seed " << v.seed
 				  << ", pos=(" << v.eye.x << "," << v.eye.y << "," << v.eye.z << "))\n";
-		const long beforeVal = harness.validationErrors();
-		harness.beginScene(v.seed);
-		harness.post() = PostProcessSettings{};
-		harness.post().autoExposureEnabled = false;
-		harness.renderSettings() = RenderSettings{};
-		harness.shader() = ShaderParameters{};
-		harness.shader().dayTime = v.dayTime;
-		deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
 
-		const auto sample = harness.terrain().getTerrainSample(
-			static_cast<int>(std::floor(v.eye.x)), static_cast<int>(std::floor(v.eye.z)));
-		const float safeEyeY = std::max(v.eye.y, static_cast<float>(sample.postErosionHeight + 8));
-		const glm::vec3 eye(v.eye.x, safeEyeY, v.eye.z);
-		harness.camera().setPosition(eye);
-		harness.camera().setYawPitch(v.yaw, v.pitch);
-		harness.buildArea(eye, v.radiusChunks);
+		std::string status = "success";
+		std::string errorReason;
+		glm::vec3 actualEye = v.eye;
+		int anchorGroundY = 0;
+		const char *anchorBiome = "unknown";
+		bool belowTerrain = false;
+		float gpuFrameMs = 0.f;
 
-		const RgbaImage first = harness.renderFrame(7.f, {});
-		const RgbaImage second = harness.renderFrame(7.f, {});
-		const auto gpu = harness.gpuSample();
-
-		if (!first.valid() || !second.valid() ||
-			!std::equal(first.pixels.begin(), first.pixels.end(), second.pixels.begin()))
+		try
 		{
-			std::cerr << "  FAIL " << v.name << ": invalid or nondeterministic capture\n";
-			++failures;
-			continue;
+			const long beforeVal = harness.validationErrors();
+			harness.beginScene(v.seed);
+			harness.post() = PostProcessSettings{};
+			harness.post().autoExposureEnabled = false;
+			harness.renderSettings() = RenderSettings{};
+			harness.shader() = ShaderParameters{};
+			harness.shader().dayTime = v.dayTime;
+			deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
+
+			const auto sample = harness.terrain().getTerrainSample(
+				static_cast<int>(std::floor(v.eye.x)), static_cast<int>(std::floor(v.eye.z)));
+			anchorGroundY = sample.postErosionHeight;
+			anchorBiome = biomeTypeString[static_cast<size_t>(sample.biome)];
+
+			if (cameraMode == WorldgenCameraMode::Adaptive)
+			{
+				actualEye.y = std::max(v.eye.y, static_cast<float>(sample.postErosionHeight + 8));
+			}
+			else
+			{
+				// Fixed mode (P3-02): never move the camera; report if below terrain.
+				actualEye = v.eye;
+				belowTerrain = (actualEye.y <= static_cast<float>(sample.postErosionHeight + 1));
+				if (belowTerrain)
+					std::cout << "  warning: fixed camera eye.y=" << actualEye.y
+							  << " is at/below anchor groundY=" << sample.postErosionHeight << "\n";
+			}
+
+			harness.camera().setPosition(actualEye);
+			harness.camera().setYawPitch(v.yaw, v.pitch);
+			harness.buildArea(actualEye, v.radiusChunks);
+
+			const RgbaImage first = harness.renderFrame(7.f, {});
+			const RgbaImage second = harness.renderFrame(7.f, {});
+			const auto gpu = harness.gpuSample();
+			gpuFrameMs = gpu.present[static_cast<size_t>(GpuPass::Frame)]
+							 ? gpu.ms[static_cast<size_t>(GpuPass::Frame)]
+							 : 0.f;
+
+			if (!first.valid() || !second.valid() ||
+				!std::equal(first.pixels.begin(), first.pixels.end(), second.pixels.begin()))
+			{
+				status = "failed";
+				errorReason = "invalid or nondeterministic capture";
+			}
+			else if (harness.lastNonFiniteSamples() > 0 || harness.validationErrors() != beforeVal)
+			{
+				status = "failed";
+				errorReason = "HDR NaN/Inf or Vulkan validation error";
+			}
+			else
+			{
+				const fs::path pngPath = outDir / (std::string(v.name) + ".png");
+				if (!visual::writePng(pngPath.string(), second))
+				{
+					status = "failed";
+					errorReason = "failed writing PNG " + pngPath.string();
+				}
+				else
+				{
+					std::cout << "  OK " << pngPath.string() << " (gpu=" << gpuFrameMs
+							  << " ms, biome=" << anchorBiome << ", groundY=" << anchorGroundY << ")\n";
+				}
+			}
 		}
-		if (harness.lastNonFiniteSamples() > 0 || harness.validationErrors() != beforeVal)
+		catch (const std::exception &e)
 		{
-			std::cerr << "  FAIL " << v.name << ": HDR NaN/Inf or Vulkan validation error\n";
-			++failures;
-			continue;
+			status = "failed";
+			errorReason = std::string("exception: ") + e.what();
 		}
 
-		const fs::path pngPath = outDir / (std::string(v.name) + ".png");
-		if (!visual::writePng(pngPath.string(), second))
+		if (status != "success")
 		{
-			std::cerr << "  FAIL " << v.name << ": failed writing " << pngPath << "\n";
+			std::cerr << "  FAIL " << v.name << ": " << errorReason << "\n";
 			++failures;
-			continue;
 		}
-		const float gpuFrameMs = gpu.present[static_cast<size_t>(GpuPass::Frame)]
-									 ? gpu.ms[static_cast<size_t>(GpuPass::Frame)]
-									 : 0.f;
-		std::cout << "  OK " << pngPath.string() << " (gpu=" << gpuFrameMs << " ms, biome="
-				  << biomeTypeString[static_cast<size_t>(sample.biome)]
-				  << ", groundY=" << sample.postErosionHeight << ")\n";
 
-		manifest << "    {\"name\":\"" << v.name << "\",\"category\":\"" << v.category
-				 << "\",\"seed\":" << v.seed
-				 << ",\"eye\":[" << eye.x << "," << eye.y << "," << eye.z << "]"
-				 << ",\"yaw\":" << v.yaw << ",\"pitch\":" << v.pitch
-				 << ",\"day_time\":" << v.dayTime
-				 << ",\"radius_chunks\":" << v.radiusChunks
-				 << ",\"anchor_ground_y\":" << sample.postErosionHeight
-				 << ",\"anchor_biome\":\"" << biomeTypeString[static_cast<size_t>(sample.biome)]
-				 << "\",\"gpu_frame_ms\":" << gpuFrameMs << "}"
-				 << (i + 1 < std::size(kViews) ? ",\n" : "\n");
+		std::ostringstream entry;
+		entry << "    {\"name\":\"" << v.name << "\",\"category\":\"" << v.category
+			  << "\",\"status\":\"" << status << "\""
+			  << ",\"error\":" << (errorReason.empty() ? "null" : ("\"" + jsonEscapeVisual(errorReason) + "\""))
+			  << ",\"seed\":" << v.seed
+			  << ",\"camera_mode\":\"" << modeStr << "\""
+			  << ",\"requested_eye\":[" << v.eye.x << "," << v.eye.y << "," << v.eye.z << "]"
+			  << ",\"actual_eye\":[" << actualEye.x << "," << actualEye.y << "," << actualEye.z << "]"
+			  << ",\"below_terrain\":" << (belowTerrain ? "true" : "false")
+			  << ",\"yaw\":" << v.yaw << ",\"pitch\":" << v.pitch
+			  << ",\"day_time\":" << v.dayTime
+			  << ",\"radius_chunks\":" << v.radiusChunks
+			  << ",\"anchor_ground_y\":" << anchorGroundY
+			  << ",\"anchor_biome\":\"" << anchorBiome << "\""
+			  << ",\"gpu_frame_ms\":" << gpuFrameMs << "}";
+		viewEntries.push_back(entry.str());
 	}
 
+	std::ostringstream manifest;
+	manifest << "{\n"
+			 << "  \"schema_version\": 2,\n"
+			 << "  \"generator_version\": " << TerrainGenerator::kGeneratorVersion << ",\n"
+			 << "  \"camera_mode\": \"" << modeStr << "\",\n"
+			 << "  \"width\": " << harness.extent().width << ",\n"
+			 << "  \"height\": " << harness.extent().height << ",\n"
+			 << "  \"views_total\": " << viewEntries.size() << ",\n"
+			 << "  \"views_failed\": " << failures << ",\n"
+			 << "  \"views\": [\n";
+	for (size_t i = 0; i < viewEntries.size(); ++i)
+	{
+		manifest << viewEntries[i] << (i + 1 < viewEntries.size() ? ",\n" : "\n");
+	}
 	manifest << "  ]\n}\n";
-	writeText(outDir / "views_manifest.json", manifest.str());
+
+	const fs::path manifestPath = outDir / "views_manifest.json";
+	std::ofstream mf(manifestPath, std::ios::binary);
+	if (!mf)
+	{
+		std::cerr << "FAIL: cannot open manifest for writing: " << manifestPath << "\n";
+		return 1;
+	}
+	const std::string manifestStr = manifest.str();
+	mf.write(manifestStr.data(), static_cast<std::streamsize>(manifestStr.size()));
+	mf.flush();
+	if (!mf)
+	{
+		std::cerr << "FAIL: error writing manifest: " << manifestPath << "\n";
+		return 1;
+	}
 	return failures == 0 ? 0 : 1;
 }
 
@@ -3408,6 +3512,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
+	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
 	bool smoke = std::getenv("FT_VOX_VISUAL_SMOKE") != nullptr &&
@@ -3425,6 +3530,19 @@ int main(int argc, char **argv)
 			panCapture = true;
 		else if (arg == "--worldgen-baseline")
 			worldgenBaseline = true;
+		else if (arg == "--camera-mode" && i + 1 < argc)
+		{
+			const std::string mode = argv[++i];
+			if (mode == "fixed")
+				worldgenCameraMode = WorldgenCameraMode::Fixed;
+			else if (mode == "adaptive")
+				worldgenCameraMode = WorldgenCameraMode::Adaptive;
+			else
+			{
+				std::cerr << "unknown --camera-mode: " << mode << " (use fixed|adaptive)\n";
+				return 1;
+			}
+		}
 		else if (arg == "--audit-1440")
 			auditHeight = 1440;
 		else if (arg == "--update-references")
@@ -3510,7 +3628,7 @@ int main(int argc, char **argv)
 
 	if (worldgenBaseline) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

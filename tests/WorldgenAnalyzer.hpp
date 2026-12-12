@@ -11,6 +11,19 @@
 namespace worldgen_analyzer
 {
 
+// Safe coordinate bound well inside float32's exact integer range (2^24 = 16,777,216)
+// so BiomeRegionGrid::worldAt/columnAt preserves exact 1-block spacing at step=1
+// and 64-bit coordinate/area arithmetic cannot overflow.
+inline constexpr int64_t kSafeWorldCoordLimit = 8000000;
+inline constexpr int kMinGridDim = 4;
+inline constexpr int kMaxGridDim = 1024;
+inline constexpr int kMinStep = 1;
+inline constexpr int kMaxStep = 1024;
+inline constexpr int kMaxChunkGrid = 64;
+inline constexpr int kMaxChunkStride = 256;
+inline constexpr int kDrainageFlowCapV3 = 6;
+inline constexpr int kMaxChainHopsCap = 512;
+
 struct AnalyzerConfig
 {
 	int seed{1337};
@@ -42,6 +55,7 @@ struct ConnectedComponentSummary
 	size_t allMaxArea{0};
 };
 
+// Quantiles use the nearest-rank method: index = ceil(p * N) - 1, clamped to [0, N-1].
 struct QuantileStats
 {
 	double min{0.0};
@@ -73,15 +87,18 @@ struct ReliefMetrics
 	double landAbove160Pct{0.0};
 	double landAbove200Pct{0.0};
 
+	bool localReliefAvailable{false};
 	int reliefWindowBlocks{0};
 	QuantileStats localReliefAmplitude{};
 
+	bool prominenceAvailable{false};
 	int prominenceWindowBlocks{0};
 	size_t peaksAbove20{0};
 	size_t peaksAbove30{0};
 	double maxProminence{0.0};
 	double peaksAbove30PerKm2{0.0};
 
+	bool slopeAvailable{false};
 	bool slopeIsExactBlockStep{false};
 	QuantileStats slopeMaxDelta{};
 	QuantileStats slopeGradient{};
@@ -90,6 +107,46 @@ struct ReliefMetrics
 
 	std::array<double, static_cast<size_t>(worldgen::Relief::Count)> dominantProfilePct{};
 	std::array<double, static_cast<size_t>(worldgen::Relief::Count)> meanProfileWeight{};
+};
+
+enum class ConnectivityStatus : uint8_t
+{
+	NoEligibleLinks,
+	Measured,
+	Failed
+};
+
+struct DrainageWaypoint
+{
+	int x{0};
+	int z{0};
+	int elevation{0};
+	int level{0};
+	int flow{0};
+};
+
+struct LongestDrainageChain
+{
+	bool present{false};
+	bool truncated{false};
+	int maxHopsCap{kMaxChainHopsCap};
+	int hops{0};
+	double lengthBlocks{0.0};
+	int startX{0};
+	int startZ{0};
+	int endX{0};
+	int endZ{0};
+	std::string termination; // "ocean_outlet" | "inland_terminal_lake" | "truncated" | "other"
+	std::vector<DrainageWaypoint> waypoints;
+};
+
+struct FlowSaturationSummary
+{
+	int flowCapValue{kDrainageFlowCapV3};
+	size_t activeNodes{0};
+	size_t activeSaturatedNodes{0};
+	bool defined{false};
+	double activeSaturationPct{0.0};
 };
 
 struct HydrologyMetrics
@@ -104,7 +161,9 @@ struct HydrologyMetrics
 	size_t oceanOutlets{0};
 	size_t inlandTerminalLakes{0};
 	size_t drySinks{0};
-	std::array<size_t, 7> flowHistogram{};
+	std::array<size_t, 7> flowHistogramAll{};
+	std::array<size_t, 7> flowHistogramActive{};
+	FlowSaturationSummary activeFlowSaturation{};
 	size_t elevatedReaches{0};
 	QuantileStats reachElevationDrop{};
 	size_t activeChains{0};
@@ -112,6 +171,7 @@ struct HydrologyMetrics
 	QuantileStats chainLengthBlocks{};
 	double chainReachingOceanPct{0.0};
 	double chainTerminatingInlandPct{0.0};
+	LongestDrainageChain longestChain{};
 
 	// Rasterized water/river metrics over the sampled grid (exact when step == 1).
 	bool rasterIsExactBlockStep{false};
@@ -127,6 +187,7 @@ struct HydrologyMetrics
 	ConnectedComponentSummary riverComponents{};
 	QuantileStats riverWidthBlocks{};
 
+	ConnectivityStatus rasterLinkConnectivityStatus{ConnectivityStatus::NoEligibleLinks};
 	size_t rasterLinksTested{0};
 	size_t rasterLinksConnected{0};
 	double rasterLinkConnectivityPct{0.0};
@@ -153,6 +214,7 @@ struct ChunkVoxelAudit
 	double groundPropBlocksPerChunk{0.0};
 	double aquaticVegBlocksPerChunk{0.0};
 
+	uint64_t caveCandidateVoxels{0};
 	double caveAirPct{0.0};
 	size_t caveWaterLowerVoxels{0};
 	size_t caveWaterUpperVoxels{0};
@@ -165,6 +227,7 @@ struct ChunkVoxelAudit
 	std::array<std::array<uint64_t, 5>, 8> oreCounts{};
 	std::array<double, 8> orePerChunk{};
 
+	size_t heightDeltaColumnsCompared{0};
 	double meanAbsHeightDelta{0.0};
 	int maxAbsHeightDelta{0};
 	double auditMs{0.0};
@@ -183,7 +246,7 @@ struct PointOfInterest
 
 struct AnalyzerReport
 {
-	static constexpr int kSchemaVersion = 1;
+	static constexpr int kSchemaVersion = 2;
 
 	AnalyzerConfig config{};
 	uint32_t generatorVersion{TerrainGenerator::kGeneratorVersion};
@@ -220,10 +283,11 @@ struct AnalyzerReport
 struct PerfBenchmarkConfig
 {
 	int seed{1337};
-	int chunkGrid{16};      // 16x16 = 256 chunks per pattern
-	int dispersedStride{31}; // prime chunk stride (496 blocks)
-	int pointSamples{2000};
-	int mapIterations{5};
+	int chunkGrid{16};        // 16x16 = 256 chunks for streaming passes
+	int dispersedStride{31};  // prime chunk stride (496 blocks)
+	int microChunkSamples{100}; // identical-coordinate cold/warm chunk microbenchmark
+	int pointSamples{500};    // identical-coordinate cold/warm point microbenchmark
+	int mapIterations{20};    // >= 20 for representative p95
 	int mapSize{256};
 	std::string outJson;
 };
@@ -231,17 +295,24 @@ struct PerfBenchmarkConfig
 struct PerfCaseResult
 {
 	std::string name;
+	std::string category; // "micro_cache" | "streaming" | "map_region"
 	std::string unit;
 	QuantileStats stats{};
+	bool p95Representative{false};
+	bool p99Representative{false};
 	TerrainGenerator::BiomeRegionStats regionStats{};
 	bool hasRegionStats{false};
+	size_t failedCalls{0};
 };
 
 struct PerfBenchmarkReport
 {
-	static constexpr int kSchemaVersion = 1;
+	static constexpr int kSchemaVersion = 2;
 	uint32_t generatorVersion{TerrainGenerator::kGeneratorVersion};
+	PerfBenchmarkConfig config{};
 	int seed{1337};
+	bool ok{true};
+	std::string error;
 	std::vector<PerfCaseResult> cases;
 	TerrainGenerationProfile stageProfile{};
 	size_t drainageCacheBytesPerWorker{0};
@@ -255,6 +326,14 @@ struct PerfBenchmarkReport
 QuantileStats computeQuantiles(std::vector<double> values);
 ConnectedComponentSummary computeLabelComponents(
 	const std::vector<uint8_t> &labels, int width, int height, int step, uint8_t targetLabel);
+FlowSaturationSummary computeActiveFlowSaturation(
+	const std::array<size_t, 7> &activeHistogram, int flowCapValue = kDrainageFlowCapV3);
+bool checkRasterLinkConnectivity(
+	const std::vector<int> &waterLevels, int width, int height,
+	int axPx, int azPx, int bxPx, int bzPx, int targetLevel);
+
+bool validateAnalyzerConfig(const AnalyzerConfig &config, std::string &outError);
+bool validatePerfConfig(const PerfBenchmarkConfig &config, std::string &outError);
 
 // Pure-C++ dependency-free 8-bit RGB PNG writer (uncompressed DEFLATE stored
 // blocks with valid Adler-32 + CRC-32; zero external library dependencies so

@@ -25,14 +25,14 @@ All geographic, hydrology, voxel, and CPU-latency diagnostics are **100% CPU-onl
 # Full multi-seed Epic #338 sweep (28 windows + 11 chunk voxel audits + 3 perf seeds)
 python tests/worldgen_analyzer.py baseline --exe build/tests/Release/test_terrain.exe --out-dir out/v4
 
-# A/B diff any candidate run against the committed v3 reference fixture
+# A/B diff any candidate run against the committed v3 reference fixture (strict by default; --allow-partial for subsets)
 python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/v4/baseline_summary.json --out out/diff.md
 
 # Pack 7 map layers (height, shaded relief, continentality, climate, biome, relief profile, drainage)
 python tests/worldgen_analyzer.py pack-sheet out/v4/windows/regional_s1337_origin out/regional_1337.png
 
-# Opt-in GPU fixed camera baseline gallery (requires Vulkan GPU; skips with exit 77 otherwise)
-./build/tests/Release/ft_vox_visual_tests --worldgen-baseline --out out/views
+# Opt-in GPU fixed camera baseline gallery (--camera-mode fixed|adaptive, default fixed; skips with exit 77 without Vulkan)
+./build/tests/Release/ft_vox_visual_tests --worldgen-baseline --camera-mode fixed --out out/views
 
 # Opt-in GPU streaming / mesh / frame benchmark
 ./build/Release/ft_vox --seed 1337 --benchmark 15
@@ -51,7 +51,11 @@ Each `--analyze` run emits `report.json`, `summary.md`, optional `samples.csv`, 
 | **Macro (`step = 64`) & Regional (`step = 8`) 2D grids** | `sampled_canonical_2d_approximation` | Samples canonical post-erosion 2D height (`TerrainSample::postErosionHeight`), climate, biome, relief weights, and river water surface at explicit stride. Connected-component areas scale by `step²`; components touching the window border are flagged as **boundary-censored** and excluded from uncensored interior area quantiles. Slopes at `step > 1` are macro gradients, not exact 1-block steps. |
 | **Local (`step = 1`) 2D grids** | `exact_canonical_block_grid_post_erosion_2d` | Exact 1:1 block resolution over 256×256 blocks: zero sparse aliasing of narrow rivers, exact 1-block neighbor slopes, exact 4-connected rasterized drainage-link connectivity check. Still reflects canonical 2D post-erosion height (before 3D surface perturbation, caves, and trees). |
 | **Drainage cell graph** | `exact_80x80_cell_graph_over_window` | Evaluates every `80×80` drainage cell intersecting the window exactly, independent of map `step`. |
-| **Chunk voxel audit (`--chunks N`)** | `exact_generated_chunk_voxels` | Runs full `generateChunkInto` on `N×N` chunks (`stride = 31` for dispersed multi-biome coverage, `stride = 1` for contiguous local audits): exact canopy/log/small-veg/prop/aquatic counts, cave air/water/lava, 8 ores × 5 Y-bands, and exact `|chunk.heightMap − postErosionHeight|` delta. |
+| **Chunk voxel audit (`--chunks N`)** | `exact_generated_chunk_voxels` | Runs full `generateChunkInto` on `N×N` chunks (`stride = 31` for dispersed multi-biome coverage, `stride = 1` for contiguous local audits): exact canopy column criterion (`>= 1` leaf block at any Y), trunk-column proxy (`>= 3` vertically contiguous logs), block-type counts for ground props and cave decorations (`DRIPSTONE_BLOCK`/`MOSS_BLOCK`/`MAGMA`, not attributed to distinct objects or cave vs surface origin), cave air volume over explicit candidate voxels (`BEDROCK_LEVEL < y <= min(95, surf-8)`), 8 ores × 5 Y-bands, and sampled `|chunk.heightMap − postErosionHeight|` delta across 4 columns/chunk (`(0,0),(8,8),(15,0),(0,15)` with explicit `columns_compared` count). |
+
+All geographic and latency quantiles in diagnostic **schema v2** use the **nearest-rank** method ($\text{idx} = \lceil p \cdot N \rceil - 1$, clamped to $[0, N-1]$). Diagnostic schema v2 is independent of `TerrainGenerator::kGeneratorVersion` (which remains `3`).
+
+**v3 Non-Regression Proof:** `test_worldgen_analyzer` verifies canonical field-by-field FNV-1a 64-bit fingerprints (voxels, borders, heightmaps, biomes, foliage/grass colors, historical `TerrainSample` fields, and `DrainageNode` fields) captured directly from unmodified base commit `07c60634fbabd1b53c72835c097dee840271ac2f` across 8 diverse anchors (positive & negative seeds, positive & negative coordinates), enforced bit-exactly on MSVC x64 Release (with compiler/FP contraction reproducibility documented) alongside unconditional cache-reset, reverse-order, cross-seed interleaving, and reserved-zero checks on all platforms.
 
 ---
 
@@ -62,11 +66,11 @@ To prevent tuning to a few hand-picked seeds, the protocol splits seeds into two
 - **Fixed calibration seeds (5):** `1337`, `42`, `4217`, `863251`, `9001` — used during active development of Phases B–I.
 - **Held-out validation seeds (3):** `202607`, `733199`, `-54321` — **never tuned against directly** during Phases B–I; evaluated at milestone checkpoints and Phase J closure to verify generalization (including negative seed hashing).
 
-**Explicit resolution suite (28 windows total):**
+**Explicit resolution suite (32 windows total: 28 core + 4 supplementary hydrology):**
 
 1. **Macro (Continental):** `256×256` @ `step = 64` (`16,384 × 16,384` blocks = `268.4 km²`) centered at `(0, 0)` for all 8 seeds, plus an off-origin negative-quadrant window at `(-12288, -12288)` on seed `1337`, plus `12×12` stride-31 dispersed exact chunk voxel audits (`144` chunks/seed = `36,864` columns/seed).
 2. **Regional (Landforms / Watersheds):** `256×256` @ `step = 8` (`2,048 × 2,048` blocks = `4.19 km²`) centered at `(0, 0)` for all 8 seeds, plus 4 diverse off-origin windows: `1337 @ (512, -256)` (confluence), `1337 @ (-2048, -1536)` (river mouth/coast), `863251 @ (-3072, 2048)` (west highlands), and `42 @ (2560, -2560)` (southeast massif).
-3. **Local Dense (Exact 1-block Hydrology & Transitions):** `256×256` @ `step = 1` (`256 × 256` blocks = `0.0655 km²`) at `1337 @ (464, -224)` (river steps, + `8×8` contiguous chunk audit), `1337 @ (-2204, -1594)` (river mouth), `1337 @ (45, 78)` (inland lake), `42 @ (0, 0)` (+ `8×8` contiguous chunk audit), `4217 @ (0, 0)`, `863251 @ (0, 0)`, and held-out `202607 @ (0, 0)` (+ `8×8` contiguous chunk audit).
+3. **Local Dense (Exact 1-block Hydrology & Transitions):** `256×256` @ `step = 1` (`256 × 256` blocks = `0.0655 km²`) — 7 core windows (`1337 @ (464, -224)`, `1337 @ (-2204, -1594)`, `1337 @ (45, 78)`, `42 @ (0, 0)`, `4217 @ (0, 0)`, `863251 @ (0, 0)`, held-out `202607 @ (0, 0)`) PLUS 4 clearly tagged supplementary multi-seed confluence windows (`supplementary_hydrology`: `42 @ (-594, -997)`, `4217 @ (759, -928)`, `863251 @ (-3079, 993)`; `held_out_hydrology`: `202607 @ (-998, -838)`) so rasterized link connectivity is measured across 5 seeds including a held-out seed.
 
 ---
 
@@ -103,13 +107,16 @@ Captured from `test_terrain` (MSVC Release, `kGeneratorVersion = 3`). Fixed and 
 | Active chain length p50 / p90 / max (blocks) | **130 / 340 / 872** | **130 / 340 / 893** | 125 / 326 / 552 |
 | Chains reaching ocean / terminating inland | **41.3% / 58.7%** | **41.7% / 58.3%** | 43.9% / 56.1% |
 | Inland terminal lakes (mean count per window) | **1,876** | **1,872** | 30.0 |
-| Active nodes hitting 6-cell flow cap (`flow == 6`) | **24.15%** | **24.22%** | 22.48% |
+| Active nodes hitting 6-cell flow cap (`saturated_active / active`) | **19.41%** | **19.39%** | 19.11% |
 
-On the three dedicated exact `step = 1` hydrology windows (`local_s1337_river_steps`, `local_s1337_river_mouth`, `local_s1337_river_lake`):
-- **Rasterized 4-connected descending link connectivity:** `10 / 10` tested links (`100.0%` unbroken).
+*(Measurement correction in schema v2: active flow saturation is computed strictly as `flow_histogram_active[6] / active_nodes` rather than dividing the all-cells `flow==6` count by `active_nodes`. This is a measurement fix, not a generator change.)*
+
+Across all local exact `step = 1` windows with eligible drainage links (3 core `1337` windows + 4 supplementary multi-seed/held-out confluence windows):
+- **Rasterized 4-connected descending link connectivity:** **30 / 30** tested links (**100.0%** unbroken) across 5 seeds: `1337` (`10/10`), `42` (`7/7`), `4217` (`6/6`), `863251` (`4/4`), and held-out `202607` (`3/3`). Windows without eligible links explicitly report `status = "no_eligible_links"` and `pct = null` rather than `0.0%`.
 - **Exact river width proxy (p50 / p90 / max blocks):** `8–13` / `20–21` / `23–53` (widest at terminal pools).
+- **Exported longest active chains (`longest_chain` waypoints in `report.json`):** e.g. `macro_s1337_origin` (`769.9 b`, 7 hops, `(-4832,-8207) → (-4989,-8769)`, `ocean_outlet`), `macro_s42_origin` (`871.5 b`, 8 hops, `(-4361,2992) → (-4689,3634)`, `ocean_outlet`), and held-out `macro_s202607_origin` (`892.9 b`, 8 hops, `(-3325,1881) → (-3476,2110)`, `inland_terminal_lake`).
 
-**Key v3 hydrology diagnosis:** Nearly **60%** of active rivers die in tiny local depressions after only **1–2 cells (~130 blocks)**, producing ~1,876 micro-sinks per 268 km², while **24.2%** of active nodes saturate the 6-cell flow cap.
+**Key v3 hydrology diagnosis:** Nearly **60%** of active rivers die in tiny local depressions after only **1–2 cells (~130 blocks)**, producing ~1,876 micro-sinks per 268 km², while **~19.4%** of active nodes saturate the 6-cell flow cap.
 
 ### 3.3 Biome Catalog Coverage (Macro `step = 64`, 268.4 km² per seed)
 
@@ -146,7 +153,7 @@ Multi-scale contact sheets (7 canonical layers + metrics summary):
 - Regional (`2.05 km`, `step=8`, seed `1337`): [`regional_s1337_origin.png`](images/worldgen-v3-baseline/regional_s1337_origin.png)
 - Local dense (`256 m`, `step=1`, seed `1337` @ `464,-224`): [`local_s1337_river_steps.png`](images/worldgen-v3-baseline/local_s1337_river_steps.png)
 
-In-engine fixed camera baseline gallery (8 deterministic views captured on **NVIDIA GeForce RTX 4070 Ti**, Vulkan 1.4.357, `ft_vox_visual_tests --worldgen-baseline`, 640×360 packed 2×4, zero validation errors, zero non-finite HDR samples):
+In-engine fixed camera baseline gallery (8 deterministic views captured in strict **`--camera-mode fixed`** mode — exact XYZ/yaw/pitch with zero terrain-height relocation — on **NVIDIA GeForce RTX 4070 Ti**, Vulkan 1.4.357, `ft_vox_visual_tests --worldgen-baseline --camera-mode fixed`, 640×360 packed 2×4, valid JSON manifest with 8/8 `status="success"`, `below_terrain=false`, zero validation errors, zero non-finite HDR samples; `--camera-mode adaptive` remains available for aesthetic inspection if v4 relief shifts):
 - [`fixed_camera_views_v3.png`](images/worldgen-v3-baseline/fixed_camera_views_v3.png)
 
 ---
@@ -162,7 +169,7 @@ Targets are derived from the measured v3 baseline and player traversal scale (wa
 | **Regional fragmentation (`step=8`)** | 691 comp/km², p50 area 64b², p90 1,216b², 15.2 eff. biomes/2km | **$\le 180$ comp/km²**, **p50 interior area $\ge 1,000$ b²**, **p90 $\ge 15,000$ b²**, **5–10 effective biomes per 2 km window** | Recognizable regions with natural transition zones instead of confetti (Phases B, D) |
 | **Relief & mountain coherence** | Land p50 Y=86, p95 Y=120, $\ge$Y=160 0.3%, isolated peaks | **Land p50 Y=76–92** (traversable lowlands), **p95 Y=125–150**, **$\ge$Y=160 1.5–5.0%**, extended ridge/valley chains rather than isolated cones | Dramatic distant mountain ranges while ordinary terrain stays pleasant to walk (Phase C / #341) |
 | **Local walkability vs drama (`step=1`)** | Land slope p50 gentle, p95 2–3 b/b | **Lowland p50 slope $\le 0.5$ b/b** (walkable), **p95 1.5–3.5 b/b** (real cliffs/escarpments in rough regions) | Contrast between peaceful valleys and dramatic cliffs/canyons (Phase C) |
-| **River hierarchy & connectivity** | Chain p50 130b / p90 340b / max 872b; 41% reach ocean; 1,876 micro-sinks/268km²; 24% hit 6-cell cap | **Chain p50 $\ge 400$b, p90 $\ge 1,200$b, max $\ge 2,500$b**; **$\ge 65\%$ reach ocean or major named lake**; **$\le 5\%$ flow-cap saturation**; **100% rasterized local link connectivity** | Followable rivers from highlands through valleys to estuaries or intentional lakes (Phase E / #343) |
+| **River hierarchy & connectivity** | Chain p50 130b / p90 340b / max 872b; 41% reach ocean; 1,876 micro-sinks/268km²; 19.4% active nodes hit 6-cell cap | **Chain p50 $\ge 400$b, p90 $\ge 1,200$b, max $\ge 2,500$b**; **$\ge 65\%$ reach ocean or major named lake**; **$\le 5\%$ active flow-cap saturation**; **100% rasterized local link connectivity** | Followable rivers from highlands through valleys to estuaries or intentional lakes (Phase E / #343) |
 | **Biome rarity preservation** | Ordinary $\ge 0.5\%$ (Desert 0.62%); Rare 0.05–0.54% | **Ordinary biomes $\ge 1.0\%$** (Desert raised to ~3–8%); **Intentionally rare biomes stay 0.05–1.0%**; **within-biome variation** driven by regions, geology, and stand structure | Rare finds stay special; variety comes from geography/flora/geology, not equal-area noise (Phases D, F, G, H) |
 | **Vegetation & underground balance** | Global canopy ~23.8%, cave air ~14.7% | **Global canopy 18–32%** with strong forest/clearing contrast (dense stands vs open meadows/glaciers/deserts); **cave air 12–18%** with connected regional galleries and coherent veins | Composed forests with clearings and memorable explorable caverns (Phases G, I / #345, #347) |
 
@@ -190,7 +197,7 @@ Passing automated tests and hitting numeric ranges is necessary but **not suffic
 Run at `1920×1080`, default view distance `512`, bundled resource pack, `dayTime = 0.38` (clear afternoon light), flight mode, speed ~25–40 blocks/s:
 
 1. **Route 1 — Continental-to-Highland Transect (Seed `1337`):** Start at the coastal river mouth `(-2204, 110, -1594)` → fly northeast toward `(288, 170, -24)` (~2.7 km, ~90 s). Inspect coast-to-inland transition, regional biome coherence, horizon readability, and mountain approach.
-2. **Route 2 — Source-to-Outlet River Descent (Seed `1337` & Held-Out Seed `202607`):** Pick the longest active drainage chain from `report.json` POIs (in v3: headwater near `(447, 135, -680)` descending through `(464, 95, -232)`) and follow the water at 15–30 blocks above surface all the way to its outlet or terminal lake. Inspect water continuity, banks, waterfalls, confluences, and bed sealing.
+2. **Route 2 — Source-to-Outlet River Descent (Seed `1337` & Held-Out Seed `202607`):** Follow the ordered `hydrology.drainage_graph_exact.longest_chain.waypoints` exported in `report.json` (in v3: `macro_s1337_origin` `(-4832, -8207) → (-4989, -8769)` [769.9 b, 7 hops, ocean outlet], and held-out `macro_s202607_origin` `(-3325, 1881) → (-3476, 2110)` [892.9 b, 8 hops, inland terminal lake]) at 15–30 blocks above surface from headwater to terminal node. Inspect water continuity, banks, waterfalls, confluences, and bed sealing.
 3. **Route 3 — Ground-Level Forest & Valley Walk (Seed `42`):** Start near `(0, surface+2, 0)` and walk/sprint 600 blocks across lowlands into adjacent highlands/badlands `(384, surface+2, 560)`. Inspect traversability, canopy composition, clearings, ground cover, and slope readability at eye level.
 
 ### 5.3 Final Comparison Procedure (Phase J / #348)

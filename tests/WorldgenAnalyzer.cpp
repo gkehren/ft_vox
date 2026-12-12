@@ -18,7 +18,6 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <numeric>
 #include <queue>
 #include <sstream>
@@ -173,6 +172,30 @@ bool isActiveDrainageNode(const worldgen::DrainageNode &n)
 	return true;
 }
 
+const char *connectivityStatusName(ConnectivityStatus s)
+{
+	switch (s)
+	{
+	case ConnectivityStatus::NoEligibleLinks: return "no_eligible_links";
+	case ConnectivityStatus::Measured: return "measured";
+	case ConnectivityStatus::Failed: return "failed";
+	}
+	return "unknown";
+}
+
+size_t nearestRankIndex(size_t n, double p)
+{
+	if (n <= 1)
+		return 0;
+	if (p <= 0.0)
+		return 0;
+	if (p >= 1.0)
+		return n - 1;
+	const double rank = std::ceil(p * static_cast<double>(n));
+	const size_t idx = (rank >= 1.0) ? static_cast<size_t>(rank) - 1u : 0u;
+	return std::min(idx, n - 1u);
+}
+
 uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len)
 {
 	static const std::array<uint32_t, 256> table = [] {
@@ -233,7 +256,6 @@ std::array<uint8_t, 3> hypsometricColor(int height, int waterLevel)
 	{
 		if (waterLevel > sea)
 		{
-			// Elevated river/lake: bright cyan-blue shifting slightly with altitude.
 			const double t = std::clamp(double(waterLevel - sea) / 60.0, 0.0, 1.0);
 			return lerpRgb({45, 165, 225}, {125, 220, 250}, t);
 		}
@@ -253,7 +275,6 @@ std::array<uint8_t, 3> hypsometricColor(int height, int waterLevel)
 
 std::array<uint8_t, 3> continentalityColor(float c)
 {
-	// Highlight shelf transitions (-0.50 ocean, -0.18 coast, +0.12 inland).
 	if (c < -0.50f)
 		return lerpRgb({14, 34, 82}, {38, 92, 168}, (c + 1.0f) / 0.50f);
 	if (c < -0.18f)
@@ -267,7 +288,6 @@ std::array<uint8_t, 3> climateColor(float temp, float humid, bool ocean)
 {
 	const double t = std::clamp((double(temp) + 1.0) * 0.5, 0.0, 1.0);
 	const double h = std::clamp((double(humid) + 1.0) * 0.5, 0.0, 1.0);
-	// Four corners: cold-dry pale ice, cold-wet slate-teal, hot-dry amber, hot-wet emerald.
 	const auto cold = lerpRgb({205, 224, 238}, {72, 132, 156}, h);
 	const auto hot = lerpRgb({234, 182, 92}, {38, 154, 72}, h);
 	auto c = lerpRgb(cold, hot, t);
@@ -461,18 +481,14 @@ QuantileStats computeQuantiles(std::vector<double> values)
 	std::sort(values.begin(), values.end());
 	const size_t n = values.size();
 	q.count = n;
-	auto at = [&](double p) {
-		const size_t idx = static_cast<size_t>(std::clamp(p, 0.0, 1.0) * static_cast<double>(n - 1));
-		return values[idx];
-	};
 	q.min = values.front();
-	q.p05 = at(0.05);
-	q.p25 = at(0.25);
-	q.p50 = at(0.50);
-	q.p75 = at(0.75);
-	q.p90 = at(0.90);
-	q.p95 = at(0.95);
-	q.p99 = at(0.99);
+	q.p05 = values[nearestRankIndex(n, 0.05)];
+	q.p25 = values[nearestRankIndex(n, 0.25)];
+	q.p50 = values[nearestRankIndex(n, 0.50)];
+	q.p75 = values[nearestRankIndex(n, 0.75)];
+	q.p90 = values[nearestRankIndex(n, 0.90)];
+	q.p95 = values[nearestRankIndex(n, 0.95)];
+	q.p99 = values[nearestRankIndex(n, 0.99)];
 	q.max = values.back();
 
 	double sum = 0.0;
@@ -560,8 +576,8 @@ ConnectedComponentSummary computeLabelComponents(
 	{
 		std::sort(interiorAreas.begin(), interiorAreas.end());
 		out.interiorAreaMin = interiorAreas.front();
-		out.interiorAreaP50 = interiorAreas[interiorAreas.size() / 2];
-		out.interiorAreaP90 = interiorAreas[(interiorAreas.size() - 1) * 90 / 100];
+		out.interiorAreaP50 = interiorAreas[nearestRankIndex(interiorAreas.size(), 0.50)];
+		out.interiorAreaP90 = interiorAreas[nearestRankIndex(interiorAreas.size(), 0.90)];
 		out.interiorAreaMax = interiorAreas.back();
 		double sum = 0.0;
 		for (size_t a : interiorAreas)
@@ -569,6 +585,172 @@ ConnectedComponentSummary computeLabelComponents(
 		out.interiorAreaMean = sum / static_cast<double>(interiorAreas.size());
 	}
 	return out;
+}
+
+FlowSaturationSummary computeActiveFlowSaturation(
+	const std::array<size_t, 7> &activeHistogram, int flowCapValue)
+{
+	FlowSaturationSummary out{};
+	out.flowCapValue = flowCapValue;
+	size_t totalActive = 0;
+	for (size_t c : activeHistogram)
+		totalActive += c;
+	out.activeNodes = totalActive;
+	if (flowCapValue >= 0 && flowCapValue < static_cast<int>(activeHistogram.size()))
+		out.activeSaturatedNodes = activeHistogram[static_cast<size_t>(flowCapValue)];
+	if (totalActive > 0)
+	{
+		out.defined = true;
+		out.activeSaturationPct =
+			100.0 * static_cast<double>(out.activeSaturatedNodes) / static_cast<double>(totalActive);
+	}
+	return out;
+}
+
+bool checkRasterLinkConnectivity(
+	const std::vector<int> &waterLevels, int width, int height,
+	int axPx, int azPx, int bxPx, int bzPx, int targetLevel)
+{
+	if (width <= 0 || height <= 0 ||
+		waterLevels.size() != static_cast<size_t>(width) * static_cast<size_t>(height))
+		return false;
+	if (axPx < 0 || axPx >= width || azPx < 0 || azPx >= height ||
+		bxPx < 0 || bxPx >= width || bzPx < 0 || bzPx >= height)
+		return false;
+
+	const int startLevel = waterLevels[static_cast<size_t>(azPx) * static_cast<size_t>(width) +
+									   static_cast<size_t>(axPx)];
+	if (startLevel < targetLevel || startLevel <= 0)
+		return false;
+
+	const int xLo = std::max(0, std::min(axPx, bxPx) - 17);
+	const int xHi = std::min(width - 1, std::max(axPx, bxPx) + 17);
+	const int zLo = std::max(0, std::min(azPx, bzPx) - 17);
+	const int zHi = std::min(height - 1, std::max(azPx, bzPx) + 17);
+	const int bw = xHi - xLo + 1;
+	const int bh = zHi - zLo + 1;
+	std::vector<int> bestSeen(static_cast<size_t>(bw) * static_cast<size_t>(bh), -1);
+	std::queue<std::pair<int, int>> q;
+	q.emplace(axPx, azPx);
+	bestSeen[static_cast<size_t>(azPx - zLo) * static_cast<size_t>(bw) +
+			 static_cast<size_t>(axPx - xLo)] = startLevel;
+	while (!q.empty())
+	{
+		const auto [ux, uz] = q.front();
+		q.pop();
+		if (ux == bxPx && uz == bzPx)
+			return true;
+		const int curLvl = bestSeen[static_cast<size_t>(uz - zLo) * static_cast<size_t>(bw) +
+									static_cast<size_t>(ux - xLo)];
+		constexpr int kDir4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+		for (const auto &dir : kDir4)
+		{
+			const int vx = ux + dir[0];
+			const int vz = uz + dir[1];
+			if (vx < xLo || vx > xHi || vz < zLo || vz > zHi)
+				continue;
+			const int lvl = waterLevels[static_cast<size_t>(vz) * static_cast<size_t>(width) +
+										static_cast<size_t>(vx)];
+			if (lvl < targetLevel || lvl > curLvl)
+				continue;
+			int &seen = bestSeen[static_cast<size_t>(vz - zLo) * static_cast<size_t>(bw) +
+								 static_cast<size_t>(vx - xLo)];
+			if (lvl <= seen)
+				continue;
+			seen = lvl;
+			q.emplace(vx, vz);
+		}
+	}
+	return false;
+}
+
+bool validateAnalyzerConfig(const AnalyzerConfig &config, std::string &outError)
+{
+	outError.clear();
+	if (config.width < kMinGridDim || config.width > kMaxGridDim ||
+		config.height < kMinGridDim || config.height > kMaxGridDim)
+	{
+		outError = "width/height must be in 4..1024";
+		return false;
+	}
+	if (config.step < kMinStep || config.step > kMaxStep)
+	{
+		outError = "step must be in 1..1024";
+		return false;
+	}
+	if (config.chunkGrid < 0 || config.chunkGrid > kMaxChunkGrid)
+	{
+		outError = "chunkGrid must be in 0..64";
+		return false;
+	}
+	if (config.chunkStride < 1 || config.chunkStride > kMaxChunkStride)
+	{
+		outError = "chunkStride must be in 1..256";
+		return false;
+	}
+
+	const int64_t halfSpanX = (static_cast<int64_t>(config.width) * static_cast<int64_t>(config.step)) / 2 +
+							  static_cast<int64_t>(config.step);
+	const int64_t halfSpanZ = (static_cast<int64_t>(config.height) * static_cast<int64_t>(config.step)) / 2 +
+							  static_cast<int64_t>(config.step);
+	const int64_t absCenterX = std::llabs(static_cast<int64_t>(config.centerX));
+	const int64_t absCenterZ = std::llabs(static_cast<int64_t>(config.centerZ));
+	if (absCenterX + halfSpanX > kSafeWorldCoordLimit ||
+		absCenterZ + halfSpanZ > kSafeWorldCoordLimit)
+	{
+		outError = "window world coordinates exceed safe supported domain (+/-8,000,000 blocks)";
+		return false;
+	}
+
+	if (config.chunkGrid > 0)
+	{
+		const int64_t chunkReach = static_cast<int64_t>(config.chunkGrid) *
+								   static_cast<int64_t>(config.chunkStride) *
+								   static_cast<int64_t>(CHUNK_SIZE);
+		if (absCenterX + chunkReach > kSafeWorldCoordLimit ||
+			absCenterZ + chunkReach > kSafeWorldCoordLimit)
+		{
+			outError = "chunk voxel audit coordinates exceed safe supported domain (+/-8,000,000 blocks)";
+			return false;
+		}
+	}
+	return true;
+}
+
+bool validatePerfConfig(const PerfBenchmarkConfig &config, std::string &outError)
+{
+	outError.clear();
+	if (config.chunkGrid < 2 || config.chunkGrid > kMaxChunkGrid)
+	{
+		outError = "chunkGrid must be in 2..64";
+		return false;
+	}
+	if (config.dispersedStride < 1 || config.dispersedStride > kMaxChunkStride)
+	{
+		outError = "dispersedStride must be in 1..256";
+		return false;
+	}
+	if (config.microChunkSamples < 1 || config.microChunkSamples > 512)
+	{
+		outError = "microChunkSamples must be in 1..512";
+		return false;
+	}
+	if (config.pointSamples < 1 || config.pointSamples > 10000)
+	{
+		outError = "pointSamples must be in 1..10000";
+		return false;
+	}
+	if (config.mapIterations < 1 || config.mapIterations > 200)
+	{
+		outError = "mapIterations must be in 1..200";
+		return false;
+	}
+	if (config.mapSize < 16 || config.mapSize > 512)
+	{
+		outError = "mapSize must be in 16..512";
+		return false;
+	}
+	return true;
 }
 
 bool writeRgbPng(const std::string &path, uint32_t width, uint32_t height,
@@ -587,7 +769,6 @@ bool writeRgbPng(const std::string &path, uint32_t width, uint32_t height,
 			return false;
 	}
 
-	// Build raw scanlines (filter byte 0 + RGB row).
 	const size_t rowBytes = static_cast<size_t>(width) * 3;
 	const size_t rawSize = static_cast<size_t>(height) * (rowBytes + 1);
 	std::vector<uint8_t> raw;
@@ -610,11 +791,10 @@ bool writeRgbPng(const std::string &path, uint32_t width, uint32_t height,
 		}
 	}
 
-	// Wrap raw scanlines in a valid zlib stream using uncompressed DEFLATE stored blocks.
 	std::vector<uint8_t> idat;
 	idat.reserve(raw.size() + (raw.size() / 65535 + 1) * 5 + 6);
-	idat.push_back(0x78); // CMF: deflate, 32K window
-	idat.push_back(0x01); // FLG: no dict, check bits (0x7801 % 31 == 0)
+	idat.push_back(0x78);
+	idat.push_back(0x01);
 
 	size_t offset = 0;
 	while (offset < raw.size())
@@ -622,7 +802,7 @@ bool writeRgbPng(const std::string &path, uint32_t width, uint32_t height,
 		const size_t remaining = raw.size() - offset;
 		const uint16_t chunkLen = static_cast<uint16_t>(std::min<size_t>(remaining, 65535u));
 		const bool finalBlock = (offset + chunkLen == raw.size());
-		idat.push_back(finalBlock ? 0x01u : 0x00u); // BFINAL | BTYPE=00 (stored)
+		idat.push_back(finalBlock ? 0x01u : 0x00u);
 		idat.push_back(static_cast<uint8_t>(chunkLen & 0xFFu));
 		idat.push_back(static_cast<uint8_t>((chunkLen >> 8) & 0xFFu));
 		const uint16_t nlen = static_cast<uint16_t>(~chunkLen);
@@ -637,7 +817,7 @@ bool writeRgbPng(const std::string &path, uint32_t width, uint32_t height,
 	std::vector<uint8_t> ihdr;
 	appendBe32(ihdr, width);
 	appendBe32(ihdr, height);
-	ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0}); // 8-bit RGB
+	ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});
 
 	std::vector<uint8_t> png{137, 80, 78, 71, 13, 10, 26, 10};
 	appendPngChunk(png, "IHDR", ihdr);
@@ -675,27 +855,8 @@ uint64_t queryProcessPeakRssBytes()
 
 bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::string &outError)
 {
-	outError.clear();
-	if (config.width < 4 || config.width > 1024 || config.height < 4 || config.height > 1024)
-	{
-		outError = "width/height must be in 4..1024";
+	if (!validateAnalyzerConfig(config, outError))
 		return false;
-	}
-	if (config.step < 1 || config.step > 1024)
-	{
-		outError = "step must be in 1..1024";
-		return false;
-	}
-	if (config.chunkGrid < 0 || config.chunkGrid > 64)
-	{
-		outError = "chunkGrid must be in 0..64";
-		return false;
-	}
-	if (config.chunkStride < 1 || config.chunkStride > 256)
-	{
-		outError = "chunkStride must be in 1..256";
-		return false;
-	}
 
 	outReport = AnalyzerReport{};
 	outReport.config = config;
@@ -704,14 +865,30 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	const BiomeRegionGrid grid = makeBiomeRegionGrid(
 		static_cast<float>(config.centerX), static_cast<float>(config.centerZ),
 		static_cast<float>(config.step), config.width, config.height);
+	if (!grid.valid())
+	{
+		outError = "constructed BiomeRegionGrid is invalid";
+		return false;
+	}
 	const glm::ivec2 minCol = grid.columnAt(0, 0);
 	const glm::ivec2 maxCol = grid.columnAt(config.width - 1, config.height - 1);
+	if (config.step == 1)
+	{
+		// Verify exact 1-block spacing across the entire grid despite float32 intermediates.
+		if (static_cast<int64_t>(maxCol.x) - static_cast<int64_t>(minCol.x) != config.width - 1 ||
+			static_cast<int64_t>(maxCol.y) - static_cast<int64_t>(minCol.y) != config.height - 1)
+		{
+			outError = "step=1 grid lost exact 1-block spacing due to coordinate precision";
+			return false;
+		}
+	}
+
 	outReport.worldMinX = minCol.x;
 	outReport.worldMaxX = maxCol.x;
 	outReport.worldMinZ = minCol.y;
 	outReport.worldMaxZ = maxCol.y;
-	outReport.spanBlocksX = static_cast<double>(config.width) * static_cast<double>(config.step);
-	outReport.spanBlocksZ = static_cast<double>(config.height) * static_cast<double>(config.step);
+	outReport.spanBlocksX = static_cast<double>(static_cast<int64_t>(config.width) * config.step);
+	outReport.spanBlocksZ = static_cast<double>(static_cast<int64_t>(config.height) * config.step);
 	outReport.areaKm2 = (outReport.spanBlocksX * outReport.spanBlocksZ) / 1.0e6;
 
 	TerrainGenerator gen(config.seed);
@@ -737,6 +914,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	std::vector<uint8_t> biomeLabels(N, 0);
 	std::vector<uint8_t> riverMask(N, 0);
 	std::vector<uint8_t> inlandWaterMask(N, 0);
+	std::vector<int> waterLevelGrid(N, 0);
 
 	size_t oceanCount = 0, frozenOceanCount = 0, coralCount = 0, beachCount = 0;
 	size_t riverCount = 0, inlandWetCount = 0, elevatedWaterCount = 0, landCount = 0;
@@ -761,6 +939,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		const auto &s = samples[i];
 		const uint8_t b = static_cast<uint8_t>(s.biome);
 		biomeLabels[i] = b;
+		waterLevelGrid[i] = s.waterLevel;
 		++biomeCounts[b];
 
 		heightsAll.push_back(static_cast<double>(s.postErosionHeight));
@@ -814,7 +993,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			reliefWeightSums[k] += static_cast<double>(s.reliefWeights[k]);
 	}
 
-	// Connected components per biome + aggregate terrestrial components.
 	std::vector<double> terrestrialInteriorAreas;
 	double shannon = 0.0;
 	for (int b = 0; b < BIOME_COUNT; ++b)
@@ -833,7 +1011,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	outReport.shannonDiversity = shannon;
 	outReport.effectiveBiomeCount = std::exp(shannon);
 
-	// Aggregate terrestrial connected components (excluding ocean biomes) for fragmentation summary.
 	{
 		const size_t cellArea = static_cast<size_t>(config.step) * static_cast<size_t>(config.step);
 		std::vector<uint8_t> visited(N, 0);
@@ -907,7 +1084,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		outReport.terrestrialInteriorAreaBlocks2 = computeQuantiles(std::move(terrestrialInteriorAreas));
 	}
 
-	// Boundary transition rate (4-neighbor biome edge density).
 	{
 		size_t pairsAll = 0, diffAll = 0, pairsLand = 0, diffLand = 0;
 		for (int z = 0; z < H; ++z)
@@ -946,7 +1122,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	}
 
 	// -----------------------------------------------------------------------
-	// 2. Relief amplitude, prominence and slope
+	// 2. Relief amplitude, prominence and slope (safe radius bounds, P2-06)
 	// -----------------------------------------------------------------------
 	auto &rel = outReport.relief;
 	rel.heightAll = computeQuantiles(std::move(heightsAll));
@@ -963,127 +1139,145 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		rel.meanProfileWeight[k] = reliefWeightSums[k] / static_cast<double>(N);
 	}
 
-	// Slope on land columns.
 	rel.slopeIsExactBlockStep = (config.step == 1);
-	std::vector<double> slopeMaxDeltas;
-	std::vector<double> slopeGradients;
-	slopeMaxDeltas.reserve(landCount);
-	slopeGradients.reserve(landCount);
-	size_t steep1 = 0, steep2 = 0;
 	double maxSlopeFound = -1.0;
 	int steepestIdx = -1;
+	if (W >= 3 && H >= 3)
+	{
+		std::vector<double> slopeMaxDeltas;
+		std::vector<double> slopeGradients;
+		slopeMaxDeltas.reserve(landCount);
+		slopeGradients.reserve(landCount);
+		size_t steep1 = 0, steep2 = 0;
 
-	for (int z = 1; z < H - 1; ++z)
-	{
-		for (int x = 1; x < W - 1; ++x)
+		for (int z = 1; z < H - 1; ++z)
 		{
-			const size_t idx = static_cast<size_t>(z * W + x);
-			if (isOceanBiome(samples[idx].biome))
-				continue;
-			const double hc = static_cast<double>(samples[idx].postErosionHeight);
-			const double hl = static_cast<double>(samples[idx - 1].postErosionHeight);
-			const double hr = static_cast<double>(samples[idx + 1].postErosionHeight);
-			const double hu = static_cast<double>(samples[idx - static_cast<size_t>(W)].postErosionHeight);
-			const double hd = static_cast<double>(samples[idx + static_cast<size_t>(W)].postErosionHeight);
-			const double maxD = std::max({std::abs(hc - hl), std::abs(hc - hr),
-										  std::abs(hc - hu), std::abs(hc - hd)}) /
-								static_cast<double>(config.step);
-			const double gx = (hr - hl) / (2.0 * static_cast<double>(config.step));
-			const double gz = (hd - hu) / (2.0 * static_cast<double>(config.step));
-			const double grad = std::hypot(gx, gz);
-			slopeMaxDeltas.push_back(maxD);
-			slopeGradients.push_back(grad);
-			if (maxD >= 1.0) ++steep1;
-			if (maxD >= 2.0) ++steep2;
-			if (maxD > maxSlopeFound)
-			{
-				maxSlopeFound = maxD;
-				steepestIdx = static_cast<int>(idx);
-			}
-		}
-	}
-	rel.slopeMaxDelta = computeQuantiles(std::move(slopeMaxDeltas));
-	rel.slopeGradient = computeQuantiles(std::move(slopeGradients));
-	if (rel.slopeMaxDelta.count > 0)
-	{
-		rel.steepGe1Pct = 100.0 * static_cast<double>(steep1) / static_cast<double>(rel.slopeMaxDelta.count);
-		rel.steepGe2Pct = 100.0 * static_cast<double>(steep2) / static_cast<double>(rel.slopeMaxDelta.count);
-	}
-
-	// Local relief amplitude (target ~128-block radius when feasible, minimum 3 pixels).
-	{
-		const int r = std::clamp(std::max(3, 128 / config.step), 2, std::min(W, H) / 4);
-		rel.reliefWindowBlocks = (2 * r + 1) * config.step;
-		const int stridePx = std::max(1, r / 2);
-		std::vector<double> amplitudes;
-		for (int z = r; z < H - r; z += stridePx)
-		{
-			for (int x = r; x < W - r; x += stridePx)
-			{
-				int lo = std::numeric_limits<int>::max();
-				int hi = std::numeric_limits<int>::min();
-				for (int dz = -r; dz <= r; dz += std::max(1, r / 4))
-				{
-					for (int dx = -r; dx <= r; dx += std::max(1, r / 4))
-					{
-						const int h = samples[static_cast<size_t>((z + dz) * W + (x + dx))].postErosionHeight;
-						lo = std::min(lo, h);
-						hi = std::max(hi, h);
-					}
-				}
-				amplitudes.push_back(static_cast<double>(hi - lo));
-			}
-		}
-		rel.localReliefAmplitude = computeQuantiles(std::move(amplitudes));
-	}
-
-	// Sampled peak prominence (local maxima over neighborhood radius).
-	{
-		const int r = std::clamp(std::max(4, 96 / config.step), 2, std::min(W, H) / 6);
-		rel.prominenceWindowBlocks = (2 * r + 1) * config.step;
-		for (int z = r; z < H - r; ++z)
-		{
-			for (int x = r; x < W - r; ++x)
+			for (int x = 1; x < W - 1; ++x)
 			{
 				const size_t idx = static_cast<size_t>(z * W + x);
 				if (isOceanBiome(samples[idx].biome))
 					continue;
-				const int hc = samples[idx].postErosionHeight;
-				if (hc < TerrainGenerator::SEA_LEVEL + 20)
-					continue;
-				bool isMax = true;
-				double sumRing = 0.0;
-				int ringCount = 0;
-				for (int dz = -r; dz <= r && isMax; ++dz)
+				const double hc = static_cast<double>(samples[idx].postErosionHeight);
+				const double hl = static_cast<double>(samples[idx - 1].postErosionHeight);
+				const double hr = static_cast<double>(samples[idx + 1].postErosionHeight);
+				const double hu = static_cast<double>(samples[idx - static_cast<size_t>(W)].postErosionHeight);
+				const double hd = static_cast<double>(samples[idx + static_cast<size_t>(W)].postErosionHeight);
+				const double maxD = std::max({std::abs(hc - hl), std::abs(hc - hr),
+											  std::abs(hc - hu), std::abs(hc - hd)}) /
+									static_cast<double>(config.step);
+				const double gx = (hr - hl) / (2.0 * static_cast<double>(config.step));
+				const double gz = (hd - hu) / (2.0 * static_cast<double>(config.step));
+				const double grad = std::hypot(gx, gz);
+				slopeMaxDeltas.push_back(maxD);
+				slopeGradients.push_back(grad);
+				if (maxD >= 1.0) ++steep1;
+				if (maxD >= 2.0) ++steep2;
+				if (maxD > maxSlopeFound)
 				{
-					for (int dx = -r; dx <= r; ++dx)
-					{
-						if (dx == 0 && dz == 0)
-							continue;
-						const int hn = samples[static_cast<size_t>((z + dz) * W + (x + dx))].postErosionHeight;
-						if (hn > hc || (hn == hc && (dz < 0 || (dz == 0 && dx < 0))))
-						{
-							isMax = false;
-							break;
-						}
-						if (std::abs(dx) == r || std::abs(dz) == r)
-						{
-							sumRing += static_cast<double>(hn);
-							++ringCount;
-						}
-					}
-				}
-				if (isMax && ringCount > 0)
-				{
-					const double prom = static_cast<double>(hc) - (sumRing / static_cast<double>(ringCount));
-					if (prom >= 20.0) ++rel.peaksAbove20;
-					if (prom >= 30.0) ++rel.peaksAbove30;
-					rel.maxProminence = std::max(rel.maxProminence, prom);
+					maxSlopeFound = maxD;
+					steepestIdx = static_cast<int>(idx);
 				}
 			}
 		}
-		if (outReport.areaKm2 > 0.0)
-			rel.peaksAbove30PerKm2 = static_cast<double>(rel.peaksAbove30) / outReport.areaKm2;
+		rel.slopeAvailable = !slopeMaxDeltas.empty();
+		rel.slopeMaxDelta = computeQuantiles(std::move(slopeMaxDeltas));
+		rel.slopeGradient = computeQuantiles(std::move(slopeGradients));
+		if (rel.slopeMaxDelta.count > 0)
+		{
+			rel.steepGe1Pct = 100.0 * static_cast<double>(steep1) / static_cast<double>(rel.slopeMaxDelta.count);
+			rel.steepGe2Pct = 100.0 * static_cast<double>(steep2) / static_cast<double>(rel.slopeMaxDelta.count);
+		}
+	}
+
+	const int minDim = std::min(W, H);
+	// Local relief amplitude requires at least a 5x5 grid (radius >= 2).
+	if (minDim >= 5)
+	{
+		const int maxR = std::max(2, minDim / 4);
+		const int targetR = std::max(2, 128 / config.step);
+		const int r = std::min(targetR, maxR);
+		if (2 * r + 1 <= minDim)
+		{
+			rel.localReliefAvailable = true;
+			rel.reliefWindowBlocks = (2 * r + 1) * config.step;
+			const int stridePx = std::max(1, r / 2);
+			std::vector<double> amplitudes;
+			for (int z = r; z < H - r; z += stridePx)
+			{
+				for (int x = r; x < W - r; x += stridePx)
+				{
+					int lo = std::numeric_limits<int>::max();
+					int hi = std::numeric_limits<int>::min();
+					for (int dz = -r; dz <= r; dz += std::max(1, r / 4))
+					{
+						for (int dx = -r; dx <= r; dx += std::max(1, r / 4))
+						{
+							const int h = samples[static_cast<size_t>((z + dz) * W + (x + dx))].postErosionHeight;
+							lo = std::min(lo, h);
+							hi = std::max(hi, h);
+						}
+					}
+					amplitudes.push_back(static_cast<double>(hi - lo));
+				}
+			}
+			rel.localReliefAmplitude = computeQuantiles(std::move(amplitudes));
+		}
+	}
+
+	// Peak prominence requires at least a 5x5 grid (radius >= 2).
+	if (minDim >= 5)
+	{
+		const int maxR = std::max(2, minDim / 6);
+		const int targetR = std::max(2, 96 / config.step);
+		const int r = std::min(targetR, maxR);
+		if (2 * r + 1 <= minDim)
+		{
+			rel.prominenceAvailable = true;
+			rel.prominenceWindowBlocks = (2 * r + 1) * config.step;
+			for (int z = r; z < H - r; ++z)
+			{
+				for (int x = r; x < W - r; ++x)
+				{
+					const size_t idx = static_cast<size_t>(z * W + x);
+					if (isOceanBiome(samples[idx].biome))
+						continue;
+					const int hc = samples[idx].postErosionHeight;
+					if (hc < TerrainGenerator::SEA_LEVEL + 20)
+						continue;
+					bool isMax = true;
+					double sumRing = 0.0;
+					int ringCount = 0;
+					for (int dz = -r; dz <= r && isMax; ++dz)
+					{
+						for (int dx = -r; dx <= r; ++dx)
+						{
+							if (dx == 0 && dz == 0)
+								continue;
+							const int hn = samples[static_cast<size_t>((z + dz) * W + (x + dx))].postErosionHeight;
+							if (hn > hc || (hn == hc && (dz < 0 || (dz == 0 && dx < 0))))
+							{
+								isMax = false;
+								break;
+							}
+							if (std::abs(dx) == r || std::abs(dz) == r)
+							{
+								sumRing += static_cast<double>(hn);
+								++ringCount;
+							}
+						}
+					}
+					if (isMax && ringCount > 0)
+					{
+						const double prom = static_cast<double>(hc) - (sumRing / static_cast<double>(ringCount));
+						if (prom >= 20.0) ++rel.peaksAbove20;
+						if (prom >= 30.0) ++rel.peaksAbove30;
+						rel.maxProminence = std::max(rel.maxProminence, prom);
+					}
+				}
+			}
+			if (outReport.areaKm2 > 0.0)
+				rel.peaksAbove30PerKm2 = static_cast<double>(rel.peaksAbove30) / outReport.areaKm2;
+		}
 	}
 
 	// -----------------------------------------------------------------------
@@ -1104,7 +1298,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	hyd.inlandWaterComponents = computeLabelComponents(inlandWaterMask, W, H, config.step, 1);
 	hyd.largestInlandWaterBlocks2 = hyd.inlandWaterComponents.allMaxArea;
 
-	// Sampled river width proxy: minimum of horizontal and vertical contiguous wet spans.
 	{
 		std::vector<double> widths;
 		for (int z = 0; z < H; ++z)
@@ -1125,7 +1318,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		hyd.riverWidthBlocks = computeQuantiles(std::move(widths));
 	}
 
-	// Count inland lake-like bodies (area >= 64 blocks^2 and bounding-box minor axis >= 5 blocks).
 	{
 		const size_t cellArea = static_cast<size_t>(config.step) * static_cast<size_t>(config.step);
 		std::vector<uint8_t> visited(N, 0);
@@ -1170,7 +1362,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		}
 	}
 
-	// Exact drainage-cell graph over all 80x80 cells covering the window.
 	struct DrainageEdgeRecord
 	{
 		int ax, az, bx, bz;
@@ -1214,8 +1405,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				++hyd.drainageCellsTotal;
 				if (n.elevation > TerrainGenerator::SEA_LEVEL)
 					++hyd.drainageCellsLand;
-				const int clampedFlow = std::clamp(n.flow, 0, 6);
-				++hyd.flowHistogram[static_cast<size_t>(clampedFlow)];
+				const int clampedFlow = std::clamp(n.flow, 0, kDrainageFlowCapV3);
+				++hyd.flowHistogramAll[static_cast<size_t>(clampedFlow)];
 
 				if (!isActiveDrainageNode(n))
 				{
@@ -1225,7 +1416,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				}
 
 				++hyd.activeNodes;
-				// Count active upstream contributors feeding into (cx, cz).
+				++hyd.flowHistogramActive[static_cast<size_t>(clampedFlow)];
+
 				int activeInflow = 0;
 				for (const auto &d : kOffsets8)
 				{
@@ -1236,12 +1428,13 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				if (activeInflow == 0)
 				{
 					++hyd.headwaterNodes;
-					// Trace downstream chain from this active headwater to its terminal node.
 					int curX = cx, curZ = cz;
 					auto cur = n;
 					int hops = 0;
 					double lenBlocks = 0.0;
-					while (!cur.terminal() && hops < 512)
+					std::vector<DrainageWaypoint> waypoints;
+					waypoints.push_back({cur.x, cur.z, cur.elevation, cur.level, cur.flow});
+					while (!cur.terminal() && hops < kMaxChainHopsCap)
 					{
 						const int nx = curX + cur.dx;
 						const int nz = curZ + cur.dz;
@@ -1251,14 +1444,52 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						curX = nx;
 						curZ = nz;
 						cur = nxt;
+						waypoints.push_back({cur.x, cur.z, cur.elevation, cur.level, cur.flow});
 					}
+					const bool truncated = !cur.terminal();
 					++hyd.activeChains;
 					chainHops.push_back(static_cast<double>(hops));
 					chainBlocks.push_back(lenBlocks);
-					if (cur.elevation <= TerrainGenerator::SEA_LEVEL)
+					std::string termKind;
+					if (truncated)
+					{
+						termKind = "truncated";
+					}
+					else if (cur.elevation <= TerrainGenerator::SEA_LEVEL)
+					{
 						++chainsToOcean;
+						termKind = "ocean_outlet";
+					}
 					else
+					{
 						++chainsToInland;
+						termKind = (cur.flow > 1) ? "inland_terminal_lake" : "other";
+					}
+
+					// Deterministic longest-chain selection (P3-05):
+					// longer lengthBlocks, then more hops, then smaller (startX, startZ).
+					const auto &best = hyd.longestChain;
+					const bool better =
+						!best.present ||
+						(lenBlocks > best.lengthBlocks + 1e-6) ||
+						(std::abs(lenBlocks - best.lengthBlocks) <= 1e-6 &&
+						 (hops > best.hops ||
+						  (hops == best.hops &&
+						   (n.x < best.startX || (n.x == best.startX && n.z < best.startZ)))));
+					if (better)
+					{
+						hyd.longestChain.present = true;
+						hyd.longestChain.truncated = truncated;
+						hyd.longestChain.maxHopsCap = kMaxChainHopsCap;
+						hyd.longestChain.hops = hops;
+						hyd.longestChain.lengthBlocks = lenBlocks;
+						hyd.longestChain.startX = n.x;
+						hyd.longestChain.startZ = n.z;
+						hyd.longestChain.endX = cur.x;
+						hyd.longestChain.endZ = cur.z;
+						hyd.longestChain.termination = std::move(termKind);
+						hyd.longestChain.waypoints = std::move(waypoints);
+					}
 				}
 				if (activeInflow >= 2)
 				{
@@ -1311,8 +1542,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 
 				edgesToDraw.push_back({n.x, n.z, d.x, d.z, n.flow, drop, toOcean});
 
-				// At exact block resolution (step == 1), verify rasterized 4-connected
-				// non-increasing wet path for links fully inside the window.
 				if (config.step == 1)
 				{
 					constexpr int kMargin = 16;
@@ -1324,53 +1553,15 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						bxPx >= kMargin && bxPx < W - kMargin && bzPx >= kMargin && bzPx < H - kMargin)
 					{
 						++hyd.rasterLinksTested;
-						const int startLevel = samples[static_cast<size_t>(azPx * W + axPx)].waterLevel;
-						const int targetLevel = d.level;
-						bool connected = false;
-						if (startLevel >= targetLevel && startLevel > 0)
-						{
-							const int xLo = std::max(0, std::min(axPx, bxPx) - 17);
-							const int xHi = std::min(W - 1, std::max(axPx, bxPx) + 17);
-							const int zLo = std::max(0, std::min(azPx, bzPx) - 17);
-							const int zHi = std::min(H - 1, std::max(azPx, bzPx) + 17);
-							const int bw = xHi - xLo + 1;
-							const int bh = zHi - zLo + 1;
-							std::vector<int> bestSeen(static_cast<size_t>(bw) * static_cast<size_t>(bh), -1);
-							std::queue<std::pair<int, int>> q;
-							q.emplace(axPx, azPx);
-							bestSeen[static_cast<size_t>((azPx - zLo) * bw + (axPx - xLo))] = startLevel;
-							while (!q.empty())
-							{
-								const auto [ux, uz] = q.front();
-								q.pop();
-								if (ux == bxPx && uz == bzPx)
-								{
-									connected = true;
-									break;
-								}
-								const int curLvl = bestSeen[static_cast<size_t>((uz - zLo) * bw + (ux - xLo))];
-								constexpr int kDir4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-								for (const auto &dir : kDir4)
-								{
-									const int vx = ux + dir[0];
-									const int vz = uz + dir[1];
-									if (vx < xLo || vx > xHi || vz < zLo || vz > zHi) continue;
-									const int lvl = samples[static_cast<size_t>(vz * W + vx)].waterLevel;
-									if (lvl < targetLevel || lvl > curLvl) continue;
-									int &seen = bestSeen[static_cast<size_t>((vz - zLo) * bw + (vx - xLo))];
-									if (lvl <= seen) continue;
-									seen = lvl;
-									q.emplace(vx, vz);
-								}
-							}
-						}
-						if (connected)
+						if (checkRasterLinkConnectivity(waterLevelGrid, W, H,
+														axPx, azPx, bxPx, bzPx, d.level))
 							++hyd.rasterLinksConnected;
 					}
 				}
 			}
 		}
 
+		hyd.activeFlowSaturation = computeActiveFlowSaturation(hyd.flowHistogramActive, kDrainageFlowCapV3);
 		hyd.reachElevationDrop = computeQuantiles(std::move(reachDrops));
 		hyd.chainHops = computeQuantiles(std::move(chainHops));
 		hyd.chainLengthBlocks = computeQuantiles(std::move(chainBlocks));
@@ -1381,11 +1572,20 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			hyd.chainTerminatingInlandPct =
 				100.0 * static_cast<double>(chainsToInland) / static_cast<double>(hyd.activeChains);
 		}
-		if (hyd.rasterLinksTested > 0)
+		if (hyd.rasterLinksTested == 0)
+		{
+			hyd.rasterLinkConnectivityStatus = ConnectivityStatus::NoEligibleLinks;
+			hyd.rasterLinkConnectivityPct = 0.0;
+		}
+		else
 		{
 			hyd.rasterLinkConnectivityPct =
 				100.0 * static_cast<double>(hyd.rasterLinksConnected) /
 				static_cast<double>(hyd.rasterLinksTested);
+			hyd.rasterLinkConnectivityStatus =
+				(hyd.rasterLinksConnected == hyd.rasterLinksTested)
+					? ConnectivityStatus::Measured
+					: ConnectivityStatus::Failed;
 		}
 	}
 
@@ -1440,6 +1640,17 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 								  s.postErosionHeight, s.waterLevel, s.biome,
 								  "ocean outlet drainage node"});
 	}
+	if (hyd.longestChain.present)
+	{
+		const auto &lc = hyd.longestChain;
+		const auto s = gen.getTerrainSample(lc.startX, lc.startZ);
+		outReport.pois.push_back({
+			"longest_drainage_chain", lc.startX, lc.startZ,
+			s.postErosionHeight, s.waterLevel, s.biome,
+			"len=" + fmtNum(lc.lengthBlocks, 1) + "b hops=" + std::to_string(lc.hops) +
+				" end=(" + std::to_string(lc.endX) + "," + std::to_string(lc.endZ) + ") " +
+				lc.termination + (lc.truncated ? " [TRUNCATED]" : "")});
+	}
 	for (int b = 0; b < BIOME_COUNT; ++b)
 	{
 		if (firstRareIdx[static_cast<size_t>(b)] >= 0)
@@ -1471,7 +1682,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		uint64_t logBlocks = 0, foliageBlocks = 0, canopyCols = 0;
 		uint64_t smallVegBlocks = 0, groundPropBlocks = 0, aquaticVegBlocks = 0;
 		uint64_t caveCandidates = 0, caveAir = 0;
-		uint64_t heightDeltaCount = 0;
+		size_t heightDeltaCount = 0;
 		double heightDeltaSum = 0.0;
 		int maxHeightDelta = 0;
 
@@ -1481,12 +1692,16 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		{
 			for (int cx = 0; cx < config.chunkGrid; ++cx)
 			{
-				const int worldChunkX = (baseChunkX + (cx - half) * config.chunkStride) * CHUNK_SIZE;
-				const int worldChunkZ = (baseChunkZ + (cz - half) * config.chunkStride) * CHUNK_SIZE;
+				const int worldChunkX = static_cast<int>(
+					(static_cast<int64_t>(baseChunkX) +
+					 static_cast<int64_t>(cx - half) * config.chunkStride) * CHUNK_SIZE);
+				const int worldChunkZ = static_cast<int>(
+					(static_cast<int64_t>(baseChunkZ) +
+					 static_cast<int64_t>(cz - half) * config.chunkStride) * CHUNK_SIZE);
 				gen.generateChunkInto(worldChunkX, worldChunkZ, chunkBuf.target());
 				++va.chunksSampled;
 
-				// Compare exact chunk heightMap against canonical 2D post-erosion height on chunk corners/center.
+				// Sampled 4 columns per chunk: (0,0), (8,8), (15,0), (0,15).
 				for (const auto &pt : std::array<std::pair<int, int>, 4>{{{0, 0}, {8, 8}, {15, 0}, {0, 15}}})
 				{
 					const int colIdx = pt.second * CHUNK_SIZE + pt.first;
@@ -1584,6 +1799,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		va.smallVegBlocksPerChunk = static_cast<double>(smallVegBlocks) / chunksD;
 		va.groundPropBlocksPerChunk = static_cast<double>(groundPropBlocks) / chunksD;
 		va.aquaticVegBlocksPerChunk = static_cast<double>(aquaticVegBlocks) / chunksD;
+		va.caveCandidateVoxels = caveCandidates;
 		va.caveAirPct = caveCandidates
 							? 100.0 * static_cast<double>(caveAir) / static_cast<double>(caveCandidates)
 							: 0.0;
@@ -1594,6 +1810,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				total += c;
 			va.orePerChunk[og] = static_cast<double>(total) / chunksD;
 		}
+		va.heightDeltaColumnsCompared = heightDeltaCount;
 		va.meanAbsHeightDelta = heightDeltaCount
 									? heightDeltaSum / static_cast<double>(heightDeltaCount)
 									: 0.0;
@@ -1672,7 +1889,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			std::vector<uint8_t> reliefImg(N * 3, 0);
 			std::vector<uint8_t> drainageImg(N * 3, 0);
 
-			// Light direction for NW hillshade.
 			const double lx = -0.57735, ly = 0.57735, lz = -0.57735;
 			const double zScale = std::max(1.0, 2.0 / std::sqrt(static_cast<double>(config.step)));
 
@@ -1685,7 +1901,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					const auto hc = hypsometricColor(s.postErosionHeight, s.waterLevel);
 					setPixel(heightImg, W, H, x, z, hc);
 
-					// Finite-difference normal for hillshade.
 					const int xl = std::max(0, x - 1);
 					const int xr = std::min(W - 1, x + 1);
 					const int zu = std::max(0, z - 1);
@@ -1724,7 +1939,6 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						kBiomeColors[bi][0], kBiomeColors[bi][1], kBiomeColors[bi][2]});
 					setPixel(reliefImg, W, H, x, z, reliefProfileColor(s.reliefWeights));
 
-					// Drainage base: muted hillshade + dark ocean + cyan rasterized water.
 					if (isOceanBiome(s.biome))
 					{
 						setPixel(drainageImg, W, H, x, z, {16, 36, 68});
@@ -1742,14 +1956,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				}
 			}
 
-			// Overlay drainage graph edges and terminal markers on drainage.png.
 			auto toPx = [&](int wx, int wz) -> std::pair<int, int> {
 				const glm::ivec2 p = grid.pixelForWorld(
 					glm::vec2(static_cast<float>(wx), static_cast<float>(wz)));
 				return {p.x, p.y};
 			};
-			// At coarse macro steps (step >= 32), filter to major trunks (flow >= 4)
-			// and single-pixel markers so the 80-block drainage grid stays legible.
 			const int minDrawFlow = (config.step >= 32) ? 4 : 1;
 			const int markerRadius = (config.step >= 32) ? 0 : ((config.step <= 16) ? 2 : 1);
 			for (const auto &e : edgesToDraw)
@@ -1803,6 +2014,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	std::ostringstream os;
 	os << "{\n"
 	   << "  \"schema_version\": " << AnalyzerReport::kSchemaVersion << ",\n"
+	   << "  \"quantile_method\": \"nearest_rank\",\n"
 	   << "  \"generator_version\": " << r.generatorVersion << ",\n"
 	   << "  \"window\": {\n"
 	   << "    \"preset\": \"" << jsonEscape(r.config.presetName) << "\",\n"
@@ -1880,13 +2092,16 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"land_above_120_pct\": " << fmtNum(r.relief.landAbove120Pct, 4) << ",\n"
 	   << "    \"land_above_160_pct\": " << fmtNum(r.relief.landAbove160Pct, 4) << ",\n"
 	   << "    \"land_above_200_pct\": " << fmtNum(r.relief.landAbove200Pct, 4) << ",\n"
+	   << "    \"local_relief_available\": " << (r.relief.localReliefAvailable ? "true" : "false") << ",\n"
 	   << "    \"relief_window_blocks\": " << r.relief.reliefWindowBlocks << ",\n"
 	   << "    \"local_relief_amplitude\": "; writeQuantilesJson(os, r.relief.localReliefAmplitude, 2); os << ",\n"
+	   << "    \"prominence_available\": " << (r.relief.prominenceAvailable ? "true" : "false") << ",\n"
 	   << "    \"prominence_window_blocks\": " << r.relief.prominenceWindowBlocks << ",\n"
 	   << "    \"peaks_above_20\": " << r.relief.peaksAbove20 << ",\n"
 	   << "    \"peaks_above_30\": " << r.relief.peaksAbove30 << ",\n"
 	   << "    \"peaks_above_30_per_km2\": " << fmtNum(r.relief.peaksAbove30PerKm2, 4) << ",\n"
 	   << "    \"max_prominence\": " << fmtNum(r.relief.maxProminence, 2) << ",\n"
+	   << "    \"slope_available\": " << (r.relief.slopeAvailable ? "true" : "false") << ",\n"
 	   << "    \"slope_measurement_kind\": \""
 	   << (r.relief.slopeIsExactBlockStep ? "exact_block_step" : "sampled_macro_gradient") << "\",\n"
 	   << "    \"slope_max_delta\": "; writeQuantilesJson(os, r.relief.slopeMaxDelta, 4); os << ",\n"
@@ -1920,16 +2135,49 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"inland_terminal_lakes\": " << h.inlandTerminalLakes << ",\n"
 	   << "      \"dry_sinks\": " << h.drySinks << ",\n"
 	   << "      \"elevated_reaches\": " << h.elevatedReaches << ",\n"
-	   << "      \"flow_histogram\": [";
-	for (size_t k = 0; k < h.flowHistogram.size(); ++k)
-		os << h.flowHistogram[k] << (k + 1 < h.flowHistogram.size() ? "," : "");
+	   << "      \"flow_histogram_all\": [";
+	for (size_t k = 0; k < h.flowHistogramAll.size(); ++k)
+		os << h.flowHistogramAll[k] << (k + 1 < h.flowHistogramAll.size() ? "," : "");
 	os << "],\n"
+	   << "      \"flow_histogram_active\": [";
+	for (size_t k = 0; k < h.flowHistogramActive.size(); ++k)
+		os << h.flowHistogramActive[k] << (k + 1 < h.flowHistogramActive.size() ? "," : "");
+	os << "],\n"
+	   << "      \"active_flow_saturation\": {\n"
+	   << "        \"flow_cap_value\": " << h.activeFlowSaturation.flowCapValue << ",\n"
+	   << "        \"saturated_active_nodes\": " << h.activeFlowSaturation.activeSaturatedNodes << ",\n"
+	   << "        \"active_nodes\": " << h.activeFlowSaturation.activeNodes << ",\n"
+	   << "        \"defined\": " << (h.activeFlowSaturation.defined ? "true" : "false") << ",\n"
+	   << "        \"saturation_pct\": ";
+	if (h.activeFlowSaturation.defined)
+		os << fmtNum(h.activeFlowSaturation.activeSaturationPct, 4);
+	else
+		os << "null";
+	os << "\n      },\n"
 	   << "      \"reach_elevation_drop\": "; writeQuantilesJson(os, h.reachElevationDrop, 2); os << ",\n"
 	   << "      \"active_chains\": " << h.activeChains << ",\n"
 	   << "      \"chain_hops\": "; writeQuantilesJson(os, h.chainHops, 2); os << ",\n"
 	   << "      \"chain_length_blocks\": "; writeQuantilesJson(os, h.chainLengthBlocks, 1); os << ",\n"
 	   << "      \"chain_reaching_ocean_pct\": " << fmtNum(h.chainReachingOceanPct, 3) << ",\n"
-	   << "      \"chain_terminating_inland_pct\": " << fmtNum(h.chainTerminatingInlandPct, 3) << "\n"
+	   << "      \"chain_terminating_inland_pct\": " << fmtNum(h.chainTerminatingInlandPct, 3) << ",\n"
+	   << "      \"longest_chain\": {\n"
+	   << "        \"present\": " << (h.longestChain.present ? "true" : "false") << ",\n"
+	   << "        \"truncated\": " << (h.longestChain.truncated ? "true" : "false") << ",\n"
+	   << "        \"max_hops_cap\": " << h.longestChain.maxHopsCap << ",\n"
+	   << "        \"hops\": " << h.longestChain.hops << ",\n"
+	   << "        \"length_blocks\": " << fmtNum(h.longestChain.lengthBlocks, 2) << ",\n"
+	   << "        \"start\": {\"x\":" << h.longestChain.startX << ",\"z\":" << h.longestChain.startZ << "},\n"
+	   << "        \"end\": {\"x\":" << h.longestChain.endX << ",\"z\":" << h.longestChain.endZ << "},\n"
+	   << "        \"termination\": \"" << jsonEscape(h.longestChain.termination) << "\",\n"
+	   << "        \"waypoints\": [";
+	for (size_t wi = 0; wi < h.longestChain.waypoints.size(); ++wi)
+	{
+		const auto &wp = h.longestChain.waypoints[wi];
+		os << "{\"x\":" << wp.x << ",\"z\":" << wp.z << ",\"elevation\":" << wp.elevation
+		   << ",\"level\":" << wp.level << ",\"flow\":" << wp.flow << "}"
+		   << (wi + 1 < h.longestChain.waypoints.size() ? "," : "");
+	}
+	os << "]\n      }\n"
 	   << "    },\n"
 	   << "    \"rasterized_water\": {\n"
 	   << "      \"measurement_kind\": \""
@@ -1944,9 +2192,15 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"elevated_water_pct\": " << fmtNum(h.elevatedWaterPct, 4) << ",\n"
 	   << "      \"river_components\": "; writeComponentsJson(os, h.riverComponents); os << ",\n"
 	   << "      \"river_width_blocks\": "; writeQuantilesJson(os, h.riverWidthBlocks, 2); os << ",\n"
+	   << "      \"raster_link_connectivity_status\": \"" << connectivityStatusName(h.rasterLinkConnectivityStatus) << "\",\n"
 	   << "      \"raster_links_tested\": " << h.rasterLinksTested << ",\n"
 	   << "      \"raster_links_connected\": " << h.rasterLinksConnected << ",\n"
-	   << "      \"raster_link_connectivity_pct\": " << fmtNum(h.rasterLinkConnectivityPct, 3) << ",\n"
+	   << "      \"raster_link_connectivity_pct\": ";
+	if (h.rasterLinksTested > 0)
+		os << fmtNum(h.rasterLinkConnectivityPct, 3);
+	else
+		os << "null";
+	os << ",\n"
 	   << "      \"inland_water_components\": "; writeComponentsJson(os, h.inlandWaterComponents); os << ",\n"
 	   << "      \"inland_lake_like_components\": " << h.inlandLakeLikeComponents << ",\n"
 	   << "      \"largest_inland_water_blocks2\": " << h.largestInlandWaterBlocks2 << "\n"
@@ -1968,17 +2222,23 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << "      \"logs_per_chunk\": " << fmtNum(va.logBlocksPerChunk, 3) << ",\n"
 		   << "      \"foliage_per_chunk\": " << fmtNum(va.foliageBlocksPerChunk, 3) << ",\n"
 		   << "      \"canopy_column_pct\": " << fmtNum(va.canopyColumnPct, 3) << ",\n"
-		   << "      \"trunk_columns_total\": " << va.trunkColumnCount << ",\n"
-		   << "      \"trunk_columns_per_chunk\": " << fmtNum(va.trunkColumnsPerChunk, 3) << ",\n"
+		   << "      \"canopy_column_criterion\": \"fraction of sampled columns containing >= 1 leaf block at any Y\",\n"
+		   << "      \"trunk_column_proxy_total\": " << va.trunkColumnCount << ",\n"
+		   << "      \"trunk_column_proxy_per_chunk\": " << fmtNum(va.trunkColumnsPerChunk, 3) << ",\n"
+		   << "      \"trunk_column_proxy_criterion\": \"columns with >= 3 vertically contiguous log blocks (proxy, not exact tree count)\",\n"
 		   << "      \"small_veg_per_chunk\": " << fmtNum(va.smallVegBlocksPerChunk, 3) << ",\n"
 		   << "      \"ground_props_per_chunk\": " << fmtNum(va.groundPropBlocksPerChunk, 3) << ",\n"
+		   << "      \"ground_props_provenance\": \"block-type voxel count (cobble/mossy/cactus/bamboo/mushroom), not distinct placed props\",\n"
 		   << "      \"aquatic_veg_per_chunk\": " << fmtNum(va.aquaticVegBlocksPerChunk, 3) << "\n"
 		   << "    },\n"
 		   << "    \"underground\": {\n"
+		   << "      \"cave_candidate_voxels\": " << va.caveCandidateVoxels << ",\n"
+		   << "      \"cave_stratum_criterion\": \"BEDROCK_LEVEL < y <= min(95, surfaceHeight - 8)\",\n"
 		   << "      \"cave_air_pct\": " << fmtNum(va.caveAirPct, 4) << ",\n"
 		   << "      \"cave_water_lower_voxels\": " << va.caveWaterLowerVoxels << ",\n"
 		   << "      \"cave_water_upper_voxels\": " << va.caveWaterUpperVoxels << ",\n"
 		   << "      \"cave_lava_voxels\": " << va.caveLavaVoxels << ",\n"
+		   << "      \"decoration_block_counts_provenance\": \"total chunk block counts of DRIPSTONE_BLOCK/MOSS_BLOCK/MAGMA (not attributed to cave vs surface origin)\",\n"
 		   << "      \"dripstone_voxels\": " << va.dripstoneVoxels << ",\n"
 		   << "      \"moss_voxels\": " << va.mossVoxels << ",\n"
 		   << "      \"magma_voxels\": " << va.magmaVoxels << "\n"
@@ -1993,8 +2253,10 @@ std::string formatReportJson(const AnalyzerReport &r)
 			os << "]}" << (og + 1 < 8 ? ",\n" : "\n");
 		}
 		os << "    },\n"
-		   << "    \"surface_vs_post_erosion_height_delta\": {\"mean_abs\":"
-		   << fmtNum(va.meanAbsHeightDelta, 3) << ",\"max_abs\":" << va.maxAbsHeightDelta << "}\n";
+		   << "    \"surface_vs_post_erosion_height_delta\": {\"columns_compared\":" << va.heightDeltaColumnsCompared
+		   << ",\"sampling_kind\":\"sampled_4_columns_per_chunk_0_0_8_8_15_0_0_15\""
+		   << ",\"mean_abs\":" << fmtNum(va.meanAbsHeightDelta, 3)
+		   << ",\"max_abs\":" << va.maxAbsHeightDelta << "}\n";
 	}
 	else
 	{
@@ -2020,7 +2282,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 std::string formatReportMarkdown(const AnalyzerReport &r)
 {
 	std::ostringstream os;
-	os << "# Worldgen Analyzer Report (v" << r.generatorVersion << ")\n\n"
+	os << "# Worldgen Analyzer Report (v" << r.generatorVersion << ", schema v" << AnalyzerReport::kSchemaVersion << ")\n\n"
 	   << "- **Preset:** `" << r.config.presetName << "`\n"
 	   << "- **Seed:** `" << r.config.seed << "`\n"
 	   << "- **Center:** `(" << r.config.centerX << ", " << r.config.centerZ << ")`\n"
@@ -2028,6 +2290,7 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "` at `step = " << r.config.step << "` blocks "
 	   << "(world X `[" << r.worldMinX << ", " << r.worldMaxX << "]`, Z `["
 	   << r.worldMinZ << ", " << r.worldMaxZ << "]`, area `" << fmtNum(r.areaKm2, 4) << " km²`)\n"
+	   << "- **Quantile method:** `nearest_rank`\n"
 	   << "- **Sampling time:** `" << fmtNum(r.sampleElapsedMs, 2) << " ms` "
 	   << "(denseTiles=" << r.samplingStats.denseTiles
 	   << ", fallbackPixels=" << r.samplingStats.fallbackPixels
@@ -2077,21 +2340,42 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "| Land >= 120 / >= 160 / >= 200 | "
 	   << fmtNum(r.relief.landAbove120Pct, 2) << "% / "
 	   << fmtNum(r.relief.landAbove160Pct, 2) << "% / "
-	   << fmtNum(r.relief.landAbove200Pct, 2) << "% |\n"
-	   << "| Local relief amplitude (" << r.relief.reliefWindowBlocks << "b window) p50 / p95 / max | "
-	   << fmtNum(r.relief.localReliefAmplitude.p50, 1) << " / "
-	   << fmtNum(r.relief.localReliefAmplitude.p95, 1) << " / "
-	   << fmtNum(r.relief.localReliefAmplitude.max, 1) << " |\n"
-	   << "| Peaks prominence >= 20 / >= 30 / max | "
-	   << r.relief.peaksAbove20 << " / " << r.relief.peaksAbove30 << " / "
-	   << fmtNum(r.relief.maxProminence, 1) << " |\n"
-	   << "| Slope (" << (r.relief.slopeIsExactBlockStep ? "exact 1b" : "sampled")
-	   << ") p50 / p95 / p99 / max | "
-	   << fmtNum(r.relief.slopeMaxDelta.p50, 3) << " / "
-	   << fmtNum(r.relief.slopeMaxDelta.p95, 3) << " / "
-	   << fmtNum(r.relief.slopeMaxDelta.p99, 3) << " / "
-	   << fmtNum(r.relief.slopeMaxDelta.max, 3) << " |\n"
-	   << "| Dominant relief (roll/plat/mass/cany/clif/bas) | ";
+	   << fmtNum(r.relief.landAbove200Pct, 2) << "% |\n";
+	if (r.relief.localReliefAvailable)
+	{
+		os << "| Local relief amplitude (" << r.relief.reliefWindowBlocks << "b window) p50 / p95 / max | "
+		   << fmtNum(r.relief.localReliefAmplitude.p50, 1) << " / "
+		   << fmtNum(r.relief.localReliefAmplitude.p95, 1) << " / "
+		   << fmtNum(r.relief.localReliefAmplitude.max, 1) << " |\n";
+	}
+	else
+	{
+		os << "| Local relief amplitude | unavailable (grid too small) |\n";
+	}
+	if (r.relief.prominenceAvailable)
+	{
+		os << "| Peaks prominence >= 20 / >= 30 / max | "
+		   << r.relief.peaksAbove20 << " / " << r.relief.peaksAbove30 << " / "
+		   << fmtNum(r.relief.maxProminence, 1) << " |\n";
+	}
+	else
+	{
+		os << "| Peak prominence | unavailable (grid too small) |\n";
+	}
+	if (r.relief.slopeAvailable)
+	{
+		os << "| Slope (" << (r.relief.slopeIsExactBlockStep ? "exact 1b" : "sampled")
+		   << ") p50 / p95 / p99 / max | "
+		   << fmtNum(r.relief.slopeMaxDelta.p50, 3) << " / "
+		   << fmtNum(r.relief.slopeMaxDelta.p95, 3) << " / "
+		   << fmtNum(r.relief.slopeMaxDelta.p99, 3) << " / "
+		   << fmtNum(r.relief.slopeMaxDelta.max, 3) << " |\n";
+	}
+	else
+	{
+		os << "| Slope | unavailable |\n";
+	}
+	os << "| Dominant relief (roll/plat/mass/cany/clif/bas) | ";
 	for (size_t k = 0; k < r.relief.dominantProfilePct.size(); ++k)
 		os << fmtNum(r.relief.dominantProfilePct[k], 1) << "%" << (k + 1 < 6 ? " / " : " |\n\n");
 
@@ -2104,11 +2388,22 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << r.hydrology.headwaterNodes << " / " << r.hydrology.confluenceNodes << " / "
 	   << r.hydrology.oceanOutlets << " / " << r.hydrology.inlandTerminalLakes << " / "
 	   << r.hydrology.drySinks << " |\n"
-	   << "| Flow histogram [1..6] | "
-	   << r.hydrology.flowHistogram[1] << " / " << r.hydrology.flowHistogram[2] << " / "
-	   << r.hydrology.flowHistogram[3] << " / " << r.hydrology.flowHistogram[4] << " / "
-	   << r.hydrology.flowHistogram[5] << " / " << r.hydrology.flowHistogram[6] << " |\n"
-	   << "| Chain length p50 / p90 / max (blocks) | "
+	   << "| Active flow histogram [1..6] | "
+	   << r.hydrology.flowHistogramActive[1] << " / " << r.hydrology.flowHistogramActive[2] << " / "
+	   << r.hydrology.flowHistogramActive[3] << " / " << r.hydrology.flowHistogramActive[4] << " / "
+	   << r.hydrology.flowHistogramActive[5] << " / " << r.hydrology.flowHistogramActive[6] << " |\n"
+	   << "| Active flow cap saturation (flow==" << r.hydrology.activeFlowSaturation.flowCapValue << ") | ";
+	if (r.hydrology.activeFlowSaturation.defined)
+	{
+		os << r.hydrology.activeFlowSaturation.activeSaturatedNodes << "/"
+		   << r.hydrology.activeFlowSaturation.activeNodes << " ("
+		   << fmtNum(r.hydrology.activeFlowSaturation.activeSaturationPct, 2) << "%) |\n";
+	}
+	else
+	{
+		os << "N/A (0 active nodes) |\n";
+	}
+	os << "| Chain length p50 / p90 / max (blocks) | "
 	   << fmtNum(r.hydrology.chainLengthBlocks.p50, 0) << " / "
 	   << fmtNum(r.hydrology.chainLengthBlocks.p90, 0) << " / "
 	   << fmtNum(r.hydrology.chainLengthBlocks.max, 0) << " |\n"
@@ -2118,36 +2413,41 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "| River width proxy p50 / p90 / max (blocks) | "
 	   << fmtNum(r.hydrology.riverWidthBlocks.p50, 1) << " / "
 	   << fmtNum(r.hydrology.riverWidthBlocks.p90, 1) << " / "
-	   << fmtNum(r.hydrology.riverWidthBlocks.max, 1) << " |\n";
+	   << fmtNum(r.hydrology.riverWidthBlocks.max, 1) << " |\n"
+	   << "| Rasterized link connectivity (exact 1b) | "
+	   << connectivityStatusName(r.hydrology.rasterLinkConnectivityStatus) << " ("
+	   << r.hydrology.rasterLinksConnected << "/" << r.hydrology.rasterLinksTested;
 	if (r.hydrology.rasterLinksTested > 0)
-	{
-		os << "| Rasterized link connectivity (exact 1b) | "
-		   << r.hydrology.rasterLinksConnected << "/" << r.hydrology.rasterLinksTested
-		   << " (" << fmtNum(r.hydrology.rasterLinkConnectivityPct, 2) << "%) |\n";
-	}
-	os << "\n";
+		os << ", " << fmtNum(r.hydrology.rasterLinkConnectivityPct, 2) << "%";
+	os << ") |\n\n";
 
 	if (r.voxelAudit.enabled)
 	{
 		const auto &va = r.voxelAudit;
 		os << "## Exact Chunk Voxel Audit (" << va.chunksSampled << " chunks, stride "
 		   << va.chunkStride << ")\n\n"
-		   << "| Metric | Value |\n|---|---:|\n"
-		   << "| Canopy column coverage | " << fmtNum(va.canopyColumnPct, 2) << "% |\n"
-		   << "| Logs / foliage / trunks per chunk | "
+		   << "| Metric | Value | Provenance / Denominator |\n|---|---:|---|\n"
+		   << "| Canopy column coverage | " << fmtNum(va.canopyColumnPct, 2)
+		   << "% | columns with >= 1 leaf block / " << va.columnsSampled << " columns |\n"
+		   << "| Logs / foliage / trunk-proxy per chunk | "
 		   << fmtNum(va.logBlocksPerChunk, 2) << " / "
 		   << fmtNum(va.foliageBlocksPerChunk, 2) << " / "
-		   << fmtNum(va.trunkColumnsPerChunk, 2) << " |\n"
-		   << "| Small veg / ground props / aquatic veg per chunk | "
+		   << fmtNum(va.trunkColumnsPerChunk, 2) << " | trunk proxy = >= 3 contiguous vertical logs |\n"
+		   << "| Small veg / ground-prop blocks / aquatic veg per chunk | "
 		   << fmtNum(va.smallVegBlocksPerChunk, 2) << " / "
 		   << fmtNum(va.groundPropBlocksPerChunk, 2) << " / "
-		   << fmtNum(va.aquaticVegBlocksPerChunk, 2) << " |\n"
-		   << "| Cave air volume (underground strata) | " << fmtNum(va.caveAirPct, 2) << "% |\n"
+		   << fmtNum(va.aquaticVegBlocksPerChunk, 2) << " | block-type voxel counts (not distinct props) |\n"
+		   << "| Cave air volume | " << fmtNum(va.caveAirPct, 2)
+		   << "% | `BEDROCK < y <= min(95, surf-8)` (" << va.caveCandidateVoxels << " candidate voxels) |\n"
 		   << "| Cave water (lower / upper) / lava voxels | "
 		   << va.caveWaterLowerVoxels << " / " << va.caveWaterUpperVoxels << " / "
-		   << va.caveLavaVoxels << " |\n"
+		   << va.caveLavaVoxels << " | underground stratum only |\n"
+		   << "| Dripstone / moss / magma block counts | "
+		   << va.dripstoneVoxels << " / " << va.mossVoxels << " / " << va.magmaVoxels
+		   << " | total chunk block counts (cave + surface) |\n"
 		   << "| Surface heightMap vs 2D post-erosion |mean / max delta| | "
-		   << fmtNum(va.meanAbsHeightDelta, 2) << " / " << va.maxAbsHeightDelta << " |\n\n";
+		   << fmtNum(va.meanAbsHeightDelta, 2) << " / " << va.maxAbsHeightDelta
+		   << " | sampled 4 cols/chunk (" << va.heightDeltaColumnsCompared << " columns compared) |\n\n";
 	}
 
 	if (!r.pois.empty())
@@ -2172,7 +2472,15 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 	using Clock = std::chrono::steady_clock;
 	PerfBenchmarkReport out{};
 	out.generatorVersion = TerrainGenerator::kGeneratorVersion;
+	out.config = config;
 	out.seed = config.seed;
+
+	if (!validatePerfConfig(config, out.error))
+	{
+		out.ok = false;
+		return out;
+	}
+
 	out.drainageCacheBytesPerWorker = TerrainGenerator::drainageCacheBytes();
 	out.denseScratchCapBytes = TerrainGenerator::kMaxDenseDomainPoints *
 							   TerrainGenerator::kBiomeRegionScratchFields * sizeof(float);
@@ -2182,14 +2490,124 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 
 	TerrainGenerator gen(config.seed);
 	ReusableChunkBuffers chunkBuf;
-	const int grid = std::max(2, config.chunkGrid);
+	const int grid = config.chunkGrid;
 	const int half = grid / 2;
+
+	auto addCase = [&](const std::string &name, const std::string &category, const std::string &unit,
+					   std::vector<double> samples, bool hasRegion = false,
+					   TerrainGenerator::BiomeRegionStats rstats = {}, size_t failed = 0) {
+		const QuantileStats q = computeQuantiles(std::move(samples));
+		PerfCaseResult c{};
+		c.name = name;
+		c.category = category;
+		c.unit = unit;
+		c.stats = q;
+		c.p95Representative = (q.count >= 20);
+		c.p99Representative = (q.count >= 100);
+		c.regionStats = rstats;
+		c.hasRegionStats = hasRegion;
+		c.failedCalls = failed;
+		if (failed > 0)
+		{
+			out.ok = false;
+			if (out.error.empty())
+				out.error = "perf case " + name + " had " + std::to_string(failed) + " failed call(s)";
+		}
+		out.cases.push_back(std::move(c));
+	};
 
 	// Warm allocator once before timed cases.
 	gen.generateChunkInto(0, 0, chunkBuf.target());
 
-	auto benchChunks = [&](const std::string &name, int strideChunks, bool cold) {
-		if (cold)
+	// -----------------------------------------------------------------------
+	// A. Strict Cache Microbenchmarks (identical seed, coords, allocation;
+	//    cache reset / warmup strictly OUTSIDE timed sections, P2-02)
+	// -----------------------------------------------------------------------
+	{
+		const int nChunks = config.microChunkSamples;
+		std::vector<std::pair<int, int>> coords;
+		coords.reserve(static_cast<size_t>(nChunks));
+		for (int i = 0; i < nChunks; ++i)
+		{
+			const int cx = ((i % 10) - 5) * config.dispersedStride * CHUNK_SIZE;
+			const int cz = ((i / 10) - 5) * config.dispersedStride * CHUNK_SIZE;
+			coords.emplace_back(cx, cz);
+		}
+
+		std::vector<double> coldMs, warmMs;
+		coldMs.reserve(static_cast<size_t>(nChunks));
+		warmMs.reserve(static_cast<size_t>(nChunks));
+		for (const auto &[wx, wz] : coords)
+		{
+			TerrainGenerator::resetDiagnosticCaches();
+			const auto t0 = Clock::now();
+			gen.generateChunkInto(wx, wz, chunkBuf.target());
+			coldMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+
+			// Now the drainage cells for (wx, wz) are warm in the cache.
+			const auto t1 = Clock::now();
+			gen.generateChunkInto(wx, wz, chunkBuf.target());
+			warmMs.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t1).count());
+		}
+		addCase("micro_chunk_cold", "micro_cache", "ms/chunk", std::move(coldMs));
+		addCase("micro_chunk_warm", "micro_cache", "ms/chunk", std::move(warmMs));
+	}
+
+	{
+		const int nPts = config.pointSamples;
+		std::vector<std::pair<int, int>> ptCoords;
+		ptCoords.reserve(static_cast<size_t>(nPts));
+		for (int i = 0; i < nPts; ++i)
+		{
+			const int wx = ((i * 73) % 401 - 200) * 113;
+			const int wz = ((i * 137) % 401 - 200) * 113;
+			ptCoords.emplace_back(wx, wz);
+		}
+
+		std::vector<double> bioCold, bioWarm, smpCold, smpWarm;
+		bioCold.reserve(static_cast<size_t>(nPts));
+		bioWarm.reserve(static_cast<size_t>(nPts));
+		smpCold.reserve(static_cast<size_t>(nPts));
+		smpWarm.reserve(static_cast<size_t>(nPts));
+
+		volatile int sink = 0;
+		for (const auto &[wx, wz] : ptCoords)
+		{
+			// Exact same coordinate measured cold (reset outside timer) then warm (immediately after).
+			TerrainGenerator::resetDiagnosticCaches();
+			const auto t0 = Clock::now();
+			sink += static_cast<int>(gen.getBiomeAt(wx, wz));
+			bioCold.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
+
+			const auto t1 = Clock::now();
+			sink += static_cast<int>(gen.getBiomeAt(wx, wz));
+			bioWarm.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t1).count());
+		}
+
+		for (const auto &[wx, wz] : ptCoords)
+		{
+			TerrainGenerator::resetDiagnosticCaches();
+			const auto t0 = Clock::now();
+			sink += gen.getTerrainSample(wx, wz).postErosionHeight;
+			smpCold.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
+
+			const auto t1 = Clock::now();
+			sink += gen.getTerrainSample(wx, wz).postErosionHeight;
+			smpWarm.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t1).count());
+		}
+		(void)sink;
+
+		addCase("micro_point_getBiomeAt_cold", "micro_cache", "us/query", std::move(bioCold));
+		addCase("micro_point_getBiomeAt_warm", "micro_cache", "us/query", std::move(bioWarm));
+		addCase("micro_point_getTerrainSample_cold", "micro_cache", "us/query", std::move(smpCold));
+		addCase("micro_point_getTerrainSample_warm", "micro_cache", "us/query", std::move(smpWarm));
+	}
+
+	// -----------------------------------------------------------------------
+	// B. Representative Streaming Benchmarks (adjacent & dispersed traversals)
+	// -----------------------------------------------------------------------
+	auto benchStream = [&](const std::string &name, int strideChunks, bool clearBeforePass) {
+		if (clearBeforePass)
 			TerrainGenerator::resetDiagnosticCaches();
 		std::vector<double> samples;
 		samples.reserve(static_cast<size_t>(grid) * static_cast<size_t>(grid));
@@ -2201,22 +2619,18 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 				const int wz = (cz - half) * strideChunks * CHUNK_SIZE;
 				const auto t0 = Clock::now();
 				gen.generateChunkInto(wx, wz, chunkBuf.target());
-				const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-				samples.push_back(ms);
+				samples.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
 			}
 		}
-		out.cases.push_back({name, "ms/chunk", computeQuantiles(std::move(samples)), {}, false});
+		addCase(name, "streaming", "ms/chunk", std::move(samples));
 	};
 
-	// 1. Adjacent chunk generation: cold vs warm drainage cache.
-	benchChunks("chunk_adjacent_cold", 1, true);
-	benchChunks("chunk_adjacent_warm", 1, false);
+	benchStream("stream_chunk_adjacent_pass1_empty_cache", 1, true);
+	benchStream("stream_chunk_adjacent_pass2_reused_cache", 1, false);
+	benchStream("stream_chunk_dispersed_pass1_empty_cache", config.dispersedStride, true);
+	benchStream("stream_chunk_dispersed_pass2_reused_cache", config.dispersedStride, false);
 
-	// 2. Dispersed chunk generation (prime stride 31 chunks = 496 blocks): cold vs warm.
-	benchChunks("chunk_dispersed_cold", config.dispersedStride, true);
-	benchChunks("chunk_dispersed_warm", config.dispersedStride, false);
-
-	// 3. Per-stage chunk generation profile (adjacent grid).
+	// Per-stage chunk generation profile (adjacent grid).
 	{
 		TerrainGenerator::resetDiagnosticCaches();
 		for (int cz = 0; cz < grid; ++cz)
@@ -2225,112 +2639,83 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 										  (cz - half) * CHUNK_SIZE, out.stageProfile);
 	}
 
-	// 4. Point queries (getBiomeAt & getTerrainSample): cold vs warm cache.
+	// -----------------------------------------------------------------------
+	// C. Map / Region Benchmarks (pre-warmed scratch/output buffers to isolate
+	//    cache vs allocation; return values & stats aggregated across all iters)
+	// -----------------------------------------------------------------------
 	{
-		const int n = std::max(100, config.pointSamples);
-		std::vector<double> bioCold, bioWarm, smpCold, smpWarm;
-		bioCold.reserve(static_cast<size_t>(n));
-		bioWarm.reserve(static_cast<size_t>(n));
-		smpCold.reserve(static_cast<size_t>(n));
-		smpWarm.reserve(static_cast<size_t>(n));
-
-		// Dispersed coordinates (stride 113 blocks) with cache reset -> cold cache.
-		TerrainGenerator::resetDiagnosticCaches();
-		volatile int sink = 0;
-		for (int i = 0; i < n; ++i)
-		{
-			const int wx = ((i * 73) % 401 - 200) * 113;
-			const int wz = ((i * 137) % 401 - 200) * 113;
-			if ((i & 31) == 0)
-				TerrainGenerator::resetDiagnosticCaches();
-			const auto t0 = Clock::now();
-			sink += static_cast<int>(gen.getBiomeAt(wx, wz));
-			bioCold.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
-		}
-		// Warm clustered coordinates (within 64x64 block region -> high drainage cache hit).
-		for (int i = 0; i < 64; ++i)
-			sink += static_cast<int>(gen.getBiomeAt((i % 8) * 8, (i / 8) * 8));
-		for (int i = 0; i < n; ++i)
-		{
-			const int wx = (i * 17) & 63;
-			const int wz = (i * 29) & 63;
-			const auto t0 = Clock::now();
-			sink += static_cast<int>(gen.getBiomeAt(wx, wz));
-			bioWarm.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
-		}
-
-		TerrainGenerator::resetDiagnosticCaches();
-		for (int i = 0; i < n; ++i)
-		{
-			const int wx = ((i * 73) % 401 - 200) * 113;
-			const int wz = ((i * 137) % 401 - 200) * 113;
-			if ((i & 31) == 0)
-				TerrainGenerator::resetDiagnosticCaches();
-			const auto t0 = Clock::now();
-			sink += gen.getTerrainSample(wx, wz).postErosionHeight;
-			smpCold.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
-		}
-		for (int i = 0; i < 64; ++i)
-			sink += gen.getTerrainSample((i % 8) * 8, (i / 8) * 8).postErosionHeight;
-		for (int i = 0; i < n; ++i)
-		{
-			const int wx = (i * 17) & 63;
-			const int wz = (i * 29) & 63;
-			const auto t0 = Clock::now();
-			sink += gen.getTerrainSample(wx, wz).postErosionHeight;
-			smpWarm.push_back(std::chrono::duration<double, std::micro>(Clock::now() - t0).count());
-		}
-		(void)sink;
-
-		out.cases.push_back({"point_getBiomeAt_cold", "us/query", computeQuantiles(std::move(bioCold)), {}, false});
-		out.cases.push_back({"point_getBiomeAt_warm", "us/query", computeQuantiles(std::move(bioWarm)), {}, false});
-		out.cases.push_back({"point_getTerrainSample_cold", "us/query", computeQuantiles(std::move(smpCold)), {}, false});
-		out.cases.push_back({"point_getTerrainSample_warm", "us/query", computeQuantiles(std::move(smpWarm)), {}, false});
-	}
-
-	// 5. Map/region queries (256x256 across representative zooms): cold vs warm.
-	{
-		const int iters = std::max(3, config.mapIterations);
+		const int iters = config.mapIterations;
 		const int dim = config.mapSize;
 		TerrainGenerator::BiomeRegionScratch scratch;
 		scratch.retainedPointsCap = TerrainGenerator::kMaxDenseDomainPoints;
 		std::vector<BiomeType> biomeOut;
 		std::vector<TerrainGenerator::TerrainSample> sampleOut;
+		biomeOut.reserve(static_cast<size_t>(dim) * static_cast<size_t>(dim));
+		sampleOut.reserve(static_cast<size_t>(dim) * static_cast<size_t>(dim));
 
 		auto benchBiomeMap = [&](const std::string &name, float zoom, bool cold) {
 			const BiomeRegionGrid g = makeBiomeRegionGrid(0.0f, 0.0f, 1.0f / zoom, dim, dim);
+			// Pre-warm scratch/output allocations outside timed loop.
+			TerrainGenerator::BiomeRegionStats warmStats{};
+			if (!gen.getBiomeRegion(g, biomeOut, &scratch, {}, &warmStats))
+			{
+				addCase(name, "map_region", "ms/map", {}, true, warmStats, 1);
+				return;
+			}
 			std::vector<double> times;
 			times.reserve(static_cast<size_t>(iters));
-			TerrainGenerator::BiomeRegionStats lastStats{};
-			if (!cold)
-				gen.getBiomeRegion(g, biomeOut, &scratch, {}, &lastStats);
+			TerrainGenerator::BiomeRegionStats aggStats{};
+			size_t failed = 0;
 			for (int i = 0; i < iters; ++i)
 			{
 				if (cold)
 					TerrainGenerator::resetDiagnosticCaches();
+				TerrainGenerator::BiomeRegionStats st{};
 				const auto t0 = Clock::now();
-				gen.getBiomeRegion(g, biomeOut, &scratch, {}, &lastStats);
-				times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+				const bool ok = gen.getBiomeRegion(g, biomeOut, &scratch, {}, &st);
+				const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+				if (!ok || biomeOut.size() != static_cast<size_t>(dim) * static_cast<size_t>(dim))
+					++failed;
+				else
+					times.push_back(ms);
+				aggStats.denseTiles += st.denseTiles;
+				aggStats.fallbackPixels += st.fallbackPixels;
+				aggStats.peakDensePoints = std::max(aggStats.peakDensePoints, st.peakDensePoints);
+				aggStats.peakScratchBytes = std::max(aggStats.peakScratchBytes, st.peakScratchBytes);
 			}
-			out.cases.push_back({name, "ms/map", computeQuantiles(std::move(times)), lastStats, true});
+			addCase(name, "map_region", "ms/map", std::move(times), true, aggStats, failed);
 		};
 
 		auto benchSampleMap = [&](const std::string &name, float zoom, bool cold) {
 			const BiomeRegionGrid g = makeBiomeRegionGrid(0.0f, 0.0f, 1.0f / zoom, dim, dim);
+			TerrainGenerator::BiomeRegionStats warmStats{};
+			if (!gen.getTerrainSampleRegion(g, sampleOut, &scratch, {}, &warmStats))
+			{
+				addCase(name, "map_region", "ms/map", {}, true, warmStats, 1);
+				return;
+			}
 			std::vector<double> times;
 			times.reserve(static_cast<size_t>(iters));
-			TerrainGenerator::BiomeRegionStats lastStats{};
-			if (!cold)
-				gen.getTerrainSampleRegion(g, sampleOut, &scratch, {}, &lastStats);
+			TerrainGenerator::BiomeRegionStats aggStats{};
+			size_t failed = 0;
 			for (int i = 0; i < iters; ++i)
 			{
 				if (cold)
 					TerrainGenerator::resetDiagnosticCaches();
+				TerrainGenerator::BiomeRegionStats st{};
 				const auto t0 = Clock::now();
-				gen.getTerrainSampleRegion(g, sampleOut, &scratch, {}, &lastStats);
-				times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+				const bool ok = gen.getTerrainSampleRegion(g, sampleOut, &scratch, {}, &st);
+				const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+				if (!ok || sampleOut.size() != static_cast<size_t>(dim) * static_cast<size_t>(dim))
+					++failed;
+				else
+					times.push_back(ms);
+				aggStats.denseTiles += st.denseTiles;
+				aggStats.fallbackPixels += st.fallbackPixels;
+				aggStats.peakDensePoints = std::max(aggStats.peakDensePoints, st.peakDensePoints);
+				aggStats.peakScratchBytes = std::max(aggStats.peakScratchBytes, st.peakScratchBytes);
 			}
-			out.cases.push_back({name, "ms/map", computeQuantiles(std::move(times)), lastStats, true});
+			addCase(name, "map_region", "ms/map", std::move(times), true, aggStats, failed);
 		};
 
 		benchBiomeMap("map_biome_256_zoom1.0_dense_cold", 1.0f, true);
@@ -2355,8 +2740,18 @@ std::string formatPerfJson(const PerfBenchmarkReport &r)
 	std::ostringstream os;
 	os << "{\n"
 	   << "  \"schema_version\": " << PerfBenchmarkReport::kSchemaVersion << ",\n"
+	   << "  \"quantile_method\": \"nearest_rank\",\n"
 	   << "  \"generator_version\": " << r.generatorVersion << ",\n"
 	   << "  \"seed\": " << r.seed << ",\n"
+	   << "  \"ok\": " << (r.ok ? "true" : "false") << ",\n"
+	   << "  \"config\": {\n"
+	   << "    \"chunk_grid\": " << r.config.chunkGrid << ",\n"
+	   << "    \"dispersed_stride\": " << r.config.dispersedStride << ",\n"
+	   << "    \"micro_chunk_samples\": " << r.config.microChunkSamples << ",\n"
+	   << "    \"point_samples\": " << r.config.pointSamples << ",\n"
+	   << "    \"map_iterations\": " << r.config.mapIterations << ",\n"
+	   << "    \"map_size\": " << r.config.mapSize << "\n"
+	   << "  },\n"
 	   << "  \"memory_bytes\": {\n"
 	   << "    \"drainage_cache_per_worker\": " << r.drainageCacheBytesPerWorker << ",\n"
 	   << "    \"biome_region_dense_scratch_cap\": " << r.denseScratchCapBytes << ",\n"
@@ -2385,13 +2780,17 @@ std::string formatPerfJson(const PerfBenchmarkReport &r)
 	for (size_t i = 0; i < r.cases.size(); ++i)
 	{
 		const auto &c = r.cases[i];
-		os << "    \"" << jsonEscape(c.name) << "\": {\"unit\":\"" << jsonEscape(c.unit)
-		   << "\",\"stats\":";
+		os << "    \"" << jsonEscape(c.name) << "\": {\"category\":\"" << jsonEscape(c.category)
+		   << "\",\"unit\":\"" << jsonEscape(c.unit)
+		   << "\",\"p95_representative\":" << (c.p95Representative ? "true" : "false")
+		   << ",\"p99_representative\":" << (c.p99Representative ? "true" : "false")
+		   << ",\"failed_calls\":" << c.failedCalls
+		   << ",\"stats\":";
 		writeQuantilesJson(os, c.stats, 4);
 		if (c.hasRegionStats)
 		{
-			os << ",\"region_stats\":{\"dense_tiles\":" << c.regionStats.denseTiles
-			   << ",\"fallback_pixels\":" << c.regionStats.fallbackPixels
+			os << ",\"region_stats\":{\"dense_tiles_total\":" << c.regionStats.denseTiles
+			   << ",\"fallback_pixels_total\":" << c.regionStats.fallbackPixels
 			   << ",\"peak_scratch_bytes\":" << c.regionStats.peakScratchBytes << "}";
 		}
 		os << "}" << (i + 1 < r.cases.size() ? ",\n" : "\n");
@@ -2404,17 +2803,19 @@ std::string formatPerfMarkdown(const PerfBenchmarkReport &r)
 {
 	std::ostringstream os;
 	os << "# Worldgen CPU Performance Baseline (v" << r.generatorVersion
-	   << ", seed " << r.seed << ")\n\n"
-	   << "| Case | Unit | Samples | p50 | p95 | p99 | Mean | Max |\n"
-	   << "|---|---|---:|---:|---:|---:|---:|---:|\n";
+	   << ", schema v" << PerfBenchmarkReport::kSchemaVersion
+	   << ", seed " << r.seed << ", nearest_rank)\n\n"
+	   << "| Case | Category | Unit | N | p50 | p95 | p99 | Mean | Max | Repr(p95/p99) |\n"
+	   << "|---|---|---|---:|---:|---:|---:|---:|---:|---|\n";
 	for (const auto &c : r.cases)
 	{
-		os << "| `" << c.name << "` | " << c.unit << " | " << c.stats.count
+		os << "| `" << c.name << "` | " << c.category << " | " << c.unit << " | " << c.stats.count
 		   << " | " << fmtNum(c.stats.p50, 3)
 		   << " | " << fmtNum(c.stats.p95, 3)
 		   << " | " << fmtNum(c.stats.p99, 3)
 		   << " | " << fmtNum(c.stats.mean, 3)
-		   << " | " << fmtNum(c.stats.max, 3) << " |\n";
+		   << " | " << fmtNum(c.stats.max, 3)
+		   << " | " << (c.p95Representative ? "Y" : "low") << "/" << (c.p99Representative ? "Y" : "low") << " |\n";
 	}
 	os << "\n## Memory Accounting\n\n"
 	   << "- Drainage cache per worker: `" << (r.drainageCacheBytesPerWorker / 1024) << " KiB` ("
@@ -2553,6 +2954,14 @@ int runAnalyzePerfCli(int argc, char **argv)
 		{
 			if (!needNext(1) || !parseIntArg(argv[++i], cfg.chunkGrid)) return 2;
 		}
+		else if (arg == "--dispersed-stride")
+		{
+			if (!needNext(1) || !parseIntArg(argv[++i], cfg.dispersedStride)) return 2;
+		}
+		else if (arg == "--micro-chunks")
+		{
+			if (!needNext(1) || !parseIntArg(argv[++i], cfg.microChunkSamples)) return 2;
+		}
 		else if (arg == "--point-samples")
 		{
 			if (!needNext(1) || !parseIntArg(argv[++i], cfg.pointSamples)) return 2;
@@ -2560,6 +2969,10 @@ int runAnalyzePerfCli(int argc, char **argv)
 		else if (arg == "--map-iters")
 		{
 			if (!needNext(1) || !parseIntArg(argv[++i], cfg.mapIterations)) return 2;
+		}
+		else if (arg == "--map-size")
+		{
+			if (!needNext(1) || !parseIntArg(argv[++i], cfg.mapSize)) return 2;
 		}
 		else if (arg == "--out-json")
 		{
@@ -2569,7 +2982,8 @@ int runAnalyzePerfCli(int argc, char **argv)
 		else if (arg == "--help" || arg == "-h")
 		{
 			std::cout << "usage: test_terrain --analyze-perf [--seed N] [--chunk-grid N] "
-						 "[--point-samples N] [--map-iters N] [--out-json FILE]\n";
+						 "[--dispersed-stride N] [--micro-chunks N] [--point-samples N] "
+						 "[--map-iters N] [--map-size N] [--out-json FILE]\n";
 			return 0;
 		}
 		else
@@ -2579,7 +2993,19 @@ int runAnalyzePerfCli(int argc, char **argv)
 		}
 	}
 
+	std::string err;
+	if (!validatePerfConfig(cfg, err))
+	{
+		std::cerr << "invalid --analyze-perf config: " << err << "\n";
+		return 2;
+	}
+
 	const PerfBenchmarkReport report = runPerfBenchmark(cfg);
+	if (!report.ok)
+	{
+		std::cerr << "perf benchmark failed: " << report.error << "\n";
+		return 2;
+	}
 	if (!cfg.outJson.empty())
 	{
 		const std::filesystem::path p(cfg.outJson);

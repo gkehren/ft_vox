@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Multi-scale Worldgen Analyzer orchestration, contact-sheet packer, and A/B comparator.
+"""Multi-scale Worldgen Analyzer orchestration, contact-sheet packer, and strict A/B comparator.
 
 Stdlib-only (no third-party packages). Drives `test_terrain --analyze` and
 `test_terrain --analyze-perf` over the Epic #338 fixed + held-out seed sets and
-multi-scale geographic windows, aggregates machine-readable baselines, packs
-compact zlib-compressed contact sheets for visual review, and compares two
-baseline summaries (e.g., v3 baseline vs Phase B-J candidates).
+multi-scale geographic windows, aggregates machine-readable baselines (schema v2),
+packs compact zlib-compressed contact sheets for visual review, and strictly
+compares two baseline summaries (e.g., v3 baseline vs Phase B-J candidates).
 
 Usage:
     python tests/worldgen_analyzer.py baseline --exe build/tests/Release/test_terrain.exe --out-dir out/v3
     python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/v4/baseline_summary.json
-    python tests/worldgen_analyzer.py pack-sheet out/v3/macro/seed_1337_0_0 docs/images/worldgen-v3-baseline/macro_1337.png
+    python tests/worldgen_analyzer.py compare base.json cand.json --allow-partial --out diff.md
+    python tests/worldgen_analyzer.py pack-sheet out/v3/windows/macro_s1337_origin out/macro_1337.png
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import statistics
 import struct
 import subprocess
@@ -28,13 +28,19 @@ from typing import Any
 
 
 # ---------------------------------------------------------------------------
-# Epic #338 Reference Seed & Window Protocol (issue #339)
+# Schema & Protocol Constants (Diagnostic Schema v2; Generator stays v3)
 # ---------------------------------------------------------------------------
+
+SUMMARY_SCHEMA_VERSION = 2
+SUPPORTED_SUMMARY_SCHEMAS = {2}
+SUPPORTED_WINDOW_SCHEMAS = {2}
+SUPPORTED_PERF_SCHEMAS = {2}
 
 FIXED_SEEDS = [1337, 42, 4217, 863251, 9001]
 HELD_OUT_SEEDS = [202607, 733199, -54321]
 
 PROTOCOL_WINDOWS: list[dict[str, Any]] = [
+    # --- 28 Core Protocol Windows (preserved identically for cross-phase comparability) ---
     # Macro continental views: 256x256 @ step 64 -> 16,384 x 16,384 blocks (268.4 km^2)
     *[
         {
@@ -226,6 +232,51 @@ PROTOCOL_WINDOWS: list[dict[str, Any]] = [
         "chunks": 8,
         "chunk_stride": 1,
     },
+    # --- 4 Supplementary Multi-Seed Hydrology Connectivity Windows (P3-01) ---
+    {
+        "id": "local_s42_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 42,
+        "center": [-594, -997],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s4217_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 4217,
+        "center": [759, -928],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s863251_confluence_supp",
+        "group": "supplementary_hydrology",
+        "preset": "local",
+        "seed": 863251,
+        "center": [-3079, 993],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
+    {
+        "id": "local_s202607_confluence_supp",
+        "group": "held_out_hydrology",
+        "preset": "local",
+        "seed": 202607,
+        "center": [-998, -838],
+        "size": 256,
+        "step": 1,
+        "chunks": 0,
+        "chunk_stride": 1,
+    },
 ]
 
 PERF_SEEDS = [1337, 42, 863251]
@@ -406,10 +457,8 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         tile_w, tile_h = w, h
         loaded.append((label, data))
 
-    cols = 4
-    rows = 2
-    pad = 12
-    label_h = 18
+    cols, rows = 4, 2
+    pad, label_h = 12, 18
     header_h = 28 if title else 8
     sheet_w = pad + cols * (tile_w + pad)
     sheet_h = header_h + rows * (tile_h + label_h + pad) + pad
@@ -430,7 +479,6 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
             dst_off = ((img_y0 + y) * sheet_w + ox) * 3
             canvas[dst_off : dst_off + tile_w * 3] = data[src_off : src_off + tile_w * 3]
 
-    # Put compact legend/stats text in the 8th cell if report.json exists.
     report_path = window_dir / "report.json"
     if report_path.exists():
         rep = json.loads(report_path.read_text(encoding="utf-8"))
@@ -440,6 +488,8 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         frag = rep["fragmentation"]
         rel = rep["relief"]
         hyd = rep["hydrology"]
+        sat = hyd["drainage_graph_exact"]["active_flow_saturation"]
+        sat_str = f"{sat['saturation_pct']:.1f}" if sat.get("defined") else "NA"
         lines = [
             f"GEN V{rep['generator_version']} SEED {win['seed']}",
             f"PRESET {win['preset']} STEP {win['step_blocks']}",
@@ -452,7 +502,7 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
             f"SLOPE P95 {rel['slope_max_delta']['p95']:.2f}",
             f"CHAINS {hyd['drainage_graph_exact']['active_chains']} MAX {hyd['drainage_graph_exact']['chain_length_blocks']['max']:.0f}",
             f"OCEAN OUT {hyd['drainage_graph_exact']['chain_reaching_ocean_pct']:.1f}",
-            f"INLAND LK {hyd['drainage_graph_exact']['inland_terminal_lakes']}",
+            f"ACT CAP6 {sat_str}",
         ]
         draw_text(canvas, sheet_w, sheet_h, ox, oy + 2, "METRICS SUMMARY", (225, 200, 130), scale=2)
         for li, line in enumerate(lines):
@@ -512,16 +562,22 @@ def aggregate_group(reports: list[dict[str, Any]]) -> dict[str, Any]:
         "confluences_mean": mean(extract(("hydrology", "drainage_graph_exact", "confluences"))),
     }
 
-    # Flow saturation (fraction of active drainage nodes hitting the flow==6 cap).
-    sat_ratios = []
-    for r in reports:
-        dg = r["hydrology"]["drainage_graph_exact"]
-        hist = dg["flow_histogram"]
-        active = max(1, dg["active_nodes"])
-        sat_ratios.append(100.0 * hist[6] / active)
-    agg["flow_cap6_pct_of_active_median"] = med(sat_ratios)
+    # P2-04: Active flow saturation computed strictly over active nodes.
+    sat_vals = [
+        float(r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]["saturation_pct"])
+        for r in reports
+        if r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"].get("defined")
+    ]
+    agg["active_flow_saturation_defined_windows"] = len(sat_vals)
+    agg["active_flow_cap_saturation_pct_median"] = med(sat_vals) if sat_vals else None
 
-    # Exact voxel audit aggregates if present.
+    # P3-01: Aggregate rasterized link connectivity across all tested links in the group.
+    tested = sum(int(r["hydrology"]["rasterized_water"]["raster_links_tested"]) for r in reports)
+    connected = sum(int(r["hydrology"]["rasterized_water"]["raster_links_connected"]) for r in reports)
+    agg["raster_links_tested_total"] = tested
+    agg["raster_links_connected_total"] = connected
+    agg["raster_link_connectivity_pct"] = round(100.0 * connected / tested, 3) if tested > 0 else None
+
     voxel_reports = [r["voxel_audit_exact"] for r in reports if r["voxel_audit_exact"].get("enabled")]
     if voxel_reports:
         agg["voxel_audit_exact"] = {
@@ -583,6 +639,7 @@ def run_baseline(args: argparse.Namespace) -> int:
                 "--analyze-perf",
                 "--seed", str(seed),
                 "--chunk-grid", str(args.perf_chunk_grid),
+                "--micro-chunks", str(args.perf_micro_chunks),
                 "--point-samples", str(args.perf_point_samples),
                 "--map-iters", str(args.perf_map_iters),
                 "--out-json", str(pjson),
@@ -594,10 +651,9 @@ def run_baseline(args: argparse.Namespace) -> int:
                 return res.returncode
             perf_out[str(seed)] = json.loads(pjson.read_text(encoding="utf-8"))
 
-    # Group aggregates by preset x seed-split.
     aggregates: dict[str, Any] = {}
     for preset in ("macro", "regional", "local"):
-        for group in ("fixed", "held_out"):
+        for group in ("fixed", "held_out", "fixed_extra", "supplementary_hydrology", "held_out_hydrology"):
             subset = [
                 r for r in windows_out.values()
                 if r["window"]["preset"] == preset and r["protocol_group"] == group
@@ -606,7 +662,8 @@ def run_baseline(args: argparse.Namespace) -> int:
                 aggregates[f"{preset}_{group}"] = aggregate_group(subset)
 
     summary = {
-        "schema_version": 1,
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+        "quantile_method": "nearest_rank",
         "generator_version": next(iter(windows_out.values()))["generator_version"],
         "fixed_seeds": FIXED_SEEDS,
         "held_out_seeds": HELD_OUT_SEEDS,
@@ -621,22 +678,176 @@ def run_baseline(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# A/B Comparator (for Phases B-J vs v3 baseline)
+# Strict A/B Comparator (P2-01 + P2-03 + P2-04 + P3-01)
 # ---------------------------------------------------------------------------
 
-def compare_baselines(args: argparse.Namespace) -> int:
-    base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    cand = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+def _validate_summary(doc: dict[str, Any], label: str) -> list[str]:
+    errs: list[str] = []
+    sv = doc.get("schema_version")
+    if sv not in SUPPORTED_SUMMARY_SCHEMAS:
+        errs.append(f"{label}: unsupported summary schema_version={sv!r} (supported: {sorted(SUPPORTED_SUMMARY_SCHEMAS)})")
+        return errs
+    gen_v = doc.get("generator_version")
+    if not isinstance(gen_v, int) or gen_v < 1:
+        errs.append(f"{label}: invalid top-level generator_version={gen_v!r}")
+    windows = doc.get("windows")
+    if not isinstance(windows, dict) or not windows:
+        errs.append(f"{label}: missing or empty 'windows' map")
+    else:
+        for wid, w in windows.items():
+            wsv = w.get("schema_version")
+            if wsv not in SUPPORTED_WINDOW_SCHEMAS:
+                errs.append(f"{label}: window '{wid}' has unsupported schema_version={wsv!r}")
+            if w.get("generator_version") != gen_v:
+                errs.append(
+                    f"{label}: window '{wid}' generator_version={w.get('generator_version')} "
+                    f"differs from summary generator_version={gen_v}"
+                )
+    perf = doc.get("perf", {})
+    if not isinstance(perf, dict):
+        errs.append(f"{label}: 'perf' must be an object")
+    else:
+        for seed_k, p in perf.items():
+            psv = p.get("schema_version")
+            if psv not in SUPPORTED_PERF_SCHEMAS:
+                errs.append(f"{label}: perf seed '{seed_k}' has unsupported schema_version={psv!r}")
+            if p.get("generator_version") != gen_v:
+                errs.append(
+                    f"{label}: perf seed '{seed_k}' generator_version={p.get('generator_version')} "
+                    f"differs from summary generator_version={gen_v}"
+                )
+    return errs
 
+
+def _check_window_compat(wid: str, bw: dict[str, Any], cw: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    bwin, cwin = bw.get("window", {}), cw.get("window", {})
+    for field in ("seed", "center_x", "center_z", "width", "height", "step_blocks",
+                  "world_min_x", "world_max_x", "world_min_z", "world_max_z"):
+        if bwin.get(field) != cwin.get(field):
+            errs.append(f"window '{wid}' mismatch on {field}: base={bwin.get(field)} vs cand={cwin.get(field)}")
+    bva, cva = bw.get("voxel_audit_exact", {}), cw.get("voxel_audit_exact", {})
+    if bva.get("enabled") != cva.get("enabled"):
+        errs.append(f"window '{wid}' voxel_audit_exact.enabled mismatch: base={bva.get('enabled')} vs cand={cva.get('enabled')}")
+    elif bva.get("enabled"):
+        for field in ("chunk_grid", "chunk_stride"):
+            if bva.get(field) != cva.get(field):
+                errs.append(f"window '{wid}' voxel_audit_exact.{field} mismatch: base={bva.get(field)} vs cand={cva.get(field)}")
+    return errs
+
+
+def _check_perf_compat(seed_k: str, bp: dict[str, Any], cp: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    if bp.get("seed") != cp.get("seed"):
+        errs.append(f"perf '{seed_k}' seed mismatch: base={bp.get('seed')} vs cand={cp.get('seed')}")
+    bcfg, ccfg = bp.get("config", {}), cp.get("config", {})
+    for field in ("chunk_grid", "dispersed_stride", "micro_chunk_samples",
+                  "point_samples", "map_iterations", "map_size"):
+        if bcfg.get(field) != ccfg.get(field):
+            errs.append(f"perf '{seed_k}' config.{field} mismatch: base={bcfg.get(field)} vs cand={ccfg.get(field)}")
+    return errs
+
+
+def compare_summaries(
+    base: dict[str, Any],
+    cand: dict[str, Any],
+    allow_partial: bool = False,
+) -> tuple[int, str, list[str]]:
+    hard_errors: list[str] = []
+    partial_warnings: list[str] = []
+
+    hard_errors.extend(_validate_summary(base, "baseline"))
+    hard_errors.extend(_validate_summary(cand, "candidate"))
+    if hard_errors:
+        return 1, "", hard_errors
+
+    # Window set & per-window compatibility checks.
+    b_wins = base["windows"]
+    c_wins = cand["windows"]
+    b_wids = set(b_wins.keys())
+    c_wids = set(c_wins.keys())
+    missing_wins = sorted(b_wids - c_wids)
+    extra_wins = sorted(c_wids - b_wids)
+    shared_wins = sorted(b_wids & c_wids)
+
+    if missing_wins:
+        msg = f"missing window(s) in candidate: {', '.join(missing_wins)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_wins:
+        msg = f"extra window(s) in candidate not in baseline: {', '.join(extra_wins)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if not shared_wins:
+        hard_errors.append("no shared windows between baseline and candidate")
+
+    for wid in shared_wins:
+        hard_errors.extend(_check_window_compat(wid, b_wins[wid], c_wins[wid]))
+
+    # Aggregate bucket checks.
+    b_aggs = base.get("aggregates", {})
+    c_aggs = cand.get("aggregates", {})
+    missing_aggs = sorted(set(b_aggs.keys()) - set(c_aggs.keys()))
+    extra_aggs = sorted(set(c_aggs.keys()) - set(b_aggs.keys()))
+    if missing_aggs:
+        msg = f"missing aggregate bucket(s) in candidate: {', '.join(missing_aggs)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_aggs:
+        msg = f"extra aggregate bucket(s) in candidate: {', '.join(extra_aggs)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+
+    # Perf seed & case checks.
+    b_perf = base.get("perf", {})
+    c_perf = cand.get("perf", {})
+    missing_pseeds = sorted(set(b_perf.keys()) - set(c_perf.keys()))
+    extra_pseeds = sorted(set(c_perf.keys()) - set(b_perf.keys()))
+    shared_pseeds = sorted(set(b_perf.keys()) & set(c_perf.keys()))
+    if missing_pseeds:
+        msg = f"missing perf seed(s) in candidate: {', '.join(missing_pseeds)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+    if extra_pseeds:
+        msg = f"extra perf seed(s) in candidate: {', '.join(extra_pseeds)}"
+        (partial_warnings if allow_partial else hard_errors).append(msg)
+
+    for sk in shared_pseeds:
+        hard_errors.extend(_check_perf_compat(sk, b_perf[sk], c_perf[sk]))
+        bcases = b_perf[sk].get("cases", {})
+        ccases = c_perf[sk].get("cases", {})
+        m_cases = sorted(set(bcases.keys()) - set(ccases.keys()))
+        e_cases = sorted(set(ccases.keys()) - set(bcases.keys()))
+        if m_cases:
+            msg = f"perf seed '{sk}' missing case(s): {', '.join(m_cases)}"
+            (partial_warnings if allow_partial else hard_errors).append(msg)
+        if e_cases:
+            msg = f"perf seed '{sk}' extra case(s): {', '.join(e_cases)}"
+            (partial_warnings if allow_partial else hard_errors).append(msg)
+        for cname in sorted(set(bcases.keys()) & set(ccases.keys())):
+            if bcases[cname].get("unit") != ccases[cname].get("unit"):
+                hard_errors.append(
+                    f"perf seed '{sk}' case '{cname}' unit mismatch: "
+                    f"base={bcases[cname].get('unit')} vs cand={ccases[cname].get('unit')}"
+                )
+
+    if hard_errors:
+        return 1, "", hard_errors
+
+    # Build detailed Markdown comparison report.
     lines = [
-        f"# Worldgen A/B Comparison (v{base['generator_version']} -> v{cand['generator_version']})",
+        f"# Worldgen A/B Comparison (v{base['generator_version']} -> v{cand['generator_version']}, schema v{SUMMARY_SCHEMA_VERSION})",
         "",
-        "## Aggregate Geographic & Hydrology Deltas (Medians across seeds)",
+    ]
+    if partial_warnings:
+        lines.append("> **PARTIAL COMPARISON (`--allow-partial`)**: coverage is incomplete:")
+        for wmsg in partial_warnings:
+            lines.append(f"> - {wmsg}")
+        lines.append("")
+
+    # 1. Aggregate deltas (fixed, held_out, fixed_extra, supplementary hydrology).
+    lines += [
+        "## 1. Aggregate Geographic, Hydrology & Voxel Deltas",
         "",
         "| Bucket | Metric | Baseline | Candidate | Delta |",
         "|---|---|---:|---:|---:|",
     ]
-    keys = [
+    agg_keys = [
         "land_pct_median",
         "river_pct_median",
         "elevated_water_pct_median",
@@ -654,43 +865,133 @@ def compare_baselines(args: argparse.Namespace) -> int:
         "chain_len_p50_median",
         "chain_len_p90_median",
         "chain_ocean_pct_median",
-        "flow_cap6_pct_of_active_median",
+        "active_flow_cap_saturation_pct_median",
+        "raster_link_connectivity_pct",
     ]
-    for bucket, b_agg in base.get("aggregates", {}).items():
-        c_agg = cand.get("aggregates", {}).get(bucket)
-        if not c_agg:
-            continue
-        for k in keys:
-            if k in b_agg and k in c_agg:
-                bv, cv = float(b_agg[k]), float(c_agg[k])
-                lines.append(f"| `{bucket}` | `{k}` | {bv:.3f} | {cv:.3f} | {cv - bv:+.3f} |")
+    for bucket in sorted(set(b_aggs.keys()) & set(c_aggs.keys())):
+        b_agg, c_agg = b_aggs[bucket], c_aggs[bucket]
+        for k in agg_keys:
+            if k not in b_agg and k not in c_agg:
+                continue
+            if (k in b_agg) != (k in c_agg):
+                msg = f"aggregate '{bucket}' missing metric '{k}'"
+                if allow_partial:
+                    partial_warnings.append(msg)
+                    continue
+                return 1, "", [msg]
+            bv, cv = b_agg[k], c_agg[k]
+            if bv is None and cv is None:
+                lines.append(f"| `{bucket}` | `{k}` | N/A | N/A | N/A |")
+            elif bv is None or cv is None:
+                lines.append(f"| `{bucket}` | `{k}` | {bv} | {cv} | N/A |")
+            else:
+                lines.append(f"| `{bucket}` | `{k}` | {float(bv):.3f} | {float(cv):.3f} | {float(cv) - float(bv):+.3f} |")
+        bva, cva = b_agg.get("voxel_audit_exact"), c_agg.get("voxel_audit_exact")
+        if bva and cva:
+            for vk in ("canopy_column_pct_median", "logs_per_chunk_median",
+                       "foliage_per_chunk_median", "small_veg_per_chunk_median",
+                       "cave_air_pct_median", "mean_abs_height_delta_median"):
+                bv, cv = float(bva[vk]), float(cva[vk])
+                lines.append(f"| `{bucket}` | `voxel.{vk}` | {bv:.3f} | {cv:.3f} | {cv - bv:+.3f} |")
 
-    if base.get("perf") and cand.get("perf"):
+    # 2. Individual per-window comparison (ALL shared windows, incl. fixed_extra & supplementary).
+    lines += [
+        "",
+        f"## 2. Per-Window Detailed Comparison ({len(shared_wins)} windows)",
+        "",
+        "| Window | Group | Land % (Δ) | Comp/km² (Δ) | Edge % (Δ) | H p50/p95 (Δp95) | Chain p50/max | ActSat % (Δ) | RasterConn | Voxel Canopy/Cave |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|---|",
+    ]
+    for wid in shared_wins:
+        bw, cw = b_wins[wid], c_wins[wid]
+        grp = bw.get("protocol_group", "?")
+        bl = bw["hydrology"]["rasterized_water"]["land_pct"]
+        cl = cw["hydrology"]["rasterized_water"]["land_pct"]
+        bc = bw["fragmentation"]["terrestrial_components_per_km2"]
+        cc = cw["fragmentation"]["terrestrial_components_per_km2"]
+        be = bw["fragmentation"]["terrestrial_boundary_transition_rate"] * 100.0
+        ce = cw["fragmentation"]["terrestrial_boundary_transition_rate"] * 100.0
+        bhp50 = bw["relief"]["height_land"]["p50"]
+        bhp95 = bw["relief"]["height_land"]["p95"]
+        chp95 = cw["relief"]["height_land"]["p95"]
+        ch_p50 = cw["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["p50"]
+        ch_max = cw["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["max"]
+        bsat = bw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
+        csat = cw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
+        if bsat.get("defined") and csat.get("defined"):
+            sat_str = f"{csat['saturation_pct']:.1f} ({csat['saturation_pct'] - bsat['saturation_pct']:+.1f})"
+        else:
+            sat_str = "N/A"
+        brw = bw["hydrology"]["rasterized_water"]
+        crw = cw["hydrology"]["rasterized_water"]
+        conn_str = (
+            f"{crw['raster_links_connected']}/{crw['raster_links_tested']} ({crw['raster_link_connectivity_status']})"
+            if crw["raster_links_tested"] > 0 or brw["raster_links_tested"] > 0
+            else "n/a"
+        )
+        cva = cw["voxel_audit_exact"]
+        vox_str = (
+            f"{cva['vegetation']['canopy_column_pct']:.1f}% / {cva['underground']['cave_air_pct']:.1f}%"
+            if cva.get("enabled")
+            else "—"
+        )
+        lines.append(
+            f"| `{wid}` | `{grp}` | {cl:.1f} ({cl - bl:+.1f}) | {cc:.1f} ({cc - bc:+.1f}) | "
+            f"{ce:.1f} ({ce - be:+.1f}) | {bhp50:.0f}/{chp95:.0f} ({chp95 - bhp95:+.0f}) | "
+            f"{ch_p50:.0f}/{ch_max:.0f} | {sat_str} | {conn_str} | {vox_str} |"
+        )
+
+    # 3. CPU Performance Deltas (p50 / p95 / p99 / max + sample representativeness).
+    if shared_pseeds:
         lines += [
             "",
-            "## CPU Performance Deltas (p50 / p95 / p99)",
+            "## 3. CPU Performance Deltas (nearest_rank: p50 / p95 / p99 / max)",
             "",
-            "| Seed | Case | Base p50 | Cand p50 | Base p95 | Cand p95 | p95 Delta % |",
-            "|---|---|---:|---:|---:|---:|---:|",
+            "| Seed | Case | N | Base p50 | Cand p50 | Base p95 | Cand p95 | p95 Δ% | Base p99 | Cand p99 | Cand Max | Repr(p95/p99) |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         ]
-        for seed, bp in base["perf"].items():
-            cp = cand["perf"].get(seed)
-            if not cp:
-                continue
-            for cname, bcase in bp["cases"].items():
-                ccase = cp["cases"].get(cname)
-                if not ccase:
-                    continue
-                bp50 = bcase["stats"]["p50"]
-                cp50 = ccase["stats"]["p50"]
-                bp95 = bcase["stats"]["p95"]
-                cp95 = ccase["stats"]["p95"]
+        for sk in shared_pseeds:
+            bcases = b_perf[sk]["cases"]
+            ccases = c_perf[sk]["cases"]
+            for cname in sorted(set(bcases.keys()) & set(ccases.keys())):
+                bs = bcases[cname]["stats"]
+                cs = ccases[cname]["stats"]
+                bp95, cp95 = bs["p95"], cs["p95"]
                 pct = ((cp95 - bp95) / bp95 * 100.0) if bp95 > 0 else 0.0
+                repr_str = f"{'Y' if ccases[cname]['p95_representative'] else 'low'}/{'Y' if ccases[cname]['p99_representative'] else 'low'}"
                 lines.append(
-                    f"| `{seed}` | `{cname}` | {bp50:.3f} | {cp50:.3f} | {bp95:.3f} | {cp95:.3f} | {pct:+.1f}% |"
+                    f"| `{sk}` | `{cname}` | {cs['count']} | {bs['p50']:.3f} | {cs['p50']:.3f} | "
+                    f"{bp95:.3f} | {cp95:.3f} | {pct:+.1f}% | {bs['p99']:.3f} | {cs['p99']:.3f} | "
+                    f"{cs['max']:.3f} | {repr_str} |"
                 )
 
-    report = "\n".join(lines) + "\n"
+        # 4. Memory accounting deltas.
+        lines += [
+            "",
+            "## 4. Memory Accounting Deltas (bytes)",
+            "",
+            "| Seed | Metric | Baseline | Candidate | Delta |",
+            "|---|---|---:|---:|---:|",
+        ]
+        for sk in shared_pseeds:
+            bmem = b_perf[sk].get("memory_bytes", {})
+            cmem = c_perf[sk].get("memory_bytes", {})
+            for mk in sorted(set(bmem.keys()) | set(cmem.keys())):
+                bv = bmem.get(mk, 0)
+                cv = cmem.get(mk, 0)
+                lines.append(f"| `{sk}` | `{mk}` | {bv} | {cv} | {cv - bv:+d} |")
+
+    return 0, "\n".join(lines) + "\n", partial_warnings
+
+
+def compare_baselines_cli(args: argparse.Namespace) -> int:
+    base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    cand = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    rc, report, messages = compare_summaries(base, cand, allow_partial=args.allow_partial)
+    if rc != 0:
+        for m in messages:
+            print(f"ERROR: {m}", file=sys.stderr)
+        return rc
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -713,15 +1014,18 @@ def main() -> int:
     p_base.add_argument("--skip-chunks", action="store_true", help="Skip exact chunk voxel audits")
     p_base.add_argument("--skip-perf", action="store_true", help="Skip CPU perf benchmarks")
     p_base.add_argument("--perf-chunk-grid", type=int, default=16)
-    p_base.add_argument("--perf-point-samples", type=int, default=2000)
-    p_base.add_argument("--perf-map-iters", type=int, default=5)
+    p_base.add_argument("--perf-micro-chunks", type=int, default=100)
+    p_base.add_argument("--perf-point-samples", type=int, default=500)
+    p_base.add_argument("--perf-map-iters", type=int, default=20)
     p_base.set_defaults(func=run_baseline)
 
-    p_cmp = sub.add_parser("compare", help="Compare two baseline_summary.json files")
+    p_cmp = sub.add_parser("compare", help="Strictly compare two baseline_summary.json files")
     p_cmp.add_argument("baseline", help="Reference baseline_summary.json")
     p_cmp.add_argument("candidate", help="Candidate baseline_summary.json")
+    p_cmp.add_argument("--allow-partial", action="store_true",
+                       help="Allow missing/extra windows or perf cases and mark output as PARTIAL")
     p_cmp.add_argument("--out", default="", help="Optional markdown output path")
-    p_cmp.set_defaults(func=compare_baselines)
+    p_cmp.set_defaults(func=compare_baselines_cli)
 
     p_sheet = sub.add_parser("pack-sheet", help="Pack 7 map layers into one compact PNG sheet")
     p_sheet.add_argument("window_dir", help="Analyzer window output dir")

@@ -246,6 +246,7 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 ./build-vk/tests/test_terrain --analyze --preset regional --seed 1337 --center 0 0 --out-dir out/r1337
 ./build-vk/tests/test_terrain --analyze-perf --seed 1337 --out-json out/perf_1337.json
 python tests/worldgen_analyzer.py baseline --exe build-vk/tests/test_terrain --out-dir out/baseline
+python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/baseline/baseline_summary.json
 
 # Multi-seed world report: biomes, heights, features, caves, and ores
 ./build-vk/tests/test_terrain --world-stats 16 3
