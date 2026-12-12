@@ -5,10 +5,11 @@
 // borders, AO) and force the key path to stay byte-identical to a
 // full-range build. CLI dev tools (not run by ctest):
 //   test_mesh_facekey --hash-corpus [chunks] [stride]   per-chunk mesh hashes
-//   test_mesh_facekey --bench-corpus [chunks] [stride]  median/p95 + stage timers
+//   test_mesh_facekey --bench-corpus [chunks] [stride] [repeats]  halo timings + geometry
 #include <Chunk/Chunk.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Chunk/TerrainGenerator.hpp>
+#include <Renderer/Lighting.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
@@ -631,6 +632,25 @@ static void testCaveBorderSkylight()
 	mesh.release();
 }
 
+static void testEmissiveVertexLightFloor()
+{
+	Scene s;
+	s.chunk.setVoxel(8, 8, 8, LAVA);
+	BuiltMesh mesh = buildWithMetadataBounds(s.chunk, s.pool);
+	uint8_t emR, emG, emB;
+	lighting::unpackBlockLightRGB4(lighting::blockLightEmissionRGB4(LAVA), emR, emG, emB);
+	const QuadView *top = findQuad(mesh.opaque, 2, LAVA, glm::ivec3(8, 9, 8));
+	CHECK(top != nullptr, "emissive floor: lava top face exists");
+	if (top)
+		for (int i = 0; i < 4; ++i)
+		{
+			uint8_t sky, r, g, b;
+			lighting::unpackLightBits(sectionVertex(*mesh.result, *top, i).packedData, sky, r, g, b);
+			CHECK(r >= emR && g >= emG && b >= emB, "emissive floor: all channels retain the owner's emission");
+		}
+	mesh.release();
+}
+
 static void testAoCornerSampling()
 {
 	// Pin the AO corner-sampling contract across the greedy merge: corners
@@ -948,16 +968,19 @@ static size_t resultWaterIdx(const MeshBuildResult &r) { return totalWaterIndice
 // One meshed chunk with a generated 4-neighborhood for border sampling.
 struct CorpusChunk
 {
+	std::unique_ptr<ChunkLightHalo> halo;
 	std::unique_ptr<Chunk> center;
 	std::unique_ptr<Chunk> west, east, south, north;
 };
 
-static CorpusChunk makeCorpusChunk(TerrainGenerator &gen, int cx, int cz)
+static CorpusChunk makeCorpusChunk(TerrainGenerator &gen, int cx, int cz,
+                                   bool withHalo = false, MeshResultPool *pool = nullptr)
 {
 	CorpusChunk c;
 	auto make = [&](int x, int z)
 	{
-		auto chunk = std::make_unique<Chunk>(glm::vec3(float(x * CHUNK_SIZE), 0.f, float(z * CHUNK_SIZE)));
+		auto chunk = std::make_unique<Chunk>(glm::vec3(float(x * CHUNK_SIZE), 0.f, float(z * CHUNK_SIZE)),
+			ChunkState::UNLOADED, nullptr, nullptr, pool);
 		if (!chunk->prepareVoxelStorageForGeneration())
 			std::cerr << "FAIL: corpus prepare\n";
 		chunk->generateTerrain(gen);
@@ -970,6 +993,17 @@ static CorpusChunk makeCorpusChunk(TerrainGenerator &gen, int cx, int cz)
 	c.north = make(cx, cz + 1);
 	c.center->rebuildBordersFromNeighbors(c.west.get(), c.east.get(),
 										  c.south.get(), c.north.get());
+	if (withHalo)
+	{
+		auto southWest = make(cx - 1, cz - 1);
+		auto southEast = make(cx + 1, cz - 1);
+		auto northWest = make(cx - 1, cz + 1);
+		auto northEast = make(cx + 1, cz + 1);
+		c.halo = std::make_unique<ChunkLightHalo>();
+		fillLightHaloFromNeighbors(*c.halo, c.center.get(), c.west.get(), c.east.get(),
+			c.south.get(), c.north.get(), southWest.get(), southEast.get(), northWest.get(), northEast.get());
+		c.center->setLightHalo(c.halo.get());
+	}
 	return c;
 }
 
@@ -1056,6 +1090,7 @@ static int runBenchCorpus(int argc, char **argv)
 {
 	const int chunks = (argc > 2) ? std::max(1, std::atoi(argv[2])) : 12;
 	const int stride = (argc > 3) ? std::max(2, std::atoi(argv[3])) : 97;
+	const int repeats = (argc > 4) ? std::max(1, std::atoi(argv[4])) : 1;
 	constexpr int kSeeds[] = {1337, 4242, 9001};
 
 	telemetry::registry().beginCapture();
@@ -1069,17 +1104,37 @@ static int runBenchCorpus(int argc, char **argv)
 		{
 			const int gx = (i % 5) - 2;
 			const int gz = ((i / 5) % 5) - 2;
-			CorpusChunk cc = makeCorpusChunk(gen, (gx * stride), (gz * stride));
+			CorpusChunk cc = makeCorpusChunk(gen, gx * stride, gz * stride, true);
+			const WorldChunk &record = *cc.center->worldChunk();
+			int undergroundAir = 0;
+			for (int z = 0; z < CHUNK_SIZE; ++z)
+				for (int x = 0; x < CHUNK_SIZE; ++x)
+				{
+					const int height = record.heightMap[x + z * CHUNK_SIZE];
+					for (int y = std::max(1, height - 64); y <= height - 12; ++y)
+						undergroundAir += cc.center->getVoxel(x, y, z).type == AIR;
+				}
 
-			MeshBuildResult *r = pool.acquire();
-			const auto t0 = std::chrono::steady_clock::now();
-			cc.center->buildMesh(*r, cc.center->meshGeneration(), cc.center->meshRevision());
-			const auto t1 = std::chrono::steady_clock::now();
-			pool.finishBuild(r);
-			pool.release(r);
-			const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-			perSeed.push_back(ms);
-			meshMs.push_back(ms);
+			std::vector<double> chunkMs;
+			size_t vertices = 0, indices = 0;
+			for (int repeat = 0; repeat < repeats; ++repeat)
+			{
+				MeshBuildResult *r = pool.acquire();
+				const auto t0 = std::chrono::steady_clock::now();
+				cc.center->buildMesh(*r, cc.center->meshGeneration(), cc.center->meshRevision());
+				const auto t1 = std::chrono::steady_clock::now();
+				vertices = totalOpaqueVertices(*r) + totalWaterVertices(*r);
+				indices = totalOpaqueIndices(*r) + totalWaterIndices(*r);
+				pool.finishBuild(r);
+				pool.release(r);
+				const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+				chunkMs.push_back(ms);
+				perSeed.push_back(ms);
+				meshMs.push_back(ms);
+			}
+			std::cout << "MESHCHUNK seed=" << seed << " x=" << gx * stride << " z=" << gz * stride
+			          << " undergroundAir=" << undergroundAir << " vertices=" << vertices
+			          << " indices=" << indices << " median=" << percentile(chunkMs, 0.5) << " ms\n";
 		}
 		std::cout << "MESH seed=" << seed << " median=" << percentile(perSeed, 0.5)
 				  << " ms p95=" << percentile(perSeed, 0.95) << " ms\n";
@@ -1099,7 +1154,7 @@ static int runBenchCorpus(int argc, char **argv)
 	std::cout << "\nMESH overall median=" << percentile(meshMs, 0.5)
 			  << " ms p95=" << percentile(meshMs, 0.95) << " ms over " << meshMs.size()
 			  << " builds\n";
-	return testmain::exitCode();
+	return meshMs.empty() ? 1 : 0;
 }
 
 
@@ -1207,9 +1262,8 @@ static int runEditBench(int argc, char **argv)
 	{
 		TerrainGenerator gen(1337);
 		std::vector<double> genMs;
-		Chunk warm(glm::vec3(0.0f), ChunkState::UNLOADED, nullptr, nullptr, &pool);
-		warm.prepareVoxelStorageForGeneration();
-		warm.generateTerrain(gen);
+		CorpusChunk scene = makeCorpusChunk(gen, 0, 0, true, &pool);
+		Chunk &warm = *scene.center;
 		for (int i = 0; i < 8; ++i)
 		{
 			MeshBuildResult *r = pool.acquire();
@@ -1217,6 +1271,7 @@ static int runEditBench(int argc, char **argv)
 			warm.buildMesh(*r, warm.meshGeneration(), warm.meshRevision());
 			const auto t1 = std::chrono::steady_clock::now();
 			pool.finishBuild(r);
+			pool.release(r);
 			genMs.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
 		}
 		std::cout << "EDITBENCH initial full build: median=" << medianOf(genMs)
@@ -1224,14 +1279,9 @@ static int runEditBench(int argc, char **argv)
 	}
 
 	TerrainGenerator gen(1337);
-	Chunk chunk(glm::vec3(0.0f), ChunkState::UNLOADED, nullptr, nullptr, &pool);
-	chunk.prepareVoxelStorageForGeneration();
-	chunk.generateTerrain(gen);
-	// Neighbors so border sampling matches production.
-	Chunk east(glm::vec3(float(CHUNK_SIZE), 0.0f, 0.0f), ChunkState::UNLOADED, nullptr, nullptr, &pool);
-	east.prepareVoxelStorageForGeneration();
-	east.generateTerrain(gen);
-	chunk.rebuildBordersFromNeighbors(nullptr, &east, nullptr, nullptr);
+	CorpusChunk scene = makeCorpusChunk(gen, 0, 0, true, &pool);
+	Chunk &chunk = *scene.center;
+	Chunk &west = *scene.west;
 
 	// Warm the workspace once.
 	{
@@ -1285,7 +1335,7 @@ static int runEditBench(int argc, char **argv)
 		}
 	}
 
-	// 4. one edit at the x/z chunk border: x=0 mirrors into the east
+	// 4. one edit at the x/z chunk border: x=0 mirrors into the west
 	// neighbor's border strip.
 	{
 		int surfaceY = -1;
@@ -1299,17 +1349,17 @@ static int runEditBench(int argc, char **argv)
 		const int py = surfaceY + 1;
 		rows.push_back(measureEdit(
 			"chunk-border place @(0," + std::to_string(py) + ",9) + mirror",
-			chunk, [&chunk, &east, py]
+			chunk, [&chunk, &west, py]
 			{
 				chunk.setVoxel(0, py, 9, BRICKS);
-				east.setVoxel(CHUNK_SIZE, py, 9, BRICKS); // mirror write
+				west.setVoxel(CHUNK_SIZE, py, 9, BRICKS); // mirror write
 			}, repeatBuilds));
 		chunk.takeDirtySections();
-		east.takeDirtySections();
+		west.takeDirtySections();
 		chunk.setVoxel(0, py, 9, AIR);
-		east.setVoxel(CHUNK_SIZE, py, 9, AIR);
+		west.setVoxel(CHUNK_SIZE, py, 9, AIR);
 		chunk.takeDirtySections();
-		east.takeDirtySections();
+		west.takeDirtySections();
 	}
 
 	// 5. burst of edits in one section: 24 place/delete pairs at y=40.
@@ -1811,6 +1861,7 @@ int main(int argc, char **argv)
 	testOccupiedSpanEdges();
 	testAoCornerSampling();
 	testCaveBorderSkylight();
+	testEmissiveVertexLightFloor();
 	testSectionSeamOwnership();
 
 	// Every scene must also build identically through the forced full-range

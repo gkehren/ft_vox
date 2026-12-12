@@ -7,6 +7,7 @@
 #include <Core/WorkloadTelemetry.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 
 void Chunk::releaseLightStorage()
@@ -51,7 +52,7 @@ void Chunk::packLightField(ChunkLightStorage &out) const
         const size_t vi = static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
         const size_t li = ChunkLightHalo::hidx(x, y, z);
         out.voxels[vi] = lighting::packVoxelLight(
-            chunk_detail::s_skyLight[chunk_detail::skyIndex(x, y, z)], chunk_detail::s_blockLightR[li],
+            chunk_detail::s_skyLight[li], chunk_detail::s_blockLightR[li],
             chunk_detail::s_blockLightG[li], chunk_detail::s_blockLightB[li]);
       }
 }
@@ -81,14 +82,11 @@ void Chunk::buildLightCache(ChunkLightStorage &out)
   packLightField(out);
 }
 
-// Cross-chunk block-light context (issue #141 review fix): snapshot the
-// 15-voxel ring of neighbor voxels around `center` (4 sides + 4 diagonals;
-// a 6-neighbour Manhattan BFS can only route light through these). Missing
-// or unreadable neighbors (state UNLOADED - stale pool bytes while their
-// generation worker runs) contribute AIR: light is only seeded by real
-// sources, so a missing neighbor simply contributes no light, and the
-// arrival/edit light rules dirty the affected neighbors once its content
-// lands. A neighbor in transit for a MESH job is read normally - its voxels
+// Snapshot the 15-voxel light halo around `center` from four sides and
+// four diagonals. Missing or unreadable neighbors contribute AIR: open
+// columns for skylight and no block-light emitters. Arrival and edit
+// events dirty meshes whose snapshots can change. A neighbor in transit
+// for a MESH job is read normally - its voxels
 // are stable (edits are deferred) and skipping it would blank the halo
 // whenever two neighbors are dispatched in the same batch. Center cells
 // stay AIR in the snapshot - the light field reads them from the chunk.
@@ -198,11 +196,10 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
   auto &blockLightR = chunk_detail::s_blockLightR;
   auto &blockLightG = chunk_detail::s_blockLightG;
   auto &blockLightB = chunk_detail::s_blockLightB;
-  skyLight.assign(chunk_detail::kSkyWidth * CHUNK_HEIGHT * chunk_detail::kSkyWidth, 0);
+  skyLight.assign(ChunkLightHalo::kVolume, 0);
   // Block light lives on the halo domain (center + 15-voxel ring) so it
   // crosses chunk borders (issue #141 review fix); with no halo attached
   // the ring stays zero and the historical in-chunk-only behavior holds.
-  // Skylight uses the inner one-cell ring of the same snapshot.
   const ChunkLightHalo *halo = m_lightHalo;
   const int lo = halo ? -ChunkLightHalo::kRadius : 0;
   const int hi = halo ? CHUNK_SIZE + ChunkLightHalo::kRadius
@@ -234,63 +231,98 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
         return isAirLike(std::clamp(x, 0, CHUNK_SIZE - 1), y, std::clamp(z, 0, CHUNK_SIZE - 1));
       return blockTransmitsSkyLight(sampleForMeshing(x, y, z));
     };
-    // Sky light: per column, cast down until solid (open sky = 15)
-    for (int z = -1; z <= CHUNK_SIZE; ++z)
-    {
-      for (int x = -1; x <= CHUNK_SIZE; ++x)
+    const int skyLo = halo ? lo : -1;
+    const int skyHi = halo ? hi : static_cast<int>(CHUNK_SIZE) + 1;
+    constexpr int extent = ChunkLightHalo::kExtent;
+    std::array<int, extent * extent> firstLit;
+    auto columnIndex = [](int x, int z) {
+      return (x + ChunkLightHalo::kRadius) + extent * (z + ChunkLightHalo::kRadius);
+    };
+    // Direct skylight descends at full strength to the first blocker.
+    // Resolve the backing per column so the ray has no per-voxel bounds
+    // or center/halo checks along its sunlit stretch.
+    auto castSkyColumn = [&](int x, int z, auto openAt) {
+      int y = CHUNK_HEIGHT - 1;
+      for (; y >= 0; --y)
       {
-        uint8_t light = 15;
-        for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
+        const size_t i = lightIdx(x, y, z);
+        if (!openAt(y, i))
+          break;
+        skyLight[i] = 15;
+      }
+      firstLit[columnIndex(x, z)] = y + 1;
+    };
+    const VoxelStorage *storage = worldChunk() ? worldChunk()->voxelStorage() : nullptr;
+    const Voxel *center = storage ? storage->data() : nullptr;
+    for (int z = skyLo; z < skyHi; ++z)
+      for (int x = skyLo; x < skyHi; ++x)
+      {
+        const bool inside = x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE;
+        if (inside && center)
         {
-          if (!skyOpen(x, y, z))
-          {
-            light = 0;
-            continue;
-          }
-          skyLight[chunk_detail::skyIndex(x, y, z)] = light;
-          // The vertical cast keeps FULL sky light down open air — no -1
-          // attenuation on this axis; the horizontal flood below does the
-          // Minecraft-style decay into caves/overhangs. (review §4.5: the
-          // old `light = light > 0 ? light : 0` no-op branch was dead code
-          // from an abandoned attenuation idea and has been removed.)
+          const Voxel *column = center + x + z * CHUNK_SIZE;
+          castSkyColumn(x, z, [column](int y, size_t) {
+            return blockTransmitsSkyLight(column[y * CHUNK_SIZE * CHUNK_SIZE].getTextureType());
+          });
+        }
+        else if (!inside && halo)
+        {
+          castSkyColumn(x, z, [halo](int, size_t i) {
+            return blockTransmitsSkyLight(static_cast<TextureType>(halo->voxels[i]));
+          });
+        }
+        else
+        {
+          castSkyColumn(x, z, [&](int y, size_t) { return skyOpen(x, y, z); });
         }
       }
-    }
 
-    // Horizontal sky flood into caves/overhangs (Minecraft-style −1 per step).
-    // Vertical cast alone leaves cavern mouths pitch-black one block in.
-    {
-      auto &skyQ = workspace.skyQ;
-      skyQ.clear();
-      for (int z = -1; z <= CHUNK_SIZE; ++z)
-        for (int y = 0; y < CHUNK_HEIGHT; ++y)
-          for (int x = -1; x <= CHUNK_SIZE; ++x)
-          {
-            if (skyLight[chunk_detail::skyIndex(x, y, z)] > 0 && skyOpen(x, y, z))
-              skyQ.emplace_back(x, y, z);
-          }
-      size_t skyHead = 0;
-      const int skyDirs[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-      while (skyHead < skyQ.size())
+    // Seed only the dark side of the direct-light frontier. Enqueuing the
+    // entire sunlit volume would make the flood visit mostly full-sky air.
+    auto &skyQ = workspace.skyQ;
+    skyQ.clear();
+    for (int z = skyLo; z < skyHi; ++z)
+      for (int x = skyLo; x < skyHi; ++x)
       {
-        const glm::ivec3 p = skyQ[skyHead++];
-        const uint8_t cur = skyLight[chunk_detail::skyIndex(p.x, p.y, p.z)];
-        if (cur <= 1)
-          continue;
-        const uint8_t next = static_cast<uint8_t>(cur - 1);
-        for (auto &d : skyDirs)
+        const int col = columnIndex(x, z);
+        const int top = firstLit[col];
+        int bottom = top;
+        if (x > skyLo) bottom = std::min(bottom, firstLit[col - 1]);
+        if (x + 1 < skyHi) bottom = std::min(bottom, firstLit[col + 1]);
+        if (z > skyLo) bottom = std::min(bottom, firstLit[col - extent]);
+        if (z + 1 < skyHi) bottom = std::min(bottom, firstLit[col + extent]);
+        // The first blocker also receives light from the cell above it.
+        if (top > 0 && top < CHUNK_HEIGHT)
+          bottom = std::min(bottom, top - 1);
+        for (int y = bottom; y < top; ++y)
         {
-          const int nx = p.x + d[0], ny = p.y + d[1], nz = p.z + d[2];
-          if (nx < -1 || nx > CHUNK_SIZE || ny < 0 || ny >= CHUNK_HEIGHT || nz < -1 || nz > CHUNK_SIZE)
-            continue;
-          const size_t i = chunk_detail::skyIndex(nx, ny, nz);
-          if (skyLight[i] < next)
-          {
-            skyLight[i] = next;
-            // Propagate through air; also write into solids so face sampling sees light
-            if (skyOpen(nx, ny, nz))
-              skyQ.emplace_back(nx, ny, nz);
-          }
+          skyLight[lightIdx(x, y, z)] = 14;
+          if (skyOpen(x, y, z))
+            skyQ.emplace_back(x, y, z);
+        }
+      }
+
+    // Flood indirect skylight with one level of attenuation per step.
+    // Solids receive light for face sampling and stop further propagation.
+    const int skyDirs[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (size_t head = 0; head < skyQ.size(); ++head)
+    {
+      const glm::ivec3 p = skyQ[head];
+      const uint8_t cur = skyLight[lightIdx(p.x, p.y, p.z)];
+      if (cur <= 1)
+        continue;
+      const uint8_t next = static_cast<uint8_t>(cur - 1);
+      for (const auto &d : skyDirs)
+      {
+        const int nx = p.x + d[0], ny = p.y + d[1], nz = p.z + d[2];
+        if (nx < skyLo || nx >= skyHi || ny < 0 || ny >= CHUNK_HEIGHT || nz < skyLo || nz >= skyHi)
+          continue;
+        const size_t i = lightIdx(nx, ny, nz);
+        if (skyLight[i] < next)
+        {
+          skyLight[i] = next;
+          if (skyOpen(nx, ny, nz))
+            skyQ.emplace_back(nx, ny, nz);
         }
       }
     }

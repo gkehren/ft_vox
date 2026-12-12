@@ -24,6 +24,9 @@ inline int drainageCell(int x)
 
 // Fixed storage per worker. Only relief and downstream links are cached.
 // Accumulation is a bounded upstream walk and never depends on cache residency.
+// For a given Relief type and seed, the relief profile and sea level must
+// stay fixed across instances that share this thread-local cache. TerrainGenerator
+// satisfies this with its fixed noise profile and SEA_LEVEL.
 struct DrainageCacheEntry
 {
   int seed{}, cx{}, cz{};
@@ -46,8 +49,9 @@ template<class Relief>
 class Drainage
 {
   using Entry = DrainageCacheEntry;
-  static constexpr int offsets[8][2] = {
-      {1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,1},{1,-1},{-1,-1}};
+  static constexpr std::array<std::array<int, 2>, 8> offsets{{
+      {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+      {1, 1}, {-1, 1}, {1, -1}, {-1, -1}}};
   int seed, sea;
   Relief relief;
 
@@ -77,7 +81,7 @@ class Drainage
     auto &n = e.node;
     int best = n.rank;
     if (n.elevation > sea)
-      for (auto [dx, dz] : offsets)
+      for (const auto &[dx, dz] : offsets)
       {
         const auto rank = sample(cx + dx, cz + dz).node.rank;
         if (rank >= best) continue;
@@ -94,7 +98,7 @@ class Drainage
   int accumulate(int cx, int cz, int budget) const
   {
     int flow = 1;
-    for (auto [dx, dz] : offsets)
+    for (const auto &[dx, dz] : offsets)
     {
       if (flow == budget) break;
       const auto n = route(cx + dx, cz + dz);

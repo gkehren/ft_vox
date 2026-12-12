@@ -3,9 +3,14 @@
 // (water.frag.glsl) and the camera-underwater path (composite.frag.glsl).
 // Rates are per metre in linear-light HDR (issue #135 pipeline).
 
-// D32 is cleared to 1 and opaque geometry writes with LESS. Even 0.999
-// is a real floor hit at ordinary flight distances (near plane 0.1).
-bool isSkyDepth(float raw) { return raw >= 1.0; }
+// Read the lava marker from a single surface texel. The HDR color can
+// still be filtered across the same contour for refraction and compositing.
+float fetchOpticalAlpha(sampler2D hdr, vec2 uv)
+{
+    ivec2 size = textureSize(hdr, 0);
+    ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+    return texelFetch(hdr, texel, 0).a;
+}
 
 // Beer-Lambert absorption: red dies first -> teal body.
 const vec3 WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35;

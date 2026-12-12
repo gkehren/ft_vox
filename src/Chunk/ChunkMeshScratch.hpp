@@ -47,10 +47,7 @@ struct MeshWorkspace
     mask.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
     faceKeyLo.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
     faceKeyHi.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
-    // Sized for real usage (review §4.5): the sky flood queue holds tens of
-    // thousands of cells per chunk (30-45k measured); the old reserve(512)
-    // guaranteed a realloc + ~1 MiB copy on every worker's first job. One
-    // reservation per worker, like the other scratch buffers.
+    // Reserve room for the indirect skylight flood.
     skyQ.reserve(32768);
     blockQ.reserve(4096);
     waterGrid.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
@@ -68,13 +65,7 @@ inline thread_local MeshWorkspace s_meshWorkspace;
 // transient). Planes keep the BFS inner loop on scalar uint8 compares like
 // the historical scalar field; the public RGB4 pack helpers stay the
 // interop format (tests, entities #128).
-// Include the face-neighbour shell in the column cast and flood. Boundary
-// faces then sample the actual open side, just like interior faces.
-inline constexpr int kSkyWidth = CHUNK_SIZE + 2;
-inline constexpr size_t skyIndex(int x, int y, int z)
-{
-  return size_t(x + 1 + kSkyWidth * (y + CHUNK_HEIGHT * (z + 1)));
-}
+// All four planes use the same halo indexing, including face samples.
 inline thread_local std::vector<uint8_t> s_skyLight;
 inline thread_local std::vector<uint8_t> s_blockLightR;
 inline thread_local std::vector<uint8_t> s_blockLightG;

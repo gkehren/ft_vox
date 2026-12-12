@@ -12,11 +12,11 @@
 
 class Chunk;
 
-// Transient cross-chunk block-light context (issue #141, review fix).
+// Transient cross-chunk skylight and block-light context (issue #141, review fix).
 //
 // Block light must not stop at chunk borders: during one chunk's mesh build
-// the RGB block-light BFS needs up to 15 voxels of context beyond each
-// border (the maximum 0..15 attenuation radius). One ChunkLightHalo holds
+// skylight and RGB block light need up to 15 voxels of context beyond
+// each border (the maximum 0..15 attenuation radius). One ChunkLightHalo holds
 // the RING of neighbor voxel types around the center chunk - the center is
 // always read from the Chunk itself. The light field computed over
 // center+ring is only sampled inside the center chunk (plus the 1-voxel

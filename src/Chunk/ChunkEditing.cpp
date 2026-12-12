@@ -54,8 +54,8 @@ void Chunk::setVoxel(int x, int y, int z, TextureType type)
 //         covers the upward flood above the edit (overhang geometry);
 //       * an emitter added/removed/changed reseeds the block-light BFS.
 //   - border (mirror) writes change face ownership and AO sampling at the
-//     written voxel's y/16 section (cross-chunk light does not exist: the
-//     light field samples in-chunk voxels only). The Y-boundary adjacency
+//     written voxel's y/16 section. The bridge handles cross-chunk light
+//     separately from geometry and AO. The Y-boundary adjacency
 //     applies to them too (edge faces' AO corners read the border strip).
 void Chunk::markEditDirtySections(int x, int y, int z, TextureType type,
                                   TextureType previousType, bool borderWrite)

@@ -5,6 +5,7 @@ layout(location = 0) out vec4 outColor;
 
 #include "colorspace.inc.glsl"
 #include "frame_ubo.inc.glsl"
+#include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
 
 // Set 0 = FrameUBO (view/projection, camera position, sun/moon, day cycle),
@@ -132,8 +133,7 @@ void main()
     // into the full-res ldrColor target and fxaa.frag.glsl (FXAA 3.11) renders
     // the swapchain from it; with AA off this pass targets the swapchain
     // directly. The C++ side picks the pipeline/target and sets p4.z.
-    vec4 surface = texture(hdrBuffer, vUV);
-    vec3 hdrColor = surface.rgb;
+    vec3 hdrColor = texture(hdrBuffer, vUV).rgb;
 
     if (ssaoEnabled)
     {
@@ -199,7 +199,8 @@ void main()
             }
 
             float column = clamp(waterDistance, 0.0, 64.0);
-            vec3 transmitted = transmittedRadiance(hdrColor, column, surface.a);
+            float opticalAlpha = skyPixel ? 0.0 : fetchOpticalAlpha(hdrBuffer, vUV);
+            vec3 transmitted = transmittedRadiance(hdrColor, column, opticalAlpha);
             float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
             float skyReach = frame.waterSurfaceParams.z;
             float ambient = mix(0.03, waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0), skyReach);

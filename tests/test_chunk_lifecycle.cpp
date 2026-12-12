@@ -90,6 +90,10 @@ struct RenderBridgeProbe
 		m.m_activeChunks.push_back(c);
 		c->setActiveIndex(m.m_activeChunks.size() - 1);
 	}
+	static size_t retireChunk(VoxelWorld &world, const glm::ivec3 &coord)
+	{
+		return world.retireChunks(std::span{&coord, 1});
+	}
 	// Issue #206 review: exercise the render-pool-exhaustion retry path. The
 	// world clamps loads by record slots and the adapter by render slots; the
 	// two budgets can disagree, so a Loaded event may arrive with no free
@@ -4280,6 +4284,111 @@ int main(int argc, char **argv)
 			}
 		}
 
+		// A shaft three blocks into the neighboring chunk lights a low tunnel.
+		// Only the cap at y=100 changes during the close/open edits.
+		{
+			ChunkPool chunkPool(4);
+			VoxelWorld world(&gen, nullptr);
+			RenderWorldBridge manager(&world, nullptr, &chunkPool);
+			Chunk *receiver = chunkPool.acquire(glm::vec3(0.f));
+			Chunk *shaft = chunkPool.acquire(glm::vec3(float(CHUNK_SIZE), 0.f, 0.f));
+			CHECK(receiver && shaft, "skylight shaft: acquire both chunks");
+			if (receiver && shaft)
+			{
+				constexpr int floorY = 20, capY = 100;
+				constexpr uint16_t lowSection = 1u << (floorY / Chunk::kOccupancySectionSize);
+				for (int x = 13; x <= 20; ++x)
+					for (int z = 7; z <= 9; ++z)
+						for (int y = floorY - 1; y <= floorY + 1; ++y)
+							(x < CHUNK_SIZE ? receiver : shaft)->setVoxel(x % CHUNK_SIZE, y, z,
+							    x > 13 && x < 20 && y == floorY && z == 8 ? AIR : STONE);
+				for (int y = floorY + 1; y <= capY; ++y)
+				{
+					shaft->setVoxel(2, y, 8, STONE);
+					shaft->setVoxel(4, y, 8, STONE);
+					shaft->setVoxel(3, y, 7, STONE);
+					shaft->setVoxel(3, y, 9, STONE);
+				}
+				shaft->setVoxel(3, floorY + 1, 8, AIR);
+				receiver->setState(ChunkState::MESHED);
+				shaft->setState(ChunkState::GENERATED);
+				RenderBridgeProbe::registerChunk(manager, {0, 0, 0}, receiver);
+				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, shaft);
+
+				auto halo = std::make_unique<ChunkLightHalo>();
+				auto tunnelSky = [&](const Chunk *east) {
+					fillHalo(*halo, receiver, nullptr, east, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+					MeshBuildResult *mesh = buildWithHalo(*receiver, *halo);
+					const int sky = maxNibble(*mesh, [](const Vertex &v) { return (v.packedData >> 14) & 15u; },
+						14 * 16, 14 * 16, floorY * 16, (floorY + 1) * 16, 8 * 16, 9 * 16);
+					pool.release(mesh);
+					return sky;
+				};
+				CHECK(tunnelSky(shaft) == 10, "skylight shaft: light reaches the neighboring tunnel face");
+				receiver->takeDirtySections();
+				CHECK(manager.placeVoxel({19.5f, capY + .5f, 8.5f}, STONE), "skylight shaft: close the cap");
+				CHECK((receiver->takeDirtySections() & lowSection) != 0, "skylight shaft: closing dirties low mesh section");
+				CHECK(tunnelSky(shaft) == 0, "skylight shaft: closing darkens the tunnel");
+				receiver->setState(ChunkState::MESHED);
+				CHECK(manager.deleteVoxel({19.5f, capY + .5f, 8.5f}), "skylight shaft: reopen the cap");
+				CHECK((receiver->takeDirtySections() & lowSection) != 0, "skylight shaft: reopening dirties low mesh section");
+				CHECK(tunnelSky(shaft) == 10, "skylight shaft: reopening restores the light");
+
+				// Close the shaft again and start building with that snapshot.
+				// Retiring the shaft makes the chunk across the border read as air.
+				CHECK(manager.placeVoxel({19.5f, capY + .5f, 8.5f}, STONE), "skylight unload: close the cap");
+				CHECK(tunnelSky(shaft) == 0, "skylight unload: loaded shaft blocks light");
+				MeshBuildResult *stale = buildWithHalo(*receiver, *halo);
+				receiver->takeDirtySections();
+				receiver->setState(ChunkState::MESHED);
+				receiver->setInTransit(true);
+				CHECK(RenderBridgeProbe::retireChunk(world, {1, 0, 0}) == 1, "skylight unload: retire shaft");
+				manager.processFinishedJobs();
+				CHECK(manager.getChunk({1, 0, 0}) == nullptr, "skylight unload: shaft removed from render residency");
+				CHECK(receiver->dirtySections() == kAllSectionMask && receiver->getState() == ChunkState::MESHED,
+					  "skylight unload: all sections stay dirty while the stale build is in flight");
+				RenderBridgeProbe::injectCompletedMeshJob(manager, receiver, stale);
+				manager.processFinishedJobs();
+				CHECK(receiver->getState() == ChunkState::GENERATED && receiver->dirtySections() == kAllSectionMask,
+					  "skylight unload: publishing the stale build re-arms every section");
+				CHECK(tunnelSky(nullptr) == 13, "skylight unload: missing shaft admits light");
+
+				receiver->takeDirtySections();
+				receiver->setState(ChunkState::MESHED);
+				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, shaft);
+				RenderBridgeProbe::injectCompletedGenChunk(manager, shaft);
+				manager.processFinishedJobs();
+				CHECK((receiver->dirtySections() & lowSection) != 0 && receiver->getState() == ChunkState::GENERATED,
+					  "skylight reload: the returning shaft invalidates the low mesh section");
+				CHECK(tunnelSky(shaft) == 0, "skylight reload: the returning shaft blocks light again");
+			}
+		}
+
+		// A chunk arriving with just a high roof must still invalidate low sections.
+		{
+			ChunkPool chunkPool(4);
+			VoxelWorld world(&gen, nullptr);
+			RenderWorldBridge manager(&world, nullptr, &chunkPool);
+			Chunk *receiver = chunkPool.acquire(glm::vec3(0.f));
+			Chunk *roof = chunkPool.acquire(glm::vec3(float(CHUNK_SIZE), 0.f, 0.f));
+			CHECK(receiver && roof, "skylight arrival: acquire both chunks");
+			if (receiver && roof)
+			{
+				receiver->setVoxel(15, 20, 8, STONE);
+				receiver->setState(ChunkState::MESHED);
+				receiver->takeDirtySections();
+				roof->setVoxel(3, 100, 8, STONE);
+				roof->setState(ChunkState::GENERATED);
+				RenderBridgeProbe::registerChunk(manager, {0, 0, 0}, receiver);
+				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, roof);
+				RenderBridgeProbe::injectCompletedGenChunk(manager, roof);
+				manager.processFinishedJobs();
+				constexpr uint16_t lowSection = 1u << (20 / Chunk::kOccupancySectionSize);
+				CHECK((receiver->dirtySections() & lowSection) != 0 && receiver->getState() == ChunkState::GENERATED,
+					  "skylight arrival: a high roof re-arms the neighboring low section");
+			}
+		}
+
 		// (D) Border-edit remesh cost: keeps the refill-excluded build
 		// timing of section 25f and adds the END-TO-END remesh (halo
 		// refill + buildMesh), which is what an edit actually costs.
@@ -5853,7 +5962,9 @@ int main(int argc, char **argv)
 				telemetry::registry().beginCapture();
 
 			mgr.updateEntityLightCaches(cam, rs, 1);
-			CHECK(mgr.pendingLightJobs() == 1, "light-cache job dispatched for metrics test");
+			// A worker can finish before this check, but dispatch owns the
+			// chunk until the main thread publishes the completed result.
+			CHECK(chunk->isInTransit(), "light-cache job dispatched for metrics test");
 			drainManagerJobs(mgr);
 
 			GetProfiler().snapshotWorkers();

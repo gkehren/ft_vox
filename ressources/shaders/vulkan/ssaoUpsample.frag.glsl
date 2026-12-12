@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "depth.inc.glsl"
 // Joint bilateral upsample of the half-res SSAO target (raw AO + encoded
 // normal) to the full-res AO buffer consumed by composite.frag.
 //
@@ -29,28 +31,19 @@ layout(push_constant) uniform PC {
     mat4 invProj;
 } pc;
 
-const float kSkyDepth = 0.9990;
-
-vec3 viewPosFromDepth(vec2 uv, float depth)
-{
-    vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec4 view = pc.invProj * clip;
-    return view.xyz / max(view.w, 1e-5);
-}
-
 void main()
 {
     const vec2 halfSize = vec2(textureSize(ssaoHalfRes, 0));
     const ivec2 halfSizeI = ivec2(halfSize);
 
     float zc = texture(depthBuffer, vUV).r;
-    if (zc >= kSkyDepth)
+    if (isSkyDepth(zc))
     {
         // Sky: unoccluded, neutral encoded (0,0,1) normal.
         outColor = vec4(1.0, 0.5, 0.5, 1.0);
         return;
     }
-    float zvC = viewPosFromDepth(vUV, zc).z;
+    float zvC = viewPosFromDepth(vUV, zc, pc.invProj).z;
     const float depthSigma = max(0.1 * abs(zvC), 1e-3); // 10% relative view-depth sigma (meters)
 
     // Continuous half-res texel coordinate (textureSize — not
@@ -82,9 +75,9 @@ void main()
             float td = texture(depthBuffer, centerUV).r;
 
             float w = 0.0;
-            if (td < kSkyDepth) // sky tap -> weight 0
+            if (!isSkyDepth(td)) // sky tap -> weight 0
             {
-                float tapZ = viewPosFromDepth(centerUV, td).z;
+                float tapZ = viewPosFromDepth(centerUV, td, pc.invProj).z;
                 float depthDiff = abs(tapZ - zvC);
                 w = spatial * exp(-depthDiff / depthSigma);
                 if (!haveBest || depthDiff < bestDepthDiff)
