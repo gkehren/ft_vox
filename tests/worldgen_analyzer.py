@@ -889,6 +889,7 @@ def _validate_window(
         )
 
     win = w.get("window")
+    expected_samples: int | None = None
     if not isinstance(win, dict):
         errs.append(f"{ctx}: missing or non-object 'window'")
     else:
@@ -898,8 +899,10 @@ def _validate_window(
         seed = _require_int(w, ("window", "seed"), ctx, errs)
         _require_int(w, ("window", "center_x"), ctx, errs)
         _require_int(w, ("window", "center_z"), ctx, errs)
-        _require_int(w, ("window", "width"), ctx, errs, min_val=1)
-        _require_int(w, ("window", "height"), ctx, errs, min_val=1)
+        win_w = _require_int(w, ("window", "width"), ctx, errs, min_val=1)
+        win_h = _require_int(w, ("window", "height"), ctx, errs, min_val=1)
+        if win_w is not None and win_h is not None:
+            expected_samples = win_w * win_h
         _require_int(w, ("window", "step_blocks"), ctx, errs, min_val=1)
         _require_int(w, ("window", "world_min_x"), ctx, errs)
         _require_int(w, ("window", "world_max_x"), ctx, errs)
@@ -1009,8 +1012,8 @@ def _validate_window(
         ):
             _require_finite(va, vpath, f"{ctx}.voxel_audit_exact", errs)
 
-    # Biomes distribution (P2-01 B: mandatory in strict mode, warning if missing in partial mode;
-    # malformed / duplicate / inconsistent IDs always fail).
+    # Biomes distribution (P2-01: missing distribution fails strict / warns partial;
+    # any present but incomplete/inconsistent distribution is an integrity error in both modes).
     if "biomes" not in w or w["biomes"] is None:
         completeness_issues.append(f"{ctx}: missing required 'biomes' distribution")
     else:
@@ -1018,22 +1021,47 @@ def _validate_window(
         if not isinstance(biomes, dict):
             errs.append(f"{ctx}: 'biomes' must be an object (got {type(biomes).__name__})")
         elif not biomes:
-            completeness_issues.append(f"{ctx}: empty 'biomes' distribution")
+            errs.append(f"{ctx}: empty 'biomes' distribution (expected {expected_samples} samples)")
         else:
             seen_ids: dict[int, str] = {}
+            total_samples = 0
+            total_cov = 0.0
+            all_entries_valid = True
             for bname, binfo in biomes.items():
                 if not isinstance(bname, str) or not bname:
                     errs.append(f"{ctx}: invalid biome name key {bname!r}")
+                    all_entries_valid = False
                     continue
                 if not isinstance(binfo, dict):
                     errs.append(f"{ctx}: biome '{bname}' must be an object")
+                    all_entries_valid = False
                     continue
                 bid = _require_int(binfo, ("id",), f"{ctx}.biomes[{bname}]", errs, min_val=0)
+                samples = _require_int(binfo, ("samples",), f"{ctx}.biomes[{bname}]", errs, min_val=0)
                 cov = _require_finite(binfo, ("coverage_pct",), f"{ctx}.biomes[{bname}]", errs)
                 if cov is not None and (cov < 0.0 or cov > 100.0):
                     errs.append(
                         f"{ctx}.biomes[{bname}]: coverage_pct={cov} out of valid range [0, 100]"
                     )
+                    all_entries_valid = False
+                if samples is None or cov is None:
+                    all_entries_valid = False
+                else:
+                    total_samples += samples
+                    total_cov += cov
+                    if expected_samples is not None:
+                        if samples > expected_samples:
+                            errs.append(
+                                f"{ctx}.biomes[{bname}]: samples={samples} exceeds window samples ({expected_samples})"
+                            )
+                            all_entries_valid = False
+                        else:
+                            expected_cov = 100.0 * samples / expected_samples
+                            if abs(cov - expected_cov) > 1e-4:
+                                errs.append(
+                                    f"{ctx}.biomes[{bname}]: coverage_pct={cov} inconsistent with "
+                                    f"samples={samples}/{expected_samples} (expected {expected_cov:.4f}%)"
+                                )
                 if bid is not None:
                     if bid in seen_ids and seen_ids[bid] != bname:
                         errs.append(
@@ -1048,6 +1076,17 @@ def _validate_window(
                         )
                     else:
                         biome_id_registry[bid] = bname
+
+            if all_entries_valid and expected_samples is not None:
+                if total_samples != expected_samples:
+                    errs.append(
+                        f"{ctx}: biome samples sum ({total_samples}) != expected window samples ({expected_samples})"
+                    )
+                sum_tol = max(1e-4, len(biomes) * 1e-4)
+                if abs(total_cov - 100.0) > sum_tol:
+                    errs.append(
+                        f"{ctx}: biome coverage_pct sum ({total_cov:.4f}%) != 100.0% (tol={sum_tol:.4f}%)"
+                    )
 
     return errs
 
@@ -1865,9 +1904,10 @@ def compare_summaries(
             "|---|---|---|---:|---:|---:|",
         ]
         for sk in shared_pseeds:
-            bmem = b_perf[sk].get("memory_bytes", {})
-            cmem = c_perf[sk].get("memory_bytes", {})
-            for mk in sorted(set(bmem.keys()) | set(cmem.keys())):
+            bmem = b_perf[sk].get("memory_bytes") or {}
+            cmem = c_perf[sk].get("memory_bytes") or {}
+            mem_keys = sorted(set(bmem.keys()) | set(cmem.keys()) | set(REQUIRED_MEMORY_KEYS))
+            for mk in mem_keys:
                 kind = MEMORY_METRIC_KINDS.get(mk, "other")
                 bv = bmem.get(mk)
                 cv = cmem.get(mk)

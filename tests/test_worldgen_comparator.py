@@ -54,9 +54,9 @@ def make_window(
         "biomes": {
             "Ocean": {"id": 4, "samples": 1024, "coverage_pct": 25.0},
             "Plains": {"id": 6, "samples": 2048, "coverage_pct": 50.0},
-            "Forest": {"id": 7, "samples": 983, "coverage_pct": 24.0},
-            "Ice Spikes": {"id": 3, "samples": 20, "coverage_pct": 0.5},
-            "Oasis": {"id": 28, "samples": 21, "coverage_pct": 0.5},
+            "Forest": {"id": 7, "samples": 984, "coverage_pct": 24.0234},
+            "Ice Spikes": {"id": 3, "samples": 20, "coverage_pct": 0.4883},
+            "Oasis": {"id": 28, "samples": 20, "coverage_pct": 0.4883},
         },
         "relief": {
             "height_land": {"count": 3072, "p50": 80.0, "p95": 120.0, "p99": 140.0, "max": 180.0},
@@ -458,9 +458,11 @@ class WorldgenComparatorTests(unittest.TestCase):
         cand["windows"]["local_s1337_river_steps"]["hydrology"]["rasterized_water"]["raster_links_tested"] = 1
         cand["windows"]["local_s1337_river_steps"]["hydrology"]["rasterized_water"]["raster_links_connected"] = 1
 
-        # Biome distribution shift: Ice Spikes disappears, Oasis doubles.
+        # Biome distribution shift: redistribute Ice Spikes' 20 samples into Oasis (total stays 4096).
+        cand["windows"]["macro_s1337_origin"]["biomes"]["Ice Spikes"]["samples"] = 0
         cand["windows"]["macro_s1337_origin"]["biomes"]["Ice Spikes"]["coverage_pct"] = 0.0
-        cand["windows"]["macro_s1337_origin"]["biomes"]["Oasis"]["coverage_pct"] = 1.0
+        cand["windows"]["macro_s1337_origin"]["biomes"]["Oasis"]["samples"] = 40
+        cand["windows"]["macro_s1337_origin"]["biomes"]["Oasis"]["coverage_pct"] = round(100.0 * 40 / 4096, 4)
 
         # Recompute candidate aggregates so stored aggregates remain valid.
         cand["aggregates"] = {
@@ -685,6 +687,118 @@ class WorldgenComparatorTests(unittest.TestCase):
         rc, _, msgs = wa.compare_summaries(base, c_ovf, allow_partial=True)
         self.assertNotEqual(rc, 0)
         self.assertTrue(any("finite" in m for m in msgs))
+
+    def test_p2_01_biome_distribution_internal_completeness(self) -> None:
+        base = make_summary(3)
+
+        # 1. Deleting a non-zero biome (amputated distribution) fails strict AND partial.
+        c_del = make_summary(3)
+        del c_del["windows"]["macro_s1337_origin"]["biomes"]["Ice Spikes"]
+        for partial in (False, True):
+            rc, _, msgs = wa.compare_summaries(base, c_del, allow_partial=partial)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(any("biome samples sum" in m for m in msgs))
+
+        # 2. Sample sum < expected window samples fails strict AND partial.
+        c_low = make_summary(3)
+        c_low["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["samples"] = 1000
+        c_low["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["coverage_pct"] = round(100.0 * 1000 / 4096, 4)
+        rc, _, msgs = wa.compare_summaries(base, c_low, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("biome samples sum" in m for m in msgs))
+
+        # 3. Sample sum > expected window samples fails strict AND partial.
+        c_hi = make_summary(3)
+        c_hi["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["samples"] = 1048
+        c_hi["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["coverage_pct"] = round(100.0 * 1048 / 4096, 4)
+        rc, _, msgs = wa.compare_summaries(base, c_hi, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("biome samples sum" in m for m in msgs))
+
+        # 4. Missing samples field fails strict AND partial.
+        c_nosamp = make_summary(3)
+        del c_nosamp["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["samples"]
+        rc, _, msgs = wa.compare_summaries(base, c_nosamp, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("samples" in m for m in msgs))
+
+        # 5. Negative or wrong-typed samples fails strict AND partial.
+        for bad_s in (-1, True, 10.5, "1024"):
+            c_bads = make_summary(3)
+            c_bads["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["samples"] = bad_s
+            rc, _, msgs = wa.compare_summaries(base, c_bads, allow_partial=True)
+            self.assertNotEqual(rc, 0, f"bad samples={bad_s!r} must fail")
+            self.assertTrue(any("samples" in m for m in msgs))
+
+        # 6. coverage_pct inconsistent with samples fails strict AND partial.
+        c_badcov = make_summary(3)
+        c_badcov["windows"]["macro_s1337_origin"]["biomes"]["Ocean"]["coverage_pct"] = 25.5
+        rc, _, msgs = wa.compare_summaries(base, c_badcov, allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("inconsistent with samples" in m for m in msgs))
+
+        # 7. Valid distribution with 4-decimal rounding (non-exact thirds) passes.
+        c_round = make_summary(4)
+        c_round["windows"]["macro_s1337_origin"]["biomes"] = {
+            "Ocean": {"id": 4, "samples": 1365, "coverage_pct": round(100.0 * 1365 / 4096, 4)},
+            "Plains": {"id": 6, "samples": 1365, "coverage_pct": round(100.0 * 1365 / 4096, 4)},
+            "Forest": {"id": 7, "samples": 1366, "coverage_pct": round(100.0 * 1366 / 4096, 4)},
+        }
+        rc, _, msgs = wa.compare_summaries(base, c_round, allow_partial=False)
+        self.assertEqual(rc, 0, f"rounded valid distribution should pass, got {msgs}")
+
+        # 8. Valid distribution with 0-sample/0% biomes + brand-new v4 biome passes.
+        c_v4 = make_summary(4)
+        c_v4["windows"]["macro_s1337_origin"]["biomes"] = {
+            "Ocean": {"id": 4, "samples": 1024, "coverage_pct": 25.0},
+            "Plains": {"id": 6, "samples": 2000, "coverage_pct": round(100.0 * 2000 / 4096, 4)},
+            "Forest": {"id": 7, "samples": 984, "coverage_pct": round(100.0 * 984 / 4096, 4)},
+            "Ice Spikes": {"id": 3, "samples": 0, "coverage_pct": 0.0},
+            "Oasis": {"id": 28, "samples": 20, "coverage_pct": round(100.0 * 20 / 4096, 4)},
+            "Alpine Meadow": {"id": 31, "samples": 68, "coverage_pct": round(100.0 * 68 / 4096, 4)},
+        }
+        rc, report, msgs = wa.compare_summaries(base, c_v4, allow_partial=False)
+        self.assertEqual(rc, 0, f"v4 new biome + zero biome should pass, got {msgs}")
+        self.assertIn("Alpine Meadow", report)
+        self.assertIn("NEW", report)
+        self.assertIn("DISAPPEARED", report)
+
+    def test_p3_01_memory_bytes_none_in_partial_and_strict_modes(self) -> None:
+        # 1. memory_bytes=None in strict mode -> fails.
+        base = make_summary(3)
+        cand = make_summary(3)
+        cand["perf"]["1337"]["memory_bytes"] = None
+        rc_s, _, msgs_s = wa.compare_summaries(base, cand, allow_partial=False)
+        self.assertNotEqual(rc_s, 0)
+        self.assertTrue(any("memory_bytes" in m for m in msgs_s))
+
+        # 2. memory_bytes=None on candidate in partial mode -> succeeds with PARTIAL + missing.
+        rc_c, rep_c, msgs_c = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertEqual(rc_c, 0, f"expected partial pass, got {msgs_c}")
+        self.assertIn("PARTIAL COMPARISON", rep_c)
+        self.assertIn("| `1337` | `process_peak_rss` | `process_peak_rss` | 16000000 | missing | N/A |", rep_c)
+
+        # 3. memory_bytes=None on baseline in partial mode -> succeeds with PARTIAL + missing.
+        base_none = make_summary(3)
+        base_none["perf"]["1337"]["memory_bytes"] = None
+        rc_b, rep_b, msgs_b = wa.compare_summaries(base_none, make_summary(3), allow_partial=True)
+        self.assertEqual(rc_b, 0, f"expected partial pass, got {msgs_b}")
+        self.assertIn("PARTIAL COMPARISON", rep_b)
+        self.assertIn("| `1337` | `process_peak_rss` | `process_peak_rss` | missing | 16000000 | N/A |", rep_b)
+
+        # 4. memory_bytes=None on BOTH sides in partial mode -> succeeds with missing | missing | N/A.
+        rc_both, rep_both, msgs_both = wa.compare_summaries(base_none, cand, allow_partial=True)
+        self.assertEqual(rc_both, 0, f"expected partial pass, got {msgs_both}")
+        self.assertIn("PARTIAL COMPARISON", rep_both)
+        self.assertIn("| `1337` | `process_peak_rss` | `process_peak_rss` | missing | missing | N/A |", rep_both)
+
+        # 5. Malformed memory_bytes (list/str) in partial mode -> still fails.
+        for bad_mem in ([], "invalid", 123):
+            c_bad = make_summary(3)
+            c_bad["perf"]["1337"]["memory_bytes"] = bad_mem
+            rc_bad, _, msgs_bad = wa.compare_summaries(base, c_bad, allow_partial=True)
+            self.assertNotEqual(rc_bad, 0)
+            self.assertTrue(any("memory_bytes" in m for m in msgs_bad))
 
 
 if __name__ == "__main__":
