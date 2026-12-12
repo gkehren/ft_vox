@@ -34,6 +34,24 @@
 
 struct TerrainReliefTestAccess
 {
+	static void testExposure()
+	{
+		TerrainGenerator gen(1337);
+		auto material = [&](int y, float slope, BiomeType soil, int water) {
+			return gen.getVoxelTypeAt(0, y, 0, y, BIOME_MOUNTAINS, 0.f, slope, 0.f, soil, water);
+		};
+		CHECK(material(122, 1.f, BIOME_PLAINS, 64) == GRASS_TOP, "gentle mountain meadow");
+		CHECK(material(122, 4.f, BIOME_PLAINS, 64) != GRASS_TOP, "rock overrides borrowed grass");
+		CHECK(gen.getVoxelTypeAt(0, 121, 0, 122, BIOME_PLAINS, 0.f, 4.f, 1.f, BIOME_MOUNTAINS, 64) == STONE,
+			  "rock exposure continues into subsoil");
+		CHECK(material(180, 1.f, BIOME_BEACH, 64) == SNOW, "snow overrides sediment");
+		CHECK(material(110, 1.f, BIOME_BEACH, 112) == material(110, 1.f, BIOME_MOUNTAINS, 112),
+			  "elevated bed overrides sediment");
+		float zero = 0.f, raw = 144.f, finalHeight = 75.f, bank = -0.8f, wet = 0.6f;
+		TerrainGenerator::TerrainColumnBuffers b{&zero,&zero,&zero,&zero,&zero,&wet,&zero,&bank,&finalHeight,&raw};
+		CHECK(gen.evaluateBiomeAt(b, 0) == BIOME_SWAMP, "incised valley uses final height");
+	}
+
 	static TextureType waterSurface(const TerrainGenerator &gen, BiomeType owner, BiomeType soil)
 	{
 		return gen.getVoxelTypeAt(0, 64, 0, 60, owner, -0.6f, 0.f, -4.f, soil, 64);
@@ -261,13 +279,13 @@ void testRegionalEcology()
 		  riparianMoisture(1.f, 1.f) == 1.f, "bounded bank response");
 	CHECK(spruceAffinity(-0.4f) == 1.f && spruceAffinity(-0.35f) > 0.f &&
 		  spruceAffinity(-0.29f) == 0.f, "boreal species extend onto temperate soil");
-	const auto prairie = ecotone(BIOME_PLAINS, -0.05f, 0.f, 0.f, 80.f);
-	const auto forest = ecotone(BIOME_FOREST, 0.05f, 0.f, 0.f, 80.f);
+	const auto prairie = ecotone(BIOME_PLAINS, -0.05f, 0.f, 0.f);
+	const auto forest = ecotone(BIOME_FOREST, 0.05f, 0.f, 0.f);
 	CHECK(prairie.neighbor == BIOME_FOREST && forest.neighbor == BIOME_PLAINS &&
 		  prairie.weight > 0.f && prairie.weight < 0.5f &&
 		  std::abs(prairie.weight - forest.weight) < 1e-6f, "two-sided woodland transition");
-	CHECK(ecotone(BIOME_DESERT, -0.32f, 0.f, 0.f, 80.f).weight == 0.f &&
-		  ecotone(BIOME_PLAINS, -0.10f, 0.f, 0.f, 80.f).weight > 0.f,
+	CHECK(ecotone(BIOME_DESERT, -0.32f, 0.f, 0.f).weight == 0.f &&
+		  ecotone(BIOME_PLAINS, -0.10f, 0.f, 0.f).weight > 0.f,
 		  "dry margin is narrower than woodland margin");
 
 	const auto compatible = [](BiomeType a, BiomeType b) {
@@ -281,7 +299,7 @@ void testRegionalEcology()
 	{
 		CHECK(!compatible(protectedBiome, BIOME_PLAINS) && !compatible(BIOME_PLAINS, protectedBiome),
 			  "snow and shore policy stays local in both directions");
-		CHECK(ecotone(protectedBiome, 0.f, 0.f, 0.f, 72.f).weight == 0.f,
+		CHECK(ecotone(protectedBiome, 0.f, 0.f, 0.f).weight == 0.f,
 			  "protected lowland has no borrowed community");
 	}
 	TerrainGenerator gen(-54321);
@@ -316,6 +334,108 @@ void testRegionalEcology()
 	}
 	CHECK(snow > 50 && grass > 50 && edges > 0, "both sides of a live low-altitude boundary");
 
+}
+
+void testCommunityTransects()
+{
+	using namespace worldgen;
+	for (float t : {0.f, 0.6f})
+	{
+		float previous = 0.f;
+		for (int i = 0; i <= 240; ++i)
+		{
+			const float weight = mountainWeight(t, 108.f + i * 0.1f);
+			CHECK(weight >= previous && weight <= 1.f && weight - previous < 0.007f,
+				  "continuous mountain fraction on both sides");
+			previous = weight;
+		}
+		CHECK(previous == 1.f && mountainWeight(t, 120.f) == 0.5f, "mountain midpoint");
+	}
+	CHECK(lowland(0.6f, -0.5f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_DESERT &&
+		  lowland(0.6f, 0.f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_SAVANNA &&
+		  lowland(0.6f, 0.5f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_JUNGLE &&
+		  lowland(0.f, 0.1f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_FOREST,
+		  "mountain foot uses regional community");
+	TerrainGenerator warm(202607), cold(-54321);
+	const auto bank = warm.getTerrainSample(-392, 312);
+	CHECK(warm.sampleRelief(-392, 312).height > 120.f && bank.postErosionHeight < 102 &&
+		  bank.biome == BIOME_PLAINS && warm.generateChunk(-400, 304).biomes[136] == bank.biome,
+		  "deeply incised bank leaves mountain band");
+	// The same valley climbs out across the east shell of the bank chunk.
+	const auto west = warm.generateChunk(-400, 304);
+	const auto east = warm.generateChunk(-384, 304);
+	int exposed = 0;
+	for (int z = 0; z < CHUNK_SIZE; ++z)
+	{
+		const auto column = warm.getTerrainSample(-384, 304 + z);
+		const auto adjacent = warm.getTerrainSample(-385, 304 + z);
+		if (column.biome != BIOME_MOUNTAINS ||
+			std::abs(column.postErosionHeight - adjacent.postErosionHeight) <= 2) continue;
+		const int y = east.heightMap[z * CHUNK_SIZE];
+		const auto top = east.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE].type;
+		CHECK(top == STONE || top == GRAVEL || top == COBBLESTONE, "real cliff exposes rock");
+		CHECK(west.borderVoxels[(y + 1) * 18 * 18 + (z + 1) * 18 + 17] == top,
+			  "same cliff material in core and neighbor shell");
+		++exposed;
+	}
+	CHECK(exposed > 0, "incised valley includes a steep mountain edge");
+	TerrainGenerator ocean(1337);
+	const auto bed = ocean.getTerrainSample(0, 0);
+	const auto marine = ocean.generateChunk(0, 0);
+	const auto floor = marine.voxels[bed.postErosionHeight * 256].type;
+	CHECK(bed.biome == BIOME_OCEAN && (floor == SAND || floor == CLAY || floor == GRAVEL) &&
+		  marine.voxels[64 * 256].type == WATER, "marine bed and open water");
+	const auto frozen = cold.getTerrainSample(-808, -880);
+	const auto ice = cold.generateChunk(-816, -880);
+	CHECK(frozen.biome == BIOME_FROZEN_RIVER && frozen.waterLevel > 80 &&
+		  ice.voxels[frozen.waterLevel * 256 + 8].type == ICE &&
+		  ice.voxels[(frozen.waterLevel - 1) * 256 + 8].type == WATER &&
+		  ice.voxels[frozen.postErosionHeight * 256 + 8].type == GRAVEL,
+		  "elevated ice crust, water and canonical river bed");
+
+	struct Counts { int cactus{}, savannaCactus{}, savannaBamboo{}, grass{}, sand{}, bamboo{}, acacia{}, trees{}; };
+	auto survey = [](TerrainGenerator &gen, int x, int z) {
+		Counts n;
+		for (int dx = -32; dx <= 32; dx += 16)
+			for (int dz = -32; dz <= 32; dz += 16)
+			{
+				const auto chunk = gen.generateChunk(x + dx, z + dz);
+				for (int i = 0; i < 256; ++i)
+				{
+					const int y = chunk.heightMap[i];
+					const auto soil = chunk.voxels[256 * y + i].type;
+					n.grass += soil == GRASS_TOP;
+					n.sand += soil == SAND;
+					for (int k = y + 1; k < std::min(y + 20, CHUNK_HEIGHT); ++k)
+					{
+						const auto type = chunk.voxels[256 * k + i].type;
+						if (type == CACTUS)
+						{
+							++n.cactus;
+							n.savannaCactus += chunk.biomes[i] == BIOME_SAVANNA;
+							const auto below = chunk.voxels[256 * (k - 1) + i].type;
+							CHECK(below == CACTUS || below == SAND || below == RED_SAND, "cactus rooted in sand");
+						}
+						const bool bamboo = type == BAMBOO_STALK || type == BAMBOO_BLOCK;
+						n.bamboo += bamboo;
+						n.savannaBamboo += bamboo && chunk.biomes[i] == BIOME_SAVANNA;
+						n.acacia += type == ACACIA_LOG;
+						n.trees += type == OAK_LOG || type == BIRCH_LOG || type == SPRUCE_LOG;
+					}
+				}
+			}
+		return n;
+	};
+	const auto dry = survey(warm, 528, -576);
+	CHECK(dry.cactus && dry.sand && dry.grass, "desert and savanna soils with cactus");
+	const auto wet = survey(warm, 864, 128);
+	CHECK(dry.savannaCactus > 0 && wet.savannaBamboo > 0,
+		  "dry and humid sides extend different species into canonical savanna");
+	CHECK(wet.acacia && wet.bamboo, "savanna and bamboo species across transition");
+	const auto prairie = survey(cold, 320, -496), forest = survey(cold, 432, -352);
+	std::cout << "Prairie / forest logs " << prairie.trees << " / " << forest.trees << "\n";
+	CHECK(prairie.grass && forest.grass && forest.trees > prairie.trees && prairie.trees > 0,
+		  "woodland density increases from scattered prairie trees");
 }
 
 void testStructuralGrid()
@@ -1037,6 +1157,8 @@ int main()
 	testRegionalRelief();
 	testStructuralGrid();
 	testRegionalEcology();
+	testCommunityTransects();
+	TerrainReliefTestAccess::testExposure();
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();

@@ -39,7 +39,7 @@ High-level engine ownership remains documented in
 2. Calculate continuous heights and apply one deterministic thermal-erosion
    pass at block resolution. Compute base climate over this eroded relief,
    rasterize the drainage graph and add riparian moisture.
-3. Select biomes from climate, floristic variation, erosion, pre-channel
+3. Select biomes from climate, floristic variation, erosion, post-channel
    height, geological accents and river values. (Point and region queries share this exact
    canonical pipeline.)
 4. Produce the 16Ã—16 core height/color data and bounded 3D noise ranges.

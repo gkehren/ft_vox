@@ -55,6 +55,42 @@ inline BiomeType temperateForest(float moisture, float flora)
   return BIOME_FOREST;
 }
 
+inline BiomeType lowland(float t, float wet, float erosion, float flora,
+                          float weirdness, float h, float seaLevel)
+{
+  const float canopy = worldgen::woodlandScore(wet, erosion, flora);
+
+  if (t < -0.40f)
+  {
+    if (t < -0.64f && flora > 0.68f && wet < 0.f) return BIOME_ICE_SPIKES;
+    return canopy > -0.04f ? BIOME_SNOWY_TAIGA : BIOME_SNOWY_TUNDRA;
+  }
+  if (t > 0.38f)
+  {
+    if (wet < -0.22f)
+    {
+      if (weirdness > 0.44f && erosion < 0.10f) return BIOME_OASIS;
+      return erosion < -0.10f ? BIOME_BADLANDS : BIOME_DESERT;
+    }
+    if (wet < 0.11f) return BIOME_SAVANNA;
+    return flora > 0.18f ? BIOME_BAMBOO_JUNGLE : BIOME_JUNGLE;
+  }
+  if (wet > 0.30f && h < seaLevel + 17.f)
+  {
+    if (flora > 0.72f) return BIOME_MUSHROOM_FIELDS;
+    return t > 0.09f ? BIOME_MANGROVE_SWAMP : BIOME_SWAMP;
+  }
+  if (canopy > 0.f) return worldgen::temperateForest(wet, flora);
+  if (wet < -0.35f && t < 0.f) return BIOME_MOOR;
+  return flora > 0.32f ? BIOME_FLOWER_MEADOW : BIOME_PLAINS;
+}
+
+// Both sides use the same mountain fraction and lowland mixture.
+inline float mountainWeight(float temperature, float height)
+{
+  return temperature < -0.17f ? 0.f : blend(108.f, 132.f, height);
+}
+
 struct Ecotone
 {
   BiomeType neighbor;
@@ -63,7 +99,7 @@ struct Ecotone
 
 // Evaluate the adjacent community at this column, even when its nearest
 // canonical member is beyond the chunk halo. No neighbor chunk queries.
-inline Ecotone ecotone(BiomeType owner, float wet, float erosion, float flora, float height)
+inline Ecotone ecotone(BiomeType owner, float wet, float erosion, float flora)
 {
   const float canopy = woodlandScore(wet, erosion, flora);
   switch (owner)
@@ -83,9 +119,6 @@ inline Ecotone ecotone(BiomeType owner, float wet, float erosion, float flora, f
     return {flora > 0.18f ? BIOME_BAMBOO_JUNGLE : BIOME_JUNGLE, blend(0.01f, 0.21f, wet)};
   case BIOME_JUNGLE: case BIOME_BAMBOO_JUNGLE:
     return {BIOME_SAVANNA, 1.f - blend(0.01f, 0.21f, wet)};
-  case BIOME_MOUNTAINS:
-    return {canopy > 0.f ? temperateForest(wet, flora) : BIOME_PLAINS,
-            1.f - blend(120.f, 132.f, height)};
   default: return {owner, 0.f};
   }
 }

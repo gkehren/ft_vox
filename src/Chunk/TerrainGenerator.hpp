@@ -450,13 +450,13 @@ private:
     float *continental{nullptr};
     float *erosion{nullptr};
     float *peaksValleys{nullptr};
-    float *ridge{nullptr};
-    float *temperature{nullptr};
-    float *humidity{nullptr};
+    float *ridge{nullptr}; // ridge axis until relief, flora after climate
+    float *temperature{nullptr}; // local -> regional
+    float *humidity{nullptr}; // local -> base -> bank-enriched
     float *weirdness{nullptr};
-    float *river{nullptr};
+    float *river{nullptr}; // uplift -> regional air -> stage/bank
     float *heightMap{nullptr};
-    float *erosionTemp{nullptr};
+    float *erosionTemp{nullptr}; // fragmentation -> thermal scratch -> regional moisture -> pre-cut height
   };
 
   void sampleTerrainColumnFields(
@@ -493,6 +493,7 @@ private:
   BiomeType evaluateBiomeColumn(int worldX, int worldZ) const;
 
   // Vegetation generation
+  static BiomeType surfaceMaterial(int i, int x, int z, int seed);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
   void placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
