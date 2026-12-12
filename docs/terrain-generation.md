@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for Worldgen v4, generator version 5.
-See [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
+This document is the implementation reference for Worldgen v4, generator version 6.
+See [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
@@ -37,9 +37,10 @@ High-level engine ownership remains documented in
    chunks use 56Ã—56 with `EXT_CORE_OFFSET = 2 * maxFeatureRadius + 4` to cover
    the vegetation candidate ring).
 2. Calculate continuous heights and apply one deterministic thermal-erosion
-   pass at block resolution. Rasterize the drainage graph into this eroded relief.
-3. Select biomes from terrain band, temperature, humidity, weirdness, erosion,
-   relief, and river values. (Point and region queries share this exact
+   pass at block resolution. Compute base climate over this eroded relief,
+   rasterize the drainage graph and add riparian moisture.
+3. Select biomes from climate, floristic variation, erosion, post-channel
+   height, geological accents and river values. (Point and region queries share this exact
    canonical pipeline.)
 4. Produce the 16Ã—16 core height/color data and bounded 3D noise ranges.
 5. Fill voxel columns, carve caves, and assign deterministic aquifer fluids.
@@ -57,8 +58,9 @@ High-level engine ownership remains documented in
 | Erosion | Perlin FBm | 4 | 0.0008 | 1000 |
 | Peaks/valleys | OpenSimplex2 FBm + gradient warp | 6 | 0.0045 | 2000 |
 | Range axis | OpenSimplex2 signed zero contour | 1 | 1/1550 | 3000 |
-| Temperature | OpenSimplex2 FBm | 4 | 0.0007 | 6000 |
-| Humidity | OpenSimplex2 FBm | 4 | 0.0009 | 7000 |
+| Regional air / moisture / flora | OpenSimplex2 | 1 | 1/3100 | XOR 0x4791 / 0x53ad / 0x645b |
+| Local temperature | OpenSimplex2 FBm | 4 | 0.0007 | 6000 |
+| Local humidity | OpenSimplex2 FBm | 4 | 0.0009 | 7000 |
 | Weirdness | OpenSimplex2 FBm | 3 | 0.0015 | 8000 |
 | Surface density | OpenSimplex2 FBm | 2 | 0.015 | 6000 |
 | Cheese cave | OpenSimplex2 FBm | 2 | 0.020 | 4000 |
@@ -117,7 +119,7 @@ Actual water and biome classification still use the canonical height and
 channel rules, with no circular dependencies back into geography.
 
 Land/sea shape and regional relief are two independent inputs to
-`calculateHeightFloat`; the discrete biome never feeds back into its own
+`composeRelief`; the discrete biome never feeds back into its own
 height, so canonical queries cannot develop seams.
 
 - **Continental shelf**: `land = blend(-0.50, -0.18, continental)` drives the
@@ -131,8 +133,8 @@ height, so canonical queries cannot develop seams.
   separate erosion corridor cuts passes across them. See the [field contract
   and measurements](worldgen-v4-relief.md). After coastal classification,
   heights above 120 enter the mountain band. Biomes never drive height.
-- **Climate signatures** are continuous height modifiers sharing the same
-  fields the biome selector reads: arid duning + terracing, wetland
+- **Local climate noise** contributes to the regional climate and separately
+  drives continuous height modifiers including arid duning + terracing, wetland
   flattening, the oasis pond (saturating lerp toward âˆ’8 so the core keeps a
   real sub-sea water floor), and volcanic cones.
 - **Rivers** use `worldgen::Drainage` and `TerrainGenerator::shapeRivers`
@@ -140,9 +142,10 @@ height, so canonical queries cannot develop seams.
   biome maps. [Regional drainage](river-drainage-plan.md) describes the
   routing rules and diagnostic atlas.
 - **Surface palettes**: each `BiomeConfig` carries a `worldgen::Palette` and a
-  `worldgen::Decoration` set. A stochastic offset kernel blends surface
-  *materials* across biome boundaries without changing the canonical biome
-  per column; alpine regions mix diorite/andesite, volcanic cliffs blackstone.
+  `worldgen::Decoration` set. Continuous affinities blend color and select the surface
+  material and plant community with a world-coordinate hash. Snow and marine
+  policies stay local. The canonical biome still owns the subsoil and fluids.
+  On exposed rock, alpine regions mix diorite/andesite, volcanic cliffs blackstone.
 - **Features**: trees and props declare `worldgen::FeatureBounds`
   (`smallTree` r=4, `matureTree` r=8, `groundProp` r=3) with slope limits.
   Candidates are evaluated in world-aligned cells of 4 blocks with a halo
@@ -242,7 +245,7 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 1. Append the value before `BIOME_COUNT` in `src/utils.hpp`.
 2. Append its `biomeTypeString` entry.
 3. Add one `BiomeConfig` initializer in `TerrainGenerator::initBiomeConfigs`.
-4. Add a structured selection path in `determineBiome`.
+4. Add a structured selection path in `evaluateBiomeAt`.
 5. Add its map color to `GameUI::kBiomeColors`.
 6. Add or reuse a deterministic feature placer declared with
    `worldgen::FeatureBounds`, and choose its `Relief`/`Palette`/`Decoration`
@@ -308,9 +311,10 @@ biome consistency.
 
 Biome sampling is unified across the engine via a canonical erosion-aware pipeline:
 1. Sample the 2D terrain and climate noise graphs over the requested region padded with an erosion halo (minimum 2 cells) at block resolution (`erosionStep = 1.0f`).
-2. Calculate continuous heights via `calculateHeightFloat`.
+2. Calculate continuous heights via `composeRelief`.
 3. Apply deterministic thermal erosion (`applyCanonicalErosion`) at block resolution (`step = 1.0`).
-4. Select biomes using `determineBiome` with post-erosion height and clamped parameters.
+4. Compute regional climate, carve channels and enrich bank moisture in
+   `shapeRivers`. Select biomes using `evaluateBiomeAt`.
 
 - **Coordinate conventions (canonical)**: A continuous world position maps to
   a voxel column with `floor()` â€” everywhere: HUD, `getBiomeAt()`,

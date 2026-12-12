@@ -106,6 +106,7 @@ CHUNK_CPU_ALLOWED = {
     "BiomeRegionGrid.hpp",
     "TerrainGenerator.hpp",
     "TerrainProfiles.hpp",
+    "TerrainEcology.hpp",
     "Drainage.hpp",
 }
 

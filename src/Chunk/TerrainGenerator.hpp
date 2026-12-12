@@ -113,7 +113,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 5;
+  static constexpr uint32_t kGeneratorVersion = 6;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -369,6 +369,7 @@ private:
   FastNoise::SmartNode<FastNoise::Generator> m_ridgeNoise;
 
   // Biome noise
+  FastNoise::SmartNode<FastNoise::Generator> m_regionalClimate;
   FastNoise::SmartNode<FastNoise::Generator> m_temperatureNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_humidityNoise;
   FastNoise::SmartNode<FastNoise::Generator> m_weirdnessNoise; // For rare biomes
@@ -449,13 +450,13 @@ private:
     float *continental{nullptr};
     float *erosion{nullptr};
     float *peaksValleys{nullptr};
-    float *ridge{nullptr};
-    float *temperature{nullptr};
-    float *humidity{nullptr};
+    float *ridge{nullptr}; // ridge axis until relief, flora after climate
+    float *temperature{nullptr}; // local -> regional
+    float *humidity{nullptr}; // local -> base -> bank-enriched
     float *weirdness{nullptr};
-    float *river{nullptr};
+    float *river{nullptr}; // uplift -> regional air -> stage/bank
     float *heightMap{nullptr};
-    float *erosionTemp{nullptr};
+    float *erosionTemp{nullptr}; // fragmentation -> thermal scratch -> regional moisture -> pre-cut height
   };
 
   void sampleTerrainColumnFields(
@@ -491,11 +492,13 @@ private:
   // step = 1.0f). Private: external callers must use getBiomeAt().
   BiomeType evaluateBiomeColumn(int worldX, int worldZ) const;
 
-  // Biome determination
-  BiomeType determineBiome(float temperature, float humidity, float weirdness,
-                           float continental, float erosion, float pv, bool channel, int height) const;
-
   // Vegetation generation
+  struct SurfaceMaterial
+  {
+    BiomeType community;
+    bool sediment{false};
+  };
+  static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
   void placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
@@ -525,7 +528,7 @@ private:
   }
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
-  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density = -1.0f, BiomeType surfaceBiome = BIOME_COUNT, int waterLevel = SEA_LEVEL) const;
+  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density, SurfaceMaterial surface, int waterLevel) const;
 
   // =============================================
   // UTILITY FUNCTIONS

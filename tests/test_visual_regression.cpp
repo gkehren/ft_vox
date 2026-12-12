@@ -38,6 +38,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -3322,7 +3323,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode)
+							   WorldgenCameraMode cameraMode, bool ecology)
 {
 	struct BaselineView
 	{
@@ -3336,7 +3337,7 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		const char *category;
 	};
 
-	const BaselineView kViews[] = {
+	const BaselineView baselineViews[] = {
 		{"s1337_mountain_vista", 1337, {196.f, 152.f, -120.f}, 45.f, -10.f, 0.37f, 9, "mountain_range"},
 		{"s1337_river_steps", 1337, {464.f, 79.f, -232.f}, 110.f, -16.f, 0.39f, 8, "elevated_river_steps"},
 		{"s1337_river_lake", 1337, {45.f, 111.f, 78.f}, -115.f, -38.f, 0.39f, 8, "inland_terminal_lake"},
@@ -3346,6 +3347,16 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"s4217_volcanic_highland", 4217, {860.f, 150.f, -900.f}, 35.f, -12.f, 0.37f, 9, "rare_volcanic_massif"},
 		{"s863251_coastal_highland", 863251, {-3040.f, 118.f, 1340.f}, -145.f, -22.f, 0.38f, 9, "coast_highland_transition"},
 	};
+
+	const BaselineView ecologyViews[] = {
+		{"forest_prairie", -54321, {400.f, 132.f, -468.f}, 90.f, -32.f, 0.37f, 9, "forest_prairie"},
+		{"cold_temperate", -54321, {496.f, 116.f, -116.f}, 90.f, -34.f, 0.37f, 9, "cold_temperate"},
+		{"dry_wet", 202607, {864.f, 102.f, 92.f}, 90.f, -33.f, 0.37f, 9, "savanna_bamboo"},
+		{"mountain_lowland", -54321, {838.f, 169.f, 776.f}, 180.f, -19.f, 0.37f, 10, "mountain_lowland"},
+		{"riparian", 202607, {400.f, 114.f, 348.f}, 90.f, -35.f, 0.37f, 9, "riparian"},
+	};
+	const std::span<const BaselineView> kViews = ecology
+		? std::span<const BaselineView>(ecologyViews) : std::span<const BaselineView>(baselineViews);
 
 	const char *modeStr = (cameraMode == WorldgenCameraMode::Fixed) ? "fixed" : "adaptive";
 	std::error_code dirEc;
@@ -3565,6 +3576,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
+	bool ecology = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3581,6 +3593,8 @@ int main(int argc, char **argv)
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
+		else if (arg == "--worldgen-ecology")
+			ecology = true;
 		else if (arg == "--worldgen-baseline")
 			worldgenBaseline = true;
 		else if (arg == "--camera-mode" && i + 1 < argc)
@@ -3679,9 +3693,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline) {
+	if (worldgenBaseline || ecology) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;
