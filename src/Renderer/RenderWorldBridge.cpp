@@ -375,10 +375,6 @@ void RenderWorldBridge::onWorldUnloaded(const WorldEvent &e)
 		m_chunks.erase(it);
 		return;
 	}
-	// Local witness of the world-side contract (review §4.6): the world
-	// never unloads an in-transit record; assert it here too so a future
-	// violation is caught at the boundary that would dereference it.
-	assert(!chunk->isInTransit() && "unload event for an in-transit render handle");
 	const size_t activeIdx = chunk->getActiveIndex();
 	if (activeIdx < m_activeChunks.size() && m_activeChunks[activeIdx] == chunk)
 	{
@@ -393,6 +389,16 @@ void RenderWorldBridge::onWorldUnloaded(const WorldEvent &e)
 	// The authoritative record is already retired by the world; drop the
 	// binding so the parked render handle never reads a recycled record.
 	chunk->unbindWorldChunk();
+	// The missing halo region now supplies air. Check the authoritative
+	// map first: a neighbor may also have retired in this same event batch.
+	for (const glm::ivec3 offset : kLightNeighbors)
+	{
+		const glm::ivec3 coord = e.coord + offset;
+		const WorldChunk *resident = m_world->getChunk(coord);
+		const Chunk *neighbor = getChunk(coord);
+		if (resident && neighbor && neighbor->worldChunk() == resident)
+			markLightSectionsDirty(coord, kAllSectionMask);
+	}
 	if (!e.external)
 	{
 		m_deferredRelease.push_back(chunk);

@@ -569,7 +569,6 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
               ownerAtX ? (keyLo & 0xFF) : ((keyLo >> 8) & 0xFF));
           const TextureType quad_type = static_cast<TextureType>(originType);
           const glm::ivec3 quad_normal_dir = ownerAtX ? q : -q;
-          const glm::ivec3 quad_origin_voxel_coord = ownerAtX ? x : (x + q);
           const uint32_t originColor =
               ownerAtX ? static_cast<uint32_t>(keyLo >> 16)
                        : static_cast<uint32_t>(faceKeyHi[cell]);

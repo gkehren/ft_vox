@@ -90,6 +90,10 @@ struct RenderBridgeProbe
 		m.m_activeChunks.push_back(c);
 		c->setActiveIndex(m.m_activeChunks.size() - 1);
 	}
+	static size_t retireChunk(VoxelWorld &world, const glm::ivec3 &coord)
+	{
+		return world.retireChunks(std::span{&coord, 1});
+	}
 	// Issue #206 review: exercise the render-pool-exhaustion retry path. The
 	// world clamps loads by record slots and the adapter by render slots; the
 	// two budgets can disagree, so a Loaded event may arrive with no free
@@ -4312,23 +4316,51 @@ int main(int argc, char **argv)
 				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, shaft);
 
 				auto halo = std::make_unique<ChunkLightHalo>();
-				auto tunnelSky = [&] {
-					fillHalo(*halo, receiver, nullptr, shaft, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+				auto tunnelSky = [&](const Chunk *east) {
+					fillHalo(*halo, receiver, nullptr, east, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 					MeshBuildResult *mesh = buildWithHalo(*receiver, *halo);
 					const int sky = maxNibble(*mesh, [](const Vertex &v) { return (v.packedData >> 14) & 15u; },
 						14 * 16, 14 * 16, floorY * 16, (floorY + 1) * 16, 8 * 16, 9 * 16);
 					pool.release(mesh);
 					return sky;
 				};
-				CHECK(tunnelSky() == 10, "skylight shaft: light reaches the neighboring tunnel face");
+				CHECK(tunnelSky(shaft) == 10, "skylight shaft: light reaches the neighboring tunnel face");
 				receiver->takeDirtySections();
 				CHECK(manager.placeVoxel({19.5f, capY + .5f, 8.5f}, STONE), "skylight shaft: close the cap");
 				CHECK((receiver->takeDirtySections() & lowSection) != 0, "skylight shaft: closing dirties low mesh section");
-				CHECK(tunnelSky() == 0, "skylight shaft: closing darkens the tunnel");
+				CHECK(tunnelSky(shaft) == 0, "skylight shaft: closing darkens the tunnel");
 				receiver->setState(ChunkState::MESHED);
 				CHECK(manager.deleteVoxel({19.5f, capY + .5f, 8.5f}), "skylight shaft: reopen the cap");
 				CHECK((receiver->takeDirtySections() & lowSection) != 0, "skylight shaft: reopening dirties low mesh section");
-				CHECK(tunnelSky() == 10, "skylight shaft: reopening restores the light");
+				CHECK(tunnelSky(shaft) == 10, "skylight shaft: reopening restores the light");
+
+				// Close the shaft again and start building with that snapshot.
+				// Retiring the shaft makes the chunk across the border read as air.
+				CHECK(manager.placeVoxel({19.5f, capY + .5f, 8.5f}, STONE), "skylight unload: close the cap");
+				CHECK(tunnelSky(shaft) == 0, "skylight unload: loaded shaft blocks light");
+				MeshBuildResult *stale = buildWithHalo(*receiver, *halo);
+				receiver->takeDirtySections();
+				receiver->setState(ChunkState::MESHED);
+				receiver->setInTransit(true);
+				CHECK(RenderBridgeProbe::retireChunk(world, {1, 0, 0}) == 1, "skylight unload: retire shaft");
+				manager.processFinishedJobs();
+				CHECK(manager.getChunk({1, 0, 0}) == nullptr, "skylight unload: shaft removed from render residency");
+				CHECK(receiver->dirtySections() == kAllSectionMask && receiver->getState() == ChunkState::MESHED,
+					  "skylight unload: all sections stay dirty while the stale build is in flight");
+				RenderBridgeProbe::injectCompletedMeshJob(manager, receiver, stale);
+				manager.processFinishedJobs();
+				CHECK(receiver->getState() == ChunkState::GENERATED && receiver->dirtySections() == kAllSectionMask,
+					  "skylight unload: publishing the stale build re-arms every section");
+				CHECK(tunnelSky(nullptr) == 13, "skylight unload: missing shaft admits light");
+
+				receiver->takeDirtySections();
+				receiver->setState(ChunkState::MESHED);
+				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, shaft);
+				RenderBridgeProbe::injectCompletedGenChunk(manager, shaft);
+				manager.processFinishedJobs();
+				CHECK((receiver->dirtySections() & lowSection) != 0 && receiver->getState() == ChunkState::GENERATED,
+					  "skylight reload: the returning shaft invalidates the low mesh section");
+				CHECK(tunnelSky(shaft) == 0, "skylight reload: the returning shaft blocks light again");
 			}
 		}
 

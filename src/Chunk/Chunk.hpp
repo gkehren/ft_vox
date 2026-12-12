@@ -108,16 +108,16 @@ public:
 	{
 		assert(record != nullptr);
 		assert(!m_ownedWorld || !m_ownedWorld->hasVoxelStorage());
+		m_position = record->getPosition();
 		m_world = record;
 		m_active = record;
 	}
 	/// Drop the world binding (unload path); voxel access falls back to the
 	/// owned record (created lazily on next standalone use). The render state
-	/// (GPU ranges awaiting retirement) is untouched.
+	/// (GPU ranges awaiting retirement) is untouched. The world may already
+	/// have recycled the record, so keep the position cached at bind time.
 	void unbindWorldChunk()
 	{
-		if (m_active)
-			m_position = m_active->getPosition();
 		m_world = nullptr;
 		m_active = m_ownedWorld.get();
 	}

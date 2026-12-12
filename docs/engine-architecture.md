@@ -469,6 +469,46 @@ a boundary is split — a small, measured quad increase).
   (mid-section, Y boundary, chunk border, burst, spread) against
   whole-chunk rebuilds.
 
+
+#### Skylight halo measurements
+
+A retired chunk supplies air to the light halo. The render bridge marks all
+sections of its eight resident neighbors dirty. A neighbor with a running mesh
+or light-cache job keeps the mask until publication re-arms the build.
+
+Windows Release, MSVC 19.52, Ryzen 7 9800X3D. Compared the lighting and meshing
+code in `6ea8da0` and `d7682d9` on the same generated voxels with all eight
+neighbors present. With `FT_VOX_TELEMETRY=1`, run
+`test_mesh_facekey --bench-corpus 25 97 9` and `test_mesh_facekey --edit-bench 41`.
+The corpus covers 75 distinct chunks across seeds 1337, 4242 and 9001, for 675
+builds per version. Halo snapshot filling and terrain generation are outside
+the timed mesh build. Vertex and index totals count each chunk once and include
+opaque and water geometry.
+
+| Corpus | Median mesh build before → after | Vertices before → after | Indices before → after |
+| --- | ---: | ---: | ---: |
+| Least underground air (19 chunks) | 2.02 → 1.46 ms | 73,408 → 74,372 | 116,064 → 117,510 |
+| Most underground air (19 chunks) | 2.52 → 1.91 ms | 145,056 → 146,212 | 226,944 → 228,678 |
+| All 75 chunks | 2.33 → 1.73 ms | 453,312 → 458,848 | 708,900 → 717,204 |
+
+The two subsets are the bottom and top quartiles by air voxels 12 to 64 blocks
+below each column's heightmap. Their times are medians of the per-chunk medians.
+The overall row uses every build. The mean skylight stage fell from 0.821 to
+0.247 ms and overall mesh p95 fell from 2.97 to 2.41 ms. Across the corpus,
+vertices rose 1.22% and indices rose 1.17%.
+
+| Edit scenario | Median partial rebuild before → after | Median full rebuild before → after |
+| --- | ---: | ---: |
+| Surface placement | 1.63 → 1.11 ms | 2.48 → 1.98 ms |
+| Section boundary | 1.50 → 1.01 ms | 2.51 → 1.98 ms |
+| Chunk border | 1.61 → 1.12 ms | 2.49 → 1.99 ms |
+| Burst in one section | 1.25 → 0.77 ms | 2.49 → 1.98 ms |
+| Edits across eight sections | 2.53 → 2.04 ms | 2.52 → 1.99 ms |
+
+The dense skylight plane grows from 81 to 529 KiB per worker, an increase of
+448 KiB. These sizes cover the plane alone. The light flood queue reuses
+thread-local capacity that depends on the scene.
+
 ---
 
 ## 6. ChunkPool, record pool and ThreadPool
