@@ -99,14 +99,17 @@ substrate at `postErosionHeight` when submerged). It intentionally excludes 3D
 surface noise perturbation (`hasSurfacePerturbation`, e.g. mountains/badlands
 overhangs where `density != 0` at `y = postErosionHeight`), 3D caves/ravines,
 ores, and surface vegetation/boulders. When `--chunks N` is enabled,
-`voxel_audit_exact.surface_material_vs_chunk_parity` classifies every audited
-interior column against real generated chunk voxels at `y = ctx.postErosionHeight`:
-- Seed `1337` (256 cols): `219` exact matches (`85.55%`), `34` 3D-perturbation
-  divergences, `2` cave divergences, `0` decoration divergences, `1` remaining
-  mismatch (`0.39%`, e.g. surface boulder rock overwrite).
-- Seed `42` (256 cols): `148` exact matches (`57.81%`), `99` 3D-perturbation
-  divergences, `2` cave divergences, `0` decoration divergences, `7` remaining
-  mismatches (`2.73%`).
+`voxel_audit_exact.surface_material_vs_chunk_parity` audits 4 interior columns
+per chunk at `y = ctx.postErosionHeight` with mutually exclusive heuristic
+post-pass attribution (`classification_kind: "heuristic_post_pass_attribution"`):
+- Seed `1337` (256 cols): `219` `exact_matches` (`85.55%`), `34` `possible_3d_perturbation`,
+  `2` `possible_cave`, `0` `possible_decoration`, `1` `unexplained_mismatches` (`0.39%`).
+- Seed `42` (256 cols): `148` `exact_matches` (`57.81%`), `99` `possible_3d_perturbation`,
+  `2` `possible_cave`, `0` `possible_decoration`, `7` `unexplained_mismatches` (`2.73%`).
+Canonical 2D parity (including ecological community resolution with raw
+temperature/humidity and `ridge`, exact 1-block slope, and multi-tile `Halo=3`
+consistency) is verified independently by unit tests in `test_worldgen_analyzer.cpp`
+rather than relying on these heuristic counters.
 
 The analyzer writes three distinct geological/material diagnostics:
 

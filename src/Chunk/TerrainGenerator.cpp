@@ -2020,8 +2020,9 @@ TerrainGenerator::SurfaceContext TerrainGenerator::evaluateSurfaceContextAt(
 
   const uint32_t hash = treeHash(x, z, m_seed + 35000);
   const BiomeType surfaceBiome = resolveSurfaceBiome(
-      biome, height, altitude, t, wet,
-      buffers.erosion[extIndex], buffers.peaksValleys[extIndex],
+      biome, height, altitude,
+      buffers.temperature[extIndex], buffers.humidity[extIndex],
+      buffers.erosion[extIndex], buffers.ridge[extIndex],
       buffers.weirdness[extIndex], hash);
   const SurfaceMaterial mat = resolveSurfaceMaterial(
       biome, surfaceBiome, height, buffers.humidity[extIndex], riverVal, hash);

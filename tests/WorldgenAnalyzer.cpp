@@ -1792,10 +1792,10 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		int maxHeightDelta = 0;
 		size_t surfaceMatCompared = 0;
 		size_t surfaceMatMatches = 0;
-		size_t surfaceMatPerturb3d = 0;
-		size_t surfaceMatCave = 0;
-		size_t surfaceMatDecor = 0;
-		size_t surfaceMatRuleMismatch = 0;
+		size_t surfaceMatPossiblePerturb3d = 0;
+		size_t surfaceMatPossibleCave = 0;
+		size_t surfaceMatPossibleDecor = 0;
+		size_t surfaceMatUnexplained = 0;
 
 		ReusableChunkBuffers chunkBuf;
 		const auto vt0 = std::chrono::steady_clock::now();
@@ -1843,22 +1843,24 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					}
 					else if (ctx.hasSurfacePerturbation)
 					{
-						++surfaceMatPerturb3d;
+						++surfaceMatPossiblePerturb3d;
 					}
 					else if (actual == AIR || actual == WATER || actual == LAVA)
 					{
-						++surfaceMatCave;
+						++surfaceMatPossibleCave;
 					}
 					else if (isLogBlock(actual) || blockIsLeaves(actual) || isSmallVegBlock(actual) ||
-							 isGroundPropBlock(actual) || isAquaticVegBlock(actual) ||
-							 oreGroupOf(actual) >= 0 || actual == DIRT || actual == PACKED_ICE ||
+							 isAquaticVegBlock(actual) || oreGroupOf(actual) >= 0 ||
+							 actual == CACTUS || actual == BAMBOO_STALK ||
+							 actual == RED_MUSHROOM_BLOCK || actual == BROWN_MUSHROOM_BLOCK ||
+							 actual == MUSHROOM_STEM ||
 							 (actual >= TUBE_CORAL_BLOCK && actual <= HORN_CORAL_BLOCK))
 					{
-						++surfaceMatDecor;
+						++surfaceMatPossibleDecor;
 					}
 					else
 					{
-						++surfaceMatRuleMismatch;
+						++surfaceMatUnexplained;
 					}
 				}
 
@@ -1967,10 +1969,10 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		va.maxAbsHeightDelta = maxHeightDelta;
 		va.surfaceMaterialColumnsCompared = surfaceMatCompared;
 		va.surfaceMaterialExactMatches = surfaceMatMatches;
-		va.surfaceMaterialPerturb3dDivergences = surfaceMatPerturb3d;
-		va.surfaceMaterialCaveDivergences = surfaceMatCave;
-		va.surfaceMaterialDecorationDivergences = surfaceMatDecor;
-		va.surfaceMaterialRuleMismatches = surfaceMatRuleMismatch;
+		va.surfaceMaterialPossiblePerturb3d = surfaceMatPossiblePerturb3d;
+		va.surfaceMaterialPossibleCave = surfaceMatPossibleCave;
+		va.surfaceMaterialPossibleDecoration = surfaceMatPossibleDecor;
+		va.surfaceMaterialUnexplainedMismatches = surfaceMatUnexplained;
 		va.surfaceMaterialMatchPct = surfaceMatCompared
 										 ? 100.0 * static_cast<double>(surfaceMatMatches) /
 											   static_cast<double>(surfaceMatCompared)
@@ -2645,11 +2647,12 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << ",\"max_abs\":" << va.maxAbsHeightDelta << "},\n"
 		   << "    \"surface_material_vs_chunk_parity\": {\"columns_compared\":" << va.surfaceMaterialColumnsCompared
 		   << ",\"sampling_kind\":\"sampled_4_interior_columns_per_chunk_4_4_8_8_11_4_4_11\""
+		   << ",\"classification_kind\":\"heuristic_post_pass_attribution\""
 		   << ",\"exact_matches\":" << va.surfaceMaterialExactMatches
-		   << ",\"perturb_3d_divergences\":" << va.surfaceMaterialPerturb3dDivergences
-		   << ",\"cave_divergences\":" << va.surfaceMaterialCaveDivergences
-		   << ",\"decoration_divergences\":" << va.surfaceMaterialDecorationDivergences
-		   << ",\"material_rule_mismatches\":" << va.surfaceMaterialRuleMismatches
+		   << ",\"possible_3d_perturbation\":" << va.surfaceMaterialPossiblePerturb3d
+		   << ",\"possible_cave\":" << va.surfaceMaterialPossibleCave
+		   << ",\"possible_decoration\":" << va.surfaceMaterialPossibleDecoration
+		   << ",\"unexplained_mismatches\":" << va.surfaceMaterialUnexplainedMismatches
 		   << ",\"match_pct\":" << fmtNum(va.surfaceMaterialMatchPct, 2) << "}\n";
 	}
 	else

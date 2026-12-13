@@ -252,10 +252,10 @@ struct ChunkVoxelAudit
 	int maxAbsHeightDelta{0};
 	size_t surfaceMaterialColumnsCompared{0};
 	size_t surfaceMaterialExactMatches{0};
-	size_t surfaceMaterialPerturb3dDivergences{0};
-	size_t surfaceMaterialCaveDivergences{0};
-	size_t surfaceMaterialDecorationDivergences{0};
-	size_t surfaceMaterialRuleMismatches{0};
+	size_t surfaceMaterialPossiblePerturb3d{0};
+	size_t surfaceMaterialPossibleCave{0};
+	size_t surfaceMaterialPossibleDecoration{0};
+	size_t surfaceMaterialUnexplainedMismatches{0};
 	double surfaceMaterialMatchPct{0.0};
 	double auditMs{0.0};
 };

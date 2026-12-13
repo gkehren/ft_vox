@@ -90,6 +90,64 @@ struct TerrainReliefTestAccess
 		gen.calculateTerrainHeights(buffers, w, h);
 		return std::move(fields[8]);
 	}
+
+	// P2-01 regression: verify SurfaceContext::surfaceBiome matches generateChunkBatch's
+	// exact resolveSurfaceBiome(..., ridge, ...) arguments (raw temp/humidity + ridge),
+	// and explicitly cover columns where ridge vs peaksValleys produce different communities.
+	static void testSurfaceContextEcologyParity()
+	{
+		TerrainGenerator gen(202607);
+		constexpr int W = 32, H = 32;
+		constexpr int kStartX = 840, kStartZ = 70;
+		std::array<std::vector<float>, 10> fields;
+		for (auto &f : fields) f.resize(W * H);
+		TerrainGenerator::TerrainColumnBuffers buffers{
+			fields[0].data(), fields[1].data(), fields[2].data(), fields[3].data(),
+			fields[4].data(), fields[5].data(), fields[6].data(), fields[7].data(),
+			fields[8].data(), fields[9].data()};
+		constexpr int offset = static_cast<int>(TerrainGenerator::NOISE_OFFSET);
+		gen.sampleTerrainColumnFields(buffers, kStartX + offset, kStartZ + offset, W, H);
+		gen.calculateTerrainHeights(buffers, W, H);
+		gen.applyCanonicalErosion(buffers.heightMap, W, H, buffers.erosionTemp);
+		gen.shapeRivers(buffers, kStartX, kStartZ, W, H);
+
+		size_t checked = 0, ridgeVsPvDiffs = 0, mismatches = 0;
+		for (int z = 3; z < H - 3; ++z)
+		{
+			for (int x = 3; x < W - 3; ++x)
+			{
+				const int idx = z * W + x;
+				const int wx = kStartX + x, wz = kStartZ + z;
+				const BiomeType biome = gen.evaluateBiomeAt(buffers, idx);
+				const float altitude = buffers.heightMap[idx];
+				const int height = std::clamp(static_cast<int>(std::round(altitude)),
+											  1, CHUNK_HEIGHT - 32);
+				const uint32_t hash = TerrainGenerator::treeHash(wx, wz, 202607 + 35000);
+				const BiomeType chunkCommunity = TerrainGenerator::resolveSurfaceBiome(
+					biome, height, altitude,
+					buffers.temperature[idx], buffers.humidity[idx],
+					buffers.erosion[idx], buffers.ridge[idx],
+					buffers.weirdness[idx], hash);
+				const BiomeType wrongPvCommunity = TerrainGenerator::resolveSurfaceBiome(
+					biome, height, altitude,
+					std::clamp(buffers.temperature[idx], -1.0f, 1.0f),
+					std::clamp(buffers.humidity[idx], -1.0f, 1.0f),
+					buffers.erosion[idx], buffers.peaksValleys[idx],
+					buffers.weirdness[idx], hash);
+				if (chunkCommunity != wrongPvCommunity)
+					++ridgeVsPvDiffs;
+				const auto ctx = gen.sampleSurfaceContext(wx, wz);
+				++checked;
+				if (ctx.surfaceBiome != chunkCommunity)
+					++mismatches;
+			}
+		}
+		CHECK(checked > 500 && ridgeVsPvDiffs > 0,
+			  "ecology parity window covers columns where ridge vs peaksValleys diverge ("
+				  << ridgeVsPvDiffs << " columns)");
+		CHECK(mismatches == 0,
+			  "SurfaceContext::surfaceBiome matches generateChunkBatch (raw t/wet + ridge) on 100% of columns");
+	}
 };
 
 namespace
@@ -1275,19 +1333,19 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	CHECK(r1.hydrology.activeFlowSaturation.activeNodes == r1.hydrology.activeNodes,
 		  "activeFlowSaturation denominator matches activeNodes");
 
-	// P3-03 invariant: voxel audit denominators populated, zero 2D material-rule mismatches (P2-01).
+	// P3-01 / P3-03 invariant: voxel audit denominators populated and mutually exclusive.
 	CHECK(r1.voxelAudit.enabled && r1.voxelAudit.chunksSampled == 4 &&
 			  r1.voxelAudit.heightDeltaColumnsCompared == 16 &&
 			  r1.voxelAudit.surfaceMaterialColumnsCompared == 16 &&
-			  r1.voxelAudit.surfaceMaterialRuleMismatches == 0 &&
+			  r1.voxelAudit.surfaceMaterialUnexplainedMismatches == 0 &&
 			  r1.voxelAudit.surfaceMaterialExactMatches +
-					  r1.voxelAudit.surfaceMaterialPerturb3dDivergences +
-					  r1.voxelAudit.surfaceMaterialCaveDivergences +
-					  r1.voxelAudit.surfaceMaterialDecorationDivergences +
-					  r1.voxelAudit.surfaceMaterialRuleMismatches ==
+					  r1.voxelAudit.surfaceMaterialPossiblePerturb3d +
+					  r1.voxelAudit.surfaceMaterialPossibleCave +
+					  r1.voxelAudit.surfaceMaterialPossibleDecoration +
+					  r1.voxelAudit.surfaceMaterialUnexplainedMismatches ==
 				  r1.voxelAudit.surfaceMaterialColumnsCompared &&
 			  r1.voxelAudit.caveCandidateVoxels > 0,
-		  "voxel audit populates explicit denominators and classifies all surface divergences with 0 rule mismatches");
+		  "voxel audit populates explicit denominators with mutually exclusive heuristic counters");
 
 	// P3-05 invariant: longest chain deterministic.
 	CHECK(r1.hydrology.longestChain.present == r2.hydrology.longestChain.present &&
@@ -1921,6 +1979,74 @@ void testRegionalGeologyAndStrata()
 		CHECK(sawElevatedWater, "SurfaceContext captures elevated river effectiveWaterLevel > SEA_LEVEL");
 		CHECK(sawEcoBorrow, "SurfaceContext captures real ecological surfaceBiome transitions");
 		CHECK(sawSediment, "SurfaceContext captures real riverbank sediment deposits");
+
+		// 7d. True tiled path verification for sampleRegionTileImpl<3>() (P3-02):
+		// Dense domain of 40x40 at step=16 spans 640x640 > kMaxDenseDomainPoints (516^2),
+		// forcing multi-tile execution across negative & positive world coordinates.
+		{
+			auto sameSurfaceContext = [&](const TerrainGenerator::SurfaceContext &a,
+										  const TerrainGenerator::SurfaceContext &b) {
+				return a.biome == b.biome &&
+					   a.surfaceBiome == b.surfaceBiome &&
+					   a.sediment == b.sediment &&
+					   a.hasSurfacePerturbation == b.hasSurfacePerturbation &&
+					   a.postErosionHeight == b.postErosionHeight &&
+					   a.waterLevel == b.waterLevel &&
+					   a.effectiveWaterLevel == b.effectiveWaterLevel &&
+					   a.temperature == b.temperature &&
+					   a.humidity == b.humidity &&
+					   a.slope == b.slope &&
+					   sameGeology(a.geology, b.geology);
+			};
+
+			constexpr int kW = 40, kH = 40;
+			const BiomeRegionGrid tiledGrid = makeBiomeRegionGrid(-256.f, -192.f, 16.f, kW, kH);
+			std::vector<TerrainGenerator::SurfaceContext> regionCtxs;
+			TerrainGenerator::BiomeRegionStats regionStats{};
+			CHECK(gen.getSurfaceContextRegion(tiledGrid, regionCtxs, nullptr, {}, &regionStats),
+				  "tiled getSurfaceContextRegion succeeds");
+			CHECK(regionCtxs.size() == static_cast<size_t>(kW * kH) &&
+					  regionStats.denseTiles > 1 && regionStats.fallbackPixels == 0,
+				  "getSurfaceContextRegion actually exercises multi-tile Halo=3 path (tiles="
+					  << regionStats.denseTiles << ")");
+
+			// Also evaluate a sub-tile straddling internal tile boundaries.
+			const TerrainGenerator::BiomeRegionTile subTile{6, 6, 12, 12};
+			std::vector<TerrainGenerator::SurfaceContext> tileCtxs;
+			CHECK(gen.getSurfaceContextRegionTile(tiledGrid, subTile, tileCtxs) &&
+					  tileCtxs.size() == static_cast<size_t>(subTile.width * subTile.height),
+				  "getSurfaceContextRegionTile succeeds across tile boundary");
+
+			// Compare map corners, edges, internal tile borders (around x/z = 7,8,15,16),
+			// and interior negative/positive coordinates against point sampleSurfaceContext().
+			const std::array<std::pair<int, int>, 14> kProbePixels = {{
+				{0, 0}, {kW - 1, 0}, {0, kH - 1}, {kW - 1, kH - 1},
+				{7, 7}, {8, 7}, {7, 8}, {8, 8},
+				{15, 16}, {16, 15}, {16, 16},
+				{0, 17}, {17, 0}, {25, 29}
+			}};
+			for (const auto &[px, pz] : kProbePixels)
+			{
+				const glm::ivec2 col = tiledGrid.columnAt(px, pz);
+				const auto ptCtx = gen.sampleSurfaceContext(col.x, col.y);
+				const auto &regCtx = regionCtxs[static_cast<size_t>(pz * kW + px)];
+				CHECK(sameSurfaceContext(ptCtx, regCtx) &&
+						  gen.sampleSurfaceBlock(col.x, col.y, ptCtx) ==
+							  gen.sampleSurfaceBlock(col.x, col.y, regCtx),
+					  "tiled SurfaceContext matches point query bit-for-bit at pixel ("
+						  << px << "," << pz << ") world (" << col.x << "," << col.y << ")");
+				if (px >= subTile.x && px < subTile.x + subTile.width &&
+					pz >= subTile.z && pz < subTile.z + subTile.height)
+				{
+					const auto &subCtx = tileCtxs[static_cast<size_t>(
+						(pz - subTile.z) * subTile.width + (px - subTile.x))];
+					CHECK(sameSurfaceContext(ptCtx, subCtx) &&
+							  gen.sampleSurfaceBlock(col.x, col.y, ptCtx) ==
+								  gen.sampleSurfaceBlock(col.x, col.y, subCtx),
+						  "getSurfaceContextRegionTile matches point & full region across tile seam");
+				}
+			}
+		}
 	}
 
 	// 8. Worker cache accounting includes geology stencil and stays well within 256 KiB.
@@ -1945,6 +2071,7 @@ int main()
 	testCommunityTransects();
 	testRegionalGeologyAndStrata();
 	TerrainReliefTestAccess::testExposure();
+	TerrainReliefTestAccess::testSurfaceContextEcologyParity();
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
