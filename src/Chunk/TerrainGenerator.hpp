@@ -14,6 +14,7 @@
 #include <Chunk/TerrainProfiles.hpp>
 #include <Chunk/Drainage.hpp>
 #include <Chunk/Geology.hpp>
+#include <Chunk/Vegetation.hpp>
 #include <Chunk/ChunkBorders.hpp>
 #include <Block/BlockTraits.hpp>
 
@@ -64,6 +65,7 @@ struct ChunkGenerationTarget
   std::span<int, CHUNK_SIZE * CHUNK_SIZE> heightMap;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors;
+  worldgen::VoxelAttemptRecorder *attemptRecorder{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -114,7 +116,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 8;
+  static constexpr uint32_t kGeneratorVersion = 9;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -137,6 +139,13 @@ public:
                          const ChunkGenerationTarget &target);
   ChunkData generateChunkProfiled(int chunkX, int chunkZ,
                                   TerrainGenerationProfile &profile);
+  // CPU-only diagnostic overload (P3-01 / P3-04): generates the chunk identically
+  // to generateChunkInto() and appends every accepted Matern tree anchor whose
+  // center lies inside [chunkX, chunkX + CHUNK_SIZE) x [chunkZ, chunkZ + CHUNK_SIZE).
+  // Zero cost in normal generation when unused.
+  void generateChunkIntoWithAnchors(int chunkX, int chunkZ,
+                                    const ChunkGenerationTarget &target,
+                                    std::vector<worldgen::AcceptedTreeAnchor> &outAnchors);
 
   // Getter for thread-local generator to avoid redundant node graph setup
   static TerrainGenerator &getThreadLocal(int seed);
@@ -188,6 +197,13 @@ public:
   // Independent of climate; shared by surface materials, landmarks, caves and ores.
   worldgen::GeologySample sampleGeology(int worldX, int worldZ) const;
 
+  // Multi-scale forest stand composition fields (Phase G / #345).
+  // Stateless, deterministic from (seed, worldX, worldZ) only.
+  worldgen::ForestStandSample sampleForestStand(int worldX, int worldZ) const
+  {
+    return worldgen::sampleForestStand(worldX, worldZ, m_seed);
+  }
+
   // Continuous structural surface before thermal redistribution and river
   // carving. Slope is the maximum absolute cardinal rise over one block.
   struct ReliefSample
@@ -223,6 +239,7 @@ public:
   static constexpr size_t drainageCacheBytes() { return worldgen::kDrainageCacheBytes; }
   static size_t provinceCacheBytes();
   static constexpr size_t geologyCacheBytes() { return worldgen::geologyCacheBytes(); }
+  static size_t generationScratchBytes();
   static size_t workerCacheBytes() { return drainageCacheBytes() + provinceCacheBytes() + geologyCacheBytes(); }
 
   // Optional early-exit hook polled between region tiles; return true to
@@ -402,6 +419,7 @@ public:
 
 private:
   friend struct TerrainReliefTestAccess; // Inspect the production grid before thermal erosion.
+  friend struct TerrainVegetationTestAccess; // Inspect individual feature placers & bounds.
   // =============================================
   // NOISE GENERATORS
   // =============================================
@@ -457,6 +475,8 @@ private:
   // Generation parameters
   int m_seed;
   TerrainGenerationProfile *m_activeProfile{nullptr};
+  std::vector<worldgen::AcceptedTreeAnchor> *m_activeAnchorSink{nullptr};
+  worldgen::StructuralOccupancyStats *m_activeOccupancyStats{nullptr};
 
   // Biome configurations (static)
   static std::array<BiomeConfig, BIOME_COUNT> s_biomeConfigs;
@@ -555,32 +575,87 @@ private:
       BiomeType biome, BiomeType surfaceBiome, int height,
       float humidity, float river, uint32_t hash);
   static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
+  struct VegHaloCtx;
+  void placeBoulder(const ChunkGenerationTarget &, int x, int y, int z, TextureType rock,
+                    int radius, const worldgen::SupportGrid5x5 &support);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
+  int placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                         int baseY, worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
+                         int worldX, int worldZ, uint32_t hash,
+                         const worldgen::SupportGrid5x5 *support = nullptr,
+                         const worldgen::HaloQueryFn *halo = nullptr);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
-  void placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placePalmTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeBamboo(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeGiantMushroom(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
-  void placeIceSpike(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
+  int placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                   worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                   const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                         uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                         const worldgen::HaloQueryFn *halo = nullptr);
+  int placeBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                     worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                     const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                           uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                           const worldgen::HaloQueryFn *halo = nullptr);
+  int placeSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                      const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                            uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                            const worldgen::HaloQueryFn *halo = nullptr);
+  int placeJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                      const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                            uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                            const worldgen::HaloQueryFn *halo = nullptr);
+  int placeAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                      const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                            uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                            const worldgen::HaloQueryFn *halo = nullptr);
+  int placeDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                       const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                             const worldgen::HaloQueryFn *halo = nullptr);
+  int placeCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                      const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                            uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                            const worldgen::HaloQueryFn *halo = nullptr);
+  int placeRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                       const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                             const worldgen::HaloQueryFn *halo = nullptr);
+  int placePalmTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                    const worldgen::SupportGrid5x5 *support = nullptr,
+                    const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                        worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr,
+                        const worldgen::HaloQueryFn *halo = nullptr);
+  int placeMatureMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                              uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr,
+                              const worldgen::HaloQueryFn *halo = nullptr);
+  int placeBamboo(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                  const worldgen::SupportGrid5x5 *support = nullptr,
+                  const worldgen::HaloQueryFn *halo = nullptr);
+  int placeGiantMushroom(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                         const worldgen::SupportGrid5x5 *support = nullptr,
+                         const worldgen::HaloQueryFn *halo = nullptr);
+  int placeIceSpike(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
+                    const worldgen::SupportGrid5x5 *support = nullptr,
+                    const worldgen::HaloQueryFn *halo = nullptr);
 
   // Per-tree deterministic RNG from world position
   static inline uint32_t treeHash(int worldX, int worldZ, int seed)
   {
-    uint32_t h = (static_cast<uint32_t>(worldX) * 374761393u +
-                  static_cast<uint32_t>(worldZ) * 668265263u) ^
-                 static_cast<uint32_t>(seed);
-    h ^= h >> 16;
-    h *= 0x45d9f3bu;
-    h ^= h >> 16;
-    return h;
+    return worldgen::featureHash(worldX, worldZ, seed);
   }
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
@@ -597,6 +672,24 @@ private:
   inline int getColumnIndex(int x, int z) const
   {
     return z * CHUNK_SIZE + x;
+  }
+
+  // Spatial chunk+shell clipping helper; delegates replacement filtering to VoxelReplacePolicy.
+  inline bool setVoxelWithPolicy(const ChunkGenerationTarget &data, int x, int y, int z,
+                                 TextureType type, worldgen::VoxelReplacePolicy policy)
+  {
+    if (data.attemptRecorder && data.attemptRecorder->onAttempt)
+      data.attemptRecorder->onAttempt(data.attemptRecorder->ctx, x, y, z, type);
+    if (x < -1 || x > CHUNK_SIZE || z < -1 || z > CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT)
+      return false;
+    const auto old = featureVoxel(data, x, y, z);
+    if (!worldgen::canReplaceVoxel(old, policy))
+      return false;
+    if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE)
+      data.voxels[getVoxelIndex(x, y, z)].type = static_cast<uint8_t>(type);
+    else
+      data.borders->mutableAt(x, y, z) = static_cast<uint8_t>(type);
+    return true;
   }
 
   // A feature writes the core and its meshing shell through the same path.
@@ -619,5 +712,66 @@ private:
       return static_cast<TextureType>(data.voxels[getVoxelIndex(x, y, z)].type);
     return static_cast<TextureType>(data.borders->at(x, y, z));
   }
+
+  // Chunk-independent structural availability & spine pre-validation helpers (P2-01, P2-02, P2-03).
+  inline bool canOccupyStructural(const ChunkGenerationTarget &data,
+                                  const worldgen::HaloQueryFn *halo,
+                                  int px, int py, int pz,
+                                  TextureType selfType,
+                                  worldgen::VoxelReplacePolicy policy) const
+  {
+    if (py < 0 || py >= CHUNK_HEIGHT)
+      return false;
+    if (halo)
+    {
+      if (selfType != AIR && halo->matchesBlock(px, py, pz, selfType))
+        return true;
+      return halo->available(px, py, pz, policy);
+    }
+    if (px < -1 || px > CHUNK_SIZE || pz < -1 || pz > CHUNK_SIZE)
+      return true;
+    const auto old = featureVoxel(data, px, py, pz);
+    if (selfType != AIR && old == selfType)
+      return true;
+    return worldgen::canReplaceVoxel(old, policy);
+  }
+
+  inline bool validateVerticalTrunk(const ChunkGenerationTarget &data,
+                                    const worldgen::HaloQueryFn *halo,
+                                    int px, int baseY, int pz,
+                                    int startRelY, int topRelY,
+                                    TextureType logType,
+                                    worldgen::VoxelReplacePolicy policy) const
+  {
+    for (int y = startRelY; y < topRelY; ++y)
+    {
+      if (!canOccupyStructural(data, halo, px, baseY + y, pz, logType, policy))
+        return false;
+    }
+    return true;
+  }
+
+  inline bool validateTwoByTwoTrunk(const ChunkGenerationTarget &data,
+                                    const worldgen::HaloQueryFn *halo,
+                                    int px, int baseY, int pz,
+                                    const worldgen::SupportGrid5x5 &sg,
+                                    int minAllowedY, int colTopMain, int colTopOther,
+                                    TextureType logType) const
+  {
+    for (int dz = 0; dz <= 1; ++dz)
+      for (int dx = 0; dx <= 1; ++dx)
+      {
+        const auto &cell = sg.at(dx, dz);
+        if (!cell.valid())
+          return false;
+        const int sY = std::max(minAllowedY, static_cast<int>(cell.deltaY) + 1);
+        const int cTop = (dx == 0 && dz == 0) ? colTopMain : colTopOther;
+        if (!validateVerticalTrunk(data, halo, px + dx, baseY, pz + dz,
+                                   sY, cTop, logType, worldgen::VoxelReplacePolicy::DryWood))
+          return false;
+      }
+    return true;
+  }
+
   void placeMatureTree(const ChunkGenerationTarget &, int, int, int, BiomeType, uint32_t);
 };
