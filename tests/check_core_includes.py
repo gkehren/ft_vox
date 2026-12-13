@@ -108,6 +108,7 @@ CHUNK_CPU_ALLOWED = {
     "TerrainProfiles.hpp",
     "TerrainEcology.hpp",
     "Drainage.hpp",
+    "Geology.hpp",
 }
 
 # Render-coupled — NEVER allowed from the core, in any phase: these pull

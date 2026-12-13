@@ -264,6 +264,17 @@ struct PointOfInterest
 	std::string detail;
 };
 
+struct GeologyMetrics
+{
+	size_t uniqueProvinceSites{0};
+	std::array<double, worldgen::kGeologyProvinceCount> provinceCoveragePct{};
+	QuantileStats hardness{};
+	QuantileStats karstPotential{};
+	QuantileStats volcanicPotential{};
+	QuantileStats mineralRichness{};
+	QuantileStats strataOffset{};
+};
+
 struct AnalyzerReport
 {
 	static constexpr int kSchemaVersion = 3;
@@ -296,6 +307,7 @@ struct AnalyzerReport
 
 	ReliefMetrics relief{};
 	HydrologyMetrics hydrology{};
+	GeologyMetrics geology{};
 	ChunkVoxelAudit voxelAudit{};
 	std::vector<PointOfInterest> pois;
 };
@@ -337,6 +349,7 @@ struct PerfBenchmarkReport
 	TerrainGenerationProfile stageProfile{};
 	size_t drainageCacheBytesPerWorker{0};
 	size_t provinceCacheBytesPerWorker{0};
+	size_t geologyCacheBytesPerWorker{0};
 	size_t workerCacheBytesPerWorker{0};
 	size_t denseScratchCapBytes{0};
 	size_t tiledScratchCapBytes{0};

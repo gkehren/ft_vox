@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for Worldgen v4, generator version 7.
-See [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
+This document is the implementation reference for Worldgen v4, generator version 8.
+See [Phase F geology](worldgen-v4-geology.md), [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).

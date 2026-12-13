@@ -1923,6 +1923,51 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	}
 
 	// -----------------------------------------------------------------------
+	// 5b. Regional geology metrics (Phase F / #344)
+	// -----------------------------------------------------------------------
+	std::vector<worldgen::GeologySample> geologySamples(N);
+	{
+		std::array<size_t, worldgen::kGeologyProvinceCount> provCounts{};
+		std::vector<uint32_t> siteIds;
+		siteIds.reserve(N);
+		std::vector<double> hardnessVals, karstVals, volcVals, mineralVals, strataVals;
+		hardnessVals.reserve(N);
+		karstVals.reserve(N);
+		volcVals.reserve(N);
+		mineralVals.reserve(N);
+		strataVals.reserve(N);
+
+		for (int z = 0; z < H; ++z)
+		{
+			for (int x = 0; x < W; ++x)
+			{
+				const size_t idx = static_cast<size_t>(z * W + x);
+				const glm::ivec2 col = grid.columnAt(x, z);
+				const auto g = gen.sampleGeology(col.x, col.y);
+				geologySamples[idx] = g;
+				++provCounts[static_cast<size_t>(g.dominant)];
+				siteIds.push_back(g.provinceId);
+				hardnessVals.push_back(static_cast<double>(g.hardness));
+				karstVals.push_back(static_cast<double>(g.karstPotential));
+				volcVals.push_back(static_cast<double>(g.volcanicPotential));
+				mineralVals.push_back(static_cast<double>(g.mineralRichness));
+				strataVals.push_back(static_cast<double>(g.strataOffset));
+			}
+		}
+		std::sort(siteIds.begin(), siteIds.end());
+		siteIds.erase(std::unique(siteIds.begin(), siteIds.end()), siteIds.end());
+		outReport.geology.uniqueProvinceSites = siteIds.size();
+		const double invN = N > 0 ? 100.0 / static_cast<double>(N) : 0.0;
+		for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
+			outReport.geology.provinceCoveragePct[p] = static_cast<double>(provCounts[p]) * invN;
+		outReport.geology.hardness = computeQuantiles(hardnessVals);
+		outReport.geology.karstPotential = computeQuantiles(karstVals);
+		outReport.geology.volcanicPotential = computeQuantiles(volcVals);
+		outReport.geology.mineralRichness = computeQuantiles(mineralVals);
+		outReport.geology.strataOffset = computeQuantiles(strataVals);
+	}
+
+	// -----------------------------------------------------------------------
 	// 6. Write outputs if outDir is provided
 	// -----------------------------------------------------------------------
 	if (!config.outDir.empty())
@@ -1956,13 +2001,16 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			if (!csv) { outError = "cannot open samples.csv"; return false; }
 			csv << "x,z,post_erosion_height,biome,relief,continentality,erosion,weirdness,"
 				   "temperature,humidity,water_level,region_id,geology_id,feature_mask,"
-				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor,runoff,discharge,active\n";
+				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor,runoff,discharge,active,"
+				   "geology_province,hardness,karst_potential,volcanic_potential,mineral_richness,strata_offset\n";
 			for (int z = 0; z < H; ++z)
 			{
 				for (int x = 0; x < W; ++x)
 				{
 					const glm::ivec2 col = grid.columnAt(x, z);
-					const auto &s = samples[static_cast<size_t>(z * W + x)];
+					const size_t idx = static_cast<size_t>(z * W + x);
+					const auto &s = samples[idx];
+					const auto &g = geologySamples[idx];
 					const int cx = worldgen::drainageCell(col.x);
 					const int cz = worldgen::drainageCell(col.y);
 					const auto node = gen.drainageNode(cx, cz);
@@ -1980,7 +2028,9 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						<< next.x << ',' << next.z << ',' << node.flow << ','
 						<< node.terminal() << ',' << s.uplift << ',' << s.fragmentation
 						<< ',' << s.landFactor << ',' << s.shelfFactor << ',' << node.runoff
-						<< ',' << node.discharge << ',' << isActiveDrainageNode(node) << '\n';
+						<< ',' << node.discharge << ',' << isActiveDrainageNode(node) << ','
+						<< int(g.dominant) << ',' << g.hardness << ',' << g.karstPotential << ','
+						<< g.volcanicPotential << ',' << g.mineralRichness << ',' << g.strataOffset << '\n';
 				}
 			}
 			if (!csv) { outError = "failed writing samples.csv"; return false; }
@@ -1995,6 +2045,39 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			std::vector<uint8_t> biomeImg(N * 3, 0);
 			std::vector<uint8_t> reliefImg(N * 3, 0);
 			std::vector<uint8_t> drainageImg(N * 3, 0);
+			std::vector<uint8_t> geologyImg(N * 3, 0);
+			std::vector<uint8_t> materialImg(N * 3, 0);
+
+			static constexpr std::array<std::array<double, 3>, worldgen::kGeologyProvinceCount> kGeoColors = {{
+				{204.0, 138.0,  86.0}, // Sedimentary: warm terracotta/ochre
+				{210.0, 152.0, 150.0}, // Granitic: rose/pink granite
+				{108.0, 126.0, 150.0}, // Metamorphic: cool alpine slate
+				{ 74.0,  52.0,  62.0}, // Volcanic: dark basalt-crimson
+				{216.0, 212.0, 192.0}, // Karst: pale limestone
+			}};
+			auto rockColor = [](TextureType t) -> std::array<uint8_t, 3> {
+				switch (t)
+				{
+				case STONE:             return {136, 136, 136};
+				case ANDESITE:          return {114, 118, 124};
+				case DIORITE:           return {214, 214, 210};
+				case GRANITE:           return {166, 116,  98};
+				case TUFF:              return {104, 108,  98};
+				case DEEPSLATE:         return { 76,  78,  86};
+				case BASALT:            return { 68,  66,  74};
+				case BLACKSTONE:        return { 46,  42,  50};
+				case SANDSTONE:         return {218, 200, 148};
+				case RED_SANDSTONE:     return {184, 100,  46};
+				case TERRACOTTA:        return {152,  94,  68};
+				case ORANGE_TERRACOTTA: return {164,  84,  38};
+				case RED_TERRACOTTA:    return {142,  60,  46};
+				case YELLOW_TERRACOTTA: return {186, 134,  36};
+				case BROWN_TERRACOTTA:  return { 78,  52,  36};
+				case WHITE_TERRACOTTA:  return {210, 178, 162};
+				case DRIPSTONE_BLOCK:   return {134, 108,  92};
+				default:                return {128, 128, 128};
+				}
+			};
 
 			const double lx = -0.57735, ly = 0.57735, lz = -0.57735;
 			const double zScale = std::max(1.0, 2.0 / std::sqrt(static_cast<double>(config.step)));
@@ -2065,6 +2148,36 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 												   std::clamp(double(s.postErosionHeight - 50) / 140.0, 0.25, 1.0));
 						setPixel(drainageImg, W, H, x, z, {g, g, g});
 					}
+
+					const auto &g = geologySamples[i];
+					double gr = 0.0, gg = 0.0, gb = 0.0;
+					for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
+					{
+						gr += g.weights[p] * kGeoColors[p][0];
+						gg += g.weights[p] * kGeoColors[p][1];
+						gb += g.weights[p] * kGeoColors[p][2];
+					}
+					const double geoShade = isOceanBiome(s.biome) ? 0.55 : (0.55 + 0.45 * shade);
+					setPixel(geologyImg, W, H, x, z, {
+						clampByte(gr * geoShade),
+						clampByte(gg * geoShade),
+						clampByte(gb * geoShade)});
+
+					if (isOceanBiome(s.biome) || (s.waterLevel > 0 && s.postErosionHeight < s.waterLevel))
+					{
+						setPixel(materialImg, W, H, x, z, {24, 52, 88});
+					}
+					else
+					{
+						const TextureType rock = (s.biome == BIOME_BADLANDS)
+							? worldgen::badlandsStrataAt(s.postErosionHeight, g)
+							: worldgen::rockStrataAt(s.postErosionHeight, g, s.biome, 0.0f, true);
+						const auto rc = rockColor(rock);
+						setPixel(materialImg, W, H, x, z, {
+							clampByte(rc[0] * shade),
+							clampByte(rc[1] * shade),
+							clampByte(rc[2] * shade)});
+					}
 				}
 			}
 
@@ -2104,6 +2217,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				{"biome.png", &biomeImg},
 				{"relief_profile.png", &reliefImg},
 				{"drainage.png", &drainageImg},
+				{"geology.png", &geologyImg},
+				{"materials.png", &materialImg},
 			};
 			for (const auto &[name, buf] : kMaps)
 			{
@@ -2164,7 +2279,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"relief_profile\": {\"populated\": true, \"kind\": \"canonical_relief_weights\"},\n"
 	   << "    \"drainage\": {\"populated\": true, \"kind\": \"exact_drainage_graph_and_channels\"},\n"
 	   << "    \"regions\": {\"populated\": true, \"kind\": \"canonical_2d\"},\n"
-	   << "    \"geology\": {\"populated\": false, \"status\": \"reserved_v4_phase_f\"},\n"
+	   << "    \"geology\": {\"populated\": true, \"kind\": \"regional_provinces_and_strata_fields\"},\n"
 	   << "    \"features\": {\"populated\": false, \"status\": \"reserved_v4_phase_g_h\"}\n"
 	   << "  },\n"
 	   << "  \"fragmentation\": {\n"
@@ -2232,6 +2347,24 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << (k + 1 < r.relief.meanProfileWeight.size() ? "," : "");
 	}
 	os << "}\n  },\n";
+
+	const auto &g = r.geology;
+	os << "  \"geology\": {\n"
+	   << "    \"unique_province_sites\": " << g.uniqueProvinceSites << ",\n"
+	   << "    \"province_coverage_pct\": {";
+	for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
+	{
+		os << "\"" << worldgen::geologyProvinceName(static_cast<worldgen::GeologyProvince>(p))
+		   << "\":" << fmtNum(g.provinceCoveragePct[p], 4)
+		   << (p + 1 < worldgen::kGeologyProvinceCount ? "," : "");
+	}
+	os << "},\n"
+	   << "    \"hardness\": "; writeQuantilesJson(os, g.hardness, 4); os << ",\n"
+	   << "    \"karst_potential\": "; writeQuantilesJson(os, g.karstPotential, 4); os << ",\n"
+	   << "    \"volcanic_potential\": "; writeQuantilesJson(os, g.volcanicPotential, 4); os << ",\n"
+	   << "    \"mineral_richness\": "; writeQuantilesJson(os, g.mineralRichness, 4); os << ",\n"
+	   << "    \"strata_offset\": "; writeQuantilesJson(os, g.strataOffset, 4); os << "\n"
+	   << "  },\n";
 
 	const auto &h = r.hydrology;
 	os << "  \"hydrology\": {\n"
@@ -2646,6 +2779,7 @@ PerfBenchmarkReport runPerfBenchmark(const PerfBenchmarkConfig &config)
 
 	out.drainageCacheBytesPerWorker = TerrainGenerator::drainageCacheBytes();
 	out.provinceCacheBytesPerWorker = TerrainGenerator::provinceCacheBytes();
+	out.geologyCacheBytesPerWorker = TerrainGenerator::geologyCacheBytes();
 	out.workerCacheBytesPerWorker = TerrainGenerator::workerCacheBytes();
 	out.denseScratchCapBytes = TerrainGenerator::kMaxDenseDomainPoints *
 							   TerrainGenerator::kBiomeRegionScratchFields * sizeof(float);
@@ -2920,6 +3054,7 @@ std::string formatPerfJson(const PerfBenchmarkReport &r)
 	   << "  \"memory_bytes\": {\n"
 	   << "    \"drainage_cache_per_worker\": " << r.drainageCacheBytesPerWorker << ",\n"
 	   << "    \"province_cache_per_worker\": " << r.provinceCacheBytesPerWorker << ",\n"
+	   << "    \"geology_cache_per_worker\": " << r.geologyCacheBytesPerWorker << ",\n"
 	   << "    \"worldgen_cache_total_per_worker\": " << r.workerCacheBytesPerWorker << ",\n"
 	   << "    \"biome_region_dense_scratch_cap\": " << r.denseScratchCapBytes << ",\n"
 	   << "    \"biome_region_tiled_scratch_cap\": " << r.tiledScratchCapBytes << ",\n"
@@ -2988,6 +3123,7 @@ std::string formatPerfMarkdown(const PerfBenchmarkReport &r)
 	   << "- Drainage cache per worker: `" << (r.drainageCacheBytesPerWorker / 1024) << " KiB` ("
 	   << r.drainageCacheBytesPerWorker << " bytes)\n"
 	   << "- Province cache per worker: `" << r.provinceCacheBytesPerWorker << " bytes`\n"
+	   << "- Geology cache per worker: `" << r.geologyCacheBytesPerWorker << " bytes`\n"
 	   << "- Total worker caches per worker: `" << (r.workerCacheBytesPerWorker / 1024) << " KiB` ("
 	   << r.workerCacheBytesPerWorker << " bytes)\n"
 	   << "- Biome region dense scratch cap: `" << (r.denseScratchCapBytes / (1024 * 1024))

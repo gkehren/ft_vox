@@ -3233,6 +3233,105 @@ static void testBiomeRegionMultiStepAndZoomConsistency()
 			  << totalUniqueChunks << " unique chunks generated via cache)\n";
 }
 
+static void testRegionalGeologyVoxelContinuity()
+{
+	auto isStrataBand = [](uint8_t t) {
+		return t == TERRACOTTA || t == ORANGE_TERRACOTTA || t == YELLOW_TERRACOTTA ||
+			   t == RED_TERRACOTTA || t == BROWN_TERRACOTTA || t == WHITE_TERRACOTTA ||
+			   t == RED_SANDSTONE;
+	};
+
+	// 1. Real generated Badlands chunks across a chunk boundary (seed 42).
+	TerrainGenerator gen42(42);
+	int badlandsX = 0, badlandsZ = 0;
+	bool foundBadlands = false;
+	for (int cz = -2048; cz <= 2048 && !foundBadlands; cz += 64)
+	{
+		for (int cx = -2048; cx <= 2048 && !foundBadlands; cx += 64)
+		{
+			if (gen42.getBiomeAt(cx + 15, cz + 8) == BIOME_BADLANDS &&
+				gen42.getBiomeAt(cx + 16, cz + 8) == BIOME_BADLANDS)
+			{
+				badlandsX = cx;
+				badlandsZ = cz;
+				foundBadlands = true;
+			}
+		}
+	}
+	CHECK(foundBadlands, "located real badlands chunk boundary on seed 42");
+	if (foundBadlands)
+	{
+		const ChunkData west = gen42.generateChunk(badlandsX, badlandsZ);
+		const ChunkData east = gen42.generateChunk(badlandsX + CHUNK_SIZE, badlandsZ);
+		size_t strataPairs = 0, strataMatches = 0, smoothDipMatches = 0, shellMismatches = 0;
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+		{
+			if (west.biomes[z * CHUNK_SIZE + 15] != BIOME_BADLANDS ||
+				east.biomes[z * CHUNK_SIZE + 0] != BIOME_BADLANDS)
+				continue;
+			const int maxY = std::min(west.heightMap[z * CHUNK_SIZE + 15],
+									  east.heightMap[z * CHUNK_SIZE + 0]) - 1;
+			for (int y = 66; y < maxY; ++y)
+			{
+				const uint8_t wv = west.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + 15].type;
+				const uint8_t ev = east.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + 0].type;
+				const uint8_t evDn = east.voxels[(y - 1) * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + 0].type;
+				const uint8_t evUp = east.voxels[(y + 1) * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + 0].type;
+				const uint8_t wb = west.borderVoxels[(y + 1) * 18 * 18 + (z + 1) * 18 + 17];
+				if (isStrataBand(wv) && isStrataBand(ev))
+				{
+					++strataPairs;
+					if (wv == ev) ++strataMatches;
+					if (wv == ev || wv == evDn || wv == evUp) ++smoothDipMatches;
+					if (wb != ev && ev != GOLD_ORE && ev != COAL_ORE && ev != IRON_ORE && ev != COPPER_ORE)
+						++shellMismatches;
+				}
+			}
+		}
+		CHECK(strataPairs >= 32, "badlands chunk boundary sampled terracotta strata pairs");
+		const double ratio = strataPairs > 0 ? static_cast<double>(strataMatches) / static_cast<double>(strataPairs) : 0.0;
+		const double dipRatio = strataPairs > 0 ? static_cast<double>(smoothDipMatches) / static_cast<double>(strataPairs) : 0.0;
+		CHECK(ratio >= 0.65, "real badlands strata stay coherent across chunk boundary");
+		CHECK(dipRatio >= 0.95, "real badlands strata transitions across chunk boundary are smooth (<=1 block dip)");
+		CHECK(shellMismatches == 0, "badlands border shell matches neighbor strata voxels");
+		std::cout << "geology badlands continuity: (" << badlandsX << "," << badlandsZ
+				  << ") pairs=" << strataPairs << " exact=" << (ratio * 100.0)
+				  << "% smooth_dip=" << (dipRatio * 100.0) << "%\n";
+	}
+
+	// 2. Real mountain rock faces reflect distinct regional geology provinces.
+	TerrainGenerator gen1337(1337);
+	bool foundGraniticMountain = false, foundVolcanicRegion = false;
+	for (int cz = -4096; cz <= 4096 && (!foundGraniticMountain || !foundVolcanicRegion); cz += 128)
+	{
+		for (int cx = -4096; cx <= 4096 && (!foundGraniticMountain || !foundVolcanicRegion); cx += 128)
+		{
+			const auto s = gen1337.getTerrainSample(cx + 8, cz + 8);
+			const auto g = gen1337.sampleGeology(cx + 8, cz + 8);
+			if (!foundGraniticMountain && s.biome == BIOME_MOUNTAINS &&
+				g.dominant == worldgen::GeologyProvince::Granitic)
+			{
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				size_t graniticVoxels = 0;
+				for (const auto &v : c.voxels)
+					if (v.type == GRANITE || v.type == DIORITE) ++graniticVoxels;
+				if (graniticVoxels > 500) foundGraniticMountain = true;
+			}
+			if (!foundVolcanicRegion && s.postErosionHeight >= 80 &&
+				(s.biome == BIOME_VOLCANIC || g.dominant == worldgen::GeologyProvince::Volcanic))
+			{
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				size_t volcanicVoxels = 0;
+				for (const auto &v : c.voxels)
+					if (v.type == BASALT || v.type == BLACKSTONE) ++volcanicVoxels;
+				if (volcanicVoxels > 200) foundVolcanicRegion = true;
+			}
+		}
+	}
+	CHECK(foundGraniticMountain, "granitic mountain chunk exposes coherent granite/diorite mass");
+	CHECK(foundVolcanicRegion, "volcanic province/region exposes coherent basalt/blackstone rock");
+}
+
 // ---------------------------------------------------------------------------
 
 int main(int argc, char **argv)
@@ -3284,6 +3383,7 @@ int main(int argc, char **argv)
 	testOasisPonds();
 	testPhase5AquaticPolish();
 	testPhase4Underground();
+	testRegionalGeologyVoxelContinuity();
 	testWorldInvariants();
 
 	if (testmain::fails != 0)
