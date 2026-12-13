@@ -322,6 +322,15 @@ public:
                               const BiomeCancelCheck &shouldCancel = {},
                               BiomeRegionStats *outStats = nullptr) const;
 
+  // Canonical solid terrain surface block at (worldX, worldZ) using the same
+  // getVoxelTypeAt path as chunk generation (terrestrial surface on dry columns,
+  // underwater substrate at postErosionHeight when submerged; excludes 3D caves
+  // and vegetation).
+  TextureType sampleSurfaceBlock(int worldX, int worldZ,
+                                 const TerrainSample &sample,
+                                 const worldgen::GeologySample &geology,
+                                 float slope) const;
+
   // Batch biome sampling for map visualization. `grid` is the single source
   // of truth for the pixel <-> world <-> voxel-column mapping (see
   // BiomeRegionGrid.hpp). Output is row-major, outBiomes[grid.width * z + x].

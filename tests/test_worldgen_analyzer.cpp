@@ -124,6 +124,7 @@ struct AnchorHashes
 	uint64_t sampleHash{0};
 	uint64_t drainageHash{0};
 	uint64_t geographyHash{0};
+	uint64_t geologyHash{0};
 };
 
 AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
@@ -139,6 +140,7 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 
 	CanonicalFnv64 sh;
 	CanonicalFnv64 gh;
+	CanonicalFnv64 geoh;
 	for (const auto &[ox, oz] : std::array<std::pair<int, int>, 4>{{{0, 0}, {7, 7}, {15, 0}, {0, 15}}})
 	{
 		const auto s = gen.getTerrainSample(cx + ox, cz + oz);
@@ -167,6 +169,21 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 		gh.f32(s.fragmentation);
 		gh.f32(s.landFactor);
 		gh.f32(s.shelfFactor);
+
+		geoh.u32(geo.provinceId);
+		geoh.u8(static_cast<uint8_t>(geo.dominant));
+		for (float w : geo.weights) geoh.f32(w);
+		geoh.f32(geo.strataDipX);
+		geoh.f32(geo.strataDipZ);
+		geoh.f32(geo.strataWarp);
+		geoh.f32(geo.hardness);
+		geoh.f32(geo.karstPotential);
+		geoh.f32(geo.volcanicPotential);
+		geoh.f32(geo.mineralRichness);
+		geoh.f32(geo.strataOffset);
+		geoh.f32(geo.macroPatch);
+		geoh.f32(geo.mesoPatch);
+		geoh.f32(geo.finePatch);
 	}
 
 	CanonicalFnv64 dh;
@@ -183,7 +200,7 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 			dh.f32(n.firstGrade); dh.f32(n.lastGrade);
 		}
 	}
-	return {ch.h, sh.h, dh.h, gh.h};
+	return {ch.h, sh.h, dh.h, gh.h, geoh.h};
 }
 
 bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
@@ -230,19 +247,22 @@ void testV8NonRegression()
 		uint64_t expectedSampleHash;
 		uint64_t expectedDrainageHash;
 		uint64_t expectedGeographyHash;
+		uint64_t expectedGeologyHash;
 	};
 
 	// Captured with Phase F regional geology & strata (MSVC 14.52 x64 Release).
 	// Sample, drainage, and geography hashes remain bit-for-bit identical to v7.
+	// chunkHash and geologyHash updated after P2-01 (deep ore-host substrate),
+	// P3-01 (unbiased 32-bit province roll), and P3-04 (gravel-dominant coral reef bed).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0x3ad8b54713d9ce2aull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull},
-		{1337, 288, -32, "s1337_mountains", 0xfe12c9aaabb0f69aull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull},
-		{1337, 464, -224, "s1337_river_steps", 0x6819ad9f49aff469ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x72963a0f1a2d15e0ull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull},
-		{42, 384, 560, "s42_badlands", 0xa146585a6e36095aull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull},
-		{42, 0, 0, "s42_forest", 0xbd4b31b0666efbceull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0xfa47740c2130c882ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x526a272d0e77e542ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull},
+		{1337, 0, 0, "s1337_origin", 0x19d71c3e2821a6e8ull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull, 0x726e8b3d7ecd9572ull},
+		{1337, 288, -32, "s1337_mountains", 0x78f29e8ccaf4e262ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull, 0xab8b7e48fee2457bull},
+		{1337, 464, -224, "s1337_river_steps", 0x251c2262605bf5caull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull, 0x9ba8d0315ac057c5ull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0xb02f98c8259168b8ull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
+		{42, 384, 560, "s42_badlands", 0x1c1c7207f571ceb7ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
+		{42, 0, 0, "s42_forest", 0xf2ad0448dc593619ull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x65ae12aa1d85e550ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull, 0x48c2a36a64772d62ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0xc0ab38ee72b216eeull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -253,13 +273,15 @@ void testV8NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches v7 reference: " << a.label << " got " << std::hex << forward[i].chunkHash << std::dec);
+			  "chunk fingerprint matches v8 reference: " << a.label << " got 0x" << std::hex << forward[i].chunkHash << "ull" << std::dec);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
 			  "TerrainSample fingerprint matches v7 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
 			  "DrainageNode fingerprint matches v7 reference: " << a.label << " got 0x" << std::hex << forward[i].drainageHash << "ull" << std::dec);
 		CHECK(forward[i].geographyHash == a.expectedGeographyHash,
 			  "Geography fingerprint matches v7 reference: " << a.label);
+		CHECK(forward[i].geologyHash == a.expectedGeologyHash,
+			  "Geology fingerprint matches v8 reference: " << a.label << " got 0x" << std::hex << forward[i].geologyHash << "ull" << std::dec);
 #endif
 	}
 
@@ -271,6 +293,7 @@ void testV8NonRegression()
 		// Interleave a different seed on the same thread before re-evaluating.
 		TerrainGenerator noiseGen(a.seed ^ 0x5A5A);
 		(void)noiseGen.getTerrainSample(a.cx + 123, a.cz - 77);
+		(void)noiseGen.sampleGeology(a.cx + 123, a.cz - 77);
 		if ((rev & 1u) == 0u)
 			TerrainGenerator::resetDiagnosticCaches();
 
@@ -279,7 +302,8 @@ void testV8NonRegression()
 		CHECK(again.chunkHash == forward[rev].chunkHash &&
 				  again.sampleHash == forward[rev].sampleHash &&
 				  again.drainageHash == forward[rev].drainageHash &&
-				  again.geographyHash == forward[rev].geographyHash,
+				  again.geographyHash == forward[rev].geographyHash &&
+				  again.geologyHash == forward[rev].geologyHash,
 			  "order, cache-reset, and cross-seed interleaving invariance: " << a.label);
 	}
 }
@@ -1254,8 +1278,10 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	// P3-03 invariant: voxel audit denominators populated.
 	CHECK(r1.voxelAudit.enabled && r1.voxelAudit.chunksSampled == 4 &&
 			  r1.voxelAudit.heightDeltaColumnsCompared == 16 &&
+			  r1.voxelAudit.surfaceMaterialColumnsCompared == 16 &&
+			  r1.voxelAudit.surfaceMaterialMatchPct >= 75.0 &&
 			  r1.voxelAudit.caveCandidateVoxels > 0,
-		  "voxel audit populates explicit denominators");
+		  "voxel audit populates explicit denominators and surface material parity");
 
 	// P3-05 invariant: longest chain deterministic.
 	CHECK(r1.hydrology.longestChain.present == r2.hydrology.longestChain.present &&
@@ -1266,7 +1292,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 
 	const char *kFiles[] = {
 		"report.json", "summary.md", "samples.csv",
-		"provinces.png", "geography.png", "geology.png", "materials.png",
+		"provinces.png", "geography.png", "geology.png", "potential_lithology.png", "materials.png",
 		"height.png", "shaded_relief.png", "continentality.png",
 		"climate.png", "biome.png", "relief_profile.png", "drainage.png"};
 	constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
@@ -1447,31 +1473,47 @@ void testLakeMeasurementSeparation()
 
 void testRegionalGeologyAndStrata()
 {
+	auto sameGeology = [](const worldgen::GeologySample &a, const worldgen::GeologySample &b) {
+		return a.provinceId == b.provinceId &&
+			   a.dominant == b.dominant &&
+			   a.weights == b.weights &&
+			   a.strataDipX == b.strataDipX &&
+			   a.strataDipZ == b.strataDipZ &&
+			   a.strataWarp == b.strataWarp &&
+			   a.hardness == b.hardness &&
+			   a.karstPotential == b.karstPotential &&
+			   a.volcanicPotential == b.volcanicPotential &&
+			   a.mineralRichness == b.mineralRichness &&
+			   a.strataOffset == b.strataOffset &&
+			   a.macroPatch == b.macroPatch &&
+			   a.mesoPatch == b.mesoPatch &&
+			   a.finePatch == b.finePatch;
+	};
+
 	TerrainGenerator gen(1337);
 	TerrainGenerator gen2(1337);
 
-	// 1. Determinism, cache-reset invariance, and negative coordinate support.
-	const std::array<std::pair<int, int>, 8> kCoords = {{
+	// 1. Determinism, cache-reset invariance, multi-seed interleaving, order independence,
+	//    negative/distant coordinates, and full GeologySample field coverage (P3-03).
+	const std::array<std::pair<int, int>, 10> kCoords = {{
 		{0, 0}, {-1, -1}, {-16, 16}, {15, -17},
-		{-500000, -500000}, {500000, -123456}, {-1280, 1280}, {2560, -2560}
+		{-500000, -500000}, {500000, -123456}, {-2000000, 1500000},
+		{-1280, 1280}, {2560, -2560}, {1181, 492}
 	}};
-	for (const auto &[x, z] : kCoords)
+	std::array<worldgen::GeologySample, 10> refSamples{};
+	for (size_t i = 0; i < kCoords.size(); ++i)
 	{
+		const auto [x, z] = kCoords[i];
 		const auto a = gen.sampleGeology(x, z);
+		refSamples[i] = a;
 		TerrainGenerator::resetDiagnosticCaches();
 		const auto b = gen2.sampleGeology(x, z);
-		CHECK(a.provinceId != 0 && a.provinceId == b.provinceId &&
-				  a.dominant == b.dominant &&
-				  a.weights == b.weights &&
-				  a.strataOffset == b.strataOffset &&
-				  a.macroPatch == b.macroPatch &&
-				  a.mesoPatch == b.mesoPatch &&
-				  a.finePatch == b.finePatch &&
-				  a.hardness == b.hardness &&
-				  a.karstPotential == b.karstPotential &&
-				  a.volcanicPotential == b.volcanicPotential &&
-				  a.mineralRichness == b.mineralRichness,
-			  "sampleGeology is deterministic and cache-reset invariant");
+		CHECK(a.provinceId != 0 && sameGeology(a, b),
+			  "sampleGeology is deterministic across all fields and cache resets");
+		CHECK(worldgen::geologyProvinceId(x, z, 1337) == a.provinceId,
+			  "geologyProvinceId matches sampleGeology.provinceId");
+		CHECK(gen.getTerrainSample(x, z).geologyId == a.provinceId,
+			  "TerrainSample.geologyId matches sampleGeology.provinceId");
 
 		float sum = 0.f;
 		for (float w : a.weights)
@@ -1480,17 +1522,98 @@ void testRegionalGeologyAndStrata()
 			sum += w;
 		}
 		CHECK(std::abs(sum - 1.f) < 1e-4f, "geology province weights sum to 1");
-		CHECK(a.hardness >= 0.f && a.hardness <= 1.f &&
+		CHECK(a.strataDipX >= -0.1601f && a.strataDipX <= 0.1601f &&
+				  a.strataDipZ >= -0.1601f && a.strataDipZ <= 0.1601f &&
+				  a.strataWarp >= 0.f && a.strataWarp <= 1.f &&
+				  a.hardness >= 0.f && a.hardness <= 1.f &&
 				  a.karstPotential >= 0.f && a.karstPotential <= 1.f &&
 				  a.volcanicPotential >= 0.f && a.volcanicPotential <= 1.f &&
 				  a.mineralRichness >= -1.f && a.mineralRichness <= 1.f &&
 				  a.macroPatch >= -1.f && a.macroPatch <= 1.f &&
 				  a.mesoPatch >= -1.f && a.mesoPatch <= 1.f &&
 				  a.finePatch >= -1.f && a.finePatch <= 1.f,
-			  "geology trait fields remain in documented bounds");
+			  "all geology trait fields remain in documented bounds");
 	}
 
-	// 2. All 5 geological provinces reachable across a macro window and independent of climate.
+	// Reverse + dispersed order + multi-seed interleaving on the same thread (no manual reset).
+	TerrainGenerator gen42(42);
+	TerrainGenerator genNeg(-54321);
+	const std::array<size_t, 10> kDispersedOrder = {9, 2, 7, 0, 5, 8, 1, 6, 3, 4};
+	for (size_t idx : kDispersedOrder)
+	{
+		const auto [x, z] = kCoords[idx];
+		(void)gen42.sampleGeology(x, z);
+		(void)genNeg.sampleGeology(x + 17, z - 31);
+		const auto cur = gen.sampleGeology(x, z);
+		CHECK(sameGeology(cur, refSamples[idx]),
+			  "sampleGeology survives dispersed order and multi-seed interleaving on same thread");
+		CHECK(worldgen::geologyProvinceId(x, z, 1337) == refSamples[idx].provinceId,
+			  "geologyProvinceId survives multi-seed interleaving");
+	}
+
+	// Concurrent multi-thread evaluation (4 threads, mixed seeds and reverse/forward orders).
+	{
+		bool threadOk[4] = {true, true, true, true};
+		std::thread workers[4];
+		for (int t = 0; t < 4; ++t)
+		{
+			workers[t] = std::thread([&, t]() {
+				TerrainGenerator local1337(1337);
+				TerrainGenerator localOther(1337 + t * 97 + 1);
+				for (int iter = 0; iter < 4; ++iter)
+				{
+					if ((iter + t) % 2 == 0)
+						TerrainGenerator::resetDiagnosticCaches();
+					for (size_t step = 0; step < kCoords.size(); ++step)
+					{
+						const size_t i = (t & 1) ? (kCoords.size() - 1 - step) : step;
+						const auto [x, z] = kCoords[i];
+						(void)localOther.sampleGeology(x + t * 19, z - t * 23);
+						const auto got = local1337.sampleGeology(x, z);
+						if (!sameGeology(got, refSamples[i]) ||
+							worldgen::geologyProvinceId(x, z, 1337) != refSamples[i].provinceId)
+							threadOk[t] = false;
+					}
+				}
+			});
+		}
+		for (auto &w : workers) w.join();
+		CHECK(threadOk[0] && threadOk[1] && threadOk[2] && threadOk[3],
+			  "sampleGeology and geologyProvinceId are deterministic across concurrent threads");
+	}
+
+	// 2. Unbiased province site distribution across 6,400 independent Voronoi sites (P3-01).
+	{
+		std::array<size_t, worldgen::kGeologyProvinceCount> siteCounts{};
+		constexpr int kSeeds[4] = {1337, 42, 863251, -54321};
+		constexpr int kGridHalf = 20; // 40 x 40 = 1600 sites per seed -> 6400 total
+		size_t totalSites = 0;
+		for (int seed : kSeeds)
+		{
+			for (int iz = -kGridHalf; iz < kGridHalf; ++iz)
+			{
+				for (int ix = -kGridHalf; ix < kGridHalf; ++ix)
+				{
+					const auto &stencil = worldgen::ensureGeologyStencil(ix, iz, seed);
+					// sites[4] is (i=0, j=0), the unique site for cell (ix, iz).
+					++siteCounts[static_cast<size_t>(stencil.sites[4].primary)];
+					++totalSites;
+				}
+			}
+		}
+		constexpr std::array<double, worldgen::kGeologyProvinceCount> kTargetPct = {
+			25.0, 22.0, 23.0, 15.0, 15.0};
+		for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
+		{
+			const double pct = 100.0 * static_cast<double>(siteCounts[p]) / static_cast<double>(totalSites);
+			CHECK(std::abs(pct - kTargetPct[p]) <= 2.5,
+				  "geology site distribution unbiased for "
+					  << worldgen::geologyProvinceName(static_cast<worldgen::GeologyProvince>(p))
+					  << ": got " << pct << "% target " << kTargetPct[p] << "%");
+		}
+	}
+
+	// 3. All 5 geological provinces reachable across a macro window and independent of climate.
 	std::array<size_t, worldgen::kGeologyProvinceCount> counts{};
 	size_t plainsGeoDistinct = 0;
 	std::vector<uint32_t> plainsGeoIds;
@@ -1511,26 +1634,56 @@ void testRegionalGeologyAndStrata()
 	plainsGeoDistinct = plainsGeoIds.size();
 	CHECK(plainsGeoDistinct >= 4, "geological provinces vary independently of climate/biome");
 
-	// 3. Continuity across chunk borders (including negative/origin/large coordinates).
-	float maxStrataStep = 0.f;
-	float maxWeightStep = 0.f;
-	for (int startX : {-1024, -32, 0, 1264, 50000})
+	// 4. Continuity across real rotated geological grid boundaries along BOTH X and Z axes (P3-03).
 	{
-		auto prev = gen.sampleGeology(startX, -17);
-		for (int dx = 1; dx <= 64; ++dx)
-		{
-			const auto cur = gen.sampleGeology(startX + dx, -17);
-			maxStrataStep = std::max(maxStrataStep, std::abs(cur.strataOffset - prev.strataOffset));
+		// Inverse of u = (12x + 5z) / (13*1280), v = (12z - 5x) / (13*1280):
+		// x = (12*u - 5*v) * 1280 / 13, z = (5*u + 12*v) * 1280 / 13.
+		const std::array<std::pair<int, int>, 6> kRotatedCells = {{
+			{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {-2, 3}
+		}};
+		float maxStrataStep = 0.f;
+		float maxWeightStep = 0.f;
+		float maxTraitStep = 0.f;
+		auto checkStep = [&](const worldgen::GeologySample &a, const worldgen::GeologySample &b) {
+			maxStrataStep = std::max(maxStrataStep, std::abs(b.strataOffset - a.strataOffset));
 			for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
-				maxWeightStep = std::max(maxWeightStep, std::abs(cur.weights[p] - prev.weights[p]));
-			prev = cur;
+				maxWeightStep = std::max(maxWeightStep, std::abs(b.weights[p] - a.weights[p]));
+			maxTraitStep = std::max({maxTraitStep,
+				std::abs(b.strataDipX - a.strataDipX),
+				std::abs(b.strataDipZ - a.strataDipZ),
+				std::abs(b.strataWarp - a.strataWarp),
+				std::abs(b.hardness - a.hardness),
+				std::abs(b.karstPotential - a.karstPotential),
+				std::abs(b.volcanicPotential - a.volcanicPotential),
+				std::abs(b.mineralRichness - a.mineralRichness)});
+		};
+		for (const auto &[uInt, vInt] : kRotatedCells)
+		{
+			const int bx = static_cast<int>(std::lround((12.0 * uInt - 5.0 * vInt) * (1280.0 / 13.0)));
+			const int bz = static_cast<int>(std::lround((5.0 * uInt + 12.0 * vInt) * (1280.0 / 13.0)));
+			// Step across boundary along X
+			auto prevX = gen.sampleGeology(bx - 16, bz);
+			for (int dx = -15; dx <= 16; ++dx)
+			{
+				const auto cur = gen.sampleGeology(bx + dx, bz);
+				checkStep(prevX, cur);
+				prevX = cur;
+			}
+			// Step across boundary along Z
+			auto prevZ = gen.sampleGeology(bx, bz - 16);
+			for (int dz = -15; dz <= 16; ++dz)
+			{
+				const auto cur = gen.sampleGeology(bx, bz + dz);
+				checkStep(prevZ, cur);
+				prevZ = cur;
+			}
 		}
+		CHECK(maxStrataStep < 0.65f, "strataOffset varies smoothly across real rotated geology cell boundaries (X & Z)");
+		CHECK(maxWeightStep < 0.01f, "geology province weights vary smoothly across rotated cell boundaries (X & Z)");
+		CHECK(maxTraitStep < 0.01f, "all geology traits vary smoothly across rotated cell boundaries (X & Z)");
 	}
-	CHECK(maxStrataStep < 0.65f, "strataOffset varies smoothly across chunk and province borders");
-	CHECK(maxWeightStep < 0.01f, "geology province weights vary smoothly without seams");
 
-	// 4. Targeted Badlands strata continuity regression across 4 chunk borders.
-	// Replaces v3's column-hash phase (which gave ~12.5% adjacent match and random 0..7 jumps).
+	// 5. Targeted Badlands strata continuity regression across 4 chunk borders.
 	size_t sameBand = 0, totalPairs = 0;
 	for (int y = 78; y <= 93; ++y)
 	{
@@ -1547,7 +1700,7 @@ void testRegionalGeologyAndStrata()
 	CHECK(continuityRatio >= 0.70,
 		  "badlands strata exhibit >=70% horizontal continuity across cliff chunk borders");
 
-	// 5. Distinct geological rock faces per province & y < 24 deepslate/tuff contract.
+	// 6. Distinct exposed lithology per province & strict deep ore-host preservation (P2-01).
 	auto makePureGeo = [](worldgen::GeologyProvince p) {
 		worldgen::GeologySample g{};
 		g.provinceId = 1u + static_cast<uint32_t>(p);
@@ -1556,32 +1709,81 @@ void testRegionalGeologyAndStrata()
 		return g;
 	};
 	bool sawGranite = false, sawBasalt = false, sawDioriteKarst = false, sawSandstoneSed = false;
-	for (int y = 24; y < 140; ++y)
+	const std::array<BiomeType, 5> kTestBiomes = {
+		BIOME_PLAINS, BIOME_MOUNTAINS, BIOME_VOLCANIC, BIOME_BADLANDS, BIOME_DESERT};
+	for (int y = 6; y < 220; ++y)
 	{
 		for (size_t p = 0; p < worldgen::kGeologyProvinceCount; ++p)
 		{
 			auto g = makePureGeo(static_cast<worldgen::GeologyProvince>(p));
 			g.macroPatch = 0.4f;
+			g.mesoPatch = 0.4f;
 			const TextureType exposed = worldgen::rockStrataAt(y, g, BIOME_MOUNTAINS, 0.5f, true);
-			const TextureType deep = worldgen::rockStrataAt(y, g, BIOME_PLAINS, 20.f, false);
-			CHECK(exposed != DEEPSLATE && exposed != TUFF && deep != DEEPSLATE && deep != TUFF,
-				  "deepslate and tuff stay strictly below y=24");
-			if (y < 70)
-				CHECK(blockIsOreHost(deep), "deep crust below y=70 preserves ore-host semantics");
-			if (p == static_cast<size_t>(worldgen::GeologyProvince::Granitic) && exposed == GRANITE)
-				sawGranite = true;
-			if (p == static_cast<size_t>(worldgen::GeologyProvince::Volcanic) && exposed == BASALT)
-				sawBasalt = true;
-			if (p == static_cast<size_t>(worldgen::GeologyProvince::Karst) && exposed == DIORITE)
-				sawDioriteKarst = true;
-			if (p == static_cast<size_t>(worldgen::GeologyProvince::Sedimentary) && exposed == SANDSTONE)
-				sawSandstoneSed = true;
+			if (y >= 24)
+			{
+				CHECK(exposed != DEEPSLATE && exposed != TUFF,
+					  "deepslate and tuff stay strictly below y=24");
+			}
+			// Deep buried substrate MUST remain ore-host across ALL altitudes (including y >= 72),
+			// ALL provinces, ALL biomes (including BIOME_VOLCANIC), and steep columns (exposedCliff=true).
+			for (BiomeType b : kTestBiomes)
+			{
+				const TextureType deepFlat = worldgen::rockStrataAt(y, g, b, 5.0f, false);
+				const TextureType deepCliff = worldgen::rockStrataAt(y, g, b, 10.5f, true);
+				CHECK(blockIsOreHost(deepFlat),
+					  "buried non-cliff rock (density >= 5) preserves ore-host semantics at all Y");
+				CHECK(blockIsOreHost(deepCliff),
+					  "deep rock under steep cliff (density >= 10.5) preserves ore-host semantics at all Y");
+				if (y >= 24)
+					CHECK(deepFlat != DEEPSLATE && deepFlat != TUFF &&
+							  deepCliff != DEEPSLATE && deepCliff != TUFF,
+						  "deep substrate above y=24 never leaks deepslate/tuff");
+			}
+			if (y >= 24 && y < 140)
+			{
+				if (p == static_cast<size_t>(worldgen::GeologyProvince::Granitic) && exposed == GRANITE)
+					sawGranite = true;
+				if (p == static_cast<size_t>(worldgen::GeologyProvince::Volcanic) && exposed == BASALT)
+					sawBasalt = true;
+				if (p == static_cast<size_t>(worldgen::GeologyProvince::Karst) && exposed == DIORITE)
+					sawDioriteKarst = true;
+				if (p == static_cast<size_t>(worldgen::GeologyProvince::Sedimentary) && exposed == SANDSTONE)
+					sawSandstoneSed = true;
+			}
 		}
 	}
 	CHECK(sawGranite && sawBasalt && sawDioriteKarst && sawSandstoneSed,
 		  "each geological province exposes its characteristic lithology");
 
-	// 6. Worker cache accounting includes geology stencil and stays well within 256 KiB.
+	// 7. Canonical sampleSurfaceBlock semantics for dry and submerged columns (P2-02).
+	{
+		const auto g0 = gen.sampleGeology(0, 0);
+		TerrainGenerator::TerrainSample plains{};
+		plains.postErosionHeight = 74;
+		plains.biome = BIOME_PLAINS;
+		plains.temperature = 0.2f;
+		plains.humidity = 0.1f;
+		plains.waterLevel = 0;
+		CHECK(gen.sampleSurfaceBlock(0, 0, plains, g0, 0.5f) == GRASS_TOP,
+			  "sampleSurfaceBlock returns GRASS_TOP on flat plains");
+
+		TerrainGenerator::TerrainSample snowyPeak = plains;
+		snowyPeak.postErosionHeight = 185;
+		snowyPeak.biome = BIOME_SNOWY_MOUNTAINS;
+		snowyPeak.temperature = -0.5f;
+		CHECK(gen.sampleSurfaceBlock(0, 0, snowyPeak, g0, 1.0f) == SNOW,
+			  "sampleSurfaceBlock returns SNOW on gentle high alpine peak");
+
+		TerrainGenerator::TerrainSample reef = plains;
+		reef.postErosionHeight = 52;
+		reef.biome = BIOME_CORAL_REEF;
+		reef.waterLevel = TerrainGenerator::SEA_LEVEL;
+		const TextureType reefBed = gen.sampleSurfaceBlock(0, 0, reef, g0, 0.5f);
+		CHECK(reefBed == GRAVEL || reefBed == SAND || reefBed == CLAY,
+			  "sampleSurfaceBlock returns underwater substrate for submerged coral reef");
+	}
+
+	// 8. Worker cache accounting includes geology stencil and stays well within 256 KiB.
 	CHECK(TerrainGenerator::geologyCacheBytes() > 0 &&
 			  TerrainGenerator::workerCacheBytes() ==
 				  TerrainGenerator::drainageCacheBytes() +

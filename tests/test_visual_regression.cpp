@@ -3564,7 +3564,7 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"badlands_cliff", 42, {800.f, 124.f, -1756.f}, -45.f, -24.f, 0.37f, 10, "sedimentary_badlands_cliff"},
 		{"mountain_rock_face", 42, {868.f, 186.f, -1112.f}, -45.f, -22.f, 0.37f, 10, "mountain_rock_face"},
 		{"volcanic_region", 42, {806.f, 160.f, -1458.f}, -45.f, -26.f, 0.37f, 10, "volcanic_region"},
-		{"granitic_massif", 1337, {196.f, 152.f, -120.f}, 45.f, -10.f, 0.37f, 9, "granitic_mountain_vista"},
+		{"province_transition", 42, {692.f, 174.f, -1700.f}, 0.f, -24.f, 0.37f, 10, "sedimentary_granitic_transition"},
 	};
 	const std::span<const BaselineView> kViews = geology
 		? std::span<const BaselineView>(geologyViews) : hydrology

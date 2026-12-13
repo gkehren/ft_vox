@@ -250,6 +250,8 @@ struct ChunkVoxelAudit
 	size_t heightDeltaColumnsCompared{0};
 	double meanAbsHeightDelta{0.0};
 	int maxAbsHeightDelta{0};
+	size_t surfaceMaterialColumnsCompared{0};
+	double surfaceMaterialMatchPct{0.0};
 	double auditMs{0.0};
 };
 

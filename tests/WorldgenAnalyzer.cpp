@@ -1790,6 +1790,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		size_t heightDeltaCount = 0;
 		double heightDeltaSum = 0.0;
 		int maxHeightDelta = 0;
+		size_t surfaceMatCompared = 0;
+		size_t surfaceMatMatches = 0;
 
 		ReusableChunkBuffers chunkBuf;
 		const auto vt0 = std::chrono::steady_clock::now();
@@ -1815,6 +1817,31 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					heightDeltaSum += static_cast<double>(delta);
 					maxHeightDelta = std::max(maxHeightDelta, delta);
 					++heightDeltaCount;
+				}
+				// Verify canonical sampleSurfaceBlock() against actual generated chunk voxels
+				// on 4 interior columns where exact 1-block cardinal slope is in-chunk.
+				for (const auto &pt : std::array<std::pair<int, int>, 4>{{{4, 4}, {8, 8}, {11, 4}, {4, 11}}})
+				{
+					const int lx = pt.first, lz = pt.second;
+					const int colIdx = lz * CHUNK_SIZE + lx;
+					const int h = chunkBuf.heightMap[static_cast<size_t>(colIdx)];
+					if (h <= TerrainGenerator::BEDROCK_LEVEL || h >= CHUNK_HEIGHT)
+						continue;
+					const float slope = static_cast<float>(std::max({
+						std::abs(chunkBuf.heightMap[static_cast<size_t>(lz * CHUNK_SIZE + (lx - 1))] - h),
+						std::abs(chunkBuf.heightMap[static_cast<size_t>(lz * CHUNK_SIZE + (lx + 1))] - h),
+						std::abs(chunkBuf.heightMap[static_cast<size_t>((lz - 1) * CHUNK_SIZE + lx)] - h),
+						std::abs(chunkBuf.heightMap[static_cast<size_t>((lz + 1) * CHUNK_SIZE + lx)] - h)
+					}));
+					const int wx = worldChunkX + lx, wz = worldChunkZ + lz;
+					const auto s = gen.getTerrainSample(wx, wz);
+					const auto g = gen.sampleGeology(wx, wz);
+					const TextureType expected = gen.sampleSurfaceBlock(wx, wz, s, g, slope);
+					const TextureType actual = static_cast<TextureType>(
+						chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx, h, lz))].type);
+					++surfaceMatCompared;
+					if (actual == expected)
+						++surfaceMatMatches;
 				}
 
 				for (int lz = 0; lz < CHUNK_SIZE; ++lz)
@@ -1920,6 +1947,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 									? heightDeltaSum / static_cast<double>(heightDeltaCount)
 									: 0.0;
 		va.maxAbsHeightDelta = maxHeightDelta;
+		va.surfaceMaterialColumnsCompared = surfaceMatCompared;
+		va.surfaceMaterialMatchPct = surfaceMatCompared
+										 ? 100.0 * static_cast<double>(surfaceMatMatches) /
+											   static_cast<double>(surfaceMatCompared)
+										 : 0.0;
 	}
 
 	// -----------------------------------------------------------------------
@@ -2046,6 +2078,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			std::vector<uint8_t> reliefImg(N * 3, 0);
 			std::vector<uint8_t> drainageImg(N * 3, 0);
 			std::vector<uint8_t> geologyImg(N * 3, 0);
+			std::vector<uint8_t> potentialLithologyImg(N * 3, 0);
 			std::vector<uint8_t> materialImg(N * 3, 0);
 
 			static constexpr std::array<std::array<double, 3>, worldgen::kGeologyProvinceCount> kGeoColors = {{
@@ -2055,9 +2088,26 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				{ 74.0,  52.0,  62.0}, // Volcanic: dark basalt-crimson
 				{216.0, 212.0, 192.0}, // Karst: pale limestone
 			}};
-			auto rockColor = [](TextureType t) -> std::array<uint8_t, 3> {
+			auto materialColor = [](TextureType t) -> std::array<uint8_t, 3> {
 				switch (t)
 				{
+				// Terrestrial soils, snow, ice and organic covers
+				case GRASS_TOP:         return {114, 166,  76};
+				case DIRT:              return {134,  96,  67};
+				case COARSE_DIRT:       return {120,  86,  58};
+				case PODZOL:            return {110,  84,  48};
+				case MUD:               return { 76,  72,  76};
+				case MOSS_BLOCK:        return { 96, 132,  52};
+				case CLAY:              return {158, 166, 178};
+				case SAND:              return {222, 210, 158};
+				case RED_SAND:          return {190, 102,  34};
+				case GRAVEL:            return {130, 128, 126};
+				case SNOW:              return {242, 246, 250};
+				case ICE:               return {156, 198, 236};
+				case PACKED_ICE:        return {138, 182, 230};
+				case BLUE_ICE:          return {106, 162, 244};
+				case MAGMA:             return {228,  98,  28};
+				// Regional bedrock & strata
 				case STONE:             return {136, 136, 136};
 				case ANDESITE:          return {114, 118, 124};
 				case DIORITE:           return {214, 214, 210};
@@ -2163,20 +2213,68 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						clampByte(gg * geoShade),
 						clampByte(gb * geoShade)});
 
-					if (isOceanBiome(s.biome) || (s.waterLevel > 0 && s.postErosionHeight < s.waterLevel))
+					const bool submerged =
+						isOceanBiome(s.biome) || (s.waterLevel > 0 && s.postErosionHeight < s.waterLevel);
+
+					// 1) potential_lithology.png: exposed regional rock/strata independent of soil/snow cover.
+					if (submerged)
 					{
-						setPixel(materialImg, W, H, x, z, {24, 52, 88});
+						setPixel(potentialLithologyImg, W, H, x, z, {24, 52, 88});
 					}
 					else
 					{
 						const TextureType rock = (s.biome == BIOME_BADLANDS)
 							? worldgen::badlandsStrataAt(s.postErosionHeight, g)
 							: worldgen::rockStrataAt(s.postErosionHeight, g, s.biome, 0.0f, true);
-						const auto rc = rockColor(rock);
-						setPixel(materialImg, W, H, x, z, {
+						const auto rc = materialColor(rock);
+						setPixel(potentialLithologyImg, W, H, x, z, {
 							clampByte(rc[0] * shade),
 							clampByte(rc[1] * shade),
 							clampByte(rc[2] * shade)});
+					}
+
+					// 2) materials.png: effective solid terrain surface material via canonical
+					// TerrainGenerator::sampleSurfaceBlock (dry surface on land; depth-tinted
+					// underwater substrate on submerged columns, excluding 3D caves/vegetation).
+					float slopeEst = 0.0f;
+					if (config.step == 1)
+					{
+						const int h0 = s.postErosionHeight;
+						slopeEst = static_cast<float>(std::max({
+							std::abs(samples[static_cast<size_t>(z * W + xl)].postErosionHeight - h0),
+							std::abs(samples[static_cast<size_t>(z * W + xr)].postErosionHeight - h0),
+							std::abs(samples[static_cast<size_t>(zu * W + x)].postErosionHeight - h0),
+							std::abs(samples[static_cast<size_t>(zd * W + x)].postErosionHeight - h0)
+						}));
+					}
+					else
+					{
+						slopeEst = static_cast<float>(std::max(std::abs(dhx), std::abs(dhz)));
+					}
+					const glm::ivec2 col = grid.columnAt(x, z);
+					const TextureType surfBlock = gen.sampleSurfaceBlock(col.x, col.y, s, g, slopeEst);
+					const auto mc = materialColor(surfBlock);
+					if (submerged)
+					{
+						const int waterTop = (s.waterLevel > 0) ? s.waterLevel : TerrainGenerator::SEA_LEVEL;
+						const double depthT = std::clamp(
+							static_cast<double>(std::max(0, waterTop - s.postErosionHeight)) / 24.0,
+							0.0, 1.0);
+						const bool frozen = (s.biome == BIOME_FROZEN_OCEAN || s.biome == BIOME_FROZEN_RIVER);
+						const std::array<uint8_t, 3> waterTint = frozen
+							? std::array<uint8_t, 3>{170, 206, 236}
+							: std::array<uint8_t, 3>{ 24,  68, 118};
+						// Preserve visible underwater substrate (sand/gravel/clay/mud) in shallows
+						// while transitioning cleanly to deep water tint.
+						const auto blended = lerpRgb(mc, waterTint, 0.35 + 0.50 * depthT);
+						setPixel(materialImg, W, H, x, z, blended);
+					}
+					else
+					{
+						setPixel(materialImg, W, H, x, z, {
+							clampByte(mc[0] * shade),
+							clampByte(mc[1] * shade),
+							clampByte(mc[2] * shade)});
 					}
 				}
 			}
@@ -2218,6 +2316,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				{"relief_profile.png", &reliefImg},
 				{"drainage.png", &drainageImg},
 				{"geology.png", &geologyImg},
+				{"potential_lithology.png", &potentialLithologyImg},
 				{"materials.png", &materialImg},
 			};
 			for (const auto &[name, buf] : kMaps)
@@ -2524,7 +2623,10 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << "    \"surface_vs_post_erosion_height_delta\": {\"columns_compared\":" << va.heightDeltaColumnsCompared
 		   << ",\"sampling_kind\":\"sampled_4_columns_per_chunk_0_0_8_8_15_0_0_15\""
 		   << ",\"mean_abs\":" << fmtNum(va.meanAbsHeightDelta, 3)
-		   << ",\"max_abs\":" << va.maxAbsHeightDelta << "}\n";
+		   << ",\"max_abs\":" << va.maxAbsHeightDelta << "},\n"
+		   << "    \"surface_material_vs_chunk_parity\": {\"columns_compared\":" << va.surfaceMaterialColumnsCompared
+		   << ",\"sampling_kind\":\"sampled_4_interior_columns_per_chunk_4_4_8_8_11_4_4_11\""
+		   << ",\"match_pct\":" << fmtNum(va.surfaceMaterialMatchPct, 2) << "}\n";
 	}
 	else
 	{

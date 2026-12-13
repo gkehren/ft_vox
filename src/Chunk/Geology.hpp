@@ -194,13 +194,18 @@ inline detail::GeologyStencil &ensureGeologyStencil(int ix, int iz, int seed)
             {
                 const uint32_t h1 = detail::hashLattice2D(ix + i, iz + j, baseSalt);
                 const uint32_t h2 = detail::mixGeologyHash(h1 ^ 0xa3c59ac3u);
+                const uint32_t h3 = detail::mixGeologyHash(h2 ^ 0x6c8e9cf5u);
+                const uint32_t h4 = detail::mixGeologyHash(h3 ^ 0x94d049bbu);
                 auto sbyte = [](uint32_t h, int shift) {
                     return static_cast<float>((h >> shift) & 255u) * (2.f / 255.f) - 1.f;
                 };
                 auto ubyte = [](uint32_t h, int shift) {
                     return static_cast<float>((h >> shift) & 255u) * (1.f / 255.f);
                 };
-                const GeologyProvince primary = detail::provinceFromRoll((h1 >> 24) % 100u);
+                // Full 32-bit multiply-high into [0, 100) from an independent hash
+                // avoids 8-bit modulo bias and bit overlap with site traits.
+                const uint32_t roll = static_cast<uint32_t>((static_cast<uint64_t>(h3) * 100ull) >> 32);
+                const GeologyProvince primary = detail::provinceFromRoll(roll);
                 float baseHard = 0.5f, baseKarst = 0.1f, baseVolc = 0.1f;
                 detail::provinceBaseTraits(primary, baseHard, baseKarst, baseVolc);
 
@@ -215,12 +220,12 @@ inline detail::GeologyStencil &ensureGeologyStencil(int ix, int iz, int seed)
                     0.22f * sbyte(h1, 8),
                     0.16f * sbyte(h1, 16),
                     0.16f * sbyte(h2, 24),
-                    6.0f * sbyte(h2, 4),
-                    ubyte(h2, 12),
+                    6.0f * sbyte(h4, 0),
+                    ubyte(h4, 8),
                     hard,
                     karst,
                     volc,
-                    sbyte(h1, 12),
+                    sbyte(h4, 16),
                     h1 ? h1 : 1u,
                     primary
                 };
@@ -428,15 +433,28 @@ inline TextureType rockStrataAt(int worldY, const GeologySample &geo,
         if (mix < 0.72f) return TUFF;
     }
 
-    // Volcanic biome always expresses igneous flows near the surface/cliffs.
-    const bool nearExposure = exposedCliff || density < 12.0f || worldY >= 72;
-    if (biome == BIOME_VOLCANIC && nearExposure)
+    // Explicitly separate exposed surface/cliff skin from deep ore-hosting substrate.
+    // Altitude (e.g. worldY >= 72) is never treated as exposure, and steep columns
+    // only expose non-ore-host lithology within a bounded cliff-face depth.
+    const bool surfaceSkin = density < 4.5f;
+    const bool cliffFace = exposedCliff && density < 10.0f;
+    const bool nearExposure = surfaceSkin || cliffFace;
+
+    // Volcanic biome expresses igneous basalt/blackstone flows on the surface and
+    // exposed cliff faces; deeper crust stays ore-hosting andesite/stone.
+    if (biome == BIOME_VOLCANIC)
     {
         const float bedY = static_cast<float>(worldY) + 0.85f * geo.strataOffset;
+        if (nearExposure)
+        {
+            const int band = ((static_cast<int>(std::floor(bedY * 0.35f)) % 8) + 8) % 8;
+            if (band == 2 || band == 6) return BLACKSTONE;
+            if (band == 4 && geo.mesoPatch > 0.15f) return ANDESITE;
+            return (geo.macroPatch < -0.25f) ? BLACKSTONE : BASALT;
+        }
         const int band = ((static_cast<int>(std::floor(bedY * 0.35f)) % 8) + 8) % 8;
-        if (band == 2 || band == 6) return BLACKSTONE;
-        if (band == 4 && geo.mesoPatch > 0.15f) return ANDESITE;
-        return (geo.macroPatch < -0.25f) ? BLACKSTONE : BASALT;
+        if (band == 2 || band == 6) return STONE;
+        return ANDESITE;
     }
 
     const GeologyProvince prov = effectiveProvinceAt(worldY, geo);
@@ -469,19 +487,19 @@ inline TextureType rockStrataAt(int worldY, const GeologySample &geo,
     }
     case GeologyProvince::Metamorphic:
     {
-        // Folded alpine gneiss/slate bands (all ore hosts; dark basaltic bands on high exposed cliffs).
+        // Folded alpine gneiss/slate bands (all ore hosts; dark basaltic bands only on high exposed cliff faces).
         const float foldedY = static_cast<float>(worldY) + 1.35f * geo.strataOffset;
         const int band = ((static_cast<int>(std::floor(foldedY * 0.45f)) % 10) + 10) % 10;
         if (band == 1 || band == 2 || band == 6) return ANDESITE;
         if (band == 4 && geo.mesoPatch > 0.15f) return DIORITE;
-        if (band == 8 && exposedCliff && worldY > 88 && geo.mesoPatch < -0.10f)
+        if (band == 8 && cliffFace && worldY > 88 && geo.mesoPatch < -0.10f)
             return BASALT;
         return STONE;
     }
     case GeologyProvince::Volcanic:
     {
-        // Exposed/upper volcanic crust shows dark basalt/blackstone/andesite flows;
-        // deep basement (24 <= y < 72) keeps ore-hosting andesite/stone.
+        // Exposed/shallow volcanic crust shows dark basalt/blackstone/andesite flows;
+        // deep substrate keeps ore-hosting andesite/stone at all altitudes.
         if (nearExposure)
         {
             const int band = ((static_cast<int>(std::floor(bedY * 0.35f)) % 10) + 10) % 10;
@@ -497,9 +515,9 @@ inline TextureType rockStrataAt(int worldY, const GeologySample &geo,
     case GeologyProvince::Karst:
     {
         // Pale fractured carbonate strata: diorite + stone + andesite (all ore hosts),
-        // with occasional travertine/dripstone seams on exposed cliff faces.
+        // with occasional travertine/dripstone seams on shallow exposed cliff faces.
         const int band = ((static_cast<int>(std::floor(bedY * 0.38f)) % 10) + 10) % 10;
-        if (exposedCliff && density < 3.0f && band == 5 && geo.mesoPatch > 0.30f)
+        if (cliffFace && density < 3.0f && band == 5 && geo.mesoPatch > 0.30f)
             return DRIPSTONE_BLOCK;
         if (band == 0 || band == 1 || band == 4 || band == 7) return DIORITE;
         if (band == 8) return ANDESITE;

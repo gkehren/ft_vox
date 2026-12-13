@@ -1038,6 +1038,18 @@ worldgen::GeologySample TerrainGenerator::sampleGeology(int worldX, int worldZ) 
   return worldgen::sampleGeology(worldX, worldZ, m_seed);
 }
 
+TextureType TerrainGenerator::sampleSurfaceBlock(int worldX, int worldZ,
+                                                 const TerrainSample &sample,
+                                                 const worldgen::GeologySample &geology,
+                                                 float slope) const
+{
+  return getVoxelTypeAt(worldX, sample.postErosionHeight, worldZ,
+                        sample.postErosionHeight, sample.biome,
+                        sample.temperature, sample.humidity, slope,
+                        0.0f, SurfaceMaterial{sample.biome, false},
+                        sample.waterLevel, geology);
+}
+
 size_t TerrainGenerator::provinceCacheBytes()
 {
   return sizeof(ProvinceStencil);
@@ -2986,11 +2998,14 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
       return TextureType::SAND;
     return TextureType::GRAVEL;
   case BIOME_CORAL_REEF:
-    if (lens < -0.50f)
+    // Preserve v7's gravel-dominant reef bed (~67% gravel, ~22% sand, ~11% clay)
+    // using continuous meso/fine sediment lenses on opposing tails so every reef
+    // exhibits gravel dominance with natural sand and clay pockets.
+    if (lens < -0.46f)
       return TextureType::CLAY;
-    if (bar > 0.38f)
-      return TextureType::GRAVEL;
-    return TextureType::SAND;
+    if (lens > 0.32f)
+      return TextureType::SAND;
+    return TextureType::GRAVEL;
   case BIOME_SWAMP:
   case BIOME_MANGROVE_SWAMP:
     return (lens < -0.25f) ? TextureType::CLAY : TextureType::MUD;
@@ -3086,9 +3101,10 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
       return config.subsurfaceBlock;
     }
 
-    if (biome == BIOME_BADLANDS && density < static_cast<float>(config.subsurfaceDepth + 18))
+    if (biome == BIOME_BADLANDS && density < static_cast<float>(config.subsurfaceDepth + 12))
       return worldgen::badlandsStrataAt(worldY, geology);
-    return worldgen::rockStrataAt(worldY, geology, biome, density, cliff);
+    const bool exposedCliffFace = cliff && density < std::clamp(slope + 3.0f, 5.0f, 10.0f);
+    return worldgen::rockStrataAt(worldY, geology, biome, density, exposedCliffFace);
   }
 
   if (worldY <= waterLevel)
