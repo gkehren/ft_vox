@@ -1543,6 +1543,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					std::string termKind;
 					if (truncated)
 					{
+						++hyd.truncatedChains;
 						termKind = "truncated";
 					}
 					else if (cur.elevation <= TerrainGenerator::SEA_LEVEL)
@@ -2287,6 +2288,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	os << "\n      },\n"
 	   << "      \"reach_elevation_drop\": "; writeQuantilesJson(os, h.reachElevationDrop, 2); os << ",\n"
 	   << "      \"active_chains\": " << h.activeChains << ",\n"
+	   << "      \"truncated_chains\": " << h.truncatedChains << ",\n"
 	   << "      \"chain_hops\": "; writeQuantilesJson(os, h.chainHops, 2); os << ",\n"
 	   << "      \"chain_length_blocks\": "; writeQuantilesJson(os, h.chainLengthBlocks, 1); os << ",\n"
 	   << "      \"chain_reaching_ocean_pct\": " << fmtNum(h.chainReachingOceanPct, 3) << ",\n"

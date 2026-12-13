@@ -389,3 +389,53 @@ Running `ft_vox_visual_tests` under identical hardware/driver settings (RTX 4070
 
 - `tests/WorldgenAnalyzer.*` (`measureLake`, `HydrologyMetrics`, `formatReportJson`, `formatReportMarkdown`): `LakeMeasurement` replaces `{0, 0}` on failure (`succeeded`, `empty`, `failed`); failed canonical queries increment `lakeMeasurementsFailed` / `chainsToUnmeasuredLake` without entering `lake_area`/`lake_depth` quantiles. `chain_reaching_ocean_or_connected_lake_pct` and Python `connected_lake_ge_2000_pct` are withheld as unavailable when `chains_to_unmeasured_lake > 0`, while genuinely empty basins remain distinguishable. Covered by `testLakeMeasurementSeparation()`.
 - `tests/worldgen_analyzer.py` & `tests/test_worldgen_comparator.py`: `_validate_window()` (`schema_version == 3`) now cross-checks `active_flow_saturation` against `flow_histogram_active` (`sum == active_nodes`, `saturated_count == histogram[cap-1]`, percentage within tolerance), `nominal_width_blocks.count == active_links`, `lake_area` vs `lake_depth` vs `inland_terminal_lakes` accounting (`measured + unmeasured == inland_terminal_lakes`), `open_tarns <= active_links`, valid empty distributions (`count == 0`, `defined == false`), and chain arrival consistency while preserving v2 report compatibility. Covered by `test_p3_01_v3_hydrology_cross_validation()` (24 comparator tests passing).
+
+## Phase E test, tooling & benchmark finalization
+
+### P2-01 — Updated hydrological visual fixtures & `water_flight` verification
+
+Replaced the four obsolete v3 river scenes on `seed=1337` in `tests/test_visual_regression.cpp` with the validated v7 hydrology viewpoints (`dayTime=0.38`, `time=7`), enforcing geographic preconditions before chunk generation and daytime sky/water visual invariants after rendering:
+
+- `river_steps`: `seed=-54321`, `cam=(331,129,588)`, `yaw=135`, `pitch=-37`, `radius=10` — verifies `>= 15` elevated river columns with `>= 12` blocks water drop in view.
+- `river_lake`: `seed=42`, `cam=(797,164,-610)`, `yaw=90`, `pitch=-43`, `radius=12` — verifies `>= 40` continental lake columns (`waterLevel > SEA_LEVEL`, depth `> 2`).
+- `river_confluence`: `seed=1337`, `cam=(3019,211,3304)`, `yaw=90`, `pitch=-73`, `radius=12` — verifies an active drainage node receiving `>= 2` active inflows and `>= 20` wet elevated river columns in frame.
+- `river_mouth`: `seed=202607`, `cam=(-2868,138,1126)`, `yaw=170`, `pitch=-39`, `radius=12` — verifies an active river reach terminating at an ocean outlet plus freshwater-to-sea columns (`>= 15` river, `>= 30` ocean).
+- `water_flight`: `seed=863251`, `cam=(64,112,40)` (`findDeepWaterColumn`), `yaw=180`, `pitch=-38`, `radius=10` — verifies ocean submergence across the forward flight corridor, seafloor visibility (`maxRowLuma - minRowLuma > 1.5`), blue water dominance, and optical continuity (`maxRowStep < 4.0`). Side-by-side comparison against the `main` golden (`mean_abs=0.013950`, `rms=0.030258`, `hot=0.104518`) shows shifted deeper seabed terraces under absorption without cutoff seams or renderer defects.
+
+Targeted `ft_vox_visual_tests` passed all preconditions and visual invariants on all 5 scenes (`river_steps`: `mean_abs=0.323476`, `river_lake`: `0.243965`, `river_confluence`: `0.272564`, `river_mouth`: `0.225185`, `water_flight`: `0.013950` vs obsolete references). Proposed candidate references are staged for visual approval in `docs/images/worldgen-v4-hydrology/proposed-references/` without altering `tests/visual-references/*.png`, thresholds, or the 31 historical unrelated failures.
+
+### P3-01 — Truncated drainage chain validation
+
+Removed the false assumption in `tests/worldgen_analyzer.py` (`_validate_window`) that a non-truncated longest chain (measured in blocks) implies zero truncated chains (bounded by hop count). Added `truncatedChains` / `"truncated_chains"` serialization in `tests/WorldgenAnalyzer.*`, cross-checking `ocean_pct + inland_pct` against `(active_chains - truncated_chains) / active_chains` and checking `truncated_chains == 0` consistency with `longest_chain.truncated` when `truncated_chains` is present, while keeping historical v2 and v3 reports without `truncated_chains` valid. Added all 5 required positive/negative scenarios in `tests/test_worldgen_comparator.py::test_p3_01_v3_hydrology_cross_validation()` (24/24 tests passing).
+
+### P3-02 — Synthetic adaptive routing tests (`testRoutingAndReplay`)
+
+Added synthetic midpoint-counting fixtures in `tests/test_worldgen_analyzer.cpp::testRoutingAndReplay()` with drainage caches reset between cases:
+
+- **Case A (fallback triggered):** three downhill exits with `low (1,0)` and `gentle (0,-1)` above threshold `35` -> adaptive search probes third valid exit `(0,1)` and selects it (`midpointQueries == 3`).
+- **Case B1/B2 (no wasted probes):** `low <= 35` or `gentle <= 35` -> keeps winning shortlisted exit without sampling the third candidate (`midpointQueries == 2`).
+- **Case C (graph guards preserved):** crossing-diagonal `(1,1)` and uphill `(-1,0)` have near-zero midpoint cost -> never probed or chosen under adaptive fallback (`forbiddenQueried == false`, `midpointQueries == 3`).
+
+### P3-03 — Additional CPU benchmark campaigns (`efc66e9` / `test_terrain --analyze-perf --seed 1337`)
+
+Two additional isolated MSVC Release runs (Run 2 and Run 3) ran sequentially without concurrent workloads alongside the prior Run 1:
+
+Metric | Soft goal | Hard limit | Run 1 | Run 2 | Run 3
+---|---:|---:|---:|---:|---:
+`micro_chunk_cold` p50 (ms) | 1.85 | 2.25 | 1.628 | 1.467 | 1.591
+`micro_chunk_warm` p50 (ms) | 1.75 | 2.10 | 1.509 | 1.447 | 1.527
+`stream_chunk_dispersed_pass1` p95 (ms) | 2.50 | 3.10 | 2.358 | 2.131 | 2.103
+`stream_chunk_dispersed_pass1` p99 (ms) | 3.00 | 3.75 | 2.721 | 2.562 | 2.448
+`map_biome_256_zoom1.0_dense_cold` p50 (ms) | — | — | — | 10.500 | 10.644
+`map_biome_256_zoom0.25_tiled_cold` p95 (ms) | — | — | — | 173.212 | 176.641
+`map_biome_256_zoom0.10_tiled_cold` p95 (ms) | 950 | 1250 | 1035.075 | 985.737 | 978.577
+`map_biome_256_zoom0.10_tiled_warm` p95 (ms) | — | — | — | 985.441 | 1012.285
+`worldgen_cache` per worker (bytes) | 262144 | 524288 | 78088 | 78088 | 78088
+
+Every hard limit, soft chunk target, and soft streaming target is met across all three campaigns, with `0` fallback pixels across all dense and tiled map runs (`16.44 MiB` / `16.43 MiB` peak RSS) and passing cancellation reactivity in `TerrainGeneration`. `map_biome_256_zoom0.10_tiled_cold` p95 sits between `978.6` and `1035.1 ms` (median `985.7 ms`, `+3.0%` to `+9.0%` over the `950 ms` soft target while `215–271 ms` under the `1250 ms` hard limit) due to adaptive midpoint evaluations along steep tiled cells; this tradeoff is retained because it eliminates synthetic ridge cuts and aqueducts without touching production caching or hard performance bounds.
+
+### Remaining limitations & test status
+
+- Updated visual fixtures pass all preconditions and visual invariants, while their five reference comparisons still mismatch the committed goldens (`tests/visual-references/`) until the proposed images in `docs/images/worldgen-v4-hydrology/proposed-references/` are reviewed and approved.
+- 31 pre-existing unrelated `VisualRegression` mismatches from `main` (`68aa77f`) remain outside PR #363's scope.
+- `TerrainGeneration` (`86.76 s`), `WorldgenAnalyzer` (`1.64 s`), `WorldgenComparator` (`0.29 s`), `WorldgenGeography` (`0.13 s`), `WorldgenRelief` (`0.12 s`), and `test_worldgen_comparator.py` (`24/24`) all passed locally.

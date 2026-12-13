@@ -184,6 +184,7 @@ struct HydrologyMetrics
 	size_t elevatedReaches{0};
 	QuantileStats reachElevationDrop{};
 	size_t activeChains{0};
+	size_t truncatedChains{0};
 	QuantileStats chainHops{};
 	QuantileStats chainLengthBlocks{};
 	double chainReachingOceanPct{0.0};

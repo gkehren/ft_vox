@@ -950,6 +950,10 @@ class WorldgenComparatorTests(unittest.TestCase):
             c = make_v3_summary()
             g = next(iter(c["windows"].values()))["hydrology"]["drainage_graph_exact"]
             fn(g)
+            for grp_name in list(c["aggregates"].keys()):
+                preset, pgroup = grp_name.split("_", 1)
+                subset = [w for w in c["windows"].values() if w["window"]["preset"] == preset and w["protocol_group"] == pgroup]
+                c["aggregates"][grp_name] = wa.aggregate_group(subset)
             return c
 
         # 1. Incorrect active_flow_saturation percentage.
@@ -1051,6 +1055,72 @@ class WorldgenComparatorTests(unittest.TestCase):
         rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(headwaters=9)))
         self.assertNotEqual(rc, 0)
         self.assertTrue(any("headwaters" in m for m in msgs))
+
+        # 9. P3-01 truncated chain scenarios:
+        # 9a. All chains reach outlets (truncated_chains=0, longest.truncated=False) -> accepted.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=0, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertEqual(rc, 0, f"all-outlet v3 must pass, got {msgs}")
+
+        # 9b. Longest chain not truncated, another chain truncated (both explicit truncated_chains and legacy omitted) -> accepted.
+        for cand_fn in (
+            lambda g: g.update(truncated_chains=1, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=40.0),
+            lambda g: g.update(chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=40.0),
+        ):
+            rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(cand_fn))
+            self.assertEqual(rc, 0, f"non-longest truncated chain must be accepted, got {msgs}")
+
+        # 9c. Longest chain truncated -> accepted.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(
+                lambda g: g.update(
+                    truncated_chains=1,
+                    chain_reaching_ocean_pct=40.0,
+                    chain_terminating_inland_pct=50.0,
+                    chain_reaching_ocean_or_connected_lake_pct=60.0,
+                    longest_chain={"present": True, "truncated": True, "hops": 64, "length_blocks": 480.0},
+                )
+            ),
+        )
+        self.assertEqual(rc, 0, f"longest-truncated chain must be accepted, got {msgs}")
+
+        # 9d. Termination percentages > 100% -> rejected.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(chain_reaching_ocean_pct=60.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid chain arrival percentages" in m for m in msgs))
+
+        # 9e. Inconsistent termination accounting -> rejected.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=1, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("inconsistent chain termination accounting" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=11)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid truncated_chains" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(
+                lambda g: g.update(
+                    truncated_chains=0,
+                    longest_chain={"present": True, "truncated": True, "hops": 64, "length_blocks": 480.0},
+                )
+            ),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("conflicts with longest_chain.truncated" in m for m in msgs))
 
 
 if __name__ == "__main__":

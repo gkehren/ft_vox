@@ -1499,24 +1499,174 @@ std::vector<SceneSpec> buildSceneTable()
 		return errors;
 	};
 
-	// Natural v3 reaches. Keep the terrain and fluid geometry unedited.
-	auto addReach = [&](const char *name, glm::vec3 eye, float yaw, float pitch) {
+	// Natural v7 hydrology reaches replacing the obsolete v3 coordinates on seed 1337
+	// (P2-01): each fixture asserts its geographic preconditions before rendering so
+	// future terrain changes surface stale coordinates immediately.
+	auto yawForward = [](float yawDeg) {
+		const float rad = glm::radians(yawDeg);
+		return glm::vec2(std::cos(rad), std::sin(rad));
+	};
+	auto checkActiveConfluence = [](TerrainGenerator &gen, int cx0, int cz0) {
+		for (int dz = -2; dz <= 2; ++dz)
+			for (int dx = -2; dx <= 2; ++dx)
+			{
+				const auto center = gen.drainageNode(cx0 + dx, cz0 + dz);
+				if (!center.active(TerrainGenerator::SEA_LEVEL))
+					continue;
+				int inflows = 0;
+				for (int oz = -1; oz <= 1; ++oz)
+					for (int ox = -1; ox <= 1; ++ox)
+					{
+						if (ox == 0 && oz == 0)
+							continue;
+						const auto src = gen.drainageNode(cx0 + dx + ox, cz0 + dz + oz);
+						if (src.active(TerrainGenerator::SEA_LEVEL) && src.dx == -ox && src.dz == -oz)
+							++inflows;
+					}
+				if (inflows >= 2)
+					return true;
+			}
+		return false;
+	};
+	auto checkOceanOutlet = [](TerrainGenerator &gen, int cx0, int cz0) {
+		for (int dz = -2; dz <= 2; ++dz)
+			for (int dx = -2; dx <= 2; ++dx)
+			{
+				const auto src = gen.drainageNode(cx0 + dx, cz0 + dz);
+				if (!src.active(TerrainGenerator::SEA_LEVEL) || src.terminal())
+					continue;
+				const auto dst = gen.drainageNode(cx0 + dx + src.dx, cz0 + dz + src.dz);
+				if (dst.level <= TerrainGenerator::SEA_LEVEL || dst.elevation <= TerrainGenerator::SEA_LEVEL)
+					return true;
+			}
+		return false;
+	};
+
+	auto addReach = [&](const char *name, int seed, glm::vec3 eye, float yaw, float pitch,
+						int areaRadiusChunks, auto &&precondition) {
 		scenes.push_back({});
 		auto &s = scenes.back();
 		s.name = name;
-		s.seed = 1337;
-		s.dayTime = 0.39f;
+		s.seed = seed;
+		s.dayTime = 0.38f;
 		s.time = 7.f;
-		s.areaRadiusChunks = 7;
+		s.areaRadiusChunks = areaRadiusChunks;
 		s.spot = [=](SceneRun &run) {
+			precondition(run.harness.terrain(), eye, yaw);
 			run.harness.camera().setPosition(eye);
 			run.harness.camera().setYawPitch(yaw, pitch);
 		};
+		s.invariants = [](const RgbaImage &actual, const RgbaImage &) {
+			std::vector<std::string> errors;
+			const RegionStats sky = rowStats(actual, 0, int(actual.height) * 8 / 100);
+			need(sky.meanLuma > 90.0, errors, "sky band too dark for daytime hydrology view");
+			int blueWaterPixels = 0;
+			const int startY = int(actual.height) * 20 / 100;
+			const int total = std::max(1, (int(actual.height) - startY) * int(actual.width));
+			for (int y = startY; y < int(actual.height); ++y)
+				for (int x = 0; x < int(actual.width); ++x)
+				{
+					const uint8_t *p = &actual.pixels[(size_t(y) * actual.width + size_t(x)) * 4];
+					if (int(p[2]) > int(p[0]) + 15)
+						++blueWaterPixels;
+				}
+			need(blueWaterPixels * 100 >= total * 2, errors,
+				 "insufficient visible water/ice pixels in hydrology scene");
+			return errors;
+		};
 	};
-	addReach("river_steps", {464.f, 79.f, -232.f}, 110.f, -16.f);
-	addReach("river_lake", {45.f, 111.f, 78.f}, -115.f, -38.f);
-	addReach("river_confluence", {463.f, 110.f, -217.f}, -56.f, -35.f);
-	addReach("river_mouth", {-2204.f, 104.f, -1594.f}, -148.f, -38.f);
+	addReach(
+		"river_steps", -54321, {331.f, 129.f, 588.f}, 135.f, -37.f, 10,
+		[&](TerrainGenerator &gen, glm::vec3 eye, float yaw) {
+			const glm::vec2 fwd = yawForward(yaw);
+			const glm::vec2 right(-fwd.y, fwd.x);
+			int wetElevated = 0;
+			int minWater = 9999;
+			int maxWater = -9999;
+			for (float d = 16.f; d <= 220.f; d += 4.f)
+				for (float w = -32.f; w <= 32.f; w += 4.f)
+				{
+					const glm::vec2 p(eye.x + fwd.x * d + right.x * w, eye.z + fwd.y * d + right.y * w);
+					const auto s = gen.getTerrainSample(int(std::lround(p.x)), int(std::lround(p.y)));
+					if (s.waterLevel > TerrainGenerator::SEA_LEVEL && s.waterLevel > s.postErosionHeight)
+					{
+						++wetElevated;
+						minWater = std::min(minWater, s.waterLevel);
+						maxWater = std::max(maxWater, s.waterLevel);
+					}
+				}
+			if (wetElevated < 15 || (maxWater - minWater) < 12)
+				throw std::runtime_error("river_steps precondition failed: missing stepped elevated river drop");
+		});
+	addReach(
+		"river_lake", 42, {797.f, 164.f, -610.f}, 90.f, -43.f, 12,
+		[&](TerrainGenerator &gen, glm::vec3 eye, float yaw) {
+			const glm::vec2 fwd = yawForward(yaw);
+			const glm::vec2 right(-fwd.y, fwd.x);
+			int lakeCols = 0;
+			int minWater = 9999;
+			int maxWater = -9999;
+			for (float d = 40.f; d <= 280.f; d += 4.f)
+				for (float w = -120.f; w <= 120.f; w += 4.f)
+				{
+					const glm::vec2 p(eye.x + fwd.x * d + right.x * w, eye.z + fwd.y * d + right.y * w);
+					const auto s = gen.getTerrainSample(int(std::lround(p.x)), int(std::lround(p.y)));
+					if (s.waterLevel > TerrainGenerator::SEA_LEVEL && s.waterLevel > s.postErosionHeight + 2)
+					{
+						++lakeCols;
+						minWater = std::min(minWater, s.waterLevel);
+						maxWater = std::max(maxWater, s.waterLevel);
+					}
+				}
+			if (lakeCols < 40 || maxWater <= TerrainGenerator::SEA_LEVEL)
+				throw std::runtime_error("river_lake precondition failed: missing continental elevated lake basin");
+		});
+	addReach(
+		"river_confluence", 1337, {3019.f, 211.f, 3304.f}, 90.f, -73.f, 12,
+		[&](TerrainGenerator &gen, glm::vec3 eye, float yaw) {
+			const int cx = worldgen::drainageCell(int(std::lround(eye.x)));
+			const int cz = worldgen::drainageCell(int(std::lround(eye.z)));
+			if (!checkActiveConfluence(gen, cx, cz))
+				throw std::runtime_error("river_confluence precondition failed: no active drainage confluence");
+			const glm::vec2 fwd = yawForward(yaw);
+			const glm::vec2 right(-fwd.y, fwd.x);
+			int wetElevated = 0;
+			for (float d = 0.f; d <= 160.f; d += 4.f)
+				for (float w = -100.f; w <= 100.f; w += 4.f)
+				{
+					const glm::vec2 p(eye.x + fwd.x * d + right.x * w, eye.z + fwd.y * d + right.y * w);
+					const auto s = gen.getTerrainSample(int(std::lround(p.x)), int(std::lround(p.y)));
+					if (s.waterLevel > TerrainGenerator::SEA_LEVEL && s.waterLevel > s.postErosionHeight)
+						++wetElevated;
+				}
+			if (wetElevated < 20)
+				throw std::runtime_error("river_confluence precondition failed: insufficient river columns in view");
+		});
+	addReach(
+		"river_mouth", 202607, {-2868.f, 138.f, 1126.f}, 170.f, -39.f, 12,
+		[&](TerrainGenerator &gen, glm::vec3 eye, float yaw) {
+			const int cx = worldgen::drainageCell(int(std::lround(eye.x)));
+			const int cz = worldgen::drainageCell(int(std::lround(eye.z)));
+			if (!checkOceanOutlet(gen, cx, cz))
+				throw std::runtime_error("river_mouth precondition failed: no active ocean outlet reach");
+			const glm::vec2 fwd = yawForward(yaw);
+			const glm::vec2 right(-fwd.y, fwd.x);
+			int riverCols = 0;
+			int seaCols = 0;
+			for (float d = 16.f; d <= 280.f; d += 4.f)
+				for (float w = -140.f; w <= 140.f; w += 4.f)
+				{
+					const glm::vec2 p(eye.x + fwd.x * d + right.x * w, eye.z + fwd.y * d + right.y * w);
+					const auto s = gen.getTerrainSample(int(std::lround(p.x)), int(std::lround(p.y)));
+					if (s.waterLevel > TerrainGenerator::SEA_LEVEL && s.waterLevel > s.postErosionHeight)
+						++riverCols;
+					else if (s.waterLevel == TerrainGenerator::SEA_LEVEL &&
+							 s.postErosionHeight < TerrainGenerator::SEA_LEVEL)
+						++seaCols;
+				}
+			if (riverCols < 15 || seaCols < 30)
+				throw std::runtime_error("river_mouth precondition failed: missing river-to-sea estuary transition");
+		});
 
 	// Flight across the old raw-depth 0.999 cutoff. Keep the seabed in
 	// view on both sides of the cutoff and all the way to the screen edges.
@@ -1530,9 +1680,50 @@ std::vector<SceneSpec> buildSceneTable()
 	flight.spot = [](SceneRun &run) {
 		auto &h = run.harness;
 		const auto col = findDeepWaterColumn(h.terrain(), 40);
+		if (col.x == 0 && h.terrain().getTerrainSample(col.x, col.y).postErosionHeight > TerrainGenerator::SEA_LEVEL - 8)
+			throw std::runtime_error("water_flight precondition failed: no deep water column found");
+		int submerged = 0;
+		int deepCols = 0;
+		int total = 0;
+		for (int x = col.x - 160; x <= col.x + 16; x += 8)
+		{
+			const auto s = h.terrain().getTerrainSample(x, col.y);
+			++total;
+			if (s.waterLevel == TerrainGenerator::SEA_LEVEL && s.postErosionHeight < TerrainGenerator::SEA_LEVEL)
+				++submerged;
+			if (s.postErosionHeight <= TerrainGenerator::SEA_LEVEL - 8)
+				++deepCols;
+		}
+		if (submerged < total - 1 || deepCols < 3)
+			throw std::runtime_error("water_flight precondition failed: insufficient open-ocean seabed span");
 		h.camera().setPosition({float(col.x + 64), float(TerrainGenerator::SEA_LEVEL + 48), float(col.y)});
 		h.camera().setYawPitch(180.f, -38.f);
 		h.renderSettings().minRenderDistance = 80;
+	};
+	flight.invariants = [](const RgbaImage &actual, const RgbaImage &) {
+		std::vector<std::string> errors;
+		const int h = int(actual.height);
+		const RegionStats waterBand = rowStats(actual, h * 55 / 100, h * 95 / 100);
+		need(waterBand.meanB > waterBand.meanR + 4.0, errors,
+			 "water_flight lower band lost water blue dominance");
+		double minRowLuma = 255.0;
+		double maxRowLuma = 0.0;
+		double prevRowLuma = -1.0;
+		double maxRowStep = 0.0;
+		for (int y = h * 40 / 100; y < h * 95 / 100; ++y)
+		{
+			const RegionStats row = rowStats(actual, y, y + 1);
+			minRowLuma = std::min(minRowLuma, row.meanLuma);
+			maxRowLuma = std::max(maxRowLuma, row.meanLuma);
+			if (prevRowLuma >= 0.0)
+				maxRowStep = std::max(maxRowStep, std::abs(row.meanLuma - prevRowLuma));
+			prevRowLuma = row.meanLuma;
+		}
+		need((maxRowLuma - minRowLuma) > 1.5, errors,
+			 "water_flight seabed gradient too flat (depth absorption lost)");
+		need(maxRowStep < 4.0, errors,
+			 "water_flight optical discontinuity step=" + std::to_string(maxRowStep));
+		return errors;
 	};
 
 	return scenes;

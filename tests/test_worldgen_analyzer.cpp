@@ -918,6 +918,90 @@ void testRoutingAndReplay()
 	resetDrainageCache();
 	CHECK(passageCost(110,80,150) > passageCost(110,95,101) &&
 		  passageCost(110,95,65) > passageCost(110,80,92), "prefer a valley to a ridge or fill");
+
+	// P3-02: Synthetic tests covering adaptive third-exit routing fallback.
+	{
+		const auto threeExitsRelief = [](int x, int z) {
+			const int i = drainageCell(x), j = drainageCell(z);
+			float h = 150.f;
+			if (i == 0 && j == 0) h = 120.f;
+			else if (i == 1 && j == 0) h = 80.f;   // lowest (rank ~640)
+			else if (i == 0 && j == -1) h = 110.f; // gentlest downhill (rank ~880)
+			else if (i == 0 && j == 1) h = 95.f;   // third valid downhill exit
+			else if (i == 1 && j == 1) h = 90.f;   // blocked by crossing diagonal against (1,0)
+			return DrainageSample{h, 0.f};
+		};
+
+		// Case A: Both low (1,0) and gentle (0,-1) exceed threshold 35 -> adaptive probes third exit (0,1).
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passA = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 150.f; // toward (1,0): ridge, cost > 35
+				if (z <= 40) return 155.f;               // toward (0,-1): ridge, cost > 35
+				if (x <= 200 && z >= 280) return 104.f;  // toward (0,1): smooth valley, cost < 35
+				return 90.f;
+			};
+			const auto routeA = Drainage(8123, 64, threeExitsRelief, passA).link(0, 0);
+			CHECK(routeA.dx == 0 && routeA.dz == 1, "adaptive routing selects third low-cost valley exit");
+			CHECK(midpointQueries == 3, "adaptive fallback samples only valid 3rd exit (3 midpoint queries total)");
+		}
+
+		// Case B1: Lowest exit already costs <= 35 -> no extra midpoint query.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passB1 = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 97.f;  // toward (1,0): cost 9.6 <= 35
+				if (z <= 40) return 155.f;              // toward (0,-1): ridge
+				if (x <= 200 && z >= 280) return 104.f; // toward (0,1): must not be queried
+				return 90.f;
+			};
+			const auto routeB1 = Drainage(8123, 64, threeExitsRelief, passB1).link(0, 0);
+			CHECK(routeB1.dx == 1 && routeB1.dz == 0, "keeps low exit when already below threshold");
+			CHECK(midpointQueries == 2, "no adaptive probe when low exit cost <= 35");
+		}
+
+		// Case B2: Lowest exit > 35, but gentle exit <= 35 -> stops after 2 queries.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passB2 = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 150.f; // toward (1,0): ridge, cost > 35
+				if (z <= 40) return 112.f;              // toward (0,-1): gentle saddle, cost 2.4 <= 35
+				if (x <= 200 && z >= 280) return 104.f; // toward (0,1): must not be queried
+				return 90.f;
+			};
+			const auto routeB2 = Drainage(8123, 64, threeExitsRelief, passB2).link(0, 0);
+			CHECK(routeB2.dx == 0 && routeB2.dz == -1, "keeps gentle exit when cost <= 35");
+			CHECK(midpointQueries == 2, "no adaptive probe when gentle exit cost <= 35");
+		}
+
+		// Case C: Diagonal (1,1) and uphill (-1,0) have ideal midpoints (cost ~0),
+		// but violate crossing-diagonal and strict-descent rank constraints -> never probed or chosen.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			bool forbiddenQueried = false;
+			const auto passC = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z >= 280) { forbiddenQueried = true; return 102.f; } // (1,1) diag-blocked
+				if (x <= 40) { forbiddenQueried = true; return 117.f; }               // (-1,0) uphill
+				if (x >= 280 && z <= 200) return 150.f;                              // (1,0) cost > 35
+				if (z <= 40) return 155.f;                                             // (0,-1) cost > 35
+				if (x <= 200 && z >= 280) return 135.f;                              // (0,1) high cost, still < (1,0)
+				return 90.f;
+			};
+			const auto routeC = Drainage(8123, 64, threeExitsRelief, passC).link(0, 0);
+			CHECK(routeC.dx == 0 && routeC.dz == 1, "adaptive routing respects diagonal and uphill rank guards");
+			CHECK(!forbiddenQueried && midpointQueries == 3,
+				  "diagonal-blocked and uphill neighbors are never probed adaptively");
+		}
+		resetDrainageCache();
+	}
 	for (int cap : {catchmentCap, dischargeCap})
 	{
 		std::array<size_t, catchmentCap+1> bins{};

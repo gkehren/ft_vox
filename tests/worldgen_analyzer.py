@@ -1212,6 +1212,11 @@ def _validate_window(
         c_unm = graph.get("chains_to_unmeasured_lake", 0)
         ocean_pct = graph.get("chain_reaching_ocean_pct")
         inland_pct = graph.get("chain_terminating_inland_pct")
+        has_tc = "truncated_chains" in graph
+        tc = graph.get("truncated_chains")
+        if has_tc:
+            if not _is_int(tc) or int(tc) < 0 or (_is_int(ac) and int(tc) > int(ac)):
+                errs.append(f"{ctx}: invalid truncated_chains={tc!r} for active_chains={ac!r}")
         if _is_int(ac) and _is_int(c_conn) and _is_int(c_unm):
             if c_conn + c_unm > ac:
                 errs.append(f"{ctx}: connected + unmeasured lake arrivals ({c_conn}+{c_unm}) exceed active_chains ({ac})")
@@ -1225,9 +1230,15 @@ def _validate_window(
                 if op < 0.0 or op > 100.0 or ip < 0.0 or ip > 100.0 or op + ip > 100.002:
                     errs.append(f"{ctx}: invalid chain arrival percentages ocean={op}, inland={ip}")
                 lc = graph.get("longest_chain")
-                if isinstance(lc, dict) and lc.get("present") is True and lc.get("truncated") is False:
-                    if abs((op + ip) - 100.0) > 0.002:
-                        errs.append(f"{ctx}: non-truncated chains ocean ({op}) + inland ({ip}) != 100%")
+                if has_tc and _is_int(tc) and 0 <= int(tc) <= int(ac):
+                    expected_non_trunc_pct = 100.0 * (int(ac) - int(tc)) / int(ac)
+                    if abs((op + ip) - expected_non_trunc_pct) > 0.005:
+                        errs.append(
+                            f"{ctx}: inconsistent chain termination accounting ocean ({op}) + inland ({ip}) "
+                            f"!= expected non-truncated ({expected_non_trunc_pct:.3f}%) for truncated_chains={tc}/{ac}"
+                        )
+                    if int(tc) == 0 and isinstance(lc, dict) and lc.get("present") is True and lc.get("truncated") is True:
+                        errs.append(f"{ctx}: truncated_chains=0 conflicts with longest_chain.truncated=true")
                 if 100.0 * (c_conn + c_unm) / ac > ip + 0.002:
                     errs.append(
                         f"{ctx}: inland lake arrivals ({c_conn}+{c_unm} of {ac}) exceed "
