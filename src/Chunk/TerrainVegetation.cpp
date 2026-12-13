@@ -1,252 +1,272 @@
 #include <Chunk/TerrainGenerator.hpp>
 #include <Block/BlockTraits.hpp>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 
-// Vegetation placers (trees, cactus, ice spikes) — split out of TerrainGenerator.cpp
-// so core noise/batch generation stays scannable.
+// Vegetation placers (trees, mangroves, bamboo, giant mushrooms, ice spikes)
+// — split out of TerrainGenerator.cpp so core noise/batch generation stays scannable.
 //
 // Feature seed-offset registry (review §4.5): every placer derives its RNG
 // from treeHash(worldX, worldZ, m_seed + OFFSET). Offsets are WORLDGEN
-// IDENTITY — changing one re-rolls every feature of that kind and breaks
-// save/digest/visual-reference parity, so they are append-only like the
-// block catalog. Known collision: placeIceSpike and placeBamboo both use
-// +600; harmless today because their biome gates are disjoint (frozen vs
-// jungle), but a NEW placer must pick a fresh offset from this table:
-//   +100 oak-type tree candidate   +150 birch-type    +200 mature tree
+// IDENTITY — append-only like the block catalog:
+//   +100 oak-type tree candidate   +150 birch-type    +200 mature / species mix
 //   +300 spruce/conifer            +400 jungle        +450 acacia/savanna
 //   +480 dark-oak                  +520/521 cherry    +540 redwood
 //   +560 palm                      +580 mangrove      +600 ice spike AND bamboo
 //   +620 giant mushroom
+//   +640 mature oak                +650 mature birch  +660 mature spruce
+//   +670 mature redwood            +680 mature dark oak +690 mature cherry
+//   +700 mature acacia             +710 mature jungle +720 mature mangrove
 // (Noise-domain offsets live in TerrainGenerator.cpp: +1000..+11000 surface,
-// +24000/+25000 ore, +26000..+35000 feature candidates.)
+// +24000/+25000 ore, +26000..+36000 feature candidates.)
+
+namespace
+{
+
+inline bool isReplaceableByWood(TextureType old, bool allowWater)
+{
+  if (old == AIR || blockIsLeaves(old))
+    return true;
+  if (allowWater && (old == WATER || old == SEAGRASS || old == KELP || old == KELP_TOP))
+    return true;
+  return old == SHORT_GRASS || old == FERN || old == WILDFLOWER ||
+         old == DRY_SHRUB || old == LILY_PAD;
+}
+
+inline int bedDeltaAt(const int *bedOffset5x5, int dx, int dz, int minAllowed)
+{
+  if (!bedOffset5x5 || dx < -2 || dx > 2 || dz < -2 || dz > 2)
+    return -1;
+  const int raw = bedOffset5x5[(dz + 2) * 5 + (dx + 2)];
+  return std::clamp(raw, minAllowed, 0);
+}
+
+} // namespace
+
+void TerrainGenerator::placeFeatureFamily(const ChunkGenerationTarget &data, int localX, int localZ,
+                                          int baseY, worldgen::FeatureFamily family,
+                                          worldgen::TreeAgeClass age, int worldX, int worldZ,
+                                          uint32_t hash, const int *bedOffset5x5)
+{
+  using F = worldgen::FeatureFamily;
+  switch (family)
+  {
+  case F::Oak:            placeOakTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureOak:      placeMatureOakTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Birch:          placeBirchTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureBirch:    placeMatureBirchTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Spruce:         placeSpruceTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureSpruce:   placeMatureSpruceTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Redwood:        placeRedwoodTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureRedwood:  placeMatureRedwoodTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::DarkOak:        placeDarkOakTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureDarkOak:  placeMatureDarkOakTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Cherry:         placeCherryTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureCherry:   placeMatureCherryTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Acacia:         placeAcaciaTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureAcacia:   placeMatureAcaciaTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Jungle:         placeJungleTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureJungle:   placeMatureJungleTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Mangrove:       placeMangroveTree(data, localX, localZ, baseY, worldX, worldZ, age, bedOffset5x5); break;
+  case F::MatureMangrove: placeMatureMangroveTree(data, localX, localZ, baseY, worldX, worldZ, hash, bedOffset5x5); break;
+  case F::Palm:           placePalmTree(data, localX, localZ, baseY, worldX, worldZ, bedOffset5x5); break;
+  case F::Bamboo:         placeBamboo(data, localX, localZ, baseY, worldX, worldZ, bedOffset5x5); break;
+  case F::GiantMushroom:  placeGiantMushroom(data, localX, localZ, baseY, worldX, worldZ, bedOffset5x5); break;
+  case F::IceSpike:       placeIceSpike(data, localX, localZ, baseY, worldX, worldZ); break;
+  default:                break;
+  }
+}
 
 void TerrainGenerator::placeMatureTree(const ChunkGenerationTarget &data, int x, int z,
                                        int base, BiomeType biome, uint32_t hash)
 {
-  TextureType log = OAK_LOG, leaf = OAK_LEAVES;
-  bool conifer = false;
-  switch (biome)
-  {
-  case BIOME_BIRCH_FOREST: log = BIRCH_LOG; leaf = BIRCH_LEAVES; break;
-  case BIOME_CHERRY_GROVE: log = CHERRY_LOG; leaf = CHERRY_LEAVES; break;
-  case BIOME_DARK_FOREST: case BIOME_AUTUMN_FOREST: log = DARK_OAK_LOG; leaf = DARK_OAK_LEAVES; break;
-  case BIOME_JUNGLE: log = JUNGLE_LOG; leaf = JUNGLE_LEAVES; break;
-  case BIOME_SWAMP: case BIOME_MANGROVE_SWAMP: log = MANGROVE_LOG; leaf = MANGROVE_LEAVES; break;
-  case BIOME_SAVANNA: log = ACACIA_LOG; leaf = ACACIA_LEAVES; break;
-  case BIOME_SNOWY_TAIGA: case BIOME_SNOWY_TUNDRA: case BIOME_MOUNTAINS:
-  case BIOME_REDWOOD_FOREST: case BIOME_SNOWY_MOUNTAINS:
-    log = SPRUCE_LOG; leaf = SPRUCE_LEAVES; conifer = true; break;
-  default: break;
-  }
-  const int height = (conifer ? 23 : biome == BIOME_JUNGLE ? 19 : 11) + static_cast<int>((hash >> 10) % 8u);
-  const bool thick = biome != BIOME_BIRCH_FOREST && biome != BIOME_SAVANNA;
-  for (int y = 0; y < height; ++y)
-    for (int dz = 0; dz <= (thick ? 1 : 0); ++dz)
-      for (int dx = 0; dx <= (thick ? 1 : 0); ++dx)
-        setVoxelSafe(data, x + dx, base + y, z + dz, log);
-
-  auto crown = [&](int cx, int cy, int cz, int radius, int vertical) {
-    for (int dy = -vertical; dy <= vertical; ++dy)
-      for (int dz = -radius; dz <= radius; ++dz)
-        for (int dx = -radius; dx <= radius; ++dx)
-        {
-          if (dx * dx + dz * dz + dy * dy * radius * radius / (vertical * vertical) > radius * radius + 1)
-            continue;
-          // Lobed crowns with sparse, reproducible edge holes.
-          const auto edge = treeHash(dx + cx, dz + cz, static_cast<int>(hash ^ static_cast<uint32_t>(dy)));
-          if (dx * dx + dz * dz > radius * radius - 2 && (edge & 7u) == 0u) continue;
-          const int px = x + cx + dx, pz = z + cz + dz, py = base + cy + dy;
-          const auto old = featureVoxel(data, px, py, pz);
-          if (old == AIR || blockIsLeaves(old)) setVoxelSafe(data, px, py, pz, leaf);
-        }
-  };
-  if (conifer)
-  {
-    for (int depth = 0; depth < height - 7; depth += 2)
-      crown(0, height - depth, 0, std::min(6, 1 + depth / 3), 1);
-  }
-  else
-  {
-    const bool flat = biome == BIOME_SAVANNA || biome == BIOME_CHERRY_GROVE;
-    crown(0, height, 0, 4, flat ? 2 : 3);
-    constexpr int directions[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-    for (int n = 0; n < 4; ++n)
-    {
-      const auto &dir = directions[(n + (hash >> 20)) % 4];
-      const int reach = 3 + static_cast<int>((hash >> (n * 3)) & 1u);
-      const int branchY = height - 5 + n % 3;
-      for (int k = 0; k <= reach; ++k)
-      {
-        const int py = base + branchY + k / 2;
-        // Two voxels at a rise keep branches face-connected.
-        setVoxelSafe(data, x + dir[0] * k, py, z + dir[1] * k, log);
-        if (k > 0) setVoxelSafe(data, x + dir[0] * (k - 1), py, z + dir[1] * (k - 1), log);
-      }
-      crown(dir[0] * reach, branchY + reach / 2 + 1, dir[1] * reach, 3, flat ? 1 : 2);
-    }
-  }
-  // Buttresses remain within the checked 3x3 support footprint.
-  if (thick)
-    for (int dz = -1; dz <= 1; ++dz)
-      for (int dx = -1; dx <= 1; ++dx)
-        if (std::abs(dx) + std::abs(dz) == 1)
-          for (int y = -1; y <= 0; ++y)
-            setVoxelSafe(data, x + dx, base + y, z + dz, biome == BIOME_MANGROVE_SWAMP ? MANGROVE_ROOTS : log);
+  const auto stand = sampleForestStand(x, z);
+  const auto family = worldgen::selectTreeSpecies(biome, stand, 0.f, hash, true);
+  placeFeatureFamily(data, x, z, base, family, worldgen::TreeAgeClass::OldGrowth, x, z, hash, nullptr);
 }
 
 void TerrainGenerator::placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
                                  int baseY, BiomeType biome, int worldX, int worldZ)
 {
-  // Mix tree types within biomes for variety
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 200);
-  switch (biome)
-  {
-  case BIOME_SNOWY_TAIGA:
-    placeSpruceTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_REDWOOD_FOREST:
-    placeRedwoodTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_CHERRY_GROVE:
-    placeCherryTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_MOUNTAINS:
-    // 70% spruce, 30% oak
-    if ((h % 10) < 7)
-      placeSpruceTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    else
-      placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_BIRCH_FOREST:
-    // 80% birch, 20% oak
-    if ((h % 5) < 4)
-      placeBirchTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    else
-      placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_DARK_FOREST:
-  case BIOME_AUTUMN_FOREST:
-    // 60% dark oak, 25% spruce, 15% birch — gloomy mixed canopy
-    {
-      uint32_t r = h % 20;
-      if (r < 12)
-        placeDarkOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-      else if (r < 17)
-        placeSpruceTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-      else
-        placeBirchTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    }
-    break;
-  case BIOME_FOREST:
-    // 70% oak, 30% birch
-    if ((h % 10) < 7)
-      placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    else
-      placeBirchTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_JUNGLE:
-    placeJungleTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_MANGROVE_SWAMP:
-    placeMangroveTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_BAMBOO_JUNGLE:
-    placeBamboo(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_SAVANNA:
-    placeAcaciaTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_OASIS:
-    placePalmTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_SWAMP:
-    // Swamp: oak + occasional mossy floor already from surface mud
-    placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_MOOR:
-    if ((h & 1u) == 0u)
-      placeSpruceTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    else
-      placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  case BIOME_MUSHROOM_FIELDS:
-    placeGiantMushroom(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  default:
-    placeOakTree(chunkData, localX, localZ, baseY, worldX, worldZ);
-    break;
-  }
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 200);
+  const auto stand = sampleForestStand(worldX, worldZ);
+  const auto family = worldgen::selectTreeSpecies(biome, stand, 0.f, h, false);
+  const auto age = worldgen::selectTreeAgeClass(stand, false, h >> 8);
+  placeFeatureFamily(chunkData, localX, localZ, baseY, family, age, worldX, worldZ, h, nullptr);
 }
 
-void TerrainGenerator::placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+// ============================================================================
+// OAK (Young / Standard / Tall + MatureOak)
+// ============================================================================
+void TerrainGenerator::placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                    int baseY, int worldX, int worldZ,
+                                    worldgen::TreeAgeClass age, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 100);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 100);
+  int trunkHeight = 5 + static_cast<int>(h % 3u); // 5-7
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 4 + static_cast<int>(h & 1u); // 4-5
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 7 + static_cast<int>(h & 1u); // 7-8
 
-  int trunkHeight = 4 + static_cast<int>(h & 3);       // 4–7 blocks
-  bool wideCanopy = ((h >> 2) & 7) == 0;               // ~12%: radius-3 canopy
-  int extraTopLayers = static_cast<int>((h >> 5) & 1); // 0 or 1 extra cap layer
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < trunkHeight; ++y)
+  {
+    const auto old = featureVoxel(chunkData, localX, baseY + y, localZ);
+    if (y >= 0 || isReplaceableByWood(old, false))
+      setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::OAK_LOG);
+  }
 
-  // No margin guard: candidates may root outside the chunk (cross-chunk
-  // canopies); setVoxelSafe clips voxels to this chunk.
-  for (int y = 0; y < trunkHeight; ++y)
-    setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::OAK_LOG);
-
-  int topY = baseY + trunkHeight;
-  int crownRadius = wideCanopy ? 3 : 2;
-  // Bottom layers: crownRadius wide, corners trimmed
-  // Top cap layers: radius 1
-  int leafBottom = topY - 2;
-  int leafCapBase = topY + 1;
-  int leafTop = topY + 1 + extraTopLayers;
+  const int topY = baseY + trunkHeight;
+  const bool wideCanopy = (age == worldgen::TreeAgeClass::Tall) ||
+                          (age == worldgen::TreeAgeClass::Standard && ((h >> 2) & 3u) == 0u);
+  const int crownRadius = wideCanopy ? 3 : 2;
+  const int leafBottom = topY - (age == worldgen::TreeAgeClass::Young ? 2 : 3);
+  const int leafTop = topY + (age == worldgen::TreeAgeClass::Tall ? 2 : 1);
 
   for (int ly = leafBottom; ly <= leafTop; ++ly)
   {
-    int radius = (ly >= leafCapBase) ? 1 : crownRadius;
+    int radius = crownRadius;
+    if (ly >= topY + 1)
+      radius = (ly == leafTop && age == worldgen::TreeAgeClass::Tall) ? 1 : std::min(2, crownRadius - 1);
+    else if (ly == leafBottom && crownRadius >= 3)
+      radius = 2;
+
     for (int dx = -radius; dx <= radius; ++dx)
     {
       for (int dz = -radius; dz <= radius; ++dz)
       {
-        // Trim corners on wide layers for a rounder silhouette
-        if (radius >= 2 && std::abs(dx) == radius && std::abs(dz) == radius)
-          continue;
-        // Leave trunk column intact
         if (dx == 0 && dz == 0 && ly < topY)
           continue;
+        if (radius >= 2 && dx * dx + dz * dz > radius * radius + 1)
+          continue;
+        // Organic edge breakup on outer rim so oak crowns look lobed, not boxy.
+        if (radius >= 2 && std::abs(dx) == radius && std::abs(dz) >= radius - 1)
+        {
+          if (((treeHash(worldX + dx, worldZ + dz, m_seed + 101 + ly) >> 4) & 3u) != 0u)
+            continue;
+        }
         setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::OAK_LEAVES);
       }
     }
   }
 }
 
-void TerrainGenerator::placeBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeMatureOakTree(const ChunkGenerationTarget &data, int x, int z,
+                                          int base, int worldX, int worldZ,
+                                          uint32_t hash, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 150);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 640) ^ hash;
+  const int height = 10 + static_cast<int>(h % 5u); // 10-14
 
-  int trunkHeight = 5 + static_cast<int>(h & 3);       // 5–8 blocks (birches are tall and slender)
-  int extraTopLayers = static_cast<int>((h >> 2) & 1); // 0 or 1 extra cap layer
+  // 2x2 sturdy trunk, seated flush to local bed on 1-block slopes.
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      for (int y = seatY + 1; y < height; ++y)
+        setVoxelSafe(data, x + dx, base + y, z + dz, OAK_LOG);
+    }
 
-  for (int y = 0; y < trunkHeight; ++y)
+  // Flared root buttresses at cardinal sides (within [-1..2]).
+  constexpr int kButtress[4][2] = {{-1, 0}, {2, 0}, {0, -1}, {1, 2}};
+  for (int i = 0; i < 4; ++i)
+  {
+    const int bx = kButtress[i][0];
+    const int bz = kButtress[i][1];
+    const int seatY = bedDeltaAt(bedOffset5x5, bx, bz, -1);
+    const int topButtress = 1 + static_cast<int>((h >> (i * 2)) & 1u);
+    for (int y = seatY + 1; y <= topButtress; ++y)
+      if (isReplaceableByWood(featureVoxel(data, x + bx, base + y, z + bz), false))
+        setVoxelSafe(data, x + bx, base + y, z + bz, OAK_LOG);
+  }
+
+  auto placeLobe = [&](int cx, int cy, int cz, int radius, int vert) {
+    for (int dy = -vert; dy <= vert; ++dy)
+      for (int dz = -radius; dz <= radius; ++dz)
+        for (int dx = -radius; dx <= radius; ++dx)
+        {
+          const float nx = static_cast<float>(dx) / static_cast<float>(radius);
+          const float nz = static_cast<float>(dz) / static_cast<float>(radius);
+          const float ny = static_cast<float>(dy) / static_cast<float>(vert);
+          if (nx * nx + nz * nz + ny * ny > 1.15f)
+            continue;
+          const uint32_t edge = treeHash(worldX + cx + dx, worldZ + cz + dz, m_seed + 641 + dy);
+          if (nx * nx + nz * nz > 0.78f && (edge & 7u) == 0u)
+            continue;
+          setVoxelSafe(data, x + cx + dx, base + cy + dy, z + cz + dz, OAK_LEAVES);
+        }
+  };
+
+  // Central dome crown (maxY <= 14 + 2 + 3 = 19 <= 21)
+  placeLobe(0, height + 1, 0, 4, 3);
+
+  // 4 spreading primary boughs at varied azimuths (cardinal + diagonal) and heights.
+  constexpr int kDirs[8][2] = {
+      {1, 0}, {0, 1}, {-1, 0}, {0, -1},
+      {1, 1}, {-1, 1}, {-1, -1}, {1, -1},
+  };
+  const int startIdx = static_cast<int>((h >> 8) & 7u);
+  for (int n = 0; n < 4; ++n)
+  {
+    const auto &dir = kDirs[(startIdx + n * 2) & 7];
+    const bool diag = (dir[0] != 0 && dir[1] != 0);
+    const int reach = diag ? 3 : (3 + static_cast<int>((h >> (12 + n)) & 1u)); // max 4 cardinal, 3 diag
+    const int branchY = height - 4 + (n % 3);
+    int tipX = (dir[0] > 0) ? 1 : 0;
+    int tipZ = (dir[1] > 0) ? 1 : 0;
+    int tipY = branchY;
+    for (int k = 1; k <= reach; ++k)
+    {
+      const int px = tipX + dir[0] * k;
+      const int pz = tipZ + dir[1] * k;
+      const int py = branchY + (k + 1) / 2;
+      setVoxelSafe(data, x + px, base + py, z + pz, OAK_LOG);
+      setVoxelSafe(data, x + px - dir[0], base + py, z + pz - dir[1], OAK_LOG);
+      tipY = py;
+    }
+    const int lobeX = std::clamp(tipX + dir[0] * reach, -4, 4);
+    const int lobeZ = std::clamp(tipZ + dir[1] * reach, -4, 4);
+    placeLobe(lobeX, tipY + 1, lobeZ, 3, 2); // reach <= 4+3=7, maxY <= 14+2+1+2=19 <= 21
+  }
+}
+
+// ============================================================================
+// BIRCH (Slender pale trunk + airy high oval crown; MatureBirch stays 1x1!)
+// ============================================================================
+void TerrainGenerator::placeBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                      int baseY, int worldX, int worldZ,
+                                      worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 150);
+  int trunkHeight = 6 + static_cast<int>(h % 3u); // 6-8
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 5 + static_cast<int>(h & 1u); // 5-6
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 8 + static_cast<int>(h % 3u); // 8-10
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < trunkHeight; ++y)
     setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::BIRCH_LOG);
 
-  int topY = baseY + trunkHeight;
-  // Birch crown: slender (radius 2 min, radius 1 cap), no wide variant
-  int leafBottom = topY - 3;
-  int leafCapBase = topY + 1;
-  int leafTop = topY + 1 + extraTopLayers;
+  const int topY = baseY + trunkHeight;
+  const int leafBottom = topY - (age == worldgen::TreeAgeClass::Young ? 2 : 3);
+  const int leafTop = topY + 2;
 
   for (int ly = leafBottom; ly <= leafTop; ++ly)
   {
-    int radius = (ly >= leafCapBase) ? 1 : 2;
+    int radius = (ly >= topY + 1) ? 1 : 2;
+    if (age == worldgen::TreeAgeClass::Young && ly == leafTop)
+      radius = 0;
     for (int dx = -radius; dx <= radius; ++dx)
     {
       for (int dz = -radius; dz <= radius; ++dz)
       {
-        // Birches have tighter corners — skip all outer diagonal cells on radius-2 layers,
-        // except the second layer from bottom which keeps its full square
-        if (radius == 2 && std::abs(dx) == 2 && std::abs(dz) == 2 && ly != leafBottom + 1)
-          continue;
         if (dx == 0 && dz == 0 && ly < topY)
+          continue;
+        if (radius == 2 && std::abs(dx) == 2 && std::abs(dz) == 2)
+          continue;
+        if (ly == leafTop && std::abs(dx) + std::abs(dz) > 1)
           continue;
         setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::BIRCH_LEAVES);
       }
@@ -254,44 +274,96 @@ void TerrainGenerator::placeBirchTree(const ChunkGenerationTarget &chunkData, in
   }
 }
 
-void TerrainGenerator::placeSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeMatureBirchTree(const ChunkGenerationTarget &data, int x, int z,
+                                            int base, int worldX, int worldZ,
+                                            uint32_t hash, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 300);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 650) ^ hash;
+  // Mature birch remains a graceful, slender 1x1 pale trunk with high airy tiers.
+  const int height = 11 + static_cast<int>(h % 5u); // 11-15
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < height; ++y)
+    setVoxelSafe(data, x, base + y, z, BIRCH_LOG);
 
-  int trunkHeight = 6 + static_cast<int>(h % 7); // 6–12 blocks
-  bool fatVariant = ((h >> 3) % 5) == 0;         // 20%: each layer is one block wider
-  bool bareBottom = ((h >> 6) & 3) != 0;         // 75%: lower trunk is exposed (no bottom leaves)
-  int maxLayer = bareBottom ? trunkHeight - 3 : trunkHeight - 1;
+  auto airyTier = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+      const int r = (dy == 0) ? radius : std::max(1, radius - 1);
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
+        {
+          if (dx * dx + dz * dz > r * r + 1)
+            continue;
+          if (r >= 2 && std::abs(dx) == r && std::abs(dz) == r)
+            continue;
+          setVoxelSafe(data, x + cx + dx, base + cy + dy, z + cz + dz, BIRCH_LEAVES);
+        }
+    }
+  };
 
-  for (int y = 0; y < trunkHeight; ++y)
+  // Slender tiered teardrop crown along upper half (reach <= 4, maxY <= 15 + 3 = 18)
+  airyTier(0, height - 4, 0, 2);
+  airyTier(0, height - 1, 0, 3);
+  airyTier(0, height + 1, 0, 2);
+  setVoxelSafe(data, x, base + height + 3, z, BIRCH_LEAVES);
+
+  // Two delicate high ascending side forks (offset <= 2, tier radius 2 => total reach <= 4)
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  const int d0 = static_cast<int>((h >> 6) & 3u);
+  for (int n = 0; n < 2; ++n)
+  {
+    const auto &dir = kDirs[(d0 + n * 2 + static_cast<int>((h >> 10) & 1u)) & 3];
+    const int forkY = height - 5 + n * 2;
+    setVoxelSafe(data, x + dir[0], base + forkY, z + dir[1], BIRCH_LOG);
+    setVoxelSafe(data, x + dir[0] * 2, base + forkY + 1, z + dir[1] * 2, BIRCH_LOG);
+    airyTier(dir[0] * 2, forkY + 2, dir[1] * 2, 2);
+  }
+}
+
+// ============================================================================
+// SPRUCE (Stepped boreal spire + MatureSpruce tall cathedral spire)
+// ============================================================================
+void TerrainGenerator::placeSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                       int baseY, int worldX, int worldZ,
+                                       worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 300);
+  int trunkHeight = 8 + static_cast<int>(h % 4u); // 8-11
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 6 + static_cast<int>(h % 3u); // 6-8
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 11 + static_cast<int>(h % 4u); // 11-14
+
+  const bool narrowAlpine = ((h >> 3) % 3u) == 0u;
+  const bool bareBottom = (age != worldgen::TreeAgeClass::Young) && (((h >> 6) & 3u) != 0u);
+  const int maxLayer = bareBottom ? trunkHeight - 3 : trunkHeight - 1;
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < trunkHeight; ++y)
     setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::SPRUCE_LOG);
 
-  // Apex leaf block
+  // Sharp conifer spire apex (1-2 leaf blocks)
   setVoxelSafe(chunkData, localX, baseY + trunkHeight, localZ, TextureType::SPRUCE_LEAVES);
+  if (age == worldgen::TreeAgeClass::Tall)
+    setVoxelSafe(chunkData, localX, baseY + trunkHeight + 1, localZ, TextureType::SPRUCE_LEAVES);
 
-  // Stepped cone: every-other layer, working down from apex
+  const int maxAllowedR = (age == worldgen::TreeAgeClass::Young) ? 2 : (narrowAlpine ? 3 : 4);
   for (int layer = 0; layer <= maxLayer; ++layer)
   {
     if (layer % 2 != 0)
-      continue; // stepped — only even layers get leaves
-
-    int ly = baseY + trunkHeight - 1 - layer;
-    int radius = layer / 2;
-    if (fatVariant && layer > 0)
-      ++radius; // fat variant: bump radius on non-apex layers
-    // Keep the widest layers within MAX_TREE_RADIUS so cross-chunk candidates
-    // (evaluated in a ring of that width) place complete canopies.
-    if (radius > worldgen::smallTree.radius)
-      radius = worldgen::smallTree.radius;
+      continue;
+    const int ly = baseY + trunkHeight - 1 - layer;
+    int radius = std::min(maxAllowedR, 1 + layer / (narrowAlpine ? 3 : 2));
+    if (layer == 0)
+      radius = 1;
 
     for (int dx = -radius; dx <= radius; ++dx)
     {
       for (int dz = -radius; dz <= radius; ++dz)
       {
         if (dx == 0 && dz == 0)
-          continue; // trunk stays as log
-        // Use a loose diamond shape at larger radii for a softer silhouette
-        if (radius >= 3 && std::abs(dx) + std::abs(dz) > radius + 1)
+          continue;
+        if (radius >= 2 && std::abs(dx) + std::abs(dz) > radius + 1)
           continue;
         setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::SPRUCE_LEAVES);
       }
@@ -299,42 +371,546 @@ void TerrainGenerator::placeSpruceTree(const ChunkGenerationTarget &chunkData, i
   }
 }
 
-void TerrainGenerator::placeJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeMatureSpruceTree(const ChunkGenerationTarget &data, int x, int z,
+                                             int base, int worldX, int worldZ,
+                                             uint32_t hash, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 400);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 660) ^ hash;
+  const int height = 18 + static_cast<int>(h % 8u); // 18-25
+  const int taperY = (height * 3) / 4; // Taper 2x2 base trunk to a 1x1 spire leader in upper quarter
 
-  int trunkHeight = 8 + static_cast<int>(h % 9);         // 8–16 blocks — large variation
-  int canopyRadius = 3 + static_cast<int>((h >> 4) & 1); // 3 or 4
-  bool hasPropRoots = ((h >> 5) & 3) != 0;               // 75%: extra root-logs close to base
+  // 2x2 sturdy conifer trunk seated to local bed, tapering to 1x1 near the crown apex
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      const int colTop = (dx == 0 && dz == 0) ? height : taperY;
+      for (int y = seatY + 1; y < colTop; ++y)
+        setVoxelSafe(data, x + dx, base + y, z + dz, SPRUCE_LOG);
+    }
 
-  for (int y = 0; y < trunkHeight; ++y)
+  // Sharp spire needle tip (maxY <= 25 + 3 = 28)
+  for (int ty = 0; ty <= 2; ++ty)
+    setVoxelSafe(data, x, base + height + ty, z, SPRUCE_LEAVES);
+
+  // Lush continuous upper spire + irregular whorled conifer tiers widening downward
+  const int skirtBottom = 4 + static_cast<int>((h >> 4) % 3u);
+  for (int y = height - 1; y >= skirtBottom; --y)
+  {
+    const int depth = height - 1 - y;
+    const bool upperSpire = (depth <= 4);
+    const bool majorWhorl = (depth % 2 == 0);
+    if (!upperSpire && !majorWhorl)
+      continue;
+    int radius = std::min(5, 1 + depth / 3);
+    if (upperSpire && depth <= 1)
+      radius = 1;
+
+    for (int dz = -radius; dz <= radius + 1; ++dz)
+      for (int dx = -radius; dx <= radius + 1; ++dx)
+      {
+        const bool onTrunk = (y < taperY) ? ((dx == 0 || dx == 1) && (dz == 0 || dz == 1))
+                                          : (dx == 0 && dz == 0);
+        if (onTrunk)
+          continue;
+        const float fx = static_cast<float>(dx) - 0.5f;
+        const float fz = static_cast<float>(dz) - 0.5f;
+        const float dist = std::abs(fx) + std::abs(fz);
+        if (dist > static_cast<float>(radius) + 1.6f)
+          continue;
+        if (depth > 4 && dist > static_cast<float>(radius) + 0.6f &&
+            ((treeHash(worldX + dx, worldZ + dz, m_seed + 661 + y) >> 3) & 3u) == 0u)
+          continue;
+        setVoxelSafe(data, x + dx, base + y, z + dz, SPRUCE_LEAVES);
+      }
+  }
+}
+
+// ============================================================================
+// REDWOOD (Towering clear-bole giant + MatureRedwood cathedral specimen)
+// ============================================================================
+void TerrainGenerator::placeRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                        int baseY, int worldX, int worldZ,
+                                        worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 540);
+  int trunkHeight = 18 + static_cast<int>(h % 5u); // 18-22
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 15 + static_cast<int>(h % 3u); // 15-17
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 22 + static_cast<int>(h % 3u); // 22-24
+
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      for (int y = seatY + 1; y < trunkHeight; ++y)
+        setVoxelSafe(chunkData, localX + dx, baseY + y, localZ + dz, TextureType::SPRUCE_LOG);
+    }
+
+  const int topY = baseY + trunkHeight;
+  const int crownDepth = std::max(8, (trunkHeight * 45) / 100);
+  for (int depth = 0; depth <= crownDepth; depth += 2)
+  {
+    const int ly = topY - depth;
+    const int radius = std::min(4, 1 + depth / 3);
+    for (int dx = -radius; dx <= radius + 1; ++dx)
+    {
+      for (int dz = -radius; dz <= radius + 1; ++dz)
+      {
+        const float fx = static_cast<float>(dx) - 0.5f;
+        const float fz = static_cast<float>(dz) - 0.5f;
+        if (std::abs(fx) + std::abs(fz) > static_cast<float>(radius) + 1.5f)
+          continue;
+        const bool trunkCell = (dx == 0 || dx == 1) && (dz == 0 || dz == 1);
+        if (trunkCell && ly < topY)
+          continue;
+        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::SPRUCE_LEAVES);
+      }
+    }
+  }
+  setVoxelSafe(chunkData, localX, topY + 1, localZ, TextureType::SPRUCE_LEAVES);
+  setVoxelSafe(chunkData, localX + 1, topY + 1, localZ + 1, TextureType::SPRUCE_LEAVES);
+  setVoxelSafe(chunkData, localX, topY + 2, localZ, TextureType::SPRUCE_LEAVES);
+}
+
+void TerrainGenerator::placeMatureRedwoodTree(const ChunkGenerationTarget &data, int x, int z,
+                                              int base, int worldX, int worldZ,
+                                              uint32_t hash, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 670) ^ hash;
+  const int height = 26 + static_cast<int>(h % 10u); // 26-35
+  const int taperY = height - 4;
+
+  // Massive 2x2 columnar shaft tapering to 1x1 at the spire tip
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      const int colTop = (dx == 0 && dz == 0) ? height : taperY;
+      for (int y = seatY + 1; y < colTop; ++y)
+        setVoxelSafe(data, x + dx, base + y, z + dz, SPRUCE_LOG);
+    }
+
+  // Tall flared cathedral buttresses around the 2x2 base
+  constexpr int kButtress[8][2] = {
+      {-1, 0}, {-1, 1}, {2, 0}, {2, 1},
+      {0, -1}, {1, -1}, {0, 2}, {1, 2},
+  };
+  for (int i = 0; i < 8; ++i)
+  {
+    const int bx = kButtress[i][0];
+    const int bz = kButtress[i][1];
+    const int bHeight = 2 + static_cast<int>((h >> (i * 2)) % 3u); // 2-4 blocks tall
+    const int seatY = bedDeltaAt(bedOffset5x5, bx, bz, -1);
+    for (int y = seatY + 1; y < bHeight; ++y)
+      if (isReplaceableByWood(featureVoxel(data, x + bx, base + y, z + bz), false))
+        setVoxelSafe(data, x + bx, base + y, z + bz, SPRUCE_LOG);
+  }
+
+  // High cathedral crown in upper 40% (clear lower bole, staggered heavy boughs)
+  const int crownDepth = (height * 42) / 100;
+  for (int depth = 0; depth <= crownDepth; ++depth)
+  {
+    if (depth % 2 != 0 && depth > 2)
+      continue;
+    const int ly = base + height - depth;
+    const int radius = std::min(5, 1 + depth / 3);
+    for (int dz = -radius; dz <= radius + 1; ++dz)
+      for (int dx = -radius; dx <= radius + 1; ++dx)
+      {
+        const bool onTrunk = (dx == 0 || dx == 1) && (dz == 0 || dz == 1);
+        if (onTrunk && ly < base + height)
+          continue;
+        const float fx = static_cast<float>(dx) - 0.5f;
+        const float fz = static_cast<float>(dz) - 0.5f;
+        const float dist = std::sqrt(fx * fx + fz * fz);
+        if (dist > static_cast<float>(radius) + 0.6f)
+          continue;
+        if (dist > static_cast<float>(radius) - 0.4f &&
+            ((treeHash(worldX + dx, worldZ + dz, m_seed + 671 + ly) >> 2) & 3u) == 0u)
+          continue;
+        setVoxelSafe(data, x + dx, ly, z + dz, SPRUCE_LEAVES);
+      }
+  }
+  // Spire cap (maxY <= 35 + 3 = 38)
+  setVoxelSafe(data, x, base + height + 1, z, SPRUCE_LEAVES);
+  setVoxelSafe(data, x + 1, base + height + 1, z + 1, SPRUCE_LEAVES);
+  setVoxelSafe(data, x, base + height + 2, z, SPRUCE_LEAVES);
+  setVoxelSafe(data, x, base + height + 3, z, SPRUCE_LEAVES);
+}
+
+// ============================================================================
+// DARK OAK (Low brooding wide umbrella + MatureDarkOak gnarled canopy)
+// ============================================================================
+void TerrainGenerator::placeDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                        int baseY, int worldX, int worldZ,
+                                        worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 480);
+  const bool thick = (age != worldgen::TreeAgeClass::Young) && ((h & 3u) != 0u);
+  int trunkHeight = 5 + static_cast<int>((h >> 2) % 4u); // 5-8
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 4 + static_cast<int>((h >> 2) & 1u); // 4-5
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 7 + static_cast<int>((h >> 2) & 1u); // 7-8
+
+  const int canopyRadius = thick ? 4 : 3;
+
+  for (int dz = 0; dz <= (thick ? 1 : 0); ++dz)
+    for (int dx = 0; dx <= (thick ? 1 : 0); ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      for (int y = seatY + 1; y < trunkHeight; ++y)
+        setVoxelSafe(chunkData, localX + dx, baseY + y, localZ + dz, TextureType::DARK_OAK_LOG);
+    }
+
+  const int topY = baseY + trunkHeight;
+  const float centerX = thick ? static_cast<float>(localX) + 0.5f : static_cast<float>(localX);
+  const float centerZ = thick ? static_cast<float>(localZ) + 0.5f : static_cast<float>(localZ);
+
+  for (int ly = topY - 1; ly <= topY + 2; ++ly)
+  {
+    const int radius = (ly >= topY + 1) ? canopyRadius - 1 : canopyRadius;
+    const int minD = -radius;
+    const int maxD = thick ? radius + 1 : radius;
+    for (int dx = minD; dx <= maxD; ++dx)
+    {
+      for (int dz = minD; dz <= maxD; ++dz)
+      {
+        const float fx = static_cast<float>(localX + dx) - centerX;
+        const float fz = static_cast<float>(localZ + dz) - centerZ;
+        if (fx * fx + fz * fz > static_cast<float>(radius * radius) + 0.6f)
+          continue;
+        if (ly < topY)
+        {
+          const bool onTrunk = (dx == 0 && dz == 0) ||
+                               (thick && (dx == 0 || dx == 1) && (dz == 0 || dz == 1));
+          if (onTrunk)
+            continue;
+        }
+        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::DARK_OAK_LEAVES);
+      }
+    }
+  }
+}
+
+void TerrainGenerator::placeMatureDarkOakTree(const ChunkGenerationTarget &data, int x, int z,
+                                              int base, int worldX, int worldZ,
+                                              uint32_t hash, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 680) ^ hash;
+  const int height = 9 + static_cast<int>(h % 5u); // 9-13
+
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
+    {
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      for (int y = seatY + 1; y < height; ++y)
+        setVoxelSafe(data, x + dx, base + y, z + dz, DARK_OAK_LOG);
+    }
+
+  // Gnarled root knees
+  constexpr int kKnees[4][2] = {{-1, 0}, {2, 1}, {0, -1}, {1, 2}};
+  for (int i = 0; i < 4; ++i)
+  {
+    const int seatY = bedDeltaAt(bedOffset5x5, kKnees[i][0], kKnees[i][1], -1);
+    for (int y = seatY + 1; y <= 1; ++y)
+      if (isReplaceableByWood(featureVoxel(data, x + kKnees[i][0], base + y, z + kKnees[i][1]), false))
+        setVoxelSafe(data, x + kKnees[i][0], base + y, z + kKnees[i][1], DARK_OAK_LOG);
+  }
+
+  // Brooding wide double-tiered umbrella canopy with drooping edge fringe ([-6..7], maxY <= 18)
+  auto broodingPad = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+      const int r = (dy == 1) ? radius - 1 : radius;
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
+        {
+          if (dx * dx + dz * dz > r * r + 1)
+            continue;
+          setVoxelSafe(data, x + cx + dx, base + cy + dy, z + cz + dz, DARK_OAK_LEAVES);
+          // Drooping dark-forest skirt on outer rim
+          if (dy == -1 && dx * dx + dz * dz >= (r - 1) * (r - 1) &&
+              ((treeHash(worldX + cx + dx, worldZ + cz + dz, m_seed + 681) >> 2) & 3u) == 0u)
+            setVoxelSafe(data, x + cx + dx, base + cy - 2, z + cz + dz, DARK_OAK_LEAVES);
+        }
+    }
+  };
+
+  broodingPad(0, height + 2, 0, 4);
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  for (int n = 0; n < 4; ++n)
+  {
+    const auto &dir = kDirs[(n + static_cast<int>(h >> 8)) & 3];
+    const int ox = (dir[0] > 0) ? 1 : 0;
+    const int oz = (dir[1] > 0) ? 1 : 0;
+    const int by = height - 3 + (n & 1);
+    for (int k = 1; k <= 3; ++k)
+    {
+      setVoxelSafe(data, x + ox + dir[0] * k, base + by + k / 2, z + oz + dir[1] * k, DARK_OAK_LOG);
+      setVoxelSafe(data, x + ox + dir[0] * (k - 1), base + by + k / 2, z + oz + dir[1] * (k - 1), DARK_OAK_LOG);
+    }
+    broodingPad(ox + dir[0] * 3, by + 2, oz + dir[1] * 3, 3);
+  }
+}
+
+// ============================================================================
+// CHERRY (Leaning sculptural trunk + layered flat blossom clouds with petals)
+// ============================================================================
+void TerrainGenerator::placeCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                       int baseY, int worldX, int worldZ,
+                                       worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 520);
+  int trunkHeight = 5 + static_cast<int>(h % 4u); // 5-8
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 4 + static_cast<int>(h & 1u); // 4-5
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 7 + static_cast<int>(h & 1u); // 7-8
+
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  const auto &lean = kDirs[(h >> 8) & 3u];
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  int tipX = localX;
+  int tipZ = localZ;
+  for (int y = seatY + 1; y < trunkHeight; ++y)
+  {
+    if (y >= trunkHeight / 2)
+    {
+      tipX = localX + lean[0];
+      tipZ = localZ + lean[1];
+    }
+    setVoxelSafe(chunkData, tipX, baseY + y, tipZ, TextureType::CHERRY_LOG);
+    if (y == trunkHeight / 2)
+      setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::CHERRY_LOG);
+  }
+
+  const int topY = baseY + trunkHeight;
+  for (int layer = -1; layer <= 2; ++layer)
+  {
+    const int radius = (layer <= 0) ? 4 : (3 - layer);
+    for (int dx = -radius; dx <= radius; ++dx)
+    {
+      for (int dz = -radius; dz <= radius; ++dz)
+      {
+        if (dx * dx + dz * dz > radius * radius + 1)
+          continue;
+        const int ox = (tipX - localX) + dx;
+        const int oz = (tipZ - localZ) + dz;
+        if (std::abs(ox) > 5 || std::abs(oz) > 5)
+          continue;
+        if (((treeHash(worldX + ox, worldZ + oz, m_seed + 521 + layer) >> 3) & 15u) == 0u)
+          continue;
+        if (dx == 0 && dz == 0 && layer < 0)
+          continue;
+        setVoxelSafe(chunkData, tipX + dx, topY + layer, tipZ + dz, TextureType::CHERRY_LEAVES);
+        // Delicate hanging blossom tips along outer rim
+        if (layer == -1 && dx * dx + dz * dz >= (radius - 1) * (radius - 1) &&
+            ((treeHash(worldX + ox, worldZ + oz, m_seed + 525) >> 4) & 3u) == 0u)
+          setVoxelSafe(chunkData, tipX + dx, topY - 2, tipZ + dz, TextureType::CHERRY_LEAVES);
+      }
+    }
+  }
+}
+
+void TerrainGenerator::placeMatureCherryTree(const ChunkGenerationTarget &data, int x, int z,
+                                             int base, int worldX, int worldZ,
+                                             uint32_t hash, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 690) ^ hash;
+  const int height = 8 + static_cast<int>(h % 5u); // 8-12
+
+  // Sculptural 1x1 crooked trunk with gentle base flare (not a heavy 2x2 block)
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < height; ++y)
+    setVoxelSafe(data, x, base + y, z, CHERRY_LOG);
+
+  auto blossomCloud = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+      const int r = (dy == 1) ? std::max(1, radius - 1) : radius;
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
+        {
+          if (dx * dx + dz * dz > r * r + 1)
+            continue;
+          const int ox = cx + dx;
+          const int oz = cz + dz;
+          if (std::abs(ox) > 6 || std::abs(oz) > 6)
+            continue;
+          setVoxelSafe(data, x + ox, base + cy + dy, z + oz, CHERRY_LEAVES);
+          if (dy == -1 && dx * dx + dz * dz >= (r - 1) * (r - 1) &&
+              ((treeHash(worldX + ox, worldZ + oz, m_seed + 691) >> 2) & 3u) == 0u)
+            setVoxelSafe(data, x + ox, base + cy - 2, z + oz, CHERRY_LEAVES);
+        }
+    }
+  };
+
+  blossomCloud(0, height + 1, 0, 3);
+
+  // 3 wide sweeping horizontal/angled blossom boughs (reach 3 + radius 3 = 6)
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  const int d0 = static_cast<int>((h >> 6) & 3u);
+  for (int n = 0; n < 3; ++n)
+  {
+    const auto &dir = kDirs[(d0 + n) & 3];
+    const int by = height - 4 + n;
+    for (int k = 1; k <= 3; ++k)
+    {
+      setVoxelSafe(data, x + dir[0] * k, base + by + k / 2, z + dir[1] * k, CHERRY_LOG);
+      setVoxelSafe(data, x + dir[0] * (k - 1), base + by + k / 2, z + dir[1] * (k - 1), CHERRY_LOG);
+    }
+    blossomCloud(dir[0] * 3, by + 2, dir[1] * 3, 3);
+  }
+}
+
+// ============================================================================
+// ACACIA (Diagonal leaning trunk + flat savanna umbrella; MatureAcacia Y-forked)
+// ============================================================================
+void TerrainGenerator::placeAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                       int baseY, int worldX, int worldZ,
+                                       worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 450);
+  int trunkHeight = 5 + static_cast<int>(h % 3u); // 5-7
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 4 + static_cast<int>(h & 1u); // 4-5
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 7 + static_cast<int>(h & 1u); // 7-8
+
+  const int leanX = static_cast<int>((h >> 2) & 1u) * (((h >> 3) & 1u) ? 1 : -1);
+  const int leanZ = static_cast<int>((h >> 4) & 1u) * (((h >> 5) & 1u) ? 1 : -1);
+  const int canopyRadius = (age == worldgen::TreeAgeClass::Young) ? 3 : (3 + static_cast<int>((h >> 6) & 1u));
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  int tipX = localX;
+  int tipZ = localZ;
+  for (int y = seatY + 1; y < trunkHeight; ++y)
+  {
+    if (y >= trunkHeight / 2)
+    {
+      tipX = localX + leanX;
+      tipZ = localZ + leanZ;
+    }
+    setVoxelSafe(chunkData, tipX, baseY + y, tipZ, TextureType::ACACIA_LOG);
+  }
+
+  const int topY = baseY + trunkHeight;
+  for (int ly = topY; ly <= topY + 1; ++ly)
+  {
+    const int radius = (ly == topY) ? canopyRadius : canopyRadius - 1;
+    for (int dx = -radius; dx <= radius; ++dx)
+    {
+      for (int dz = -radius; dz <= radius; ++dz)
+      {
+        if (dx * dx + dz * dz > radius * radius + 1)
+          continue;
+        if (std::abs((tipX - localX) + dx) > 5 || std::abs((tipZ - localZ) + dz) > 5)
+          continue;
+        if (dx == 0 && dz == 0 && ly == topY)
+          continue;
+        setVoxelSafe(chunkData, tipX + dx, ly, tipZ + dz, TextureType::ACACIA_LEAVES);
+      }
+    }
+  }
+}
+
+void TerrainGenerator::placeMatureAcaciaTree(const ChunkGenerationTarget &data, int x, int z,
+                                             int base, int worldX, int worldZ,
+                                             uint32_t hash, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 700) ^ hash;
+  const int forkY = 4 + static_cast<int>(h % 3u); // 4-6
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y <= forkY; ++y)
+    setVoxelSafe(data, x, base + y, z, ACACIA_LOG);
+
+  auto umbrella = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = 0; dy <= 1; ++dy)
+    {
+      const int r = (dy == 0) ? radius : std::max(1, radius - 1);
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
+        {
+          if (dx * dx + dz * dz > r * r + 1)
+            continue;
+          const int ox = cx + dx;
+          const int oz = cz + dz;
+          if (std::abs(ox) > 7 || std::abs(oz) > 7)
+            continue;
+          setVoxelSafe(data, x + ox, base + cy + dy, z + oz, ACACIA_LEAVES);
+        }
+    }
+  };
+
+  // Sculptural Y-forked / multi-stemmed savanna acacia with 2-3 staggered flat umbrellas
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  const int d0 = static_cast<int>((h >> 4) & 3u);
+  const int limbs = 2 + static_cast<int>((h >> 8) & 1u); // 2 or 3 limbs
+  for (int n = 0; n < limbs; ++n)
+  {
+    const auto &dir = kDirs[(d0 + n * (limbs == 2 ? 2 : 1)) & 3];
+    const int limbRise = 4 + n + static_cast<int>((h >> (10 + n * 2)) % 3u); // 4-8
+    int lx = 0, lz = 0;
+    for (int step = 1; step <= limbRise; ++step)
+    {
+      if (step <= 3)
+      {
+        lx = dir[0] * step;
+        lz = dir[1] * step;
+      }
+      setVoxelSafe(data, x + lx, base + forkY + step, z + lz, ACACIA_LOG);
+    }
+    umbrella(lx, forkY + limbRise + 1, lz, (n == 0) ? 4 : 3); // max reach 3+4=7, maxY <= 6+8+2=16
+  }
+}
+
+// ============================================================================
+// JUNGLE (Tall prop-rooted rainforest tree + MatureJungle emergent giant)
+// ============================================================================
+void TerrainGenerator::placeJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                       int baseY, int worldX, int worldZ,
+                                       worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 400);
+  int trunkHeight = 10 + static_cast<int>(h % 5u); // 10-14
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 8 + static_cast<int>(h % 3u); // 8-10
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 13 + static_cast<int>(h % 4u); // 13-16
+
+  const int canopyRadius = (age == worldgen::TreeAgeClass::Young) ? 3 : (3 + static_cast<int>((h >> 4) & 1u));
+  const bool hasPropRoots = (age != worldgen::TreeAgeClass::Young) && (((h >> 5) & 3u) != 0u);
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < trunkHeight; ++y)
     setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::JUNGLE_LOG);
 
-  // Prop roots: 2-block-tall extra logs at the 4 cardinal sides of the base
   if (hasPropRoots)
   {
-    const int offsets[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-    int rootHeight = 2 + static_cast<int>((h >> 7) & 1); // 2 or 3
-    for (auto &off : offsets)
+    constexpr int offsets[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    const int rootHeight = 2 + static_cast<int>((h >> 7) & 1u);
+    for (const auto &off : offsets)
     {
-      for (int ry = 0; ry < rootHeight; ++ry)
-        setVoxelSafe(chunkData, localX + off[0], baseY + ry, localZ + off[1], TextureType::JUNGLE_LOG);
+      const int rSeat = bedDeltaAt(bedOffset5x5, off[0], off[1], -1);
+      for (int ry = rSeat + 1; ry < rootHeight; ++ry)
+        if (isReplaceableByWood(featureVoxel(chunkData, localX + off[0], baseY + ry, localZ + off[1]), false))
+          setVoxelSafe(chunkData, localX + off[0], baseY + ry, localZ + off[1], TextureType::JUNGLE_LOG);
     }
   }
 
-  // Spherical-ish canopy centred slightly below apex so it isn't too top-heavy
-  int topY = baseY + trunkHeight;
-  int canopyCentreY = topY - 1;
-
+  const int topY = baseY + trunkHeight;
+  const int canopyCentreY = topY - 1;
   for (int ly = canopyCentreY - canopyRadius + 1; ly <= canopyCentreY + 2; ++ly)
   {
-    float dy = static_cast<float>(ly - canopyCentreY);
-    // Oblate ellipsoid: compress vertically so the canopy is wide and flat
-    float rSq = static_cast<float>(canopyRadius * canopyRadius) - dy * dy * 2.0f;
+    const float dy = static_cast<float>(ly - canopyCentreY);
+    const float rSq = static_cast<float>(canopyRadius * canopyRadius) - dy * dy * 2.0f;
     if (rSq < 0.0f)
       continue;
-    int layerRadius = static_cast<int>(std::sqrt(rSq));
-
+    const int layerRadius = static_cast<int>(std::sqrt(rSq));
     for (int dx = -layerRadius; dx <= layerRadius; ++dx)
     {
       for (int dz = -layerRadius; dz <= layerRadius; ++dz)
@@ -349,178 +925,238 @@ void TerrainGenerator::placeJungleTree(const ChunkGenerationTarget &chunkData, i
   }
 }
 
-void TerrainGenerator::placeAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeMatureJungleTree(const ChunkGenerationTarget &data, int x, int z,
+                                             int base, int worldX, int worldZ,
+                                             uint32_t hash, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 450);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 710) ^ hash;
+  const int height = 19 + static_cast<int>(h % 8u); // 19-26
 
-  int trunkHeight = 4 + static_cast<int>(h & 3); // 4–7, often lean
-  int leanX = static_cast<int>((h >> 2) & 1) * (((h >> 3) & 1) ? 1 : -1);
-  int leanZ = static_cast<int>((h >> 4) & 1) * (((h >> 5) & 1) ? 1 : -1);
-  int canopyRadius = 3 + static_cast<int>((h >> 6) & 1); // 3 or 4 — flat wide top
-
-  int tipX = localX;
-  int tipZ = localZ;
-  for (int y = 0; y < trunkHeight; ++y)
-  {
-    // Mild diagonal lean on the upper half
-    if (y >= trunkHeight / 2)
+  // Towering 2x2 emergent rainforest trunk
+  for (int dz = 0; dz <= 1; ++dz)
+    for (int dx = 0; dx <= 1; ++dx)
     {
-      tipX = localX + leanX;
-      tipZ = localZ + leanZ;
+      const int seatY = bedDeltaAt(bedOffset5x5, dx, dz, -1);
+      for (int y = seatY + 1; y < height; ++y)
+        setVoxelSafe(data, x + dx, base + y, z + dz, JUNGLE_LOG);
     }
-    setVoxelSafe(chunkData, tipX, baseY + y, tipZ, TextureType::ACACIA_LOG);
+
+  // Tall buttress roots around 2x2 base
+  constexpr int kButtress[4][2] = {{-1, 0}, {2, 1}, {0, -1}, {1, 2}};
+  for (int i = 0; i < 4; ++i)
+  {
+    const int bx = kButtress[i][0];
+    const int bz = kButtress[i][1];
+    const int seatY = bedDeltaAt(bedOffset5x5, bx, bz, -1);
+    const int bHeight = 3 + static_cast<int>((h >> (i * 2)) & 1u);
+    for (int y = seatY + 1; y < bHeight; ++y)
+      if (isReplaceableByWood(featureVoxel(data, x + bx, base + y, z + bz), false))
+        setVoxelSafe(data, x + bx, base + y, z + bz, JUNGLE_LOG);
   }
 
-  // Flat umbrella canopy at the tip
-  int topY = baseY + trunkHeight;
-  for (int ly = topY; ly <= topY + 1; ++ly)
+  auto emergentDisc = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+      const int r = (dy == 0) ? radius : std::max(1, radius - 1);
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
+        {
+          if (dx * dx + dz * dz > r * r + 1)
+            continue;
+          const int ox = cx + dx;
+          const int oz = cz + dz;
+          if (ox < -7 || ox > 8 || oz < -7 || oz > 8)
+            continue;
+          setVoxelSafe(data, x + ox, base + cy + dy, z + oz, JUNGLE_LEAVES);
+        }
+    }
+  };
+
+  emergentDisc(0, height + 1, 0, 4);
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  for (int n = 0; n < 4; ++n)
   {
-    int radius = (ly == topY) ? canopyRadius : canopyRadius - 1;
+    const auto &dir = kDirs[(n + static_cast<int>(h >> 8)) & 3];
+    const int ox = (dir[0] > 0) ? 1 : 0;
+    const int oz = (dir[1] > 0) ? 1 : 0;
+    const int reach = 3 + static_cast<int>((h >> (12 + n)) & 1u); // 3-4
+    const int by = height - 4 + (n % 3);
+    for (int k = 1; k <= reach; ++k)
+    {
+      setVoxelSafe(data, x + ox + dir[0] * k, base + by + k / 2, z + oz + dir[1] * k, JUNGLE_LOG);
+      setVoxelSafe(data, x + ox + dir[0] * (k - 1), base + by + k / 2, z + oz + dir[1] * (k - 1), JUNGLE_LOG);
+    }
+    emergentDisc(ox + dir[0] * reach, by + reach / 2 + 1, oz + dir[1] * reach, 3);
+  }
+}
+
+// ============================================================================
+// MANGROVE (Dry-bank & shallow-water arched stilt roots + sprawling canopy)
+// ============================================================================
+void TerrainGenerator::placeMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                         int baseY, int worldX, int worldZ,
+                                         worldgen::TreeAgeClass age, const int *bedOffset5x5)
+{
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 580);
+  int trunkHeight = 6 + static_cast<int>(h % 4u); // 6-9
+  if (age == worldgen::TreeAgeClass::Young)
+    trunkHeight = 5 + static_cast<int>(h & 1u); // 5-6
+  else if (age == worldgen::TreeAgeClass::Tall)
+    trunkHeight = 8 + static_cast<int>(h % 3u); // 8-10
+
+  // Central root pillar descending from baseY down to the solid bed (even through shallow water)
+  const int centerBed = bedDeltaAt(bedOffset5x5, 0, 0, -5);
+  for (int y = centerBed + 1; y < 0; ++y)
+  {
+    const auto old = featureVoxel(chunkData, localX, baseY + y, localZ);
+    if (isReplaceableByWood(old, true))
+      setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::MANGROVE_ROOTS);
+  }
+
+  for (int y = 0; y < trunkHeight; ++y)
+  {
+    const auto old = featureVoxel(chunkData, localX, baseY + y, localZ);
+    if (isReplaceableByWood(old, true))
+      setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::MANGROVE_LOG);
+  }
+
+  // Arched stilt/prop roots descending continuously into the bed (no floating roots!)
+  static constexpr int kRoots[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  for (int i = 0; i < 4; ++i)
+  {
+    const int dx = kRoots[i][0];
+    const int dz = kRoots[i][1];
+    const int archHeight = 1 + static_cast<int>((h >> (i * 2)) & 1u); // 1 or 2 above baseY
+    // Inner shoulder attached to trunk
+    if (isReplaceableByWood(featureVoxel(chunkData, localX + dx, baseY + archHeight, localZ + dz), true))
+      setVoxelSafe(chunkData, localX + dx, baseY + archHeight, localZ + dz, TextureType::MANGROVE_ROOTS);
+
+    const bool wideArch = ((h >> (8 + i)) & 1u) != 0u;
+    const int rx = wideArch ? dx * 2 : dx;
+    const int rz = wideArch ? dz * 2 : dz;
+    const int rBed = bedDeltaAt(bedOffset5x5, rx, rz, -5);
+    const int startY = wideArch ? (archHeight - 1) : (archHeight - 1);
+    for (int y = startY; y >= rBed + 1; --y)
+    {
+      const auto old = featureVoxel(chunkData, localX + rx, baseY + y, localZ + rz);
+      if (isReplaceableByWood(old, true))
+        setVoxelSafe(chunkData, localX + rx, baseY + y, localZ + rz, TextureType::MANGROVE_ROOTS);
+    }
+  }
+
+  // Irregular low sprawling wetland canopy (never placed underwater; setVoxelSafe protects WATER)
+  const int topY = baseY + trunkHeight;
+  for (int ly = topY - 2; ly <= topY + 2; ++ly)
+  {
+    const int radius = (ly == topY + 2) ? 2 : (ly == topY + 1 ? 3 : 4);
     for (int dx = -radius; dx <= radius; ++dx)
     {
       for (int dz = -radius; dz <= radius; ++dz)
       {
         if (dx * dx + dz * dz > radius * radius + 1)
           continue;
-        if (dx == 0 && dz == 0 && ly == topY)
+        if (dx == 0 && dz == 0 && ly < topY)
           continue;
-        setVoxelSafe(chunkData, tipX + dx, ly, tipZ + dz, TextureType::ACACIA_LEAVES);
+        if (dx * dx + dz * dz >= (radius - 1) * (radius - 1) &&
+            ((treeHash(worldX + dx, worldZ + dz, m_seed + 581 + ly) >> 3) & 7u) == 0u)
+          continue;
+        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::MANGROVE_LEAVES);
       }
     }
   }
 }
 
-void TerrainGenerator::placeDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeMatureMangroveTree(const ChunkGenerationTarget &data, int x, int z,
+                                               int base, int worldX, int worldZ,
+                                               uint32_t hash, const int *bedOffset5x5)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 480);
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 720) ^ hash;
+  const int height = 9 + static_cast<int>(h % 5u); // 9-13
 
-  // Thick 2×2 trunk for most dark oaks. Hash-only decision (no position
-  // condition) so every chunk evaluating this candidate agrees; setVoxelSafe
-  // clips the 2x2 trunk at chunk edges.
-  bool thick = ((h & 3) != 0);
-  int trunkHeight = 5 + static_cast<int>((h >> 2) & 3); // 5–8
-  int canopyRadius = thick ? 4 : 3;
+  // Central root support down to bed
+  const int centerBed = bedDeltaAt(bedOffset5x5, 0, 0, -6);
+  for (int y = centerBed + 1; y < 0; ++y)
+    if (isReplaceableByWood(featureVoxel(data, x, base + y, z), true))
+      setVoxelSafe(data, x, base + y, z, MANGROVE_ROOTS);
 
-  for (int y = 0; y < trunkHeight; ++y)
+  for (int y = 0; y < height; ++y)
+    if (isReplaceableByWood(featureVoxel(data, x, base + y, z), true))
+      setVoxelSafe(data, x, base + y, z, MANGROVE_LOG);
+
+  // Full arched stilt-root cage (4 cardinal + 2 diagonal) grounded down to exact bed
+  static constexpr int kCage[6][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}};
+  for (int i = 0; i < 6; ++i)
   {
-    setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::DARK_OAK_LOG);
-    if (thick)
-    {
-      setVoxelSafe(chunkData, localX + 1, baseY + y, localZ, TextureType::DARK_OAK_LOG);
-      setVoxelSafe(chunkData, localX, baseY + y, localZ + 1, TextureType::DARK_OAK_LOG);
-      setVoxelSafe(chunkData, localX + 1, baseY + y, localZ + 1, TextureType::DARK_OAK_LOG);
-    }
+    const int dx = kCage[i][0];
+    const int dz = kCage[i][1];
+    const int archY = (i < 4) ? (2 + static_cast<int>((h >> i) & 1u)) : 1;
+    if (isReplaceableByWood(featureVoxel(data, x + dx, base + archY, z + dz), true))
+      setVoxelSafe(data, x + dx, base + archY, z + dz, MANGROVE_ROOTS);
+    const int rx = (i < 4) ? dx * 2 : dx;
+    const int rz = (i < 4) ? dz * 2 : dz;
+    const int rBed = bedDeltaAt(bedOffset5x5, rx, rz, -6);
+    for (int y = archY - 1; y >= rBed + 1; --y)
+      if (isReplaceableByWood(featureVoxel(data, x + rx, base + y, z + rz), true))
+        setVoxelSafe(data, x + rx, base + y, z + rz, MANGROVE_ROOTS);
   }
 
-  int topY = baseY + trunkHeight;
-  const float centerX = thick ? static_cast<float>(localX) + 0.5f : static_cast<float>(localX);
-  const float centerZ = thick ? static_cast<float>(localZ) + 0.5f : static_cast<float>(localZ);
-
-  for (int ly = topY - 1; ly <= topY + 2; ++ly)
-  {
-    int radius = (ly >= topY + 1) ? canopyRadius - 1 : canopyRadius;
-    for (int dx = -radius; dx <= radius; ++dx)
+  auto canopyPad = [&](int cx, int cy, int cz, int radius) {
+    for (int dy = -1; dy <= 1; ++dy)
     {
-      for (int dz = -radius; dz <= radius; ++dz)
-      {
-        const float fx = static_cast<float>(localX + dx) - centerX;
-        const float fz = static_cast<float>(localZ + dz) - centerZ;
-        if (fx * fx + fz * fz > static_cast<float>(radius * radius) + 0.5f)
-          continue;
-        // Keep trunk columns as log below the crown top
-        if (ly < topY)
+      const int r = (dy == 1) ? std::max(1, radius - 1) : radius;
+      for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx)
         {
-          const bool onTrunk = (dx == 0 && dz == 0) ||
-                               (thick && ((dx == 0 || dx == 1) && (dz == 0 || dz == 1)));
-          if (onTrunk)
+          if (dx * dx + dz * dz > r * r + 1)
             continue;
+          const int ox = cx + dx;
+          const int oz = cz + dz;
+          if (std::abs(ox) > 6 || std::abs(oz) > 6)
+            continue;
+          setVoxelSafe(data, x + ox, base + cy + dy, z + oz, MANGROVE_LEAVES);
         }
-        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, TextureType::DARK_OAK_LEAVES);
-      }
     }
-  }
-}
+  };
 
-void TerrainGenerator::placeCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
-                                       int baseY, int worldX, int worldZ)
-{
-  const uint32_t h = treeHash(worldX, worldZ, m_seed + 520);
-  const int trunkHeight = 5 + static_cast<int>(h % 4); // 5-8
-  for (int y = 0; y < trunkHeight; ++y)
-    setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::CHERRY_LOG);
-
-  const int topY = baseY + trunkHeight;
-  for (int layer = -2; layer <= 2; ++layer)
+  canopyPad(0, height + 1, 0, 4);
+  constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+  const int d0 = static_cast<int>((h >> 6) & 3u);
+  for (int n = 0; n < 3; ++n)
   {
-    const int radius = layer <= 0 ? 4 : 3 - layer;
-    for (int dx = -radius; dx <= radius; ++dx)
+    const auto &dir = kDirs[(d0 + n) & 3];
+    const int by = height - 4 + n;
+    for (int k = 1; k <= 3; ++k)
     {
-      for (int dz = -radius; dz <= radius; ++dz)
-      {
-        if (dx * dx + dz * dz > radius * radius + 2)
-          continue;
-        if (((treeHash(worldX + dx, worldZ + dz, m_seed + 521 + layer) >> 3) & 15u) == 0u)
-          continue;
-        if (dx == 0 && dz == 0 && layer < 0)
-          continue;
-        setVoxelSafe(chunkData, localX + dx, topY + layer, localZ + dz,
-                     TextureType::CHERRY_LEAVES);
-      }
+      setVoxelSafe(data, x + dir[0] * k, base + by + k / 2, z + dir[1] * k, MANGROVE_LOG);
+      setVoxelSafe(data, x + dir[0] * (k - 1), base + by + k / 2, z + dir[1] * (k - 1), MANGROVE_LOG);
     }
+    canopyPad(dir[0] * 3, by + 2, dir[1] * 3, 3);
   }
 }
 
-void TerrainGenerator::placeRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
-                                        int baseY, int worldX, int worldZ)
-{
-  const uint32_t h = treeHash(worldX, worldZ, m_seed + 540);
-  const int trunkHeight = 16 + static_cast<int>(h % 15); // 16-30
-
-  for (int y = 0; y < trunkHeight; ++y)
-  {
-    setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::SPRUCE_LOG);
-    setVoxelSafe(chunkData, localX + 1, baseY + y, localZ, TextureType::SPRUCE_LOG);
-    setVoxelSafe(chunkData, localX, baseY + y, localZ + 1, TextureType::SPRUCE_LOG);
-    setVoxelSafe(chunkData, localX + 1, baseY + y, localZ + 1, TextureType::SPRUCE_LOG);
-  }
-
-  const int topY = baseY + trunkHeight;
-  for (int depth = 0; depth <= 12; depth += 2)
-  {
-    const int ly = topY - depth;
-    const int radius = std::min(worldgen::smallTree.radius, 1 + depth / 3);
-    for (int dx = 1 - radius; dx <= radius; ++dx)
-    {
-      for (int dz = 1 - radius; dz <= radius; ++dz)
-      {
-        const int distance = std::abs(dx) + std::abs(dz);
-        if (distance > radius + 2)
-          continue;
-        const bool trunkCell = (dx == 0 || dx == 1) && (dz == 0 || dz == 1);
-        if (trunkCell && ly < topY)
-          continue;
-        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz,
-                     TextureType::SPRUCE_LEAVES);
-      }
-    }
-  }
-  setVoxelSafe(chunkData, localX, topY + 1, localZ, TextureType::SPRUCE_LEAVES);
-  setVoxelSafe(chunkData, localX + 1, topY + 1, localZ, TextureType::SPRUCE_LEAVES);
-}
-
+// ============================================================================
+// PALM / BAMBOO / GIANT MUSHROOM / ICE SPIKE
+// ============================================================================
 void TerrainGenerator::placePalmTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
-                                     int baseY, int worldX, int worldZ)
+                                     int baseY, int worldX, int worldZ,
+                                     const int *bedOffset5x5)
 {
   const uint32_t h = treeHash(worldX, worldZ, m_seed + 560);
-  const int trunkHeight = 7 + static_cast<int>(h % 5); // 7-11
+  const int trunkHeight = 7 + static_cast<int>(h % 5u); // 7-11
   static constexpr int kDirections[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
   const int *direction = kDirections[(h >> 8) & 3u];
+
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
   int tipX = localX;
   int tipZ = localZ;
-
-  for (int y = 0; y < trunkHeight; ++y)
+  for (int y = seatY + 1; y < trunkHeight; ++y)
   {
     if (y >= (trunkHeight * 2) / 3)
+    {
+      tipX = localX + direction[0] * 2;
+      tipZ = localZ + direction[1] * 2;
+    }
+    else if (y >= trunkHeight / 3)
     {
       tipX = localX + direction[0];
       tipZ = localZ + direction[1];
@@ -530,86 +1166,77 @@ void TerrainGenerator::placePalmTree(const ChunkGenerationTarget &chunkData, int
 
   const int topY = baseY + trunkHeight;
   setVoxelSafe(chunkData, tipX, topY, tipZ, TextureType::JUNGLE_LEAVES);
+  // 4 long arched cardinal fronds + 4 shorter drooping diagonal fronds (reach <= 2+3=5)
   for (const auto &arm : kDirections)
   {
     for (int step = 1; step <= 3; ++step)
     {
-      const int drop = step == 3 ? 1 : 0;
-      setVoxelSafe(chunkData, tipX + arm[0] * step, topY - drop,
-                   tipZ + arm[1] * step, TextureType::JUNGLE_LEAVES);
+      const int drop = (step == 3) ? 1 : 0;
+      const int ox = (tipX - localX) + arm[0] * step;
+      const int oz = (tipZ - localZ) + arm[1] * step;
+      if (std::abs(ox) <= 5 && std::abs(oz) <= 5)
+        setVoxelSafe(chunkData, tipX + arm[0] * step, topY - drop,
+                     tipZ + arm[1] * step, TextureType::JUNGLE_LEAVES);
     }
   }
-}
-
-void TerrainGenerator::placeMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ,
-                                         int baseY, int worldX, int worldZ)
-{
-  const uint32_t h = treeHash(worldX, worldZ, m_seed + 580);
-  const int trunkHeight = 6 + static_cast<int>(h % 5); // 6-10
-  static constexpr int kRoots[8][2] = {
-      {1, 0}, {-1, 0}, {0, 1}, {0, -1},
-      {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
-  };
-
-  for (int y = 0; y < trunkHeight; ++y)
-    setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::MANGROVE_LOG);
-
-  for (size_t i = 0; i < std::size(kRoots); ++i)
+  static constexpr int kDiags[4][2] = {{1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+  for (const auto &arm : kDiags)
   {
-    if (((h >> (i % 16)) & 1u) == 0u)
-      continue;
-    const int dx = kRoots[i][0];
-    const int dz = kRoots[i][1];
-    setVoxelSafe(chunkData, localX + dx, baseY, localZ + dz,
-                 TextureType::MANGROVE_ROOTS);
-    if (i < 4)
-      setVoxelSafe(chunkData, localX + dx * 2, baseY - 1, localZ + dz * 2,
-                   TextureType::MANGROVE_ROOTS);
-  }
-
-  const int topY = baseY + trunkHeight;
-  for (int ly = topY - 2; ly <= topY + 2; ++ly)
-  {
-    const int radius = ly == topY + 2 ? 2 : 4;
-    for (int dx = -radius; dx <= radius; ++dx)
+    for (int step = 1; step <= 2; ++step)
     {
-      for (int dz = -radius; dz <= radius; ++dz)
-      {
-        if (dx * dx + dz * dz > radius * radius + 1)
-          continue;
-        if (dx == 0 && dz == 0 && ly < topY)
-          continue;
-        setVoxelSafe(chunkData, localX + dx, ly, localZ + dz,
-                     TextureType::MANGROVE_LEAVES);
-      }
+      const int drop = (step == 2) ? 1 : 0;
+      const int ox = (tipX - localX) + arm[0] * step;
+      const int oz = (tipZ - localZ) + arm[1] * step;
+      if (std::abs(ox) <= 5 && std::abs(oz) <= 5)
+        setVoxelSafe(chunkData, tipX + arm[0] * step, topY - drop,
+                     tipZ + arm[1] * step, TextureType::JUNGLE_LEAVES);
     }
   }
 }
 
 void TerrainGenerator::placeBamboo(const ChunkGenerationTarget &chunkData, int localX, int localZ,
-                                   int baseY, int worldX, int worldZ)
+                                   int baseY, int worldX, int worldZ,
+                                   const int *bedOffset5x5)
 {
   const uint32_t h = treeHash(worldX, worldZ, m_seed + 600);
-  const int height = 6 + static_cast<int>(h % 9); // 6-14
+  const int height = 7 + static_cast<int>(h % 9u); // 7-15
   for (int y = 0; y < height; ++y)
   {
-    const TextureType type = y + 1 == height ? TextureType::BAMBOO_BLOCK
-                                             : TextureType::BAMBOO_STALK;
+    const TextureType type = (y + 1 == height) ? TextureType::BAMBOO_BLOCK
+                                               : TextureType::BAMBOO_STALK;
     setVoxelSafe(chunkData, localX, baseY + y, localZ, type);
+  }
+  // Natural bamboo culm companion (within [-1..1] when adjacent ground is level)
+  if (((h >> 12) & 1u) != 0u)
+  {
+    static constexpr int kOff[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    const auto &off = kOff[(h >> 14) & 3u];
+    const int nbBed = bedDeltaAt(bedOffset5x5, off[0], off[1], -1);
+    if (nbBed == -1)
+    {
+      const int subH = 5 + static_cast<int>((h >> 16) % 7u); // 5-11
+      for (int y = 0; y < subH; ++y)
+      {
+        const TextureType type = (y + 1 == subH) ? TextureType::BAMBOO_BLOCK
+                                                 : TextureType::BAMBOO_STALK;
+        setVoxelSafe(chunkData, localX + off[0], baseY + y, localZ + off[1], type);
+      }
+    }
   }
 }
 
 void TerrainGenerator::placeGiantMushroom(const ChunkGenerationTarget &chunkData, int localX,
-                                          int localZ, int baseY, int worldX,
-                                          int worldZ)
+                                          int localZ, int baseY, int worldX, int worldZ,
+                                          const int *bedOffset5x5)
 {
   const uint32_t h = treeHash(worldX, worldZ, m_seed + 620);
-  const int stemHeight = 5 + static_cast<int>(h % 5); // 5-9
+  const int stemHeight = 5 + static_cast<int>(h % 5u); // 5-9
   const bool red = ((h >> 8) & 1u) == 0u;
   const TextureType cap = red ? TextureType::RED_MUSHROOM_BLOCK
                               : TextureType::BROWN_MUSHROOM_BLOCK;
 
-  for (int y = 0; y < stemHeight; ++y)
+  const int seatY = bedDeltaAt(bedOffset5x5, 0, 0, -1);
+  for (int y = seatY + 1; y < stemHeight; ++y)
     setVoxelSafe(chunkData, localX, baseY + y, localZ, TextureType::MUSHROOM_STEM);
 
   const int topY = baseY + stemHeight;
@@ -621,29 +1248,24 @@ void TerrainGenerator::placeGiantMushroom(const ChunkGenerationTarget &chunkData
       if (dx * dx + dz * dz > radius * radius + 1)
         continue;
       const int edge = std::max(std::abs(dx), std::abs(dz));
-      const int ly = topY - (edge == radius ? 1 : 0);
+      const int ly = topY - (red && edge >= radius - 1 ? 1 : (edge == radius ? 1 : 0));
       setVoxelSafe(chunkData, localX + dx, ly, localZ + dz, cap);
     }
   }
   setVoxelSafe(chunkData, localX, topY + 1, localZ, cap);
 }
 
-// (review §4.5: the dead placeCactus was removed — cacti are placed inline
-// by the desert feature path, and this uncalled copy indexed baseY + y
-// without the featureVoxel() bounds clamp the live placers use: a latent
-// OOB waiting for a future caller.)
-
-void TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ)
+void TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int localX, int localZ,
+                                     int baseY, int worldX, int worldZ)
 {
-  uint32_t h = treeHash(worldX, worldZ, m_seed + 600);
-  int height = 8 + static_cast<int>(h % 18); // 8–25 tall
-  bool thick = ((h >> 4) & 7) == 0;          // rare thicker base
-  bool blueCore = ((h >> 8) & 15) == 0;      // rare blue ice core
+  const uint32_t h = treeHash(worldX, worldZ, m_seed + 600);
+  const int height = 8 + static_cast<int>(h % 18u); // 8-25 tall (maxY <= 25 <= 26)
+  const bool thick = ((h >> 4) & 7u) == 0u;
+  const bool blueCore = ((h >> 8) & 15u) == 0u;
 
   for (int y = 0; y < height; ++y)
   {
-    // Taper: full column lower third, then shrink
-    float t = static_cast<float>(y) / static_cast<float>(std::max(1, height - 1));
+    const float t = static_cast<float>(y) / static_cast<float>(std::max(1, height - 1));
     int radius = 0;
     if (thick && t < 0.35f)
       radius = 1;

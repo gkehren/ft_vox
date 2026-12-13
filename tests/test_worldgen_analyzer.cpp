@@ -292,10 +292,10 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 // order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==7
 // invariants are enforced unconditionally on every compiler and architecture.
 // ---------------------------------------------------------------------------
-void testV8NonRegression()
+void testV9NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 8,
-		  "Phase F requires version 8");
+	CHECK(TerrainGenerator::kGeneratorVersion == 9,
+		  "Phase G requires version 9");
 
 	struct ReferenceAnchor
 	{
@@ -308,19 +308,17 @@ void testV8NonRegression()
 		uint64_t expectedGeologyHash;
 	};
 
-	// Captured with Phase F regional geology & strata (MSVC 14.52 x64 Release).
-	// Sample, drainage, and geography hashes remain bit-for-bit identical to v7.
-	// chunkHash and geologyHash updated after P2-01 (deep ore-host substrate),
-	// P3-01 (unbiased 32-bit province roll), and P3-04 (gravel-dominant coral reef bed).
+	// Captured with Phase G forest composition & vegetation (MSVC 14.52 x64 Release).
+	// Sample, drainage, geography and geology hashes remain bit-for-bit identical to v8.
 	constexpr ReferenceAnchor kCorpus[] = {
 		{1337, 0, 0, "s1337_origin", 0x19d71c3e2821a6e8ull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull, 0x726e8b3d7ecd9572ull},
 		{1337, 288, -32, "s1337_mountains", 0x78f29e8ccaf4e262ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull, 0xab8b7e48fee2457bull},
 		{1337, 464, -224, "s1337_river_steps", 0x251c2262605bf5caull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull, 0x9ba8d0315ac057c5ull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0xb02f98c8259168b8ull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
-		{42, 384, 560, "s42_badlands", 0x1c1c7207f571ceb7ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
-		{42, 0, 0, "s42_forest", 0xf2ad0448dc593619ull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x510e6be840a7fdcdull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
+		{42, 384, 560, "s42_badlands", 0xe71bebfa8210d43cull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
+		{42, 0, 0, "s42_forest", 0xab468ba30e4cf46aull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
 		{863251, -3072, 2048, "s863251_coast_highland", 0x65ae12aa1d85e550ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull, 0x48c2a36a64772d62ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0xc0ab38ee72b216eeull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0x20ede2ef6b9b1992ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -331,7 +329,7 @@ void testV8NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches v8 reference: " << a.label << " got 0x" << std::hex << forward[i].chunkHash << "ull" << std::dec);
+			  "chunk fingerprint matches v9 reference: " << a.label << " got 0x" << std::hex << forward[i].chunkHash << "ull" << std::dec);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
 			  "TerrainSample fingerprint matches v7 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
@@ -1313,7 +1311,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 8, "report records generator version 8");
+	CHECK(r1.generatorVersion == 9, "report records generator version 9");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
@@ -1393,7 +1391,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 8 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 9 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
@@ -2063,7 +2061,7 @@ void testRegionalGeologyAndStrata()
 
 int main()
 {
-	testV8NonRegression();
+	testV9NonRegression();
 	testProvinces();
 	testRegionalRelief();
 	testStructuralGrid();

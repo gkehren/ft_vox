@@ -233,6 +233,11 @@ struct ChunkVoxelAudit
 	double smallVegBlocksPerChunk{0.0};
 	double groundPropBlocksPerChunk{0.0};
 	double aquaticVegBlocksPerChunk{0.0};
+	size_t submergedMangroveRootCols{0};
+	QuantileStats treeHeightBlocks{};
+	QuantileStats treeNearestSpacingBlocks{};
+	ConnectedComponentSummary canopyStands{};
+	ConnectedComponentSummary forestClearings{};
 
 	uint64_t caveCandidateVoxels{0};
 	double caveAirPct{0.0};

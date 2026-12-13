@@ -1797,6 +1797,13 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		size_t surfaceMatPossibleDecor = 0;
 		size_t surfaceMatUnexplained = 0;
 
+		struct TrunkAnchor { int wx, wz, height; };
+		std::vector<TrunkAnchor> rawTrunks;
+		const bool contiguousGrid = (config.chunkStride == 1 && config.chunkGrid >= 2);
+		const int gridCols = contiguousGrid ? config.chunkGrid * CHUNK_SIZE : 0;
+		std::vector<uint8_t> canopyGrid(static_cast<size_t>(gridCols) * static_cast<size_t>(gridCols), 0);
+		std::vector<uint8_t> forestOpenGrid(static_cast<size_t>(gridCols) * static_cast<size_t>(gridCols), 0);
+
 		ReusableChunkBuffers chunkBuf;
 		const auto vt0 = std::chrono::steady_clock::now();
 		for (int cz = 0; cz < config.chunkGrid; ++cz)
@@ -1871,10 +1878,14 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						++va.columnsSampled;
 						const int colIdx = lz * CHUNK_SIZE + lx;
 						const int surfY = chunkBuf.heightMap[static_cast<size_t>(colIdx)];
+						const BiomeType colBiome = chunkBuf.biomes[static_cast<size_t>(colIdx)];
 						const int caveTop = std::min(95, surfY - 8);
 						bool hasCanopy = false;
 						int logRun = 0;
+						int minLogY = CHUNK_HEIGHT;
+						int maxTreeY = -1;
 						bool countedTrunk = false;
+						bool hasSubmergedMangroveRoot = false;
 
 						for (int y = 0; y < CHUNK_HEIGHT; ++y)
 						{
@@ -1885,6 +1896,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 							{
 								++logBlocks;
 								++logRun;
+								minLogY = std::min(minLogY, y);
+								maxTreeY = std::max(maxTreeY, y);
 								if (!countedTrunk && logRun >= 3)
 								{
 									++va.trunkColumnCount;
@@ -1896,10 +1909,22 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 								logRun = 0;
 							}
 
+							if (type == MANGROVE_ROOTS && y <= TerrainGenerator::SEA_LEVEL && !hasSubmergedMangroveRoot)
+							{
+								const bool adjW = (lx > 0 && chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx - 1, y, lz))].type == WATER) ||
+												  (lx + 1 < CHUNK_SIZE && chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx + 1, y, lz))].type == WATER) ||
+												  (lz > 0 && chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx, y, lz - 1))].type == WATER) ||
+												  (lz + 1 < CHUNK_SIZE && chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx, y, lz + 1))].type == WATER);
+								if (adjW)
+									hasSubmergedMangroveRoot = true;
+							}
+
 							if (blockIsLeaves(type))
 							{
 								++foliageBlocks;
 								hasCanopy = true;
+								if (countedTrunk)
+									maxTreeY = std::max(maxTreeY, y);
 							}
 							if (isSmallVegBlock(type)) ++smallVegBlocks;
 							if (isGroundPropBlock(type)) ++groundPropBlocks;
@@ -1934,8 +1959,24 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 								else if (type == LAVA) ++va.caveLavaVoxels;
 							}
 						}
+						if (hasSubmergedMangroveRoot)
+							++va.submergedMangroveRootCols;
+						if (countedTrunk && maxTreeY >= minLogY)
+						{
+							rawTrunks.push_back({worldChunkX + lx, worldChunkZ + lz, maxTreeY - minLogY + 1});
+						}
 						if (hasCanopy)
 							++canopyCols;
+						if (contiguousGrid)
+						{
+							const size_t gi = static_cast<size_t>(cz * CHUNK_SIZE + lz) * static_cast<size_t>(gridCols) +
+											  static_cast<size_t>(cx * CHUNK_SIZE + lx);
+							if (hasCanopy)
+								canopyGrid[gi] = 1;
+							else if (surfY > TerrainGenerator::SEA_LEVEL &&
+									 TerrainGenerator::getBiomeConfig(colBiome).treeDensity >= 0.08f)
+								forestOpenGrid[gi] = 1;
+						}
 					}
 				}
 			}
@@ -1951,6 +1992,70 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		va.smallVegBlocksPerChunk = static_cast<double>(smallVegBlocks) / chunksD;
 		va.groundPropBlocksPerChunk = static_cast<double>(groundPropBlocks) / chunksD;
 		va.aquaticVegBlocksPerChunk = static_cast<double>(aquaticVegBlocks) / chunksD;
+
+		// Cluster adjacent trunk columns (2x2 trunks + buttresses) into distinct tree anchors
+		// so tree height and nearest-neighbor spacing reflect actual trees.
+		std::vector<uint8_t> visitedTrunk(rawTrunks.size(), 0);
+		std::vector<TrunkAnchor> trees;
+		std::vector<double> treeHeights;
+		for (size_t ti = 0; ti < rawTrunks.size(); ++ti)
+		{
+			if (visitedTrunk[ti])
+				continue;
+			visitedTrunk[ti] = 1;
+			std::vector<size_t> queue{ti};
+			int64_t sumX = 0, sumZ = 0;
+			int maxH = 0;
+			for (size_t qi = 0; qi < queue.size(); ++qi)
+			{
+				const auto &cur = rawTrunks[queue[qi]];
+				sumX += cur.wx;
+				sumZ += cur.wz;
+				maxH = std::max(maxH, cur.height);
+				for (size_t tj = 0; tj < rawTrunks.size(); ++tj)
+				{
+					if (visitedTrunk[tj])
+						continue;
+					if (std::abs(rawTrunks[tj].wx - cur.wx) <= 1 &&
+						std::abs(rawTrunks[tj].wz - cur.wz) <= 1)
+					{
+						visitedTrunk[tj] = 1;
+						queue.push_back(tj);
+					}
+				}
+			}
+			const int count = static_cast<int>(queue.size());
+			trees.push_back({static_cast<int>(sumX / count), static_cast<int>(sumZ / count), maxH});
+			treeHeights.push_back(static_cast<double>(maxH));
+		}
+		va.treeHeightBlocks = computeQuantiles(treeHeights);
+		if (trees.size() >= 2)
+		{
+			std::vector<double> nnDists;
+			nnDists.reserve(trees.size());
+			for (size_t a = 0; a < trees.size(); ++a)
+			{
+				double bestSq = 1e18;
+				for (size_t bIdx = 0; bIdx < trees.size(); ++bIdx)
+				{
+					if (a == bIdx)
+						continue;
+					const double dx = static_cast<double>(trees[a].wx - trees[bIdx].wx);
+					const double dz = static_cast<double>(trees[a].wz - trees[bIdx].wz);
+					const double dSq = dx * dx + dz * dz;
+					if (dSq < bestSq)
+						bestSq = dSq;
+				}
+				if (bestSq < 1e17)
+					nnDists.push_back(std::sqrt(bestSq));
+			}
+			va.treeNearestSpacingBlocks = computeQuantiles(nnDists);
+		}
+		if (contiguousGrid)
+		{
+			va.canopyStands = computeLabelComponents(canopyGrid, gridCols, gridCols, 1, 1);
+			va.forestClearings = computeLabelComponents(forestOpenGrid, gridCols, gridCols, 1, 1);
+		}
 		va.caveCandidateVoxels = caveCandidates;
 		va.caveAirPct = caveCandidates
 							? 100.0 * static_cast<double>(caveAir) / static_cast<double>(caveCandidates)
@@ -2617,7 +2722,17 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << "      \"small_veg_per_chunk\": " << fmtNum(va.smallVegBlocksPerChunk, 3) << ",\n"
 		   << "      \"ground_props_per_chunk\": " << fmtNum(va.groundPropBlocksPerChunk, 3) << ",\n"
 		   << "      \"ground_props_provenance\": \"block-type voxel count (cobble/mossy/cactus/bamboo/mushroom), not distinct placed props\",\n"
-		   << "      \"aquatic_veg_per_chunk\": " << fmtNum(va.aquaticVegBlocksPerChunk, 3) << "\n"
+		   << "      \"aquatic_veg_per_chunk\": " << fmtNum(va.aquaticVegBlocksPerChunk, 3) << ",\n"
+		   << "      \"submerged_mangrove_root_cols\": " << va.submergedMangroveRootCols << ",\n"
+		   << "      \"tree_height_blocks\": ";
+		writeQuantilesJson(os, va.treeHeightBlocks);
+		os << ",\n      \"tree_nearest_spacing_blocks\": ";
+		writeQuantilesJson(os, va.treeNearestSpacingBlocks);
+		os << ",\n      \"canopy_stand_components\": ";
+		writeComponentsJson(os, va.canopyStands);
+		os << ",\n      \"forest_clearing_components\": ";
+		writeComponentsJson(os, va.forestClearings);
+		os << "\n"
 		   << "    },\n"
 		   << "    \"underground\": {\n"
 		   << "      \"cave_candidate_voxels\": " << va.caveCandidateVoxels << ",\n"
@@ -2862,6 +2977,17 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 		   << fmtNum(va.smallVegBlocksPerChunk, 2) << " / "
 		   << fmtNum(va.groundPropBlocksPerChunk, 2) << " / "
 		   << fmtNum(va.aquaticVegBlocksPerChunk, 2) << " | block-type voxel counts (not distinct props) |\n"
+		   << "| Tree height p50 / p90 / max (blocks) | "
+		   << fmtNum(va.treeHeightBlocks.p50, 1) << " / "
+		   << fmtNum(va.treeHeightBlocks.p90, 1) << " / "
+		   << fmtNum(va.treeHeightBlocks.max, 1) << " | " << va.treeHeightBlocks.count << " clustered tree anchors |\n"
+		   << "| Tree nearest-neighbor spacing p25 / p50 / p90 (blocks) | "
+		   << fmtNum(va.treeNearestSpacingBlocks.p25, 2) << " / "
+		   << fmtNum(va.treeNearestSpacingBlocks.p50, 2) << " / "
+		   << fmtNum(va.treeNearestSpacingBlocks.p90, 2) << " | Euclidean NN distance between tree anchors |\n"
+		   << "| Canopy stand / clearing interior area p50 (cols) | "
+		   << va.canopyStands.interiorAreaP50 << " / " << va.forestClearings.interiorAreaP50
+		   << " | stands=" << va.canopyStands.totalComponents << ", clearings=" << va.forestClearings.totalComponents << " |\n"
 		   << "| Cave air volume | " << fmtNum(va.caveAirPct, 2)
 		   << "% | `BEDROCK < y <= min(95, surf-8)` (" << va.caveCandidateVoxels << " candidate voxels) |\n"
 		   << "| Cave water (lower / upper) / lava voxels | "
