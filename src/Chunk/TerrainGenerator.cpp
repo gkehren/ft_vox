@@ -2836,9 +2836,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     }
     return supports[i] = -1; // cave mouth: no floating surface decoration
   };
-  auto setIf = [&](int x, int y, int z, TextureType expected, TextureType type) {
-    if (featureVoxel(data, x, y, z) == expected) setVoxelSafe(data, x, y, z, type);
-  };
   const auto unit = [](uint32_t h) { return static_cast<float>(h & 65535u) / 65536.f; };
 
   // Helper to evaluate a single column's true physical SupportCell relative to anchorY.
@@ -2868,14 +2865,16 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     }
     else
     {
-      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::DrySoil))
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::DrySoil))
         cell.flags |= worldgen::SupportCell::kDrySoil;
-      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::OasisSand))
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::OasisSand))
         cell.flags |= worldgen::SupportCell::kOasisSand;
-      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::ShallowWater))
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::ShallowWater))
         cell.flags |= worldgen::SupportCell::kShallowBed;
-      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::FungalGround))
-        cell.flags |= worldgen::SupportCell::kFungalGround;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::GlacialIce))
+        cell.flags |= worldgen::SupportCell::kGlacialIce;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::RockyGround))
+        cell.flags |= worldgen::SupportCell::kRockyGround;
     }
     return cell;
   };
@@ -3017,21 +3016,19 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           continue;
         }
 
-        const auto centerCell = evalSupportCell(x, z, anchorY);
+        // Synchronize pre-competition validation with exact MangroveRootPlan geometry (P2-01).
+        worldgen::SupportGrid5x5 sg{};
+        for (int dz = -2; dz <= 2; ++dz)
+          for (int dx = -2; dx <= 2; ++dx)
+            sg.at(dx, dz) = evalSupportCell(x + dx, z + dz, anchorY);
+
+        const auto &centerCell = sg.at(0, 0);
         if (!centerCell.compatibleWith(worldgen::SupportPolicy::ShallowWater) ||
             !centerCell.canSeatWithin(spec.minY, 0))
           continue;
-        int validCardinalRoots = 0;
-        constexpr int kCard[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (const auto &d : kCard)
-        {
-          const auto c1 = evalSupportCell(x + d[0], z + d[1], anchorY);
-          const auto c2 = evalSupportCell(x + d[0] * 2, z + d[1] * 2, anchorY);
-          if ((c1.compatibleWith(worldgen::SupportPolicy::ShallowWater) && c1.canSeatWithin(spec.minY, 1)) ||
-              (c2.compatibleWith(worldgen::SupportPolicy::ShallowWater) && c2.canSeatWithin(spec.minY, 1)))
-            ++validCardinalRoots;
-        }
-        if (validCardinalRoots < 2)
+        const auto rootPlan = worldgen::planMangroveRoots(
+            worldgen::isMatureFamily(family), worldX, worldZ, m_seed, hash, sg);
+        if (rootPlan.validCardinalCount < 2)
           continue;
       }
       else
@@ -3043,8 +3040,9 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         if (!centerCell.compatibleWith(spec.support) || !centerCell.canSeatWithin(spec.minY, 0))
           continue;
 
+        // Validate exact trunk footprint (P3-02: 1x1 vs 2x2 DarkOak matches placer).
         bool footprintOk = true;
-        if (worldgen::hasTwoByTwoTrunk(family))
+        if (worldgen::treeUsesTwoByTwoTrunk(family, age, worldX, worldZ, m_seed))
         {
           for (int dz = 0; dz <= 1 && footprintOk; ++dz)
             for (int dx = 0; dx <= 1; ++dx)
@@ -3106,16 +3104,19 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     for (int dz = -2; dz <= 2; ++dz)
       for (int dx = -2; dx <= 2; ++dx)
         sg.at(dx, dz) = evalSupportCell(c.x + dx, c.z + dz, c.y);
-    placeFeatureFamily(data, c.x, c.z, c.y, c.family, c.age, c.worldX, c.worldZ, c.hash, &sg);
+    const int nominalHeight = placeFeatureFamily(
+        data, c.x, c.z, c.y, c.family, c.age, c.worldX, c.worldZ, c.hash, &sg);
 
-    if (m_activeAnchorSink != nullptr &&
+    if (m_activeAnchorSink != nullptr && nominalHeight > 0 &&
         c.x >= 0 && c.x < CHUNK_SIZE && c.z >= 0 && c.z < CHUNK_SIZE)
     {
-      m_activeAnchorSink->push_back({c.worldX, c.worldZ, c.y, c.family, c.age, c.biome, c.submerged});
+      m_activeAnchorSink->push_back(
+          {c.worldX, c.worldZ, c.y, nominalHeight, c.family, c.age, c.biome, c.submerged});
     }
   }
 
-  // LocalGroundPass features (P2-04): honor declared FeatureSpec bounds and SupportPolicy.
+  // LocalGroundPass features (P2-02, P2-03, P2-04): enforce FeatureSpec bounds,
+  // SupportPolicy per column, and VoxelReplacePolicy.
   for (int z = -4; z <= CHUNK_SIZE + 3; ++z)
     for (int x = -4; x <= CHUNK_SIZE + 3; ++x)
     {
@@ -3127,73 +3128,112 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const uint32_t hash = treeHash(worldX, worldZ, m_seed + 32000);
       const int y = support(x, z);
       if (y < 0) continue;
-      if (biome == BIOME_CORAL_REEF && y < SEA_LEVEL - 2 && unit(hash) < 0.035f)
+      const float slope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, i);
+
+      // CoralCluster (SupportPolicy::SubmergedBed, VoxelReplacePolicy::Coral)
+      const auto &coralSpec = worldgen::featureSpec(worldgen::FeatureFamily::CoralCluster);
+      if (biome == BIOME_CORAL_REEF && y < SEA_LEVEL - 2 && slope <= coralSpec.maxSlope && unit(hash) < 0.035f)
       {
-        const auto &coralSpec = worldgen::featureSpec(worldgen::FeatureFamily::CoralCluster);
-        if (y + coralSpec.maxY <= SEA_LEVEL)
+        const auto coral = static_cast<TextureType>(TUBE_CORAL_BLOCK + (hash >> 16) % 5u);
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dx = -1; dx <= 1; ++dx)
+          {
+            if (std::abs(dx) + std::abs(dz) > 1) continue;
+            const int j = extIndex(x + dx, z + dz);
+            const int base = support(x + dx, z + dz);
+            const int colWl = surfaceWaterLevel(j);
+            const float colSlope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, j);
+            if (base < BEDROCK_LEVEL + 1 || std::abs(base - y) > 1 ||
+                b.extBiomes[j] != BIOME_CORAL_REEF || colSlope > coralSpec.maxSlope ||
+                colWl <= base + 2)
+              continue;
+            const auto bedMat = getVoxelTypeAt(chunkX + x + dx, base, chunkZ + z + dz, base, b.extBiomes[j],
+                                               b.temperature[j], std::clamp(b.humidity[j], -1.0f, 1.0f),
+                                               colSlope, 0.f, surfaceMaterial(j, chunkX + x + dx, chunkZ + z + dz, m_seed),
+                                               colWl, sampleGeology(chunkX + x + dx, chunkZ + z + dz));
+            if (!worldgen::isMaterialCompatibleWithPolicy(bedMat, coralSpec.support))
+              continue;
+            const int maxK = std::min({coralSpec.maxY, colWl - base - 1, 1 + static_cast<int>((hash >> 20) % 3u)});
+            for (int k = 1; k <= maxK; ++k)
+              setVoxelWithPolicy(data, x + dx, base + k, z + dz, coral, worldgen::VoxelReplacePolicy::Coral);
+          }
+      }
+
+      if (y <= surfaceWaterLevel(i) || y > 210) continue;
+
+      // IceSpike (SupportPolicy::GlacialIce, VoxelReplacePolicy::IceSpike)
+      const auto &iceSpec = worldgen::featureSpec(worldgen::FeatureFamily::IceSpike);
+      if (biome == BIOME_ICE_SPIKES && slope <= iceSpec.maxSlope &&
+          y + 1 + iceSpec.maxY < CHUNK_HEIGHT && y + 1 + iceSpec.minY >= BEDROCK_LEVEL &&
+          unit(hash) < 0.035f)
+      {
+        worldgen::SupportGrid5x5 iceSg{};
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dx = -1; dx <= 1; ++dx)
+            iceSg.at(dx, dz) = evalSupportCell(x + dx, z + dz, y + 1);
+        if (iceSg.at(0, 0).compatibleWith(iceSpec.support))
+          placeIceSpike(data, x, z, y + 1, worldX, worldZ, &iceSg);
+      }
+
+      // Boulder (SupportPolicy::RockyGround, VoxelReplacePolicy::BoulderBase / BoulderTop)
+      const auto &boulderSpec = worldgen::featureSpec(worldgen::FeatureFamily::Boulder);
+      if (unit(hash ^ 0x8793u) < config.rockDensity &&
+          slope <= boulderSpec.maxSlope &&
+          y + boulderSpec.maxY < CHUNK_HEIGHT && y + boulderSpec.minY >= BEDROCK_LEVEL)
+      {
+        const auto centerMat = getVoxelTypeAt(worldX, y, worldZ, y, biome,
+                                              b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
+                                              slope, 0.f, surfaceMaterial(i, worldX, worldZ, m_seed),
+                                              surfaceWaterLevel(i), sampleGeology(worldX, worldZ));
+        const bool centerClear = (x < -1 || x > CHUNK_SIZE || z < -1 || z > CHUNK_SIZE) ||
+                                 worldgen::canReplaceVoxel(featureVoxel(data, x, y + 1, z),
+                                                           worldgen::VoxelReplacePolicy::BoulderTop);
+        if (worldgen::isMaterialCompatibleWithPolicy(centerMat, boulderSpec.support) && centerClear)
         {
-          const auto coral = static_cast<TextureType>(TUBE_CORAL_BLOCK + (hash >> 16) % 5u);
-          for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx)
+          const auto geo = sampleGeology(worldX, worldZ);
+          TextureType rock = worldgen::boulderRockForGeology(geo, config.palette);
+          const int r = 1 + static_cast<int>((hash >> 16) & 1u);
+          for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx)
             {
-              if (std::abs(dx) + std::abs(dz) > 1) continue;
+              if (dx * dx + dz * dz > r * r + 1) continue;
+              const int j = extIndex(x + dx, z + dz);
               const int base = support(x + dx, z + dz);
-              if (base < SEA_LEVEL - 16 || std::abs(base - y) > 1 ||
-                  b.extBiomes[extIndex(x + dx, z + dz)] != BIOME_CORAL_REEF) continue;
-              for (int k = 1; k <= 1 + static_cast<int>((hash >> 20) % 3u); ++k)
-                setIf(x + dx, base + k, z + dz, WATER, coral);
+              const int colWl = surfaceWaterLevel(j);
+              if (base < BEDROCK_LEVEL + 1 || base <= colWl || std::abs(base - y) > 1) continue;
+              const int topK = (dx == 0 && dz == 0 ? 2 : 1);
+              if (base + topK >= CHUNK_HEIGHT) continue;
+              const float colSlope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, j);
+              const auto colMat = getVoxelTypeAt(chunkX + x + dx, base, chunkZ + z + dz, base, b.extBiomes[j],
+                                                 b.temperature[j], std::clamp(b.humidity[j], -1.0f, 1.0f),
+                                                 colSlope, 0.f, surfaceMaterial(j, chunkX + x + dx, chunkZ + z + dz, m_seed),
+                                                 colWl, sampleGeology(chunkX + x + dx, chunkZ + z + dz));
+              if (!worldgen::isMaterialCompatibleWithPolicy(colMat, boulderSpec.support)) continue;
+              for (int k = 0; k <= topK; ++k)
+              {
+                const auto policy = (k == 0) ? worldgen::VoxelReplacePolicy::BoulderBase
+                                             : worldgen::VoxelReplacePolicy::BoulderTop;
+                setVoxelWithPolicy(data, x + dx, base + k, z + dz, rock, policy);
+              }
             }
         }
       }
-      if (y <= surfaceWaterLevel(i) || y > 210) continue;
-      const float slope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, i);
+
       if (slope > worldgen::groundProp.maxSlope) continue;
-      if (biome == BIOME_ICE_SPIKES && unit(hash) < 0.035f)
-      {
-        const auto &iceSpec = worldgen::featureSpec(worldgen::FeatureFamily::IceSpike);
-        const auto ground = getVoxelTypeAt(worldX, y, worldZ, y, biome,
-                                           b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
-                                           slope, 0.f, surfaceMaterial(i, worldX, worldZ, m_seed),
-                                           surfaceWaterLevel(i), sampleGeology(worldX, worldZ));
-        if (y + 1 + iceSpec.maxY < CHUNK_HEIGHT && slope <= iceSpec.maxSlope &&
-            worldgen::isDrySoilCompatible(ground, iceSpec.support))
-          placeIceSpike(data, x, z, y + 1, worldX, worldZ);
-      }
-      const auto &boulderSpec = worldgen::featureSpec(worldgen::FeatureFamily::Boulder);
-      if (unit(hash ^ 0x8793u) < config.rockDensity &&
-          slope <= boulderSpec.maxSlope && y + boulderSpec.maxY < CHUNK_HEIGHT)
-      {
-        const auto geo = sampleGeology(worldX, worldZ);
-        TextureType rock = worldgen::boulderRockForGeology(geo, config.palette);
-        const int r = 1 + static_cast<int>((hash >> 16) & 1u);
-        for (int dz = -r; dz <= r; ++dz)
-          for (int dx = -r; dx <= r; ++dx)
-          {
-            if (dx * dx + dz * dz > r * r + 1) continue;
-            const int base = support(x + dx, z + dz);
-            if (base < 0 || std::abs(base - y) > 1) continue;
-            for (int k = 0; k <= (dx == 0 && dz == 0 ? 2 : 1); ++k)
-            {
-              const auto old = featureVoxel(data, x + dx, base + k, z + dz);
-              if (old == AIR || (k == 0 && !blockIsLeaves(old)))
-                setVoxelSafe(data, x + dx, base + k, z + dz, rock);
-            }
-          }
-      }
       const auto community = b.extSurfaceBiomes[i];
       const auto &plants = getBiomeConfig(community);
       const auto stand = sampleForestStand(worldX, worldZ);
       const auto &logSpec = worldgen::featureSpec(worldgen::FeatureFamily::FallenLog);
       const auto &bushSpec = worldgen::featureSpec(worldgen::FeatureFamily::Bush);
-      const auto rooted = [&](int px, int pz) {
+      const auto rooted = [&](int px, int pz, worldgen::SupportPolicy pol) {
         const int j = extIndex(px, pz);
-        if (support(px, pz) != y || y <= surfaceWaterLevel(j)) return false;
+        if (support(px, pz) != y || y <= surfaceWaterLevel(j) || y + 1 >= CHUNK_HEIGHT) return false;
         const auto soil = getVoxelTypeAt(chunkX + px, y, chunkZ + pz, y, b.extBiomes[j], b.temperature[j],
             std::clamp(b.humidity[j], -1.0f, 1.0f),
             columnSlopeAt(b.extHeights.data(), EXT_SIZE, j), 0.f,
             surfaceMaterial(j, chunkX + px, chunkZ + pz, m_seed), surfaceWaterLevel(j),
             sampleGeology(chunkX + px, chunkZ + pz));
-        return worldgen::isDrySoilCompatible(soil, logSpec.support);
+        return worldgen::isMaterialCompatibleWithPolicy(soil, pol);
       };
       const float logMult = 0.65f + 1.15f * stand.oldGrowthFactor * (1.f - 0.6f * stand.clearingFactor);
       if (slope <= logSpec.maxSlope && unit(hash ^ 0x343fu) < plants.fallenLogDensity * logMult)
@@ -3203,20 +3243,31 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         const int length = 2 + static_cast<int>((hash >> 18) % 3u);
         bool flat = true;
         for (int k = 0; k < length; ++k)
-          if (!rooted(x + dx * k, z + dz * k)) flat = false;
+        {
+          if (!rooted(x + dx * k, z + dz * k, logSpec.support)) { flat = false; break; }
+          const int px = x + dx * k, pz = z + dz * k;
+          if (px >= -1 && px <= CHUNK_SIZE && pz >= -1 && pz <= CHUNK_SIZE &&
+              featureVoxel(data, px, y + 1, pz) != AIR)
+          {
+            flat = false;
+            break;
+          }
+        }
         if (flat)
           for (int k = 0; k < length; ++k)
-            setIf(x + dx * k, y + 1, z + dz * k, AIR, logTypeForBiome(community, hash));
+            setVoxelWithPolicy(data, x + dx * k, y + 1, z + dz * k,
+                               logTypeForBiome(community, hash), worldgen::VoxelReplacePolicy::AirOnly);
       }
       const float clearingEdge = 4.f * stand.clearingFactor * (1.f - stand.clearingFactor);
       const float bushMult = 0.35f + 0.85f * stand.understoryPatch + 0.55f * clearingEdge;
-      if (slope <= bushSpec.maxSlope && unit(hash ^ 0xaba5u) < plants.bushDensity * 0.48f * bushMult && rooted(x, z))
+      if (slope <= bushSpec.maxSlope && unit(hash ^ 0xaba5u) < plants.bushDensity * 0.48f * bushMult &&
+          rooted(x, z, bushSpec.support))
       {
         const auto leaf = leafTypeForBiome(community, hash);
         for (int dz = -1; dz <= 1; ++dz)
           for (int dx = -1; dx <= 1; ++dx)
-            if (std::abs(dx) + std::abs(dz) <= 1 && rooted(x + dx, z + dz))
-              setIf(x + dx, y + 1, z + dz, AIR, leaf);
+            if (std::abs(dx) + std::abs(dz) <= 1 && rooted(x + dx, z + dz, bushSpec.support))
+              setVoxelWithPolicy(data, x + dx, y + 1, z + dz, leaf, worldgen::VoxelReplacePolicy::AirOnly);
       }
     }
 
@@ -3238,21 +3289,21 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         if (owner == BIOME_OCEAN && roll < 0.018f && y < waterLevel - 4 && y >= waterLevel - 24)
         {
           const int h = std::min(waterLevel - y - 1, 2 + static_cast<int>((hash >> 16) % 5u));
-          for (int k = 1; k <= h; ++k) setIf(x, y + k, z, WATER, k == h ? KELP_TOP : KELP);
+          for (int k = 1; k <= h; ++k)
+            setVoxelWithPolicy(data, x, y + k, z, k == h ? KELP_TOP : KELP, worldgen::VoxelReplacePolicy::Coral);
         }
         else if (roll < 0.15f && waterLevel - y <= 12 && owner != BIOME_FROZEN_OCEAN && owner != BIOME_FROZEN_RIVER)
-          setIf(x, y + 1, z, WATER, SEAGRASS);
+          setVoxelWithPolicy(data, x, y + 1, z, SEAGRASS, worldgen::VoxelReplacePolicy::Coral);
         if (y >= waterLevel - 4 && aquatic.decoration == worldgen::Decoration::Wetland && roll < 0.2f &&
             featureVoxel(data, x, waterLevel, z) == WATER)
-          setIf(x, waterLevel + 1, z, AIR, LILY_PAD);
+          setVoxelWithPolicy(data, x, waterLevel + 1, z, LILY_PAD, worldgen::VoxelReplacePolicy::AirOnly);
         continue;
       }
       const auto biome = b.extSurfaceBiomes[i];
       const auto &config = getBiomeConfig(biome);
       const auto ground = featureVoxel(data, x, y, z);
-      // Place cactus last so later boulders cannot replace its support.
       const auto &cactusSpec = worldgen::featureSpec(worldgen::FeatureFamily::Cactus);
-      if (config.hasCacti && worldgen::isDrySoilCompatible(ground, cactusSpec.support) &&
+      if (config.hasCacti && worldgen::isMaterialCompatibleWithPolicy(ground, cactusSpec.support) &&
           (ground == SAND || ground == RED_SAND) && y > waterLevel &&
           y <= 210 && y + 1 + cactusSpec.maxY < CHUNK_HEIGHT &&
           columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) <= cactusSpec.maxSlope)
@@ -3261,8 +3312,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         if (unit(cactus ^ 0x735au) < 0.014f)
           for (int k = 1; k <= 2 + static_cast<int>((cactus >> 18) % 4u); ++k)
           {
-            if (featureVoxel(data, x, y + k, z) != AIR) break;
-            setVoxelSafe(data, x, y + k, z, CACTUS);
+            if (!setVoxelWithPolicy(data, x, y + k, z, CACTUS, worldgen::VoxelReplacePolicy::AirOnly)) break;
           }
       }
       if (y <= waterLevel || y > 180 || !blockIsPlantableSurface(ground) || ground == SNOW ||
@@ -3289,13 +3339,12 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
                                      stand.clearingFactor < 0.45f;
         if (!arid && (bank > 0.45f || inWoodlandShade))
           plant = (stand.oldGrowthFactor > 0.35f || bank > 0.45f || ((hash >> 20) & 1u) == 0u) ? FERN : SHORT_GRASS;
-        // Wildflowers bloom in flower meadows, sunny forest clearings, and moist meadows.
         const uint32_t flowerMod = (biome == BIOME_FLOWER_MEADOW) ? 2u
                                    : (stand.clearingFactor > 0.50f && !arid) ? 4u
                                    : 10u;
         if (!arid && ((hash >> 16) % flowerMod) == 0u && stand.understoryPatch > 0.42f)
           plant = WILDFLOWER;
-        setIf(x, y + 1, z, AIR, plant);
+        setVoxelWithPolicy(data, x, y + 1, z, plant, worldgen::VoxelReplacePolicy::AirOnly);
       }
     }
 }

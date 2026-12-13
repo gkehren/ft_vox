@@ -146,13 +146,17 @@ height, so canonical queries cannot develop seams.
   material and plant community with a world-coordinate hash. Snow and marine
   policies stay local. The canonical biome still owns the subsoil and fluids.
   On exposed rock, alpine regions mix diorite/andesite, volcanic cliffs blackstone.
-- **Features**: trees and props declare `worldgen::FeatureBounds`
-  (`smallTree` r=4, `matureTree` r=8, `groundProp` r=3) with slope limits.
-  Candidates are evaluated in world-aligned cells of 4 blocks with a halo
-  matched to the largest radius, so placements resolve identically regardless
-  of chunk load order; mature trees are rare large variants placed through
-  `placeMatureTree` after small trees, so their trunks win deterministic
-  overlaps.
+- **Features**: all 27 `worldgen::FeatureFamily` entries declare explicit
+  bounds (`minX..maxX`, `minY..maxY`, `minZ..maxZ`), `maxSlope`,
+  `minSpacing`, `priorityTier`, `SupportPolicy`, `PlacementScope` and
+  `CompetitionMode` via `worldgen::FeatureSpec` in
+  [`src/Chunk/Vegetation.hpp`](../src/Chunk/Vegetation.hpp). `MaternTypeII`
+  trees/verticals compete deterministically in 1-hop neighborhoods across the
+  halo inside `EXT_SIZE == 56` (`maxFeatureRadius == 8`), while
+  `LocalGroundPass` decorations (`IceSpike`, `CoralCluster`, `Boulder`,
+  `FallenLog`, `Bush`, `Cactus`) validate physical support and apply explicit
+  `VoxelReplacePolicy` rules after trees so placements resolve identically
+  regardless of chunk load order.
 
 ## Biome catalog
 
@@ -247,8 +251,9 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 3. Add one `BiomeConfig` initializer in `TerrainGenerator::initBiomeConfigs`.
 4. Add a structured selection path in `evaluateBiomeAt`.
 5. Add its map color to `GameUI::kBiomeColors`.
-6. Add or reuse a deterministic feature placer declared with
-   `worldgen::FeatureBounds`, and choose its `Relief`/`Palette`/`Decoration`
+6. Add or reuse a deterministic feature placer registered via
+   `worldgen::FeatureSpec` (`src/Chunk/Vegetation.hpp`) within `maxFeatureRadius`
+   (or `RegionalVolume` for landmarks), and choose its `Relief`/`Palette`/`Decoration`
    profile in `initBiomeConfigs`.
 7. Extend occurrence, configuration, feature, and border tests.
 8. Run multi-seed histograms and document whether the biome is ordinary or

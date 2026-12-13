@@ -238,8 +238,10 @@ struct ChunkVoxelAudit
 	double acceptedTreesPerChunk{0.0};
 	std::array<size_t, worldgen::kFeatureFamilyCount> acceptedFamilyCounts{};
 	std::array<size_t, 4> acceptedAgeCounts{}; // Young, Standard, Tall, OldGrowth
-	bool treeSpacingAvailable{false};          // true only on contiguous chunk grids (chunkStride == 1)
-	QuantileStats treeHeightBlocks{};
+	bool treeSpacingAvailable{false};          // true only on contiguous chunk grids with uncensored samples
+	size_t treeSpacingBoundaryExcluded{0};     // anchors excluded by Hanisch window-border censoring
+	QuantileStats treeHeightBlocks{};          // nominal geometric height above anchorY of accepted anchors
+	QuantileStats treeCenterVoxelHeightBlocks{}; // center-column voxel-scan proxy (sensitive to lean/neighbors)
 	QuantileStats treeNearestSpacingBlocks{};
 	ConnectedComponentSummary canopyStands{};
 	ConnectedComponentSummary forestClearings{};

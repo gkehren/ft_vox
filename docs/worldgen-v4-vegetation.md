@@ -29,26 +29,42 @@ render-free feature placement contract shared with Phase H (#346):
   (`minY..maxY`, including negative seated-slope/buttress/root depths and tall
   verticals such as `IceSpike` `+25`, `Redwood` `+27`, `MatureJungle` `+31` and
   `MatureRedwood` `+38`), `maxSlope`, `minSpacing`, `priorityTier`,
-  `SupportPolicy`, `PlacementScope`, and `CompetitionMode`.
-  Compile-time `static_assert`s enforce every `ChunkHalo` family fits within
-  `maxFeatureRadius` (`8`) and `kMaxCompetitionRadius` (`7`), and
+  `SupportPolicy`, `PlacementScope`, and `CompetitionMode` (`Boulder` uses
+  `SupportPolicy::RockyGround`, `IceSpike` uses `SupportPolicy::GlacialIce`,
+  `CoralCluster` uses `SupportPolicy::SubmergedBed` with `maxSlope`).
+  Shared geometry/support helpers (`treeUsesTwoByTwoTrunk` for 1×1 vs 2×2
+  `DarkOak`, `planMangroveRoots` for cardinal/diagonal stilt reach and
+  intermediate-shoulder obstacle checks) keep pre-competition validation and
+  voxel placement strictly synchronized. Compile-time `static_assert`s enforce
+  every `ChunkHalo` family fits within `maxFeatureRadius` (`8`) and
+  `kMaxCompetitionRadius` (`7`), and
   `testForestCompositionAndVegetationContract()` verifies unclipped bounds
   across shifted anchors (`(8,8)`, `(6,6)`, `(10,10)`) and flat, asymmetric
-  sloped, and submerged `SupportGrid5x5` profiles.
+  sloped, rocky, glacial, and submerged `SupportGrid5x5` profiles.
 - **`worldgen::SupportGrid5x5` & `SupportCell`:** physical 5×5 support
   descriptor decoupled from `FeatureSpec::minY`. Stores true unclamped signed
   `deltaY = supportY - anchorY` (including positive rises), an explicit
   `kNoSupport` sentinel for cavities/missing columns, material compatibility
-  flags per `SupportPolicy`, submersion state, and active-river flags. Full
-  trunk footprints (all 4 columns of 2×2 trunks, center + ≥2 reachable cardinal
-  stilt roots for mangroves, river-free 5×5 envelope) are validated **before**
-  candidates enter Matérn competition.
-- **Voxel replacement contract:** leaves only replace `AIR` or leaves; dry
-  wood/roots only replace `AIR`, leaves, or non-solid ground plants (never
-  solid terrain or water); `ShallowWater` mangrove roots may additionally
-  replace `WATER`/`SEAGRASS`/`KELP` in non-river columns, always seated on a
-  verified solid bed without breaching bed seals; ground props run after trees
-  and never overwrite tree trunks or canopies.
+  flags per `SupportPolicy` (`DrySoil`, `WetlandSoil`, `ShallowWater`,
+  `SubmergedBed`, `GlacialIce`, `RockyGround`), submersion state, and
+  active-river flags. Full trunk footprints (all 4 columns of 2×2 trunks or
+  exact 1×1 footprint for 1×1 `DarkOak` variants, optional buttresses/prop roots
+  checked for `compatibleWith(spec.support)`, center + ≥2 reachable cardinal
+  stilt roots from `planMangroveRoots` for mangroves, peripheral columns for
+  `Boulder`/`CoralCluster`/`IceSpike`, river-free envelope) are validated
+  **before** candidates commit voxels or enter Matérn competition.
+- **`worldgen::VoxelReplacePolicy` contract:** spatial clipping (`inChunkShellBounds` /
+  `setVoxelSafe`) is kept distinct from semantic replacement (`canReplaceVoxel` /
+  `setVoxelWithPolicy`). Leaves replace only `AIR` or compatible leaves; dry
+  wood/roots replace only `AIR`, leaves, or non-solid low ground plants (aborting
+  disconnected optional branches/roots on solid hits); `MangroveWood` roots may
+  additionally replace non-river `WATER`/aquatic plants above verified bed seats;
+  `MushroomCap` preserves trunks and solid terrain; `IceSpike` preserves trees
+  and replaces only `AIR`/glacial ice; `BoulderTop`/`BoulderBase` embed into
+  compatible natural rock/soil while preserving fluids, bedrock, logs,
+  mangrove roots and leaves; `Coral` replaces only `WATER`; low ground plants
+  (`AirOnly`) never overwrite solids or fluids; `LocalGroundPass` runs after
+  `MaternTypeII` trees so ground props never sever or overwrite trees.
 
 ## Multi-scale forest composition (WG-23)
 
@@ -130,39 +146,34 @@ every tree family in `test_terrain.cpp`):
 
 ## Quantitative evidence (`WorldgenAnalyzer`)
 
-Measured with `test_terrain --analyze` (v9, MSVC x64 Release) using exact
-Matérn-accepted tree anchors (`generateChunkIntoWithAnchors`) and an `O(N)`
-spatial hash grid for contiguous nearest-neighbor spacing (all post-processing
-included in `auditMs`):
+Measured with `test_terrain --analyze` (MSVC x64 Release, same-machine v8 `ec85226` vs v9 Pass 2) using exact
+Matérn-accepted tree anchors (`generateChunkIntoWithAnchors`), explicit nominal
+geometry height (distinct from the center-column voxel proxy), and a bounded
+spatial-hash grid for Hanisch border-censored nearest-neighbor spacing in
+contiguous grids (all audit post-processing timed in `auditMs`):
 
-| Window (seed, center, chunks) | Canopy % | Accepted Trees (per chunk) | Age Mix (Young / Std / Tall / OldGrowth) | Tree Height p50 / p90 / max | Nearest-Neighbor Spacing p25 / p50 / p90 |
-|---|---:|---:|---|---:|---:|
-| Seed `42`, `(0,0)`, 16×16 contiguous (`stride=1`, dense forest) | `49.75%` | `810` (`3.16`) | `171 / 308 / 277 / 54` (`6.7%` mature) | `12.0 / 16.0 / 28.0` | `4.47 / 5.39 / 7.28` (`308` stands / `327` clearings) |
-| Seed `42`, `(0,0)`, 16×16 dispersed (`stride=11`, global) | `25.77%` | `392` (`1.53`) | `81 / 144 / 124 / 43` (`11.0%` mature) | `11.0 / 22.0 / 37.0` | `N/A` (dispersed stride) |
-| Seed `1337`, `(0,0)`, 16×16 dispersed (`stride=11`, ~81% ocean) | `4.11%` | `68` (`0.27`) | `15 / 27 / 22 / 4` (`5.9%` mature) | `10.0 / 18.0 / 27.0` | `N/A` (dispersed stride) |
-| Seed `863251` (held-out), `(0,0)`, 16×16 dispersed (`stride=11`) | `2.84%` | `35` (`0.14`) | `10 / 14 / 7 / 4` (`11.4%` mature) | `10.0 / 22.0 / 25.0` | `N/A` (dispersed stride) |
+| Window (seed, center, chunks) | Canopy % (v8 → v9) | Logs / Foliage / Trunk-Proxy per chunk (v8 → v9) | Accepted Trees (per chunk) | Age Mix (Young / Std / Tall / OldGrowth) | Nominal Height p50 / p90 / max (center proxy p50) | Nearest-Neighbor Spacing p25 / p50 / p90 |
+|---|---:|---:|---:|---|---:|---:|
+| Seed `42`, `(0,0)`, 16×16 contiguous (`stride=1`, dense forest) | `46.04% → 49.77%` | `79.20 / 455.00 / 4.73 → 46.85 / 452.48 / 3.80` | `810` (`3.16`) | `171 / 308 / 277 / 54` (`6.7%` mature) | `12.0 / 16.0 / 28.0` (`12.0`) | `4.47 / 5.10 / 7.21` (`n=742` interior, `68` border-excluded; `307` stands / `326` clearings) |
+| Seed `42`, `(0,0)`, 16×16 dispersed (`stride=11`, global) | `30.67% → 25.78%` | `65.69 / 362.02 / 4.85 → 30.73 / 224.53 / 2.54` | `392` (`1.53`) | `81 / 144 / 124 / 43` (`11.0%` mature) | `11.0 / 22.0 / 37.0` (`11.0`) | `N/A` (dispersed stride) |
+| Seed `1337`, `(0,0)`, 16×16 dispersed (`stride=11`, ~75% ocean) | `4.45% → 4.11%` | `6.18 / 40.52 / 0.52 → 3.89 / 31.39 / 0.40` | `68` (`0.27`) | `15 / 27 / 22 / 4` (`5.9%` mature) | `10.0 / 18.0 / 27.0` (`10.0`) | `N/A` (dispersed stride) |
+| Seed `863251` (held-out), `(0,0)`, 16×16 dispersed (`stride=11`) | `2.84%` (v9) | `4.55 / 24.16 / 0.33` (v9) | `35` (`0.14`) | `10 / 14 / 7 / 4` (`11.4%` mature) | `10.0 / 22.0 / 25.0` (`10.0`) | `N/A` (dispersed stride) |
 
 ## Performance & memory budgets
 
-Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-perf --seed <seed>` (MSVC x64 Release):
+Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-perf --seed <seed>` (MSVC x64 Release, same-machine v8 `ec85226` vs v9 Pass 2):
 
-| Benchmark | v8 Baseline (`seed 1337`) | v9 (`seed 1337`) | v9 Dense Forest (`seed 42`, 100% land) |
-|---|---:|---:|---:|
-| `--profile 32` Vegetation stage | `0.101 ms/chunk` | `0.107 ms/chunk` (`6.5%`) | `0.372 ms/chunk` (`15.6%`) |
-| `--profile 32` Total chunk gen | `1.762 ms/chunk` | `1.655 ms/chunk` | `2.387 ms/chunk` |
-| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | — | `1.640 / 2.211 / 2.362 ms` | `2.208 / 3.114 / 3.453 ms` |
-| Worker cache footprint | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) | `78,604 bytes` (`0` added) |
-| Process peak RSS (`--analyze-perf`) | `~16.5 MiB` | `16.52 MiB` | `16.52 MiB` |
-| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `0.46–1.31 ms/frame` | `0.46–1.31 ms/frame` |
+| Benchmark | v8 (`seed 1337`) | v9 (`seed 1337`) | v8 Dense Forest (`seed 42`) | v9 Dense Forest (`seed 42`, 100% land) |
+|---|---:|---:|---:|---:|
+| `--profile 32` Vegetation stage | `0.085 ms/chunk` (`5.7%`) | `0.099 ms/chunk` (`6.5%`) | `0.193 ms/chunk` (`9.8%`) | `0.333 ms/chunk` (`15.9%`) |
+| `--profile 32` Total chunk gen | `1.487 ms/chunk` | `1.525 ms/chunk` | `1.960 ms/chunk` | `2.090 ms/chunk` |
+| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.533 / 1.902 / 2.279 ms` | `1.916 / 2.895 / 3.129 ms` | `2.061 / 2.808 / 3.031 ms` |
+| Worker cache footprint | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) |
+| Reusable chunk target buffers | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) |
+| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.54 MiB` | `16.49 MiB` | `16.55 MiB` |
+| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `3.67 ms` (`mangrove_roots`) | — | `0.47–5.56 ms/frame` (6 scenes) |
 
-**Measurement limitations:** v8 lacked `AcceptedTreeAnchor` diagnostics and
-contiguous stand/clearing metrics, so v8/v9 direct numerical deltas are reported
-for `--profile 32 1337` and memory/cache accounting, while v9 ecological
-distributions (exact anchor counts, age classes, heights, spatial NN spacing,
-stands/clearings) are measured across both fixed (`42`, `1337`) and held-out
-(`863251`) seeds. Standalone chunk meshing / GPU LOD deltas are deferred to
-Phase J (#348) full-pipeline integration calibration; offscreen Vulkan frame
-times across 361 chunks remain well under 1.5 ms on RTX 4070 Ti.
+**Measurement limitations & deferred items:** v8 lacked `AcceptedTreeAnchor` diagnostics, nominal geometry heights, and contiguous stand/clearing metrics, so direct v8/v9 deltas cover voxel-level audits (`Canopy %`, `Logs/Foliage/Trunk-Proxy`), chunk/streaming timings, and worker/target memory accounting across both `seed 1337` and dense-forest `seed 42`. Under 100% land dense forest (`seed 42`), the 12×12 Matérn Type II candidate evaluation + multi-column support checks add `+0.140 ms/chunk` in the vegetation stage (`+0.130 ms/chunk` total, `0` heap allocations). Spatial-hash nearest-neighbor lookup avoids the prior all-pairs quadratic scan on bounded-density Matérn placements (`auditMs` includes all spatial-hash build + Hanisch border-censored queries), though worst-case dense degenerate synthetic point clouds still visit cells within radius; standalone v8 vs v9 chunk meshing / GPU LOD deltas are deferred to Phase J (#348) full-pipeline integration calibration.
 
 ## Visual evidence
 
@@ -176,6 +187,6 @@ Captured via `ft_vox_visual_tests --worldgen-vegetation`:
 |---|---|
 | ![Forest edge & meadow](images/worldgen-v4-vegetation/forest_edge_meadow.png) | ![Dryland savanna](images/worldgen-v4-vegetation/dryland_savanna.png) |
 
-| Riparian meadow & understory (held-out seed `202607`) |
-|---|
-| ![Riparian wetland](images/worldgen-v4-vegetation/riparian_wetland.png) |
+| Riparian meadow & understory (held-out seed `202607`) | Submerged mangrove stilt roots (seed `1337`) |
+|---|---|
+| ![Riparian wetland](images/worldgen-v4-vegetation/riparian_wetland.png) | ![Submerged mangrove stilt roots](images/worldgen-v4-vegetation/mangrove_roots.png) |

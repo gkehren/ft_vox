@@ -3694,13 +3694,19 @@ static void testRegionalGeologyVoxelContinuity()
 // Friend bridge for testing individual feature placers & declared FeatureBounds (Phase G / #345).
 struct TerrainVegetationTestAccess
 {
-	static void placeFeature(TerrainGenerator &gen, const ChunkGenerationTarget &target,
-							 int localX, int localZ, int baseY,
-							 worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
-							 int worldX, int worldZ, uint32_t hash,
-							 const worldgen::SupportGrid5x5 *support = nullptr)
+	static int placeFeature(TerrainGenerator &gen, const ChunkGenerationTarget &target,
+							int localX, int localZ, int baseY,
+							worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
+							int worldX, int worldZ, uint32_t hash,
+							const worldgen::SupportGrid5x5 *support = nullptr)
 	{
-		gen.placeFeatureFamily(target, localX, localZ, baseY, family, age, worldX, worldZ, hash, support);
+		return gen.placeFeatureFamily(target, localX, localZ, baseY, family, age, worldX, worldZ, hash, support);
+	}
+
+	static bool setWithPolicy(TerrainGenerator &gen, const ChunkGenerationTarget &target,
+							  int x, int y, int z, TextureType type, worldgen::VoxelReplacePolicy policy)
+	{
+		return gen.setVoxelWithPolicy(target, x, y, z, type, policy);
 	}
 };
 
@@ -3713,8 +3719,47 @@ void testForestCompositionAndVegetationContract()
 			   t == MUSHROOM_STEM;
 	};
 
+	std::vector<Voxel> voxels(CHUNK_VOLUME, Voxel{AIR});
+	ChunkNeighborBorders borders{};
+	std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> biomes{};
+	std::array<int, CHUNK_SIZE * CHUNK_SIZE> heightMap{};
+	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors{};
+	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors{};
+	ChunkGenerationTarget target{
+		std::span<Voxel, CHUNK_VOLUME>(voxels.data(), CHUNK_VOLUME),
+		&borders,
+		biomes, heightMap, grassColors, foliageColors};
+
+	auto clearTarget = [&]() {
+		std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
+		borders.resetToAir();
+	};
+
+	auto fillBaseFloor = [&](int floorY, TextureType floorMat, TextureType subMat, int waterTopY = -1) {
+		clearTarget();
+		for (int z = -1; z <= CHUNK_SIZE; ++z)
+		{
+			for (int x = -1; x <= CHUNK_SIZE; ++x)
+			{
+				auto writeCol = [&](int y, TextureType t) {
+					if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE)
+						voxels[voxelIndex(x, y, z)].type = static_cast<uint8_t>(t);
+					else
+						borders.mutableAt(x, y, z) = static_cast<uint8_t>(t);
+				};
+				for (int y = 0; y <= 5; ++y)
+					writeCol(y, BEDROCK);
+				for (int y = 6; y < floorY; ++y)
+					writeCol(y, subMat);
+				writeCol(floorY, floorMat);
+				for (int y = floorY + 1; y <= waterTopY; ++y)
+					writeCol(y, WATER);
+			}
+		}
+	};
+
 	// 1. Verify ALL 27 FeatureSpec entries, unclipped bounds (via shifted anchors + sloped/submerged
-	//    SupportGrid5x5 profiles), and strict 6-neighbor face connectivity for all tree wood/roots (P2-01, P2-02, P2-04, P3-03).
+	//    SupportGrid5x5 profiles), nominalHeight, and strict 6-neighbor face connectivity (P2-01, P2-02, P2-04, P3-03).
 	{
 		TerrainGenerator gen(1337);
 		for (size_t fi = 0; fi < worldgen::kFeatureFamilyCount; ++fi)
@@ -3756,17 +3801,6 @@ void testForestCompositionAndVegetationContract()
 			worldgen::FeatureFamily::IceSpike,
 		};
 
-		std::vector<Voxel> voxels(CHUNK_VOLUME, Voxel{AIR});
-		ChunkNeighborBorders borders{};
-		std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> biomes{};
-		std::array<int, CHUNK_SIZE * CHUNK_SIZE> heightMap{};
-		std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors{};
-		std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors{};
-		ChunkGenerationTarget target{
-			std::span<Voxel, CHUNK_VOLUME>(voxels.data(), CHUNK_VOLUME),
-			&borders,
-			biomes, heightMap, grassColors, foliageColors};
-
 		int maxRedwoodH = 0;
 		int maxOakH = 0;
 		int matureBirchTrunkCols = 0;
@@ -3787,8 +3821,8 @@ void testForestCompositionAndVegetationContract()
 			size_t totalPlaced = 0;
 			size_t disconnectedTrials = 0;
 
-			// Test across 3 anchor offsets so chunk clipping cannot mask +9/-9 out-of-bounds writes.
-			constexpr int kAnchors[3][2] = {{8, 8}, {6, 6}, {10, 10}};
+			// Shifted anchors cover [-9..+9] unclipped inside [-1..16].
+			constexpr int kAnchors[4][2] = {{8, 8}, {7, 7}, {6, 6}, {10, 10}};
 			constexpr int baseY = 80;
 			const worldgen::TreeAgeClass ages[3] = {
 				worldgen::TreeAgeClass::Young,
@@ -3798,11 +3832,10 @@ void testForestCompositionAndVegetationContract()
 
 			for (int trial = 0; trial < 36; ++trial)
 			{
-				std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-				borders.resetToAir();
+				clearTarget();
 
-				const int anchorX = kAnchors[trial % 3][0];
-				const int anchorZ = kAnchors[trial % 3][1];
+				const int anchorX = kAnchors[trial % 4][0];
+				const int anchorZ = kAnchors[trial % 4][1];
 				const int wx = (trial - 18) * 37;
 				const int wz = (trial * 53) - 411;
 				const uint32_t h = static_cast<uint32_t>(trial * 2654435761u ^ 0x51a7c311u);
@@ -3810,10 +3843,10 @@ void testForestCompositionAndVegetationContract()
 									 ? worldgen::TreeAgeClass::OldGrowth
 									 : ages[trial % 3];
 
-				// Vary support profiles: flat, 1-block asymmetric slope, and submerged shallow water for mangroves.
 				worldgen::SupportGrid5x5 sg = isMangrove
 												  ? worldgen::SupportGrid5x5::flatShallowWater(-4)
-												  : worldgen::SupportGrid5x5::flatDry(-1);
+												  : (isIce ? worldgen::SupportGrid5x5::flatGlacial(-1)
+														   : worldgen::SupportGrid5x5::flatDry(-1));
 				if (!isMangrove && !isBamboo && (trial % 4 == 1))
 				{
 					// Asymmetric 1-block downward step on +X/+Z side
@@ -3822,8 +3855,10 @@ void testForestCompositionAndVegetationContract()
 							sg.at(dx, dz).deltaY = -2;
 				}
 
-				TerrainVegetationTestAccess::placeFeature(
+				const int nominalH = TerrainVegetationTestAccess::placeFeature(
 					gen, target, anchorX, anchorZ, baseY, family, age, wx, wz, h, &sg);
+				CHECK(nominalH > 0 && nominalH <= spec.maxY + 1,
+					  "nominalHeight fits FeatureSpec maxY for " << worldgen::featureFamilyName(family));
 
 				int trialTrunkCols = 0;
 				std::vector<glm::ivec3> woodNodes;
@@ -3927,11 +3962,11 @@ void testForestCompositionAndVegetationContract()
 		CHECK(secondaryBambooTrials >= 10 && secondaryBambooTrials <= 28,
 			  "secondary bamboo culms generate on flat dry support (trials=" << secondaryBambooTrials << "/36)");
 
-		// Synthetic P2-01 / P2-03 edge-case fixtures:
-		// (a) Cavity under optional buttress & mangrove outer root -> zero floating blocks placed.
+		// 1b. Synthetic P2-01, P2-02, P2-03, P3-02, P3-03 fixtures with REAL soil, water, stone, and wood voxels:
 		{
-			std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-			borders.resetToAir();
+			// (a) Cavity under optional buttress -> zero floating blocks placed.
+			fillBaseFloor(79, GRASS_TOP, DIRT);
+			voxels[voxelIndex(7, 79, 8)].type = AIR;
 			auto sg = worldgen::SupportGrid5x5::flatDry(-1);
 			sg.at(-1, 0) = worldgen::SupportCell{}; // explicit kNoSupport cavity under west buttress
 			TerrainVegetationTestAccess::placeFeature(
@@ -3940,9 +3975,19 @@ void testForestCompositionAndVegetationContract()
 			CHECK(voxels[voxelIndex(7, 80, 8)].type == AIR && voxels[voxelIndex(7, 79, 8)].type == AIR,
 				  "MatureOak skips optional buttress over cavity (no floating buttress)");
 
-			// (b) Solid STONE obstacle next to trunk is NOT overwritten.
-			std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-			borders.resetToAir();
+			// (b) Incompatible SAND material under optional buttress -> skipped cleanly.
+			fillBaseFloor(79, GRASS_TOP, DIRT);
+			voxels[voxelIndex(7, 79, 8)].type = SAND;
+			auto sgSandButtress = worldgen::SupportGrid5x5::flatDry(-1);
+			sgSandButtress.at(-1, 0).flags = worldgen::SupportCell::kValid | worldgen::SupportCell::kOasisSand;
+			TerrainVegetationTestAccess::placeFeature(
+				gen, target, 8, 8, 80, worldgen::FeatureFamily::MatureOak,
+				worldgen::TreeAgeClass::OldGrowth, 100, 200, 0x12345u, &sgSandButtress);
+			CHECK(voxels[voxelIndex(7, 80, 8)].type == AIR,
+				  "MatureOak skips optional buttress over incompatible SAND substrate");
+
+			// (c) Solid STONE obstacle next to trunk is NOT overwritten.
+			fillBaseFloor(79, GRASS_TOP, DIRT);
 			voxels[voxelIndex(9, 81, 8)].type = STONE;
 			auto sgFlat = worldgen::SupportGrid5x5::flatDry(-1);
 			TerrainVegetationTestAccess::placeFeature(
@@ -3951,12 +3996,161 @@ void testForestCompositionAndVegetationContract()
 			CHECK(voxels[voxelIndex(9, 81, 8)].type == STONE,
 				  "wood placement never overwrites solid STONE obstacle");
 
-			// (c) Bamboo secondary culm does NOT spawn over cavity or incompatible soil.
+			// (d) Mangrove root sync: wantWide with invalid dist-1 & valid dist-2,
+			//     intermediate obstacle blocking archY, and < 2 valid cardinal roots rejection (P2-01).
+			{
+				// Find a world coord where Mangrove wants wide root on +X (dir 0: (h >> 8) & 1 == 1)
+				int wideWx = 0;
+				while ((worldgen::featureHash(wideWx, 0, 1337 + 580) & (1u << 8)) == 0u)
+					++wideWx;
+
+				// (d1) dist-1 is invalid (cavity), dist-2 is valid ShallowWater -> wide root lands at +2!
+				auto sgWide = worldgen::SupportGrid5x5::flatShallowWater(-3);
+				sgWide.at(1, 0) = worldgen::SupportCell{}; // cavity under dist-1 (shoulder at archY is open water/air)
+				const auto planWide = worldgen::planMangroveRoots(false, wideWx, 0, 1337, 0u, sgWide);
+				CHECK(planWide.validCardinalCount == 4 && planWide.roots[0].rx == 2 && planWide.roots[0].rz == 0,
+					  "planMangroveRoots accepts wide root at +2 when dist-1 bed has cavity and shoulder is clear");
+
+				// (d2) Intermediate terrain obstacle at (1, 0) rises to archY (deltaY >= archY) -> wide root blocked,
+				//      fallback to (1, 0) also unseatable -> root omitted so zero disconnected root at (2, 0)!
+				auto sgBlocked = sgWide;
+				sgBlocked.at(1, 0).deltaY = 2; // solid mound rising above archY
+				sgBlocked.at(1, 0).flags = worldgen::SupportCell::kValid | worldgen::SupportCell::kShallowBed;
+				fillBaseFloor(60, MUD, CLAY, 63);
+				const int mh = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 64, worldgen::FeatureFamily::Mangrove,
+					worldgen::TreeAgeClass::Standard, wideWx, 0, 0u, &sgBlocked);
+				CHECK(mh > 0 && voxels[voxelIndex(10, 63, 8)].type == WATER &&
+						  voxels[voxelIndex(10, 64, 8)].type == AIR,
+					  "Mangrove omits root when intermediate obstacle blocks arch (no disconnected +2 root)");
+
+				// (d3) Fewer than 2 usable cardinal roots -> rejected cleanly (returns 0, places nothing)
+				auto sgSparse = worldgen::SupportGrid5x5::flatShallowWater(-3);
+				for (int dz = -2; dz <= 2; ++dz)
+					for (int dx = -2; dx <= 2; ++dx)
+						if (!(dx == 0 && dz == 0) && !(dx == 1 && dz == 0) && !(dx == 2 && dz == 0))
+							sgSparse.at(dx, dz) = worldgen::SupportCell{};
+				fillBaseFloor(60, MUD, CLAY, 63);
+				const int rejectedH = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 64, worldgen::FeatureFamily::Mangrove,
+					worldgen::TreeAgeClass::Standard, wideWx, 0, 0u, &sgSparse);
+				CHECK(rejectedH == 0 && voxels[voxelIndex(8, 64, 8)].type == AIR,
+					  "Mangrove with < 2 valid cardinal roots is rejected and places zero voxels");
+			}
+
+			// (e) DarkOak 1x1 vs 2x2 shared footprint check (P3-02).
+			{
+				int thinWx = 0;
+				while ((worldgen::featureHash(thinWx, 0, 1337 + 480) & 3u) != 0u)
+					++thinWx;
+				CHECK(!worldgen::treeUsesTwoByTwoTrunk(
+						  worldgen::FeatureFamily::DarkOak, worldgen::TreeAgeClass::Standard, thinWx, 0, 1337),
+					  "DarkOak 1x1 variant reports 1x1 trunk footprint");
+				fillBaseFloor(79, GRASS_TOP, DIRT);
+				auto sgThin = worldgen::SupportGrid5x5::flatDry(-1);
+				sgThin.at(1, 0) = worldgen::SupportCell{};
+				sgThin.at(0, 1) = worldgen::SupportCell{};
+				sgThin.at(1, 1) = worldgen::SupportCell{};
+				const int hThin = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 80, worldgen::FeatureFamily::DarkOak,
+					worldgen::TreeAgeClass::Standard, thinWx, 0, 0u, &sgThin);
+				CHECK(hThin > 0 && voxels[voxelIndex(8, 81, 8)].type == DARK_OAK_LOG &&
+						  voxels[voxelIndex(9, 81, 8)].type == AIR,
+					  "DarkOak 1x1 places cleanly even when neighbor 2x2 columns lack support");
+			}
+
+			// (f) IceSpike colliding with tree + thick IceSpike on irregular slope (P2-02, P2-03).
+			{
+				int thickWx = 0;
+				while (((worldgen::featureHash(thickWx, 0, 1337 + 600) >> 4) & 7u) != 0u)
+					++thickWx;
+				fillBaseFloor(79, PACKED_ICE, PACKED_ICE);
+				voxels[voxelIndex(8, 80, 8)].type = SPRUCE_LOG;
+				voxels[voxelIndex(8, 81, 8)].type = SPRUCE_LOG;
+				voxels[voxelIndex(8, 82, 8)].type = SPRUCE_LEAVES;
+				auto sgIce = worldgen::SupportGrid5x5::flatGlacial(-1);
+				const int iceBlocked = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 80, worldgen::FeatureFamily::IceSpike,
+					worldgen::TreeAgeClass::Standard, thickWx, 0, 0u, &sgIce);
+				CHECK(iceBlocked == 0 && voxels[voxelIndex(8, 80, 8)].type == SPRUCE_LOG &&
+						  voxels[voxelIndex(8, 82, 8)].type == SPRUCE_LEAVES,
+					  "IceSpike colliding with tree trunk preserves tree and leaves");
+
+				// Thick IceSpike with cavity on (-1, 0): omits (-1, 0) thick base (no floating ice)
+				fillBaseFloor(79, PACKED_ICE, PACKED_ICE);
+				voxels[voxelIndex(7, 79, 8)].type = AIR;
+				sgIce.at(-1, 0) = worldgen::SupportCell{};
+				const int iceSlope = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 80, worldgen::FeatureFamily::IceSpike,
+					worldgen::TreeAgeClass::Standard, thickWx, 0, 0u, &sgIce);
+				CHECK(iceSlope > 0 && voxels[voxelIndex(7, 80, 8)].type == AIR &&
+						  voxels[voxelIndex(8, 80, 8)].type != AIR,
+					  "thick IceSpike omits unsupported peripheral column over cavity");
+			}
+
+			// (g) GiantMushroom colliding with solid obstacle & tree trunk (P2-02).
+			{
+				fillBaseFloor(79, GRASS_TOP, DIRT);
+				voxels[voxelIndex(8, 82, 8)].type = STONE;
+				auto sgDry = worldgen::SupportGrid5x5::flatDry(-1);
+				const int mushBlocked = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 80, worldgen::FeatureFamily::GiantMushroom,
+					worldgen::TreeAgeClass::Standard, 12, 34, 0u, &sgDry);
+				CHECK(mushBlocked == 0 && voxels[voxelIndex(8, 82, 8)].type == STONE &&
+						  voxels[voxelIndex(8, 86, 8)].type == AIR,
+					  "GiantMushroom aborts without floating cap when stem hits solid STONE obstacle");
+
+				// Cap edge touching adjacent OAK_LOG preserves the log
+				fillBaseFloor(79, GRASS_TOP, DIRT);
+				for (int y = 80; y <= 88; ++y)
+					voxels[voxelIndex(10, y, 8)].type = OAK_LOG;
+				const int mushOk = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, 80, worldgen::FeatureFamily::GiantMushroom,
+					worldgen::TreeAgeClass::Standard, 12, 34, 0u, &sgDry);
+				CHECK(mushOk > 0 && voxels[voxelIndex(10, 85, 8)].type == OAK_LOG,
+					  "GiantMushroom cap never overwrites neighboring OAK_LOG trunk");
+			}
+
+			// (h) VoxelReplacePolicy checks for BoulderBase, BoulderTop, Coral, AirOnly (P2-02).
+			{
+				fillBaseFloor(79, GRASS_TOP, DIRT);
+				voxels[voxelIndex(5, 79, 5)].type = MANGROVE_ROOTS;
+				voxels[voxelIndex(6, 79, 5)].type = WATER;
+				voxels[voxelIndex(7, 79, 5)].type = DIRT;
+				voxels[voxelIndex(5, 80, 5)].type = OAK_LOG;
+				voxels[voxelIndex(6, 80, 5)].type = OAK_LEAVES;
+
+				CHECK(!TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 5, 79, 5, STONE, worldgen::VoxelReplacePolicy::BoulderBase),
+					  "BoulderBase preserves MANGROVE_ROOTS");
+				CHECK(!TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 6, 79, 5, STONE, worldgen::VoxelReplacePolicy::BoulderBase),
+					  "BoulderBase preserves WATER");
+				CHECK(TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 7, 79, 5, STONE, worldgen::VoxelReplacePolicy::BoulderBase),
+					  "BoulderBase replaces compatible DIRT");
+				CHECK(!TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 5, 80, 5, STONE, worldgen::VoxelReplacePolicy::BoulderTop),
+					  "BoulderTop preserves OAK_LOG");
+				CHECK(!TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 6, 80, 5, STONE, worldgen::VoxelReplacePolicy::BoulderTop),
+					  "BoulderTop preserves OAK_LEAVES");
+				CHECK(!TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 5, 79, 5, TUBE_CORAL_BLOCK, worldgen::VoxelReplacePolicy::Coral),
+					  "Coral cannot replace non-WATER");
+				CHECK(TerrainVegetationTestAccess::setWithPolicy(
+						  gen, target, 6, 79, 5, TUBE_CORAL_BLOCK, worldgen::VoxelReplacePolicy::Coral),
+					  "Coral replaces WATER");
+				CHECK(worldgen::isMaterialCompatibleWithPolicy(GRANITE, worldgen::SupportPolicy::RockyGround) &&
+						  !worldgen::isMaterialCompatibleWithPolicy(WATER, worldgen::SupportPolicy::RockyGround),
+					  "RockyGround supports mineral/rock surfaces and rejects WATER");
+			}
+
+			// (i) Bamboo secondary culm does NOT spawn over cavity or incompatible soil (P2-03).
 			int badSecondary = 0;
 			for (int t = 0; t < 20; ++t)
 			{
-				std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-				borders.resetToAir();
+				fillBaseFloor(79, GRASS_TOP, DIRT);
 				auto sgBad = worldgen::SupportGrid5x5::flatDry(-1);
 				sgBad.at(1, 0) = worldgen::SupportCell{};
 				sgBad.at(-1, 0) = worldgen::SupportCell{};
@@ -3984,22 +4178,19 @@ void testForestCompositionAndVegetationContract()
 												   static_cast<worldgen::FeatureFamily>(a)),
 					  "pairMinSpacing is symmetric");
 
-		const worldgen::MaternCandidate a{0, 0, worldgen::FeatureFamily::MatureOak, 100u}; // tier 3, spacing 7
-		const worldgen::MaternCandidate b{5, 0, worldgen::FeatureFamily::Redwood, 999u};   // tier 2, spacing 5
-		const worldgen::MaternCandidate c{9, 0, worldgen::FeatureFamily::Oak, 500u};       // tier 1, spacing 4
-		const worldgen::MaternCandidate d{15, 0, worldgen::FeatureFamily::Birch, 500u};    // tier 1, spacing 3
+		const worldgen::MaternCandidate a{0, 0, worldgen::FeatureFamily::MatureOak, 100u};
+		const worldgen::MaternCandidate b{5, 0, worldgen::FeatureFamily::Redwood, 999u};
+		const worldgen::MaternCandidate c{9, 0, worldgen::FeatureFamily::Oak, 500u};
+		const worldgen::MaternCandidate d{15, 0, worldgen::FeatureFamily::Birch, 500u};
 		const worldgen::MaternCandidate pool1[4] = {a, b, c, d};
 		const worldgen::MaternCandidate pool2[4] = {d, c, b, a};
 		const worldgen::MaternCandidate pool3[4] = {b, d, a, c};
 
 		CHECK(worldgen::survivesMaternThinning(a, pool1, 4), "highest-tier MatureOak survives");
 		CHECK(!worldgen::survivesMaternThinning(b, pool1, 4), "Redwood within spacing 7 of MatureOak is suppressed");
-		// 1-hop check: c is at dist 4 from raw valid b (tier 2, pairSpacing=5), so c is suppressed by raw b
-		// without needing to know whether b was suppressed by a (zero transitive chains!).
 		CHECK(!worldgen::survivesMaternThinning(c, pool1, 4), "Oak within spacing 5 of raw Redwood is suppressed (1-hop)");
 		CHECK(worldgen::survivesMaternThinning(d, pool1, 4), "Birch outside spacing survives");
 
-		// Order independence across permutations
 		for (const auto &cand : pool1)
 		{
 			const bool s1 = worldgen::survivesMaternThinning(cand, pool1, 4);
@@ -4009,7 +4200,7 @@ void testForestCompositionAndVegetationContract()
 		}
 	}
 
-	// 3. Verify multi-scale forest stand fields are bounded, deterministic, and produce clearings + old-growth.
+	// 3. Multi-scale forest stand fields are bounded, deterministic, and produce clearings + old-growth.
 	{
 		TerrainGenerator gen(1337);
 		size_t clearingCount = 0, oldGrowthCount = 0, oakDomCount = 0, birchMixCount = 0;
@@ -4044,73 +4235,133 @@ void testForestCompositionAndVegetationContract()
 			  "ForestStandSample is deterministic at distant negative coordinates");
 	}
 
-	// 4. Verify real-world accepted anchors via generateChunkIntoWithAnchors:
-	//    zero spacing violations, identical output to generateChunkInto, and real ecological trends (P3-04).
+	// 4. Verify generateChunkInto == generateChunkIntoWithAnchors byte-for-byte,
+	//    zero spacing violations, and area-normalized ecological trends across multiple seeds (P3-04).
 	{
-		TerrainGenerator gen(42);
-		std::vector<Voxel> voxels(CHUNK_VOLUME, Voxel{AIR});
-		ChunkNeighborBorders borders{};
-		std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> biomes{};
-		std::array<int, CHUNK_SIZE * CHUNK_SIZE> heightMap{};
-		std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors{};
-		std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors{};
-		ChunkGenerationTarget target{
-			std::span<Voxel, CHUNK_VOLUME>(voxels.data(), CHUNK_VOLUME),
-			&borders, biomes, heightMap, grassColors, foliageColors};
+		// 4a. Byte-for-byte parity between generateChunkInto and generateChunkIntoWithAnchors
+		{
+			TerrainGenerator gen(42);
+			std::vector<Voxel> vA(CHUNK_VOLUME), vB(CHUNK_VOLUME);
+			ChunkNeighborBorders bA{}, bB{};
+			std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> bmA{}, bmB{};
+			std::array<int, CHUNK_SIZE * CHUNK_SIZE> hmA{}, hmB{};
+			std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> gcA{}, gcB{}, fcA{}, fcB{};
+			ChunkGenerationTarget tA{std::span<Voxel, CHUNK_VOLUME>(vA.data(), CHUNK_VOLUME), &bA, bmA, hmA, gcA, fcA};
+			ChunkGenerationTarget tB{std::span<Voxel, CHUNK_VOLUME>(vB.data(), CHUNK_VOLUME), &bB, bmB, hmB, gcB, fcB};
+			std::vector<worldgen::AcceptedTreeAnchor> diagAnchors;
 
-		std::vector<worldgen::AcceptedTreeAnchor> anchors;
-		for (int cz = -4; cz < 4; ++cz)
-			for (int cx = -4; cx < 4; ++cx)
-				gen.generateChunkIntoWithAnchors(cx * CHUNK_SIZE, cz * CHUNK_SIZE, target, anchors);
+			constexpr int kCoords[6][2] = {{0, 0}, {-16, -16}, {400, -464}, {384, 560}, {-320, 128}, {864, 96}};
+			for (const auto &c : kCoords)
+			{
+				gen.generateChunkInto(c[0], c[1], tA);
+				gen.generateChunkIntoWithAnchors(c[0], c[1], tB, diagAnchors);
+				CHECK(std::memcmp(vA.data(), vB.data(), CHUNK_VOLUME * sizeof(Voxel)) == 0,
+					  "generateChunkIntoWithAnchors voxels match generateChunkInto at (" << c[0] << "," << c[1] << ")");
+				CHECK(std::memcmp(&bA, &bB, sizeof(ChunkNeighborBorders)) == 0,
+					  "generateChunkIntoWithAnchors borders match generateChunkInto at (" << c[0] << "," << c[1] << ")");
+				CHECK(bmA == bmB && hmA == hmB && gcA == gcB && fcA == fcB,
+					  "generateChunkIntoWithAnchors column metadata matches generateChunkInto");
+			}
+		}
 
-		CHECK(anchors.size() > 80, "accepted anchor diagnostic captures forested trees (got " << anchors.size() << ")");
-		size_t spacingViolations = 0;
-		size_t clearingTrees = 0, standTrees = 0;
+		// 4b. Area-normalized clearing vs stand density and old-growth mature ratio across 2 forested seeds
+		size_t eligibleStandCols = 0, eligibleClearingCols = 0;
+		size_t standTrees = 0, clearingTrees = 0;
 		size_t oldGrowthTotal = 0, oldGrowthMature = 0, nonOldGrowthTotal = 0, nonOldGrowthMature = 0;
-		for (size_t i = 0; i < anchors.size(); ++i)
+		size_t spacingViolations = 0;
+
+		struct WinCfg { int seed, c0x, c0z; };
+		constexpr WinCfg kForestWindows[6] = {
+			{42, -4, -4},
+			{42, -20, 12},
+			{42, 16, -20},
+			{-54321, 27, -11},
+			{1337, -16, -16},
+			{1337, 8, 8},
+		};
+		for (const auto &w : kForestWindows)
 		{
-			const auto &a = anchors[i];
-			const auto st = gen.sampleForestStand(a.worldX, a.worldZ);
-			if (st.clearingFactor > 0.55f) ++clearingTrees;
-			else if (st.clearingFactor < 0.25f) ++standTrees;
-			if (st.oldGrowthFactor > 0.45f)
+			TerrainGenerator gen(w.seed);
+			std::vector<worldgen::AcceptedTreeAnchor> anchors;
+			for (int cz = 0; cz < 8; ++cz)
 			{
-				++oldGrowthTotal;
-				if (worldgen::isMatureFamily(a.family)) ++oldGrowthMature;
+				for (int cx = 0; cx < 8; ++cx)
+				{
+					const int wx0 = (w.c0x + cx) * CHUNK_SIZE;
+					const int wz0 = (w.c0z + cz) * CHUNK_SIZE;
+					gen.generateChunkIntoWithAnchors(wx0, wz0, target, anchors);
+					for (int lz = 0; lz < CHUNK_SIZE; ++lz)
+					{
+						for (int lx = 0; lx < CHUNK_SIZE; ++lx)
+						{
+							const int col = lz * CHUNK_SIZE + lx;
+							if (heightMap[col] <= TerrainGenerator::SEA_LEVEL)
+								continue;
+							if (TerrainGenerator::getBiomeConfig(biomes[col]).treeDensity < 0.08f)
+								continue;
+							const auto st = gen.sampleForestStand(wx0 + lx, wz0 + lz);
+							if (st.clearingFactor > 0.55f) ++eligibleClearingCols;
+							else if (st.clearingFactor < 0.25f) ++eligibleStandCols;
+						}
+					}
+				}
 			}
-			else
+
+			for (size_t i = 0; i < anchors.size(); ++i)
 			{
-				++nonOldGrowthTotal;
-				if (worldgen::isMatureFamily(a.family)) ++nonOldGrowthMature;
-			}
-			for (size_t j = i + 1; j < anchors.size(); ++j)
-			{
-				const auto &b = anchors[j];
-				const int dx = a.worldX - b.worldX;
-				const int dz = a.worldZ - b.worldZ;
-				const int minD = worldgen::pairMinSpacing(a.family, b.family);
-				if (dx * dx + dz * dz < minD * minD)
-					++spacingViolations;
+				const auto &a = anchors[i];
+				const auto st = gen.sampleForestStand(a.worldX, a.worldZ);
+				if (st.clearingFactor > 0.55f) ++clearingTrees;
+				else if (st.clearingFactor < 0.25f) ++standTrees;
+				if (st.oldGrowthFactor > 0.45f)
+				{
+					++oldGrowthTotal;
+					if (worldgen::isMatureFamily(a.family)) ++oldGrowthMature;
+				}
+				else
+				{
+					++nonOldGrowthTotal;
+					if (worldgen::isMatureFamily(a.family)) ++nonOldGrowthMature;
+				}
+				for (size_t j = i + 1; j < anchors.size(); ++j)
+				{
+					const auto &b = anchors[j];
+					const int dx = a.worldX - b.worldX;
+					const int dz = a.worldZ - b.worldZ;
+					const int minD = worldgen::pairMinSpacing(a.family, b.family);
+					if (dx * dx + dz * dz < minD * minD)
+						++spacingViolations;
+				}
 			}
 		}
+
 		CHECK(spacingViolations == 0,
-			  "zero Matern Type II spacing violations among accepted worldgen anchors (violations=" << spacingViolations << ")");
-		CHECK(standTrees > clearingTrees * 3,
-			  "forest stands hold far more trees than clearings (stand=" << standTrees << ", clearing=" << clearingTrees << ")");
-		if (oldGrowthTotal > 10 && nonOldGrowthTotal > 10)
-		{
-			const double ogRate = static_cast<double>(oldGrowthMature) / static_cast<double>(oldGrowthTotal);
-			const double stdRate = static_cast<double>(nonOldGrowthMature) / static_cast<double>(nonOldGrowthTotal);
-			CHECK(ogRate >= stdRate,
-				  "old-growth pockets have >= mature tree share than ordinary forest (" << ogRate << " vs " << stdRate << ")");
-		}
+			  "zero Matern Type II spacing violations across multi-seed windows (violations=" << spacingViolations << ")");
+		CHECK(eligibleStandCols >= 500 && eligibleClearingCols >= 200,
+			  "sufficient eligible stand/clearing surface columns sampled (stand=" << eligibleStandCols
+			  << ", clearing=" << eligibleClearingCols << ")");
+		const double standDensity = static_cast<double>(standTrees) / static_cast<double>(std::max<size_t>(1, eligibleStandCols));
+		const double clearingDensity = static_cast<double>(clearingTrees) / static_cast<double>(std::max<size_t>(1, eligibleClearingCols));
+		CHECK(standDensity > clearingDensity * 2.0,
+			  "area-normalized tree density is >2x higher in forest stands than clearings ("
+			  << standDensity << " vs " << clearingDensity << ")");
+		CHECK(oldGrowthTotal >= 30 && nonOldGrowthTotal >= 30,
+			  "sufficient old-growth and ordinary forest anchors sampled (og=" << oldGrowthTotal
+			  << ", std=" << nonOldGrowthTotal << ")");
+		const double ogRate = static_cast<double>(oldGrowthMature) / static_cast<double>(std::max<size_t>(1, oldGrowthTotal));
+		const double stdRate = static_cast<double>(nonOldGrowthMature) / static_cast<double>(std::max<size_t>(1, nonOldGrowthTotal));
+		CHECK(ogRate > stdRate,
+			  "old-growth pockets have strictly higher mature tree share than ordinary forest ("
+			  << ogRate << " vs " << stdRate << ")");
 	}
 
-	// 5. Verify shallow-water mangroves establish with grounded roots and clean fluid semantics (WG-26).
+	// 5. Verify shallow-water mangroves establish with grounded roots, clean fluid semantics,
+	//    and zero chunk-border seams on mangrove edges across multiple seeds (WG-26, P3-04).
 	{
 		size_t submergedMangroveRootCols = 0;
 		size_t floatingRoots = 0;
 		size_t underwaterLeaves = 0;
+		size_t mangroveBorderSeams = 0;
 		const int seeds[] = {1337, 42, 863251};
 		for (int seed : seeds)
 		{
@@ -4129,36 +4380,67 @@ void testForestCompositionAndVegetationContract()
 					if (!nearMangrove)
 						continue;
 					++mangroveWaterChunks;
-					ChunkData chunk = gen.generateChunk(cx * CHUNK_SIZE, cz * CHUNK_SIZE);
-					for (int z = 0; z < CHUNK_SIZE; ++z)
+
+					ChunkData cWest = gen.generateChunk(cx * CHUNK_SIZE, cz * CHUNK_SIZE);
+					ChunkData cEast = gen.generateChunk((cx + 1) * CHUNK_SIZE, cz * CHUNK_SIZE);
+					ChunkData cSouth = gen.generateChunk(cx * CHUNK_SIZE, (cz + 1) * CHUNK_SIZE);
+
+					// Check core/shell border parity on mangrove & water blocks
+					for (int y = 0; y < CHUNK_HEIGHT; ++y)
 					{
-						for (int x = 0; x < CHUNK_SIZE; ++x)
+						for (int t = 0; t < CHUNK_SIZE; ++t)
 						{
-							for (int y = 1; y < CHUNK_HEIGHT - 1; ++y)
+							const uint8_t bE = cWest.borderVoxels[borderIndex(CHUNK_SIZE, y, t)];
+							const uint8_t vE = cEast.voxels[voxelIndex(0, y, t)].type;
+							if (bE != vE && (bE == MANGROVE_ROOTS || vE == MANGROVE_ROOTS ||
+											 bE == MANGROVE_LOG || vE == MANGROVE_LOG ||
+											 bE == MANGROVE_LEAVES || vE == MANGROVE_LEAVES ||
+											 bE == WATER || vE == WATER))
+								++mangroveBorderSeams;
+
+							const uint8_t bS = cWest.borderVoxels[borderIndex(t, y, CHUNK_SIZE)];
+							const uint8_t vS = cSouth.voxels[voxelIndex(t, y, 0)].type;
+							if (bS != vS && (bS == MANGROVE_ROOTS || vS == MANGROVE_ROOTS ||
+											 bS == MANGROVE_LOG || vS == MANGROVE_LOG ||
+											 bS == MANGROVE_LEAVES || vS == MANGROVE_LEAVES ||
+											 bS == WATER || vS == WATER))
+								++mangroveBorderSeams;
+						}
+					}
+
+					for (const ChunkData *cp : {&cWest, &cEast})
+					{
+						const ChunkData &chunk = *cp;
+						for (int z = 0; z < CHUNK_SIZE; ++z)
+						{
+							for (int x = 0; x < CHUNK_SIZE; ++x)
 							{
-								const auto t = static_cast<TextureType>(chunk.voxels[voxelIndex(x, y, z)].type);
-								if (t == MANGROVE_ROOTS && y <= TerrainGenerator::SEA_LEVEL)
+								for (int y = 1; y < CHUNK_HEIGHT - 1; ++y)
 								{
-									bool adjWater = false;
-									if (x > 0 && chunk.voxels[voxelIndex(x - 1, y, z)].type == WATER) adjWater = true;
-									if (x + 1 < CHUNK_SIZE && chunk.voxels[voxelIndex(x + 1, y, z)].type == WATER) adjWater = true;
-									if (z > 0 && chunk.voxels[voxelIndex(x, y, z - 1)].type == WATER) adjWater = true;
-									if (z + 1 < CHUNK_SIZE && chunk.voxels[voxelIndex(x, y, z + 1)].type == WATER) adjWater = true;
-									if (adjWater)
+									const auto t = static_cast<TextureType>(chunk.voxels[voxelIndex(x, y, z)].type);
+									if (t == MANGROVE_ROOTS && y <= TerrainGenerator::SEA_LEVEL)
 									{
-										++submergedMangroveRootCols;
-										int ry = y - 1;
-										while (ry > 0 && chunk.voxels[voxelIndex(x, ry, z)].type == MANGROVE_ROOTS)
-											--ry;
-										const auto below = static_cast<TextureType>(chunk.voxels[voxelIndex(x, ry, z)].type);
-										if (below == AIR || below == WATER)
-											++floatingRoots;
+										bool adjWater = false;
+										if (x > 0 && chunk.voxels[voxelIndex(x - 1, y, z)].type == WATER) adjWater = true;
+										if (x + 1 < CHUNK_SIZE && chunk.voxels[voxelIndex(x + 1, y, z)].type == WATER) adjWater = true;
+										if (z > 0 && chunk.voxels[voxelIndex(x, y, z - 1)].type == WATER) adjWater = true;
+										if (z + 1 < CHUNK_SIZE && chunk.voxels[voxelIndex(x, y, z + 1)].type == WATER) adjWater = true;
+										if (adjWater)
+										{
+											++submergedMangroveRootCols;
+											int ry = y - 1;
+											while (ry > 0 && chunk.voxels[voxelIndex(x, ry, z)].type == MANGROVE_ROOTS)
+												--ry;
+											const auto below = static_cast<TextureType>(chunk.voxels[voxelIndex(x, ry, z)].type);
+											if (below == AIR || below == WATER)
+												++floatingRoots;
+										}
 									}
-								}
-								if (t == MANGROVE_LEAVES && y <= TerrainGenerator::SEA_LEVEL)
-								{
-									if (chunk.voxels[voxelIndex(x, y + 1, z)].type == WATER)
-										++underwaterLeaves;
+									if (t == MANGROVE_LEAVES && y <= TerrainGenerator::SEA_LEVEL)
+									{
+										if (chunk.voxels[voxelIndex(x, y + 1, z)].type == WATER)
+											++underwaterLeaves;
+									}
 								}
 							}
 						}
@@ -4173,9 +4455,12 @@ void testForestCompositionAndVegetationContract()
 			  "submerged mangrove roots are continuously grounded to solid bed (floating=" << floatingRoots << ")");
 		CHECK(underwaterLeaves == 0,
 			  "mangrove leaves never spawn underwater (underwater=" << underwaterLeaves << ")");
+		CHECK(mangroveBorderSeams == 0,
+			  "zero mangrove/water chunk-border seams (seams=" << mangroveBorderSeams << ")");
 	}
 
-	// 6. Verify zero vegetation chunk-border seams across a contiguous 4x4 forested region.
+	// 6. Verify zero vegetation & local ground-prop chunk-border seams across a contiguous 4x4 forested region
+	//    plus coral-reef submerged bounds and core/shell parity (P3-03).
 	{
 		TerrainGenerator gen(42);
 		constexpr int kGrid = 4;
@@ -4185,14 +4470,15 @@ void testForestCompositionAndVegetationContract()
 			for (int cx = -2; cx < 2; ++cx)
 				chunks.push_back(gen.generateChunk(cx * CHUNK_SIZE, cz * CHUNK_SIZE));
 
-		auto isVegBlock = [](uint8_t raw) -> bool {
+		auto isVegOrPropBlock = [](uint8_t raw) -> bool {
 			const auto t = static_cast<TextureType>(raw);
 			return blockIsLeaves(t) || t == OAK_LOG || t == BIRCH_LOG || t == SPRUCE_LOG ||
 				   t == JUNGLE_LOG || t == ACACIA_LOG || t == DARK_OAK_LOG ||
 				   t == CHERRY_LOG || t == MANGROVE_LOG || t == MANGROVE_ROOTS ||
 				   t == BAMBOO_STALK || t == BAMBOO_BLOCK || t == CACTUS ||
 				   t == SHORT_GRASS || t == FERN || t == WILDFLOWER || t == DRY_SHRUB ||
-				   t == LILY_PAD;
+				   t == LILY_PAD || t == PACKED_ICE || t == BLUE_ICE ||
+				   (t >= TUBE_CORAL_BLOCK && t <= HORN_CORAL_BLOCK);
 		};
 		size_t vegBorderMismatches = 0;
 		for (int gz = 0; gz < kGrid; ++gz)
@@ -4208,7 +4494,7 @@ void testForestCompositionAndVegetationContract()
 						{
 							const uint8_t bVal = c.borderVoxels[borderIndex(CHUNK_SIZE, y, z)];
 							const uint8_t eVal = east.voxels[voxelIndex(0, y, z)].type;
-							if (bVal != eVal && (isVegBlock(bVal) || isVegBlock(eVal)))
+							if (bVal != eVal && (isVegOrPropBlock(bVal) || isVegOrPropBlock(eVal)))
 								++vegBorderMismatches;
 						}
 				}
@@ -4220,14 +4506,14 @@ void testForestCompositionAndVegetationContract()
 						{
 							const uint8_t bVal = c.borderVoxels[borderIndex(x, y, CHUNK_SIZE)];
 							const uint8_t sVal = south.voxels[voxelIndex(x, y, 0)].type;
-							if (bVal != sVal && (isVegBlock(bVal) || isVegBlock(sVal)))
+							if (bVal != sVal && (isVegOrPropBlock(bVal) || isVegOrPropBlock(sVal)))
 								++vegBorderMismatches;
 						}
 				}
 			}
 		}
 		CHECK(vegBorderMismatches == 0,
-			  "zero vegetation chunk-border seams across 4x4 forested region (mismatches=" << vegBorderMismatches << ")");
+			  "zero vegetation/prop chunk-border seams across 4x4 forested region (mismatches=" << vegBorderMismatches << ")");
 	}
 }
 

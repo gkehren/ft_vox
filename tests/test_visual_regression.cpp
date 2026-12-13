@@ -3572,6 +3572,7 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"forest_edge_meadow", -54321, {400.f, 130.f, -468.f}, 90.f, -28.f, 0.37f, 9, "forest_edge_and_meadow"},
 		{"dryland_savanna", 202607, {864.f, 102.f, 92.f}, 90.f, -30.f, 0.37f, 9, "dryland_savanna_heldout"},
 		{"riparian_wetland", 202607, {400.f, 110.f, 348.f}, 90.f, -32.f, 0.37f, 9, "riparian_wetland_heldout"},
+		{"mangrove_roots", 1337, {122.f, 70.f, 1016.f}, 58.f, -14.f, 0.37f, 9, "submerged_mangrove_roots"},
 	};
 	const std::span<const BaselineView> kViews = vegetation
 		? std::span<const BaselineView>(vegetationViews) : geology

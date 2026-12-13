@@ -35,7 +35,7 @@ enum class CompetitionMode : uint8_t
     LocalGroundPass = 1,
 };
 
-// Explicit support policy per feature family (WG-26, P2-01, P2-04).
+// Explicit support policy per feature family (WG-26, P2-01, P2-03, P2-04).
 enum class SupportPolicy : uint8_t
 {
     DrySoil = 0,      // Dry land above waterLevel, plantable non-sand/non-ice soil
@@ -45,6 +45,7 @@ enum class SupportPolicy : uint8_t
     AridSand = 4,     // Dry land above waterLevel, blockIsCactusGround
     GlacialIce = 5,   // Dry land above waterLevel, SNOW / PACKED_ICE / BLUE_ICE / ICE
     SubmergedBed = 6, // Underwater solid bed below waterLevel - 2
+    RockyGround = 7,  // Dry natural soils, gravel, sand, and mineral/rock surfaces (Boulders)
 };
 
 // Age / stature class selected by multi-scale stand composition + candidate hash.
@@ -56,6 +57,72 @@ enum class TreeAgeClass : uint8_t
     OldGrowth = 3,
 };
 
+// Explicit domain voxel-replacement policies (P2-02).
+// Kept distinct from spatial chunk/border clipping in setVoxelSafe().
+enum class VoxelReplacePolicy : uint8_t
+{
+    Leaves = 0,       // AIR or existing leaves
+    DryWood = 1,      // AIR, leaves, or low non-solid plants
+    MangroveWood = 2, // DryWood + WATER / SEAGRASS / KELP / KELP_TOP
+    MushroomCap = 3,  // AIR, leaves, or low non-solid plants (never logs/solid terrain/fluid)
+    IceSpike = 4,     // AIR, SNOW, ICE/PACKED_ICE/BLUE_ICE, or low non-solid plants (never trees/water/rock)
+    BoulderTop = 5,   // AIR, SNOW, or low non-solid plants (never trees/water/solid terrain)
+    BoulderBase = 6,  // BoulderTop + natural erodible soils/gravel/sand (never rock/ores/water/bedrock/trees)
+    Coral = 7,        // WATER only
+    AirOnly = 8,      // AIR only (grass, ferns, flowers, bushes, fallen logs, lily pads, cacti)
+};
+
+inline constexpr bool isLowGroundPlant(TextureType t)
+{
+    return t == SHORT_GRASS || t == FERN || t == WILDFLOWER ||
+           t == DRY_SHRUB || t == LILY_PAD;
+}
+
+inline constexpr bool canReplaceVoxel(TextureType existing, VoxelReplacePolicy policy)
+{
+    switch (policy)
+    {
+    case VoxelReplacePolicy::Leaves:
+        return existing == AIR || blockIsLeaves(existing);
+    case VoxelReplacePolicy::DryWood:
+        return existing == AIR || blockIsLeaves(existing) || isLowGroundPlant(existing);
+    case VoxelReplacePolicy::MangroveWood:
+        return existing == AIR || blockIsLeaves(existing) || isLowGroundPlant(existing) ||
+               existing == WATER || existing == SEAGRASS || existing == KELP || existing == KELP_TOP;
+    case VoxelReplacePolicy::MushroomCap:
+        return existing == AIR || blockIsLeaves(existing) || isLowGroundPlant(existing);
+    case VoxelReplacePolicy::IceSpike:
+        return existing == AIR || existing == SNOW || blockIsIce(existing) || isLowGroundPlant(existing);
+    case VoxelReplacePolicy::BoulderTop:
+        return existing == AIR || existing == SNOW || isLowGroundPlant(existing);
+    case VoxelReplacePolicy::BoulderBase:
+        switch (existing)
+        {
+        case AIR:
+        case SNOW:
+        case GRASS_TOP:
+        case DIRT:
+        case COARSE_DIRT:
+        case PODZOL:
+        case MUD:
+        case MOSS_BLOCK:
+        case CLAY:
+        case SAND:
+        case RED_SAND:
+        case GRAVEL:
+            return true;
+        default:
+            return isLowGroundPlant(existing);
+        }
+    case VoxelReplacePolicy::Coral:
+        return existing == WATER;
+    case VoxelReplacePolicy::AirOnly:
+        return existing == AIR;
+    default:
+        return false;
+    }
+}
+
 // Complete per-family feature catalog (27 families) with declared anchor-relative
 // horizontal/vertical reach, slope limit, competition mode & spacing, priority
 // tier, support policy and scope.
@@ -64,15 +131,9 @@ enum class TreeAgeClass : uint8_t
 // - Trees & vertical dry features: anchorY = supportY + 1 (first air voxel above ground).
 // - Submerged mangroves: anchorY = waterLevel + 1 (first air voxel above water surface);
 //   stilt roots descend down to supportY + 1 within [minY, 0].
-// - Ground props (Boulder, CoralCluster, FallenLog, Bush, Cactus): anchorY = supportY
-//   for buried-base Boulder/CoralCluster, or supportY + 1 for surface-resting props.
-//
-// Voxel replacement contract:
-// - Leaves only replace AIR or existing leaves (never logs, water, or terrain).
-// - Dry wood/roots replace AIR, leaves, or non-solid ground plants (never solid terrain or water).
-// - ShallowWater mangrove roots may additionally replace WATER/SEAGRASS/KELP in non-river
-//   columns, always resting on a verified solid bed without breaching bed seals.
-// - Ground props run after trees and never overwrite tree trunks or canopies.
+// - Ground props: Boulder & CoralCluster use anchorY = supportY (buried base);
+//   FallenLog, Bush, Cactus, IceSpike use anchorY = supportY + 1 (IceSpike allows minY = -1
+//   when thick variants seat onto 1-block lower neighbors).
 enum class FeatureFamily : uint8_t
 {
     Oak = 0,
@@ -150,9 +211,9 @@ inline constexpr std::array<FeatureSpec, kFeatureFamilyCount> kFeatureSpecs = {{
     {-5, 5, -5, 5, -1, 14, 2.0f, 4, 1, SupportPolicy::OasisSand,    PlacementScope::ChunkHalo, CompetitionMode::MaternTypeII},    // Palm
     {-1, 1, -1, 1,  0, 15, 2.5f, 2, 0, SupportPolicy::DrySoil,      PlacementScope::ChunkHalo, CompetitionMode::MaternTypeII},    // Bamboo
     {-4, 4, -4, 4, -1, 12, 2.0f, 5, 2, SupportPolicy::FungalGround, PlacementScope::ChunkHalo, CompetitionMode::MaternTypeII},    // GiantMushroom
-    {-2, 2, -2, 2,  0, 25, 1.5f, 0, 0, SupportPolicy::GlacialIce,   PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // IceSpike
+    {-2, 2, -2, 2, -1, 25, 1.5f, 0, 0, SupportPolicy::GlacialIce,   PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // IceSpike
     {-1, 1, -1, 1,  0,  4, 2.5f, 0, 0, SupportPolicy::SubmergedBed, PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // CoralCluster
-    {-2, 2, -2, 2, -1,  3, 1.5f, 0, 0, SupportPolicy::DrySoil,      PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // Boulder
+    {-2, 2, -2, 2, -1,  3, 1.5f, 0, 0, SupportPolicy::RockyGround,  PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // Boulder
     { 0, 3,  0, 3,  0,  0, 1.5f, 0, 0, SupportPolicy::DrySoil,      PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // FallenLog
     {-1, 1, -1, 1,  0,  0, 1.5f, 0, 0, SupportPolicy::DrySoil,      PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // Bush
     { 0, 0,  0, 0,  0,  4, 1.5f, 0, 0, SupportPolicy::AridSand,     PlacementScope::ChunkHalo, CompetitionMode::LocalGroundPass}, // Cactus
@@ -193,6 +254,18 @@ inline constexpr bool allChunkHaloSpecsFit()
 static_assert(allChunkHaloSpecsFit(),
               "Every ChunkHalo FeatureSpec must fit within maxFeatureRadius and kMaxCompetitionRadius");
 
+// Shared deterministic world-coordinate feature hash (matches TerrainGenerator::treeHash).
+inline uint32_t featureHash(int worldX, int worldZ, int seed)
+{
+    uint32_t h = (static_cast<uint32_t>(worldX) * 374761393u +
+                  static_cast<uint32_t>(worldZ) * 668265263u) ^
+                 static_cast<uint32_t>(seed);
+    h ^= h >> 16;
+    h *= 0x45d9f3bu;
+    h ^= h >> 16;
+    return h;
+}
+
 inline constexpr bool isMatureFamily(FeatureFamily family)
 {
     switch (family)
@@ -212,7 +285,9 @@ inline constexpr bool isMatureFamily(FeatureFamily family)
     }
 }
 
-inline constexpr bool hasTwoByTwoTrunk(FeatureFamily family)
+// Exact trunk-footprint width predicate shared by validation and placement (P3-02).
+inline bool treeUsesTwoByTwoTrunk(FeatureFamily family, TreeAgeClass age,
+                                  int worldX, int worldZ, int seed)
 {
     switch (family)
     {
@@ -220,10 +295,12 @@ inline constexpr bool hasTwoByTwoTrunk(FeatureFamily family)
     case FeatureFamily::MatureSpruce:
     case FeatureFamily::Redwood:
     case FeatureFamily::MatureRedwood:
-    case FeatureFamily::DarkOak:
     case FeatureFamily::MatureDarkOak:
     case FeatureFamily::MatureJungle:
         return true;
+    case FeatureFamily::DarkOak:
+        return (age != TreeAgeClass::Young) &&
+               ((featureHash(worldX, worldZ, seed + 480) & 3u) != 0u);
     default:
         return false;
     }
@@ -264,8 +341,21 @@ inline constexpr const char *featureFamilyName(FeatureFamily family)
     }
 }
 
-// Explicit soil/substrate support compatibility checks per SupportPolicy.
-inline bool isDrySoilCompatible(TextureType ground, SupportPolicy policy)
+// Explicit substrate/surface material compatibility per SupportPolicy (P2-03, P2-04).
+inline bool isShallowWaterBedCompatible(TextureType bed)
+{
+    return bed == MUD || bed == CLAY || bed == SAND || bed == GRAVEL ||
+           bed == DIRT || bed == MOSS_BLOCK || bed == GRASS_TOP;
+}
+
+inline bool isSubmergedBedCompatible(TextureType bed)
+{
+    return isShallowWaterBedCompatible(bed) || blockIsOreHost(bed) ||
+           bed == SANDSTONE || bed == RED_SANDSTONE ||
+           (bed >= TUBE_CORAL_BLOCK && bed <= HORN_CORAL_BLOCK);
+}
+
+inline bool isMaterialCompatibleWithPolicy(TextureType ground, SupportPolicy policy)
 {
     switch (policy)
     {
@@ -284,16 +374,20 @@ inline bool isDrySoilCompatible(TextureType ground, SupportPolicy policy)
     case SupportPolicy::GlacialIce:
         return ground == SNOW || blockIsIce(ground);
     case SupportPolicy::SubmergedBed:
-        return false;
+        return isSubmergedBedCompatible(ground);
+    case SupportPolicy::RockyGround:
+        return blockIsPlantableSurface(ground) || blockIsOreHost(ground) ||
+               ground == GRAVEL || ground == CLAY || ground == SANDSTONE ||
+               ground == RED_SANDSTONE || ground == BASALT || ground == BLACKSTONE ||
+               ground == DRIPSTONE_BLOCK;
     default:
         return false;
     }
 }
 
-inline bool isShallowWaterBedCompatible(TextureType bed)
+inline bool isDrySoilCompatible(TextureType ground, SupportPolicy policy)
 {
-    return bed == MUD || bed == CLAY || bed == SAND || bed == GRAVEL ||
-           bed == DIRT || bed == MOSS_BLOCK || bed == GRASS_TOP;
+    return isMaterialCompatibleWithPolicy(ground, policy);
 }
 
 // ============================================================================
@@ -309,9 +403,10 @@ struct SupportCell
     static constexpr uint8_t kDrySoil      = 1u << 1;
     static constexpr uint8_t kOasisSand    = 1u << 2;
     static constexpr uint8_t kShallowBed   = 1u << 3;
-    static constexpr uint8_t kFungalGround = 1u << 4;
-    static constexpr uint8_t kSubmerged    = 1u << 5;
-    static constexpr uint8_t kTouchesRiver = 1u << 6;
+    static constexpr uint8_t kGlacialIce   = 1u << 4;
+    static constexpr uint8_t kRockyGround  = 1u << 5;
+    static constexpr uint8_t kSubmerged    = 1u << 6;
+    static constexpr uint8_t kTouchesRiver = 1u << 7;
 
     int16_t deltaY{kNoSupport}; // True signed (supportY - anchorY); never clamped to FeatureSpec::minY
     uint8_t flags{0};
@@ -327,20 +422,23 @@ struct SupportCell
         switch (policy)
         {
         case SupportPolicy::DrySoil:
+        case SupportPolicy::FungalGround:
             return !submerged() && (flags & kDrySoil) != 0;
         case SupportPolicy::OasisSand:
             return !submerged() && (flags & kOasisSand) != 0;
-        case SupportPolicy::FungalGround:
-            return !submerged() && (flags & kFungalGround) != 0;
         case SupportPolicy::ShallowWater:
             return !touchesRiver() && ((flags & kShallowBed) != 0);
+        case SupportPolicy::GlacialIce:
+            return !submerged() && (flags & kGlacialIce) != 0;
+        case SupportPolicy::RockyGround:
+            return !submerged() && (flags & kRockyGround) != 0;
         default:
             return false;
         }
     }
 
     // True iff a vertical column resting directly on this support (lowest placed
-    // voxel at anchorY + deltaY + 1) fits inside [minAllowedY, maxAllowedTop].
+    // voxel at anchorY + deltaY + 1) fits inside [minAllowedY, maxAllowedDelta + 1].
     constexpr bool canSeatWithin(int minAllowedY, int maxAllowedDelta = 0) const
     {
         return valid() && (deltaY + 1 >= minAllowedY) && (deltaY <= maxAllowedDelta);
@@ -367,7 +465,7 @@ struct SupportGrid5x5
         {
             c.deltaY = deltaY;
             c.flags = SupportCell::kValid | SupportCell::kDrySoil | SupportCell::kOasisSand |
-                      SupportCell::kShallowBed | SupportCell::kFungalGround;
+                      SupportCell::kShallowBed | SupportCell::kRockyGround;
         }
         return g;
     }
@@ -382,7 +480,138 @@ struct SupportGrid5x5
         }
         return g;
     }
+
+    static constexpr SupportGrid5x5 flatGlacial(int16_t deltaY = -1)
+    {
+        SupportGrid5x5 g{};
+        for (auto &c : g.cells)
+        {
+            c.deltaY = deltaY;
+            c.flags = SupportCell::kValid | SupportCell::kGlacialIce | SupportCell::kRockyGround;
+        }
+        return g;
+    }
 };
+
+// Shared mangrove root geometry planner used identically by pre-competition
+// validation and tree placement (P2-01). Guarantees zero divergence between
+// validated root count/reach and actually placed 6-connected arches.
+struct MangroveRootPlan
+{
+    static constexpr size_t kMaxRoots = 6;
+    struct Root
+    {
+        int8_t dx{0}, dz{0};     // Step-1 shoulder offset
+        int8_t rx{0}, rz{0};     // Grounded descent column offset
+        int8_t archY{1};         // Arch height relative to anchorY
+        int8_t groundStartY{0};  // Lowest placed root voxel offset relative to anchorY (deltaY + 1)
+        bool isDiag{false};
+        bool valid{false};
+    };
+    std::array<Root, kMaxRoots> roots{};
+    size_t count{0};
+    size_t validCardinalCount{0};
+};
+
+inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, int seed,
+                                          uint32_t candidateHash, const SupportGrid5x5 &sg)
+{
+    MangroveRootPlan plan{};
+    const auto &spec = featureSpec(mature ? FeatureFamily::MatureMangrove : FeatureFamily::Mangrove);
+    const uint32_t h = mature ? (featureHash(worldX, worldZ, seed + 720) ^ candidateHash)
+                              : featureHash(worldX, worldZ, seed + 580);
+
+    static constexpr int8_t kDirections[6][2] = {
+        {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1},
+    };
+    const size_t loopCount = mature ? 6u : 4u;
+
+    auto shoulderClear = [&](int sx, int sz, int archY) -> bool {
+        const auto &sc = sg.at(sx, sz);
+        if (sc.touchesRiver())
+            return false;
+        // Solid terrain at or above archY would block the horizontal arch voxel and break 6-connectivity.
+        if (sc.valid() && sc.deltaY >= archY)
+            return false;
+        return true;
+    };
+
+    for (size_t i = 0; i < loopCount; ++i)
+    {
+        const int8_t dx = kDirections[i][0];
+        const int8_t dz = kDirections[i][1];
+        const bool isDiag = (i >= 4);
+        const int archY = isDiag ? 1
+                                 : (mature ? (2 + static_cast<int>((h >> i) & 1u))
+                                           : (1 + static_cast<int>((h >> (i * 2)) & 1u)));
+        const bool wantWide = !isDiag && (mature || (((h >> (8 + i)) & 1u) != 0u));
+
+        int rx = wantWide ? dx * 2 : dx;
+        int rz = wantWide ? dz * 2 : dz;
+        bool ok = false;
+
+        if (wantWide)
+        {
+            const auto &cWide = sg.at(rx, rz);
+            if (shoulderClear(dx, dz, archY) &&
+                cWide.compatibleWith(SupportPolicy::ShallowWater) &&
+                cWide.canSeatWithin(spec.minY, archY - 1))
+            {
+                ok = true;
+            }
+            else
+            {
+                // Fallback to distance-1 column when outer column or shoulder is blocked/unseatable.
+                rx = dx;
+                rz = dz;
+            }
+        }
+
+        if (!ok)
+        {
+            if (isDiag)
+            {
+                // L-shoulder via (dx, 0) -> (dx, dz) must be unobstructed at archY.
+                const auto &cDiag = sg.at(rx, rz);
+                if (shoulderClear(dx, 0, archY) &&
+                    cDiag.compatibleWith(SupportPolicy::ShallowWater) &&
+                    cDiag.canSeatWithin(spec.minY, archY - 1))
+                {
+                    ok = true;
+                }
+            }
+            else
+            {
+                const auto &cNear = sg.at(rx, rz);
+                if (cNear.compatibleWith(SupportPolicy::ShallowWater) &&
+                    cNear.canSeatWithin(spec.minY, archY - 1))
+                {
+                    ok = true;
+                }
+            }
+        }
+
+        if (!ok)
+            continue;
+
+        const auto &dest = sg.at(rx, rz);
+        const int startY = std::max(spec.minY, static_cast<int>(dest.deltaY) + 1);
+        MangroveRootPlan::Root r{};
+        r.dx = dx;
+        r.dz = dz;
+        r.rx = static_cast<int8_t>(rx);
+        r.rz = static_cast<int8_t>(rz);
+        r.archY = static_cast<int8_t>(archY);
+        r.groundStartY = static_cast<int8_t>(startY);
+        r.isDiag = isDiag;
+        r.valid = true;
+        plan.roots[plan.count++] = r;
+        if (!isDiag)
+            ++plan.validCardinalCount;
+    }
+
+    return plan;
+}
 
 // Symmetric minimum horizontal center-to-center spacing between two Matern Type II candidates.
 inline constexpr int pairMinSpacing(FeatureFamily a, FeatureFamily b)
@@ -436,12 +665,13 @@ inline bool survivesMaternThinning(const MaternCandidate &target,
 }
 
 // CPU-only diagnostic record for accepted tree anchors (P3-01 / P3-02).
-// Populated only when a caller opts in via TerrainGenerator::collectChunkTreeAnchors().
+// Populated only when a caller opts in via TerrainGenerator::generateChunkIntoWithAnchors().
 struct AcceptedTreeAnchor
 {
     int worldX{0};
     int worldZ{0};
     int anchorY{0};
+    int nominalHeight{0}; // Nominal geometric height above anchorY of the selected tree geometry
     FeatureFamily family{FeatureFamily::Oak};
     TreeAgeClass age{TreeAgeClass::Standard};
     BiomeType biome{BIOME_PLAINS};
@@ -522,42 +752,29 @@ inline ForestStandSample sampleForestStand(int worldX, int worldZ, int seed)
 {
     const uint32_t s = static_cast<uint32_t>(seed);
 
-    // Macro regional forest character (~224b), rotated by (7/25, 24/25).
     const float macro = veg_detail::rotatedValueNoise(
         worldX, worldZ, 1.0 / 224.0, 0.28, 0.96, s ^ 0x51a7c311u);
-
-    // Meso stand & clearing field (~68b), rotated by (20/29, 21/29).
     const float meso = veg_detail::rotatedValueNoise(
         worldX, worldZ, 1.0 / 68.0, 20.0 / 29.0, 21.0 / 29.0, s ^ 0x9b3e174du);
-
-    // Fine glade/understory modulation (~22b), rotated by (8/17, -15/17).
     const float fine = veg_detail::rotatedValueNoise(
         worldX, worldZ, 1.0 / 22.0, 8.0 / 17.0, -15.0 / 17.0, s ^ 0x2c6f8a93u);
-
-    // Species stand dominance (~96b), rotated by (9/41, 40/41).
     const float speciesMacro = veg_detail::rotatedValueNoise(
         worldX, worldZ, 1.0 / 96.0, 9.0 / 41.0, 40.0 / 41.0, s ^ 0x7d4b5e29u);
     const float speciesDetail = veg_detail::rotatedValueNoise(
         worldX, worldZ, 1.0 / 32.0, 15.0 / 17.0, 8.0 / 17.0, s ^ 0xe194a26bu);
 
-    // Clearing field: coherent open glades (roughly 18-45 blocks across) inside forests,
-    // biased to appear more often where macro canopy is moderate rather than deep old-growth.
     const float clearingRaw = -meso - 0.30f * macro + 0.22f * fine;
     const float clearing = blend(0.28f, 0.72f, clearingRaw);
 
-    // Stand vigor combines macro regional character and meso grove density, suppressed in clearings.
     const float rawVigor = 0.50f + 0.32f * macro + 0.36f * meso + 0.10f * fine;
     const float standDensity = std::clamp(rawVigor, 0.f, 1.f) * (1.f - 0.88f * clearing);
 
-    // Old-growth pockets concentrate where both macro canopy and meso stand are strong.
     const float oldGrowthRaw = 0.55f * macro + 0.45f * meso - 0.40f * clearing;
     const float oldGrowth = blend(0.18f, 0.68f, oldGrowthRaw);
 
-    // Stand age bias: older in dense interiors/old-growth, younger near clearings.
     const float ageBias = std::clamp(0.42f + 0.38f * oldGrowth + 0.20f * standDensity - 0.35f * clearing,
                                      0.f, 1.f);
 
-    // Coherent understory patch: thrives in dappled shade, clearing edges, and moist pockets.
     const float clearingEdge = 4.f * clearing * (1.f - clearing);
     const float understory = std::clamp(0.45f + 0.38f * fine + 0.22f * clearingEdge + 0.12f * oldGrowth,
                                         0.f, 1.f);
@@ -573,8 +790,6 @@ inline ForestStandSample sampleForestStand(int worldX, int worldZ, int seed)
     return out;
 }
 
-// Select dominant/mixed species family for a biome given stand composition,
-// boreal affinity, and candidate hash.
 inline FeatureFamily selectTreeSpecies(BiomeType biome, const ForestStandSample &stand,
                                        float spruceBias, uint32_t speciesHash, bool mature)
 {
@@ -679,7 +894,6 @@ inline TreeAgeClass selectTreeAgeClass(const ForestStandSample &stand, bool matu
     if (mature)
         return TreeAgeClass::OldGrowth;
     const float u = static_cast<float>(ageHash & 65535u) / 65536.f;
-    // Clearing edges and forest-meadow ecotones produce more young trees; old-growth stands skew tall.
     const float youngThreshold = std::clamp(
         0.32f - 0.22f * stand.ageBias + 0.25f * stand.clearingFactor + 0.24f * edgeTaper,
         0.08f, 0.65f);
