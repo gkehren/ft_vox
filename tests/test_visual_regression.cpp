@@ -3359,8 +3359,15 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"alpine_source", 202607, {162.f, 191.f, 4928.f}, 90.f, -39.f, 0.38f, 10, "tarn"},
 		{"estuary", 202607, {-2868.f, 138.f, 1126.f}, 170.f, -39.f, 0.38f, 12, "split_mouth"},
 		{"regional_lake", 42, {797.f, 164.f, -610.f}, 90.f, -43.f, 0.38f, 12, "lake"},
-		{"tributaries", 202607, {-143.f, 157.f, 2660.f}, 90.f, -42.f, 0.38f, 12, "junction"},
+		{"tributaries", 1337, {3019.f, 211.f, 3304.f}, 90.f, -73.f, 0.38f, 12, "junction"},
 		{"frozen_falls", -54321, {331.f, 129.f, 588.f}, 135.f, -37.f, 0.38f, 10, "falls"},
+		{"torrent", 1337, {6960.f, 221.f, -5240.f}, -135.f, -31.f, 0.38f, 9, "mountain_torrent"},
+		{"meanders", 1337, {3019.f, 244.f, 3120.f}, 90.f, -78.f, 0.38f, 11, "lowland"},
+		{"closed_basin", 202607, {142.f, 168.f, 5879.f}, 90.f, -52.f, 0.38f, 11, "terminal"},
+		{"rocky_coast", 1337, {7504.f, 134.f, -3408.f}, 90.f, -33.f, 0.38f, 9, "rocky_coast"},
+		{"reef", 1337, {1152.f, 91.f, -8096.f}, 90.f, -41.f, 0.38f, 9, "reef"},
+		{"deep_ocean", 1337, {-832.f, 117.f, -368.f}, 90.f, -47.f, 0.38f, 9, "deep_ocean"},
+		{"ice", -54321, {122.f, 143.f, 459.f}, 90.f, -42.f, 0.38f, 9, "frozen_river"},
 	};
 	const std::span<const BaselineView> kViews = hydrology
 		? std::span<const BaselineView>(waterViews) : ecology

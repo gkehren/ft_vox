@@ -7,12 +7,22 @@
 
 namespace worldgen
 {
-// One jittered junction per cell. Each link targets the lowest of eight
+// One jittered junction per cell. Each link descends to one of eight
 // neighbors. Endpoints are block coordinates, including at x,z < 0.
 inline constexpr int drainageStep = 320;
 inline constexpr int junctionInset = 120;
 inline constexpr int catchmentCap = 24;
 inline constexpr int dischargeCap = 24;
+// Prefer a reachable saddle over a deeper but obstructed destination.
+// A steep, already descending valley pays no excavation penalty.
+inline float passageCost(int source, int target, float middle)
+{
+  const float cut = std::max(0.f, middle - source - 3.f);
+  const float fill = std::max(0.f, target - middle);
+  return cut * 3.f + fill * 4.f + std::abs(middle - (source + target) * 0.5f) * 0.35f
+      + (source - target) * 0.24f;
+}
+
 struct DrainageSample
 {
   float height, humidity;
@@ -100,16 +110,32 @@ class Drainage
     auto &e = sample(cx, cz);
     if (e.routed) return e.node;
     auto &n = e.node;
-    int best = n.rank;
+    // Shortlist the lowest receiver and the gentlest descending
+    // alternative. Only these two require an extra relief query.
+    int low = -1, gentle = -1;
+    std::array<int, 8> ranks{};
     if (n.elevation > sea)
-      for (const auto &[dx, dz] : offsets)
+      for (int i = 0; i < 8; ++i)
       {
-        const auto rank = sample(cx + dx, cz + dz).node.rank;
-        if (rank >= best) continue;
-        best = rank;
-        n.dx = dx;
-        n.dz = dz;
+        const auto [dx, dz] = offsets[i];
+        const int rank = ranks[i] = sample(cx + dx, cz + dz).node.rank;
+        if (rank >= n.rank) continue;
+        // Opposite diagonals must never cross inside a square.
+        if (dx && dz && rank >= std::min(ranks[dx < 0], ranks[2 + (dz < 0)])) continue;
+        if (low < 0 || rank < ranks[low]) low = i;
+        if (gentle < 0 || rank > ranks[gentle]) gentle = i;
       }
+    if (low >= 0)
+    {
+      const auto score = [&](int i) {
+        const auto [dx, dz] = offsets[i];
+        const auto &d = sample(cx + dx, cz + dz).node;
+        return passageCost(n.level, d.level, height(n.x + (d.x - n.x) / 2, n.z + (d.z - n.z) / 2));
+      };
+      const int chosen = low != gentle && score(gentle) < score(low) ? gentle : low;
+      n.dx = offsets[chosen][0];
+      n.dz = offsets[chosen][1];
+    }
     e.routed = true;
     return n;
   }
@@ -118,11 +144,13 @@ class Drainage
   // spring. At 24 visited cells both independent sums have saturated.
   void accumulate(int cx, int cz, DrainageNode &sum) const
   {
+    const int rank = sample(cx, cz).node.rank;
     ++sum.flow;
     sum.discharge = std::min(dischargeCap, sum.discharge + sample(cx, cz).node.runoff);
     for (const auto &[dx, dz] : offsets)
     {
       if (sum.flow == catchmentCap) break;
+      if (sample(cx + dx, cz + dz).node.rank <= rank) continue;
       const auto n = route(cx + dx, cz + dz);
       if (n.dx == -dx && n.dz == -dz)
         accumulate(cx + dx, cz + dz, sum);

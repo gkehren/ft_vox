@@ -518,6 +518,32 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
 # Baseline Runner & Aggregator
 # ---------------------------------------------------------------------------
 
+WATER_DISTRIBUTIONS = ("lake_area", "lake_depth", "excavation", "fill", "nominal_width_blocks")
+
+
+def water_metrics(graph: dict[str, Any]) -> dict[str, float]:
+    """Only emit measured populations. Keep caps in the metric identity."""
+    result = {}
+    sat = graph["active_flow_saturation"]
+    if sat["defined"] and "flow_cap_value" in sat:
+        result[f"catchment_at_{sat['flow_cap_value']}_pct"] = sat["saturation_pct"]
+    if "discharge_cap" not in graph:
+        return result
+    cap = graph["discharge_cap"]
+    if graph["active_nodes"]:
+        result[f"discharge_at_{cap}_pct"] = 100 * graph["discharge_histogram"][cap] / graph["active_nodes"]
+    if graph["active_chains"]:
+        result["connected_lake_ge_2000_pct"] = 100 * graph["chains_to_connected_lake_ge_2000"] / graph["active_chains"]
+    for i, count in enumerate(graph["links_by_order"], 1):
+        result[f"order_{i}_links"] = count
+    result["open_tarns"] = graph["open_tarns"]
+    for key in WATER_DISTRIBUTIONS:
+        if graph[key]["count"]:
+            for q in ("p50", "p90", "p99", "max"):
+                result[f"{key}_{q}"] = graph[key][q]
+    return result
+
+
 def aggregate_group(reports: list[dict[str, Any]]) -> dict[str, Any]:
     if not reports:
         return {}
@@ -616,7 +642,15 @@ def aggregate_group(reports: list[dict[str, Any]]) -> dict[str, Any]:
         if r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"].get("defined")
     ]
     agg["active_flow_saturation_defined_windows"] = len(sat_vals)
-    agg["active_flow_cap_saturation_pct_median"] = med(sat_vals) if sat_vals else None
+    caps = {r["hydrology"]["drainage_graph_exact"]["active_flow_saturation"].get("flow_cap_value")
+            for r in reports}
+    agg["active_flow_cap_saturation_pct_median"] = med(sat_vals) if sat_vals and len(caps) == 1 else None
+
+    water = [water_metrics(r["hydrology"]["drainage_graph_exact"]) for r in reports]
+    for key in sorted(set().union(*water)):
+        values = [w[key] for w in water if key in w]
+        agg["water_" + key] = med(values)
+        agg["defined_water_" + key] = len(values)
 
     # P3-01: Aggregate rasterized link connectivity across all tested links in the group.
     tested = sum(int(r["hydrology"]["rasterized_water"]["raster_links_tested"]) for r in reports)
@@ -699,7 +733,7 @@ def run_baseline(args: argparse.Namespace) -> int:
             perf_out[str(seed)] = json.loads(pjson.read_text(encoding="utf-8"))
 
     aggregates: dict[str, Any] = {}
-    for preset in ("macro", "regional", "local"):
+    for preset in sorted(VALID_PRESETS):
         for group in ("fixed", "held_out", "fixed_extra", "supplementary_hydrology", "held_out_hydrology"):
             subset = [
                 r for r in windows_out.values()
@@ -737,7 +771,7 @@ VALID_PROTOCOL_GROUPS = {
 }
 FIXED_PROTOCOL_GROUPS = {"fixed", "fixed_extra", "supplementary_hydrology"}
 HELD_OUT_PROTOCOL_GROUPS = {"held_out", "held_out_hydrology"}
-VALID_PRESETS = {"macro", "regional", "local"}
+VALID_PRESETS = {"macro", "regional", "local", "custom"}
 SUPPORTED_QUANTILE_METHODS = {"nearest_rank"}
 
 MEMORY_METRIC_KINDS: dict[str, str] = {
@@ -990,6 +1024,45 @@ def _validate_window(
     found_ic, val_ic = _get_path(w, ("fragmentation", "terrestrial_interior_components_per_km2"))
     if found_ic and not _is_finite_num(val_ic):
         errs.append(f"{ctx}: fragmentation.terrestrial_interior_components_per_km2 must be finite (got {val_ic!r})")
+
+    if wsv == 3:
+        graph = w.get("hydrology")
+        graph = graph.get("drainage_graph_exact") if isinstance(graph, dict) else None
+        if not isinstance(graph, dict):
+            return errs + [f"{ctx}: missing v3 drainage graph"]
+        for key in ("active_links", "active_nodes", "active_chains", "open_tarns", "chains_to_connected_lake_ge_2000"):
+            if not _is_int(graph.get(key)) or graph[key] < 0:
+                errs.append(f"{ctx}: invalid {key}")
+        for key, size, population in (("links_by_order", 4, "active_links"),
+                                      ("discharge_histogram", 25, "active_nodes"),
+                                      ("flow_histogram_active", 25, "active_nodes")):
+            bins = graph.get(key)
+            if (not isinstance(bins, list) or len(bins) != size or
+                    any(not _is_int(n) or n < 0 for n in bins) or sum(bins) != graph.get(population)):
+                errs.append(f"{ctx}: invalid {key}")
+        cap_info = graph.get("active_flow_saturation")
+        if (_is_int(graph.get("active_chains")) and _is_int(graph.get("chains_to_connected_lake_ge_2000"))
+                and graph["chains_to_connected_lake_ge_2000"] > graph["active_chains"]):
+            errs.append(f"{ctx}: connected lake arrivals exceed total chains")
+        if (graph.get("discharge_cap") != 24 or not isinstance(cap_info, dict)
+                or cap_info.get("flow_cap_value") != 24):
+            errs.append(f"{ctx}: invalid v3 saturation caps")
+        nodes = graph.get("active_nodes")
+        discharge = graph.get("discharge_histogram")
+        pct = graph.get("discharge_saturation_pct")
+        if "discharge_saturation_pct" not in graph or (nodes == 0 and pct is not None):
+            errs.append(f"{ctx}: invalid discharge_saturation_pct")
+        elif _is_int(nodes) and nodes > 0 and isinstance(discharge, list) and discharge and _is_int(discharge[-1]):
+            if not _is_finite_num(pct) or abs(pct - 100 * discharge[-1] / nodes) > 0.000051:
+                errs.append(f"{ctx}: discharge saturation disagrees with histogram")
+        for key in WATER_DISTRIBUTIONS:
+            stats = graph.get(key)
+            if not isinstance(stats, dict) or not _is_int(stats.get("count")) or stats["count"] < 0:
+                errs.append(f"{ctx}: invalid {key} distribution")
+                continue
+            values = [stats.get(q) for q in ("p50", "p90", "p99", "max")]
+            if any(not _is_finite_num(v) or v < 0 for v in values) or values != sorted(values):
+                errs.append(f"{ctx}: invalid {key} quantiles")
 
     # Active flow saturation.
     found_sat, sat = _get_path(w, ("hydrology", "drainage_graph_exact", "active_flow_saturation"))
@@ -1681,10 +1754,17 @@ def compare_summaries(
         c_agg = aggregate_group(shared_buckets_c[bucket])
         n_win = b_agg["window_count"]
         seen_shift_counters: set[str] = set()
-        for k in agg_keys:
+        water_keys = sorted(k for k in b_agg.keys() | c_agg.keys() if k.startswith("water_"))
+        for k in agg_keys + water_keys:
+            if k == "active_flow_cap_saturation_pct_median" and any("catchment_at_" in key for key in water_keys):
+                continue
             bv, cv = b_agg.get(k), c_agg.get(k)
             cnt_key = METRIC_DEFINED_COUNTER.get(k)
-            if cnt_key is not None:
+            if k in water_keys:
+                b_def = b_agg.get("defined_" + k, 0)
+                c_def = c_agg.get("defined_" + k, 0)
+                def_str = f"{b_def}/{c_def}"
+            elif cnt_key is not None:
                 b_def = int(b_agg.get(cnt_key, n_win))
                 c_def = int(c_agg.get(cnt_key, n_win))
                 def_str = f"{b_def}/{c_def}"
@@ -1768,7 +1848,9 @@ def compare_summaries(
         ch_max = float(cw["hydrology"]["drainage_graph_exact"]["chain_length_blocks"]["max"])
         bsat = bw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
         csat = cw["hydrology"]["drainage_graph_exact"]["active_flow_saturation"]
-        if bsat["defined"] and csat["defined"]:
+        if bsat.get("flow_cap_value") != csat.get("flow_cap_value"):
+            sat_str = f"N/A (caps {bsat.get('flow_cap_value')} → {csat.get('flow_cap_value')})"
+        elif bsat["defined"] and csat["defined"]:
             sat_str = f"{float(csat['saturation_pct']):.1f} ({float(csat['saturation_pct']) - float(bsat['saturation_pct']):+.1f})"
         else:
             sat_str = "N/A"
@@ -1793,6 +1875,18 @@ def compare_summaries(
             f"{ce:.1f} ({ce - be:+.1f}) | {bh_str} | {ch_str} | {dh_str} | "
             f"{ch_p50:.0f}/{ch_max:.0f} | {sat_str} | {conn_str} | {vox_str} |"
         )
+
+    water_rows = []
+    for wid in shared_wins:
+        before, after = (water_metrics(wins[wid]["hydrology"]["drainage_graph_exact"])
+                         for wins in (b_wins, c_wins))
+        for metric in sorted(before.keys() | after.keys()):
+            old = f"{before[metric]:.3f}" if metric in before else "N/A"
+            new = f"{after[metric]:.3f}" if metric in after else "N/A"
+            water_rows.append(f"| `{wid}` | `{metric}` | {old} | {new} |")
+    if water_rows:
+        body_lines += ["", "### Hydrology by window", "",
+                       "| Window | Metric | Baseline | Candidate |", "|---|---|---:|---:|", *water_rows]
 
     # 3. Individual Per-Biome Coverage Distribution (Fixed vs Held-Out, P2-02 C).
     biome_sections: list[tuple[str, list[tuple[int, str, float, float]], int, int]] = []

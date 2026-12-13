@@ -221,14 +221,14 @@ void testV7NonRegression()
 
 	// Captured with Phase E hydrology (MSVC 14.52 x64 Release).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0x9fc9af2fd0526a9bull, 0x38e77898be4c4376ull, 0x216b7cce187d7b69ull, 0x3bb83a87eeb4cfe8ull},
-		{1337, 288, -32, "s1337_mountains", 0x4e9ffa61c2e7f1f1ull, 0x3a385af277d910a5ull, 0xe0a7c76482b18095ull, 0xbc763aef867ac0fcull},
-		{1337, 464, -224, "s1337_river_steps", 0xcbea533665e2cc46ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0x5f7af4b9df449627ull, 0x92dc190a2a256e12ull},
-		{42, 384, 560, "s42_badlands", 0x08e52a1c71752ac3ull, 0xda80ea8189c8c3efull, 0xb49863bf004ca011ull, 0x7a8f3c495f567434ull},
-		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0x17854323bc806653ull, 0xedf191acad16e384ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x7ffa365e8d5d10beull, 0xcf15c7427829d150ull, 0x0fa892e01bda133cull, 0xaffc05135cbf6c95ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0x4b38cafe34801f97ull, 0xaa95514fae6e7561ull},
+		{1337, 0, 0, "s1337_origin", 0x9fc9af2fd0526a9bull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull},
+		{1337, 288, -32, "s1337_mountains", 0x4e9ffa61c2e7f1f1ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull},
+		{1337, 464, -224, "s1337_river_steps", 0x10d3263961be6130ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull},
+		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x014d8e6e2214ee52ull, 0x7a8f3c495f567434ull},
+		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0x194e461bf1857e63ull, 0xedf191acad16e384ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x17c311be79ecdbb3ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0x4082d9f5830dfd12ull, 0xaa95514fae6e7561ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -368,18 +368,18 @@ void testCommunityTransects()
 		  lowland(0.f, 0.1f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_FOREST,
 		  "mountain foot uses regional community");
 	TerrainGenerator warm(202607), cold(-54321);
-	const auto bank = warm.getTerrainSample(-4560, -6336);
-	CHECK(warm.sampleRelief(-4560, -6336).height > 120.f && bank.postErosionHeight < 102 &&
-		  bank.biome == BIOME_PLAINS && warm.generateChunk(-4560, -6336).biomes[0] == bank.biome,
+	const auto bank = warm.getTerrainSample(6256, -6960);
+	CHECK(warm.sampleRelief(6256, -6960).height > 120.f && bank.postErosionHeight < 102 &&
+		  bank.biome == BIOME_PLAINS && warm.generateChunk(6256, -6960).biomes[0] == bank.biome,
 		  "deeply incised bank leaves mountain band");
 	// A second valley climbs out across the east shell of a river chunk.
-	const auto west = warm.generateChunk(-1528, 248);
-	const auto east = warm.generateChunk(-1512, 248);
+	const auto west = warm.generateChunk(-4624, -6576);
+	const auto east = warm.generateChunk(-4608, -6576);
 	int exposed = 0;
 	for (int z = 0; z < CHUNK_SIZE; ++z)
 	{
-		const auto column = warm.getTerrainSample(-1512, 248 + z);
-		const auto adjacent = warm.getTerrainSample(-1513, 248 + z);
+		const auto column = warm.getTerrainSample(-4608, -6576 + z);
+		const auto adjacent = warm.getTerrainSample(-4609, -6576 + z);
 		if (column.biome != BIOME_MOUNTAINS ||
 			std::abs(column.postErosionHeight - adjacent.postErosionHeight) <= 2) continue;
 		const int y = east.heightMap[z * CHUNK_SIZE];
@@ -900,6 +900,51 @@ void testNearestRankQuantiles()
 // ---------------------------------------------------------------------------
 // P2-04: Synthetic active flow saturation tests
 // ---------------------------------------------------------------------------
+void testRoutingAndReplay()
+{
+	using namespace worldgen;
+	// The eastern receiver is lower, but a ridge at the midpoint
+	// makes the southern valley the better route.
+	resetDrainageCache();
+	const auto synthetic = [](int x, int z) {
+		const int i = drainageCell(x), j = drainageCell(z);
+		const float h = i == 0 && j == 0 ? 110.f : i == 1 && j == 0 ? 80.f :
+			i == 0 && j == 1 ? 95.f : 130.f;
+		return DrainageSample{h, 0.f};
+	};
+	const auto pass = [](int x, int) { return x > 220 ? 160.f : 100.f; };
+	const auto route = Drainage(8123, 64, synthetic, pass).link(0,0);
+	CHECK(route.dx == 0 && route.dz == 1, "route chooses the open saddle");
+	resetDrainageCache();
+	CHECK(passageCost(110,80,150) > passageCost(110,95,101) &&
+		  passageCost(110,95,65) > passageCost(110,80,92), "prefer a valley to a ridge or fill");
+	for (int cap : {catchmentCap, dischargeCap})
+	{
+		std::array<size_t, catchmentCap+1> bins{};
+		CHECK(!worldgen_analyzer::computeActiveFlowSaturation(bins, cap).defined, "empty population");
+		bins[cap] = 4;
+		CHECK(worldgen_analyzer::computeActiveFlowSaturation(bins, cap).activeSaturationPct == 100, "full cap");
+		bins[cap-1] = 1;
+		bins[3] = 3;
+		CHECK(worldgen_analyzer::computeActiveFlowSaturation(bins, cap).activeSaturationPct == 50, "mixed cap");
+	}
+	for (auto [seed,x,z] : std::array<std::array<int,3>,3>{{{987654,4,-22},{42,2,-2},{202607,0,15}}})
+	{
+		TerrainGenerator terrain(seed);
+		const auto node = terrain.drainageNode(x,z);
+		const int left = node.x - int(uint32_t(node.x) % 16);
+		const int top = node.z - int(uint32_t(node.z) % 16);
+		const auto anchor = computeAnchorHashes(terrain,left,top);
+		TerrainGenerator::resetDiagnosticCaches();
+		TerrainGenerator other(seed+1);
+		for (int i=32;i>=0;--i) other.drainageNode(x+i,z-i);
+		const auto replay = computeAnchorHashes(terrain,left,top);
+		CHECK(anchor.chunkHash == replay.chunkHash && anchor.drainageHash == replay.drainageHash &&
+			  anchor.sampleHash == replay.sampleHash, "hydrology anchor survives eviction");
+	}
+
+}
+
 void testActiveFlowSaturation()
 {
 	// Empty active population -> undefined.
@@ -1097,6 +1142,9 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	CHECK(links == r1.hydrology.activeLinks && links == r1.hydrology.nominalWidthBlocks.count,
 		  "each active link has one order and one nominal width");
 	// P2-04 invariant: active flow histogram sums exactly to activeNodes.
+	size_t dischargeSum = 0;
+	for (size_t c : r1.hydrology.dischargeHistogram) dischargeSum += c;
+	CHECK(dischargeSum == r1.hydrology.activeNodes, "one discharge bin per active node");
 	size_t activeHistSum = 0;
 	for (size_t c : r1.hydrology.flowHistogramActive) activeHistSum += c;
 	CHECK(activeHistSum == r1.hydrology.activeNodes,
@@ -1198,6 +1246,7 @@ int main()
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
+	testRoutingAndReplay();
 	testActiveFlowSaturation();
 	testSyntheticRasterConnectivity();
 	testConfigBoundsAndMinimalGrid();

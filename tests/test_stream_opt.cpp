@@ -155,7 +155,7 @@ static void testOceanWaterNotClippedByCaveYBound()
 {
 	const int sea = TerrainGenerator::SEA_LEVEL;
 	const int margin = 16;
-	constexpr int kSeed = 99991;
+	constexpr int kSeed = 1337;
 	constexpr int kScanRadius = 96;
 
 	TerrainGenerator gen(kSeed);
@@ -168,14 +168,14 @@ static void testOceanWaterNotClippedByCaveYBound()
 		{
 			const int wx = cx * CHUNK_SIZE, wz = cz * CHUNK_SIZE;
 			const auto centre = gen.getTerrainSample(wx + 8, wz + 8);
-			if (centre.biome != BIOME_OCEAN || centre.postErosionHeight > sea - 6)
+			if (centre.biome != BIOME_OCEAN || centre.postErosionHeight > sea - 26)
 				continue;
 			bool deepOcean = true;
 			for (int z = 0; z < CHUNK_SIZE && deepOcean; z += 5)
 				for (int x = 0; x < CHUNK_SIZE && deepOcean; x += 5)
 				{
 					const auto s = gen.getTerrainSample(wx + x, wz + z);
-					deepOcean = s.biome == BIOME_OCEAN && s.postErosionHeight <= sea - 2;
+					deepOcean = s.biome == BIOME_OCEAN && s.postErosionHeight <= sea - 26; // below kelp and cave margin
 				}
 			if (deepOcean)
 			{
@@ -344,7 +344,7 @@ static void testIceSpikeVegetationReachable()
 		for (int cx = -kScanRadius; cx <= kScanRadius && spikeBlocks == 0 && attempts < kMaxAttempts; ++cx)
 		{
 			const int kOriginX = cx * CHUNK_SIZE;
-			const int kOriginZ = cz * CHUNK_SIZE;
+			const int kOriginZ = -4448 + cz * CHUNK_SIZE; // v7 cold province
 			if (gen.getBiomeAt(kOriginX + 8, kOriginZ + 8) != BIOME_ICE_SPIKES)
 				continue;
 			++attempts;

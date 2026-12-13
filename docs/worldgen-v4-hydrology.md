@@ -5,12 +5,20 @@ rejects earlier saves, checkpoints and mismatched peers under the existing
 [compatibility decision](adr/worldgen-v4-compatibility.md). No catalog,
 wire layout, chunk dimension or save encoding changes.
 
+The [review measurements](worldgen-v4-hydrology-review.md) supersede the initial calibration and timings below.
+
 ## Reading the graph
 
 [Drainage.hpp](../src/Chunk/Drainage.hpp) samples one jittered junction in
 each 320 × 320 cell, including negative coordinates. Rank is rounded
-structural elevation times eight plus three hash bits. The lowest strictly
-lower neighbor receives the entire catchment. Local minima and nodes at or
+structural elevation times eight plus three hash bits. Among strictly descending
+neighbors, compare the lowest rank with the gentlest descent. A diagonal
+must beat both bordering cardinal ranks to avoid crossing the opposite
+diagonal. Fixed offset order breaks rank ties. For distinct candidates,
+sample each midpoint once. Charge 3 per block above source stage + 3,
+4 per block below receiving stage, 0.35 per block away from linear grade
+and 0.24 per block of fall. Equal scores favor the lower rank. This allows
+steep torrents in descending valleys without widening the stencil. Local minima and nodes at or
 below sea level terminate it. Equal ranks cannot cycle. A source at Y=192
 can start at Y=189. Stage is structural elevation minus three with a sea
 floor of 64. The existing relief shoulder stays below 216.
@@ -22,7 +30,7 @@ floor of 64. The existing relief shoulder stays below 216.
   not cubic meters per second. Both sums saturate exactly at 24 because
   each visited cell supplies at least one unit. The upstream walk visits
   at most 24 contributors with eight neighbor checks apiece. Routing
-  needs only the adjacent structural samples. A 32 × 32 thread-local
+  uses eight neighboring ranks and at most two additional heights. A 32 × 32 thread-local
   cache stores results by seed and cell. Eviction only changes work.
 * **Visibility** starts at three units. Half of two-unit nodes also
   materialize by hash. A single dry cell supplies subsurface runoff.
@@ -63,11 +71,12 @@ Ocean relief now blends a deeper basin with a shelf modulated by regional
 fragmentation and the ridge axis. Steep beach faces expose rock. Reef beds
 need 4–16 blocks of water, warm moist climate and suitable coastal and
 floristic signals. Coral growth checks neighboring reef ownership. Kelp
-starts in 5–24 blocks of temperate ocean water. The river freeze threshold
+starts in 5–24 blocks of temperate ocean water. Seagrass is limited to 1–12 blocks above the actual bed,
+using the local water stage and excluding frozen water. The river freeze threshold
 moves from −0.36 to −0.26 to retain cold-stream coverage at lower channel
 density. The ocean threshold stays at −0.40.
 
-## Calibration and limits
+## Initial calibration and limits (9e43834)
 
 Windows at (0,0) use seeds 1337, 42, 4217, 863251, 9001, 202607,
 733199 and −54321. Macro samples cover 16,384 blocks per side at step 64.
@@ -94,7 +103,7 @@ Fewer than 0.1% of active nodes hit the **area** cap in each window.
 91.7–94.4% of chains terminate at sea or a lake with nominal radius at
 least 32. This is a size proxy for a major basin. Lakes have no names.
 
-**Open calibration point.** The median and maximum exceed the Phase A
+**Before review.** The median and maximum exceed the Phase A
 targets. The p90 still falls short of 1,200 blocks. The route chooses a
 neighbor before fitting its intermediate profile, so steep cuts and
 locally raised banks can occur. The sampled paths cannot prove every
@@ -106,7 +115,7 @@ with v6. Median depth fell from 8 to 5 on the shelf (continentality above
 −0.45) and rose from 28 to 42 offshore (below −0.70). Deep samples now
 span 34–50 blocks. Both grids contained 2,687 deep samples.
 
-## Evidence
+## Initial evidence
 
 [Macro graph](images/worldgen-v4-hydrology/macro-1337.png) ·
 [Split mouth](images/worldgen-v4-hydrology/delta.png) ·
@@ -207,7 +216,8 @@ before merging.
 ### Reproduction
 
 The analyzer writes window schema 3 with 25 catchment bins, order
-counts, nominal widths and major-basin arrivals. CSV adds runoff,
+counts, nominal widths, connected lake areas and depths, excavation,
+fill and separate discharge saturation. CSV adds runoff,
 discharge and visibility. The Python comparator accepts both window
 schemas. Summary and performance schemas remain at 2.
 
@@ -223,6 +233,7 @@ foreach ($seed in 1337,42,4217,863251,9001,202607,733199,-54321) {
 & $terrain --analyze --seed 202607 --center -2962 1143 --size 1024 --step 1 --out-dir build/mouth
 & $terrain --analyze --seed 42 --center 797 -514 --size 1024 --step 1 --out-dir build/lake
 & $terrain --analyze --seed -54321 --center 0 0 --size 1024 --step 1 --out-dir build/ice
+& $terrain --analyze --seed 987654 --center 1410 -6690 --size 1024 --step 1 --out-dir build/held-out
 & $terrain --analyze --seed 1337 --center 0 0 --size 256 --step 32 --csv --out-dir build/coast
 & $terrain --analyze-perf --seed 1337 --out-json build/hydrology-perf.json
 build/tests/Release/ft_vox_visual_tests.exe --worldgen-hydrology --camera-mode fixed --out build/hydrology

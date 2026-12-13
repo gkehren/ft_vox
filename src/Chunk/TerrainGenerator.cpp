@@ -1189,6 +1189,14 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
       const auto d = graph.link(cx + link.dx, cz + link.dz);
       if (std::min(link.x, d.x) > x1 + pad || std::max(link.x, d.x) < x0 - pad ||
           std::min(link.z, d.z) > z1 + pad || std::max(link.z, d.z) < z0 - pad) continue;
+      // Project the query rectangle onto the transverse axis before
+      // accumulating a distant diagonal catchment. One block of slack
+      // covers float projection rounding.
+      const float dx = float(d.x - link.x), dz = float(d.z - link.z);
+      const float cross2 = dx * float((z0 - link.z) + (z1 - link.z))
+                         - dz * float((x0 - link.x) + (x1 - link.x));
+      if (std::abs(cross2) > std::abs(dx) * h + std::abs(dz) * w
+          + 2.f * (pad + 1) * std::sqrt(dx * dx + dz * dz)) continue;
       const auto a = graph.node(cx, cz);
       const bool lake = a.terminal();
       const bool dry = !a.active(SEA_LEVEL);
@@ -2819,7 +2827,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           const int h = std::min(waterLevel - y - 1, 2 + static_cast<int>((hash >> 16) % 5u));
           for (int k = 1; k <= h; ++k) setIf(x, y + k, z, WATER, k == h ? KELP_TOP : KELP);
         }
-        else if (roll < 0.15f && owner != BIOME_FROZEN_OCEAN && owner != BIOME_FROZEN_RIVER)
+        else if (roll < 0.15f && waterLevel - y <= 12 && owner != BIOME_FROZEN_OCEAN && owner != BIOME_FROZEN_RIVER)
           setIf(x, y + 1, z, WATER, SEAGRASS);
         if (y >= waterLevel - 4 && aquatic.decoration == worldgen::Decoration::Wetland && roll < 0.2f &&
             featureVoxel(data, x, waterLevel, z) == WATER)

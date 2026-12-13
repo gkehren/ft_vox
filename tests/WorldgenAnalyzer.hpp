@@ -158,7 +158,9 @@ struct HydrologyMetrics
 	size_t activeLinks{0};
 	std::array<size_t, 4> orders{};
 	QuantileStats nominalWidthBlocks{};
-	size_t chainsToMajorLake{0};
+	size_t chainsToMajorLake{0}, chainsToConnectedLake{}, openTarns{};
+	std::array<size_t, worldgen::dischargeCap + 1> dischargeHistogram{};
+	QuantileStats lakeArea{}, lakeDepth{}, excavation{}, fill{};
 	size_t headwaterNodes{0};
 	size_t confluenceNodes{0};
 	size_t oceanOutlets{0};

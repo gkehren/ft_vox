@@ -217,6 +217,31 @@ def make_summary(gen_v: int = 3) -> dict:
 
 
 class WorldgenComparatorTests(unittest.TestCase):
+    def test_hydrology_mixed_schema(self) -> None:
+        base = make_summary(3)
+        candidate = copy.deepcopy(base)
+        window = next(iter(candidate["windows"].values()))
+        window["schema_version"] = 3
+        graph = window["hydrology"]["drainage_graph_exact"]
+        graph.update(active_links=18, links_by_order=[10, 4, 3, 1], active_chains=10,
+                     chains_to_connected_lake_ge_2000=3, open_tarns=1, discharge_cap=24, discharge_saturation_pct=20,
+                     discharge_histogram=[0]*23+[16, 4], flow_histogram_active=[0]*23+[16, 4])
+        graph["active_flow_saturation"]["flow_cap_value"] = 24
+        for key in wa.WATER_DISTRIBUTIONS:
+            graph[key] = dict(count=2, p50=1, p90=2, p99=2, max=2)
+        rc, report, msgs = wa.compare_summaries(base, candidate, allow_partial=False)
+        self.assertEqual(rc, 0, msgs)
+        self.assertIn("water_discharge_at_24_pct", report)
+        self.assertIn("caps 6", report)
+        self.assertIn("`discharge_at_24_pct` | N/A | 20.000", report)
+        self.assertIn("`connected_lake_ge_2000_pct` | N/A | 30.000", report)
+        for key, value in (("discharge_saturation_pct", 99), ("discharge_histogram", [1]), ("lake_area", {}), ("links_by_order", None)):
+            saved = graph.pop(key)
+            self.assertNotEqual(wa.compare_summaries(base, candidate, allow_partial=False)[0], 0)
+            graph[key] = value
+            self.assertNotEqual(wa.compare_summaries(base, candidate, allow_partial=False)[0], 0)
+            graph[key] = saved
+
     def test_self_comparison_passes_and_includes_all_sections(self) -> None:
         base = make_summary(3)
         rc, report, msgs = wa.compare_summaries(base, copy.deepcopy(base), allow_partial=False)

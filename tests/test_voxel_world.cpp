@@ -725,19 +725,19 @@ static void testDeferredEditUnloadCapture()
 static void testElevatedRiverMedium()
 {
 	TerrainGenerator gen(1337);
-	const auto river = gen.getTerrainSample(209, 111);
+	const auto river = gen.getTerrainSample(-1134, 1147);
 	CHECK(river.biome == BIOME_RIVER && river.waterLevel > TerrainGenerator::SEA_LEVEL,
 		  "generated upland swimming fixture");
 	VoxelWorld world(&gen, nullptr);
-	world.generateInitialAreaVoxels({209.f, 100.f, 111.f}, 0);
+	world.generateInitialAreaVoxels({-1134.f, 100.f, 1147.f}, 0);
 	WorldCollisionView view(world);
-	const glm::ivec3 eye(209, river.waterLevel - 1, 111);
+	const glm::ivec3 eye(-1134, river.waterLevel - 1, 1147);
 	const auto cell = view.sample(eye);
 	CHECK(cell.available && !cell.solid && cell.medium == physics::Medium::Water,
 		  "upland stream supplies the swimming medium");
 	CHECK(view.waterSurfaceAbove(eye) == float(river.waterLevel + 1),
 		  "submersion ends at the local river surface");
-	CHECK(view.sample({209, river.postErosionHeight, 111}).solid,
+	CHECK(view.sample({-1134, river.postErosionHeight, 1147}).solid,
 		  "riverbed supports the player");
 }
 
