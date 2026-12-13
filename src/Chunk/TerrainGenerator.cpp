@@ -965,6 +965,24 @@ ChunkData TerrainGenerator::generateChunkProfiled(
   }
 }
 
+void TerrainGenerator::generateChunkIntoWithAnchors(
+    int chunkX, int chunkZ, const ChunkGenerationTarget &target,
+    std::vector<worldgen::AcceptedTreeAnchor> &outAnchors)
+{
+  auto *previous = m_activeAnchorSink;
+  m_activeAnchorSink = &outAnchors;
+  try
+  {
+    generateChunkInto(chunkX, chunkZ, target);
+  }
+  catch (...)
+  {
+    m_activeAnchorSink = previous;
+    throw;
+  }
+  m_activeAnchorSink = previous;
+}
+
 namespace
 {
   struct ProvinceSite
@@ -2823,21 +2841,62 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   };
   const auto unit = [](uint32_t h) { return static_cast<float>(h & 65535u) / 65536.f; };
 
+  // Helper to evaluate a single column's true physical SupportCell relative to anchorY.
+  auto evalSupportCell = [&](int px, int pz, int anchorY) -> worldgen::SupportCell {
+    worldgen::SupportCell cell{};
+    const int j = extIndex(px, pz);
+    if (b.river[j] > 0.f)
+      cell.flags |= worldgen::SupportCell::kTouchesRiver;
+    const int sy = support(px, pz);
+    if (sy < 0)
+      return cell; // explicit missing support (cavity / void)
+    const int wl = surfaceWaterLevel(j);
+    const int wx = chunkX + px;
+    const int wz = chunkZ + pz;
+    const float sl = columnSlopeAt(b.extHeights.data(), EXT_SIZE, j);
+    const auto mat = getVoxelTypeAt(wx, sy, wz, sy, b.extBiomes[j],
+                                    b.temperature[j], std::clamp(b.humidity[j], -1.0f, 1.0f),
+                                    sl, 0.f, surfaceMaterial(j, wx, wz, m_seed),
+                                    wl, sampleGeology(wx, wz));
+    cell.deltaY = static_cast<int16_t>(sy - anchorY);
+    cell.flags |= worldgen::SupportCell::kValid;
+    if (sy < wl)
+    {
+      cell.flags |= worldgen::SupportCell::kSubmerged;
+      if (worldgen::isShallowWaterBedCompatible(mat))
+        cell.flags |= worldgen::SupportCell::kShallowBed;
+    }
+    else
+    {
+      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::DrySoil))
+        cell.flags |= worldgen::SupportCell::kDrySoil;
+      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::OasisSand))
+        cell.flags |= worldgen::SupportCell::kOasisSand;
+      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::ShallowWater))
+        cell.flags |= worldgen::SupportCell::kShallowBed;
+      if (worldgen::isDrySoilCompatible(mat, worldgen::SupportPolicy::FungalGround))
+        cell.flags |= worldgen::SupportCell::kFungalGround;
+    }
+    return cell;
+  };
+
   struct Candidate
   {
     int x, z, y;
     int worldX, worldZ;
     worldgen::FeatureFamily family;
     worldgen::TreeAgeClass age;
+    BiomeType biome;
     uint32_t hash;
     bool submerged;
   };
   // Exactly 12x12 = 144 cells cover [-16, 31] around the chunk (since chunkX/Z
   // are multiples of 16 and candidateCellSize == 4). Every candidate in [-9, 24]
   // has all 1-hop competitors (<= kMaxCompetitionRadius == 7) inside [-16, 31],
-  // and their 5x5 bed checks stay inside [-18, 33] (deterministic erosion domain
+  // and their 5x5 support checks stay inside [-18, 33] (deterministic erosion domain
   // of EXT_SIZE == 56). Zero halo inflation, zero heap allocation, zero seams.
   std::array<Candidate, 144> rawCandidates{};
+  std::array<worldgen::MaternCandidate, 144> rawMatern{};
   size_t rawCount = 0;
   constexpr int reachRadius = worldgen::maxFeatureRadius;
   constexpr int evalRadius = reachRadius + worldgen::kMaxCompetitionRadius; // 8 + 7 = 15 -> [-16, 31]
@@ -2860,8 +2919,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto &config = getBiomeConfig(surface);
       const auto stand = sampleForestStand(worldX, worldZ);
 
-      // Ecological transition weights (Phase D/E -> Phase G integration):
-      // feather forest edges into meadows/plains and allow pioneer edge trees.
       const auto eco = worldgen::ecotone(owner, b.humidity[i], b.erosion[i], b.ridge[i]);
       const auto &neighborConfig = getBiomeConfig(eco.neighbor);
       BiomeType effectiveBiome = surface;
@@ -2883,10 +2940,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       {
         baseDensity += 0.03f * bank;
       }
-      // Shallow-water mangrove establishment (WG-26): warm wet coastal shallows
-      // and tidal flats (non-river, b.river <= 0) where the underlying climate is
-      // BIOME_MANGROVE_SWAMP allow mangroves to root in shallow water (1..3 blocks
-      // deep) without obstructing active river channels or terminal lake shores.
       if (baseDensity <= 0.0001f && b.river[i] <= 0.f &&
           (owner == BIOME_BEACH || owner == BIOME_OCEAN) &&
           worldgen::lowland(b.temperature[i], b.humidity[i], b.erosion[i], b.ridge[i],
@@ -2902,7 +2955,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const float grove = worldgen::blend(-0.5f, 0.5f, b.forestDensityResults[i]);
       const float humidity = std::clamp((b.humidity[i] + 1.f) * 0.5f, 0.f, 1.f);
 
-      // Multi-scale stand vigor + coherent forest clearings.
       const bool keepDenseSpecialty = (effectiveBiome == BIOME_OASIS ||
                                        effectiveBiome == BIOME_MUSHROOM_FIELDS ||
                                        effectiveBiome == BIOME_BAMBOO_JUNGLE);
@@ -2910,8 +2962,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (!keepDenseSpecialty)
         standFactor *= (1.f - 0.85f * stand.clearingFactor);
 
-      // Calibrated for Matern Type II thinning so world-average canopy stays balanced
-      // while local groves, old-growth pockets and clearings have strong contrast.
       const float probability = std::min(0.95f, baseDensity * 3.6f * standFactor * (0.72f + humidity * 0.56f));
       if (unit(hash) >= probability)
         continue;
@@ -2930,7 +2980,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
                                    ? worldgen::spruceAffinity(b.temperature[i])
                                    : 0.f;
       const auto family = worldgen::selectTreeSpecies(effectiveBiome, stand, spruceBias, traitHash >> 8, mature);
-      const auto age = worldgen::selectTreeAgeClass(stand, mature, traitHash ^ 0x9e3779b9u);
+      const auto age = worldgen::selectTreeAgeClass(stand, mature, traitHash ^ 0x9e3779b9u, edgeTaper);
       const auto &spec = worldgen::featureSpec(family);
 
       const int y = support(x, z);
@@ -2946,8 +2996,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
 
       if (spec.support == worldgen::SupportPolicy::ShallowWater)
       {
-        // Never place mangrove roots inside active river channels or terminal lakes
-        // (preserves unbroken river/lake fluid continuity and shore support).
         bool touchesRiver = false;
         for (int dz = -2; dz <= 2 && !touchesRiver; ++dz)
           for (int dx = -2; dx <= 2; ++dx)
@@ -2955,44 +3003,12 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         if (touchesRiver)
           continue;
 
-        const auto bed = getVoxelTypeAt(worldX, y, worldZ, y, owner,
-                                        b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
-                                        slope, 0.f, surfaceMaterial(i, worldX, worldZ, m_seed),
-                                        waterLevel, sampleGeology(worldX, worldZ));
         if (y > waterLevel)
         {
-          if (!worldgen::isDrySoilCompatible(bed, spec.support))
-            continue;
-          bool seated = true;
-          for (int dz = -1; dz <= 1 && seated; ++dz)
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-              const int nb = support(x + dx, z + dz);
-              if (nb < 0 || std::abs(nb - y) > 2) { seated = false; break; }
-            }
-          if (!seated)
-            continue;
           anchorY = y + 1;
         }
         else if (waterLevel > 0 && waterLevel - y >= 1 && waterLevel - y <= 3 && y >= BEDROCK_LEVEL + 4)
         {
-          // Shallow-water mangrove establishment (WG-26): verify compatible submerged
-          // bed and continuous 3x3 bed depth so stilt roots never float.
-          if (!worldgen::isShallowWaterBedCompatible(bed))
-            continue;
-          bool seated = true;
-          for (int dz = -1; dz <= 1 && seated; ++dz)
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-              const int nb = support(x + dx, z + dz);
-              if (nb < BEDROCK_LEVEL + 2 || std::abs(nb - y) > 2 || (waterLevel - nb) > 4)
-              {
-                seated = false;
-                break;
-              }
-            }
-          if (!seated)
-            continue;
           anchorY = waterLevel + 1;
           submerged = true;
         }
@@ -3000,18 +3016,51 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         {
           continue;
         }
+
+        const auto centerCell = evalSupportCell(x, z, anchorY);
+        if (!centerCell.compatibleWith(worldgen::SupportPolicy::ShallowWater) ||
+            !centerCell.canSeatWithin(spec.minY, 0))
+          continue;
+        int validCardinalRoots = 0;
+        constexpr int kCard[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (const auto &d : kCard)
+        {
+          const auto c1 = evalSupportCell(x + d[0], z + d[1], anchorY);
+          const auto c2 = evalSupportCell(x + d[0] * 2, z + d[1] * 2, anchorY);
+          if ((c1.compatibleWith(worldgen::SupportPolicy::ShallowWater) && c1.canSeatWithin(spec.minY, 1)) ||
+              (c2.compatibleWith(worldgen::SupportPolicy::ShallowWater) && c2.canSeatWithin(spec.minY, 1)))
+            ++validCardinalRoots;
+        }
+        if (validCardinalRoots < 2)
+          continue;
       }
       else
       {
         if (y <= waterLevel)
           continue;
-        const auto ground = getVoxelTypeAt(worldX, y, worldZ, y, owner,
-                                           b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
-                                           slope, 0.f, surfaceMaterial(i, worldX, worldZ, m_seed),
-                                           waterLevel, sampleGeology(worldX, worldZ));
-        if (!worldgen::isDrySoilCompatible(ground, spec.support))
+        anchorY = y + 1;
+        const auto centerCell = evalSupportCell(x, z, anchorY);
+        if (!centerCell.compatibleWith(spec.support) || !centerCell.canSeatWithin(spec.minY, 0))
           continue;
-        // Broad trunks and exposed roots must be seated, not suspended on a ledge.
+
+        bool footprintOk = true;
+        if (worldgen::hasTwoByTwoTrunk(family))
+        {
+          for (int dz = 0; dz <= 1 && footprintOk; ++dz)
+            for (int dx = 0; dx <= 1; ++dx)
+            {
+              if (dx == 0 && dz == 0) continue;
+              const auto c = evalSupportCell(x + dx, z + dz, anchorY);
+              if (!c.compatibleWith(spec.support) || !c.canSeatWithin(spec.minY, 1))
+              {
+                footprintOk = false;
+                break;
+              }
+            }
+        }
+        if (!footprintOk)
+          continue;
+
         bool seated = true;
         for (int dz = -1; dz <= 1 && seated; ++dz)
           for (int dx = -1; dx <= 1; ++dx)
@@ -3021,29 +3070,16 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           }
         if (!seated)
           continue;
-        anchorY = y + 1;
       }
 
       if (anchorY + spec.maxY >= CHUNK_HEIGHT || anchorY + spec.minY < BEDROCK_LEVEL)
         continue;
 
       assert(rawCount < rawCandidates.size());
-      rawCandidates[rawCount++] = {x, z, anchorY, worldX, worldZ, family, age, hash, submerged};
+      rawCandidates[rawCount] = {x, z, anchorY, worldX, worldZ, family, age, effectiveBiome, hash, submerged};
+      rawMatern[rawCount] = {worldX, worldZ, family, hash};
+      ++rawCount;
     }
-
-  // Deterministic 1-hop Matern Type II spacing & competition:
-  // A candidate in the placement window [-9, 24] survives iff no higher-priority
-  // valid raw candidate within pairMinSpacing(a, b) (<= 7) exists in [-16, 31].
-  // Because rawCandidates is evaluated identically across chunk borders, thinning
-  // has zero transitive chains, zero seams, and guarantees minimum ecological spacing.
-  const auto higherPriority = [](const Candidate &a, const Candidate &c) -> bool {
-    const uint8_t ta = worldgen::featureSpec(a.family).priorityTier;
-    const uint8_t tc = worldgen::featureSpec(c.family).priorityTier;
-    if (ta != tc) return ta > tc;
-    if (a.hash != c.hash) return a.hash > c.hash;
-    if (a.worldZ != c.worldZ) return a.worldZ > c.worldZ;
-    return a.worldX > c.worldX;
-  };
 
   std::array<Candidate, 144> candidates{};
   size_t count = 0;
@@ -3053,49 +3089,33 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     if (c.x < -1 - reachRadius || c.x > CHUNK_SIZE + reachRadius ||
         c.z < -1 - reachRadius || c.z > CHUNK_SIZE + reachRadius)
       continue;
-    bool suppressed = false;
-    for (size_t m = 0; m < rawCount; ++m)
-    {
-      if (m == n)
-        continue;
-      const auto &other = rawCandidates[m];
-      if (!higherPriority(other, c))
-        continue;
-      const int minDist = worldgen::pairMinSpacing(c.family, other.family);
-      const int dx = other.worldX - c.worldX;
-      const int dz = other.worldZ - c.worldZ;
-      if (dx * dx + dz * dz < minDist * minDist)
-      {
-        suppressed = true;
-        break;
-      }
-    }
-    if (!suppressed)
+    if (worldgen::survivesMaternThinning(rawMatern[n], rawMatern.data(), rawCount))
       candidates[count++] = c;
   }
 
-  // Process lower-priority trees first so higher-priority / mature trunks and
-  // roots win any remaining canopy-fringe overlap deterministically.
-  std::sort(candidates.begin(), candidates.begin() + count, [&](const Candidate &a, const Candidate &c) {
-    return higherPriority(c, a);
+  std::sort(candidates.begin(), candidates.begin() + count, [](const Candidate &a, const Candidate &c) {
+    const worldgen::MaternCandidate ma{a.worldX, a.worldZ, a.family, a.hash};
+    const worldgen::MaternCandidate mc{c.worldX, c.worldZ, c.family, c.hash};
+    return worldgen::higherMaternPriority(mc, ma);
   });
 
   for (size_t n = 0; n < count; ++n)
   {
     const auto &c = candidates[n];
-    const auto &spec = worldgen::featureSpec(c.family);
-    int bedOffset5x5[25];
+    worldgen::SupportGrid5x5 sg{};
     for (int dz = -2; dz <= 2; ++dz)
       for (int dx = -2; dx <= 2; ++dx)
-      {
-        const int nb = support(c.x + dx, c.z + dz);
-        bedOffset5x5[(dz + 2) * 5 + (dx + 2)] = (nb >= 0) ? std::clamp(nb - c.y, spec.minY, 0) : -1;
-      }
-    placeFeatureFamily(data, c.x, c.z, c.y, c.family, c.age, c.worldX, c.worldZ, c.hash, bedOffset5x5);
+        sg.at(dx, dz) = evalSupportCell(c.x + dx, c.z + dz, c.y);
+    placeFeatureFamily(data, c.x, c.z, c.y, c.family, c.age, c.worldX, c.worldZ, c.hash, &sg);
+
+    if (m_activeAnchorSink != nullptr &&
+        c.x >= 0 && c.x < CHUNK_SIZE && c.z >= 0 && c.z < CHUNK_SIZE)
+    {
+      m_activeAnchorSink->push_back({c.worldX, c.worldZ, c.y, c.family, c.age, c.biome, c.submerged});
+    }
   }
 
-  // Ground features have a radius of three. Their decisions, including all
-  // support heights, use absolute coordinates and precede fine decoration.
+  // LocalGroundPass features (P2-04): honor declared FeatureSpec bounds and SupportPolicy.
   for (int z = -4; z <= CHUNK_SIZE + 3; ++z)
     for (int x = -4; x <= CHUNK_SIZE + 3; ++x)
     {
@@ -3109,17 +3129,21 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (y < 0) continue;
       if (biome == BIOME_CORAL_REEF && y < SEA_LEVEL - 2 && unit(hash) < 0.035f)
       {
-        const auto coral = static_cast<TextureType>(TUBE_CORAL_BLOCK + (hash >> 16) % 5u);
-        for (int dz = -1; dz <= 1; ++dz)
-          for (int dx = -1; dx <= 1; ++dx)
-          {
-            if (std::abs(dx) + std::abs(dz) > 1) continue;
-            const int base = support(x + dx, z + dz);
-            if (base < SEA_LEVEL - 16 || std::abs(base - y) > 1 ||
-                b.extBiomes[extIndex(x + dx, z + dz)] != BIOME_CORAL_REEF) continue;
-            for (int k = 1; k <= 1 + static_cast<int>((hash >> 20) % 3u); ++k)
-              setIf(x + dx, base + k, z + dz, WATER, coral);
-          }
+        const auto &coralSpec = worldgen::featureSpec(worldgen::FeatureFamily::CoralCluster);
+        if (y + coralSpec.maxY <= SEA_LEVEL)
+        {
+          const auto coral = static_cast<TextureType>(TUBE_CORAL_BLOCK + (hash >> 16) % 5u);
+          for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+              if (std::abs(dx) + std::abs(dz) > 1) continue;
+              const int base = support(x + dx, z + dz);
+              if (base < SEA_LEVEL - 16 || std::abs(base - y) > 1 ||
+                  b.extBiomes[extIndex(x + dx, z + dz)] != BIOME_CORAL_REEF) continue;
+              for (int k = 1; k <= 1 + static_cast<int>((hash >> 20) % 3u); ++k)
+                setIf(x + dx, base + k, z + dz, WATER, coral);
+            }
+        }
       }
       if (y <= surfaceWaterLevel(i) || y > 210) continue;
       const float slope = columnSlopeAt(b.extHeights.data(), EXT_SIZE, i);
@@ -3127,10 +3151,17 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (biome == BIOME_ICE_SPIKES && unit(hash) < 0.035f)
       {
         const auto &iceSpec = worldgen::featureSpec(worldgen::FeatureFamily::IceSpike);
-        if (y + 1 + iceSpec.maxY < CHUNK_HEIGHT && slope <= iceSpec.maxSlope)
+        const auto ground = getVoxelTypeAt(worldX, y, worldZ, y, biome,
+                                           b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
+                                           slope, 0.f, surfaceMaterial(i, worldX, worldZ, m_seed),
+                                           surfaceWaterLevel(i), sampleGeology(worldX, worldZ));
+        if (y + 1 + iceSpec.maxY < CHUNK_HEIGHT && slope <= iceSpec.maxSlope &&
+            worldgen::isDrySoilCompatible(ground, iceSpec.support))
           placeIceSpike(data, x, z, y + 1, worldX, worldZ);
       }
-      if (unit(hash ^ 0x8793u) < config.rockDensity)
+      const auto &boulderSpec = worldgen::featureSpec(worldgen::FeatureFamily::Boulder);
+      if (unit(hash ^ 0x8793u) < config.rockDensity &&
+          slope <= boulderSpec.maxSlope && y + boulderSpec.maxY < CHUNK_HEIGHT)
       {
         const auto geo = sampleGeology(worldX, worldZ);
         TextureType rock = worldgen::boulderRockForGeology(geo, config.palette);
@@ -3141,7 +3172,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
             if (dx * dx + dz * dz > r * r + 1) continue;
             const int base = support(x + dx, z + dz);
             if (base < 0 || std::abs(base - y) > 1) continue;
-            // Buried lower half; leave existing trees intact.
             for (int k = 0; k <= (dx == 0 && dz == 0 ? 2 : 1); ++k)
             {
               const auto old = featureVoxel(data, x + dx, base + k, z + dz);
@@ -3150,11 +3180,11 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
             }
           }
       }
-      // Rocks and ice above belong to the canonical geology. Plant
-      // candidates use the selected community, stand composition and deterministic support.
       const auto community = b.extSurfaceBiomes[i];
       const auto &plants = getBiomeConfig(community);
       const auto stand = sampleForestStand(worldX, worldZ);
+      const auto &logSpec = worldgen::featureSpec(worldgen::FeatureFamily::FallenLog);
+      const auto &bushSpec = worldgen::featureSpec(worldgen::FeatureFamily::Bush);
       const auto rooted = [&](int px, int pz) {
         const int j = extIndex(px, pz);
         if (support(px, pz) != y || y <= surfaceWaterLevel(j)) return false;
@@ -3163,11 +3193,10 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
             columnSlopeAt(b.extHeights.data(), EXT_SIZE, j), 0.f,
             surfaceMaterial(j, chunkX + px, chunkZ + pz, m_seed), surfaceWaterLevel(j),
             sampleGeology(chunkX + px, chunkZ + pz));
-        return blockIsPlantableSurface(soil) && soil != SAND && soil != RED_SAND;
+        return worldgen::isDrySoilCompatible(soil, logSpec.support);
       };
-      // Fallen logs concentrate in old-growth stands and woodland interiors.
       const float logMult = 0.65f + 1.15f * stand.oldGrowthFactor * (1.f - 0.6f * stand.clearingFactor);
-      if (unit(hash ^ 0x343fu) < plants.fallenLogDensity * logMult)
+      if (slope <= logSpec.maxSlope && unit(hash ^ 0x343fu) < plants.fallenLogDensity * logMult)
       {
         const int dx = (hash & 0x10000u) ? 1 : 0;
         const int dz = 1 - dx;
@@ -3179,10 +3208,9 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           for (int k = 0; k < length; ++k)
             setIf(x + dx * k, y + 1, z + dz * k, AIR, logTypeForBiome(community, hash));
       }
-      // Bushes form coherent understory patches and clearing/forest-edge shrub rims.
       const float clearingEdge = 4.f * stand.clearingFactor * (1.f - stand.clearingFactor);
       const float bushMult = 0.35f + 0.85f * stand.understoryPatch + 0.55f * clearingEdge;
-      if (unit(hash ^ 0xaba5u) < plants.bushDensity * 0.48f * bushMult && rooted(x, z))
+      if (slope <= bushSpec.maxSlope && unit(hash ^ 0xaba5u) < plants.bushDensity * 0.48f * bushMult && rooted(x, z))
       {
         const auto leaf = leafTypeForBiome(community, hash);
         for (int dz = -1; dz <= 1; ++dz)
@@ -3223,9 +3251,11 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto &config = getBiomeConfig(biome);
       const auto ground = featureVoxel(data, x, y, z);
       // Place cactus last so later boulders cannot replace its support.
-      if (config.hasCacti && worldgen::isDrySoilCompatible(ground, worldgen::SupportPolicy::AridSand) &&
+      const auto &cactusSpec = worldgen::featureSpec(worldgen::FeatureFamily::Cactus);
+      if (config.hasCacti && worldgen::isDrySoilCompatible(ground, cactusSpec.support) &&
           (ground == SAND || ground == RED_SAND) && y > waterLevel &&
-          y <= 210 && columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) <= worldgen::groundProp.maxSlope)
+          y <= 210 && y + 1 + cactusSpec.maxY < CHUNK_HEIGHT &&
+          columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) <= cactusSpec.maxSlope)
       {
         const auto cactus = treeHash(worldX, worldZ, m_seed + 32000);
         if (unit(cactus ^ 0x735au) < 0.014f)

@@ -234,6 +234,11 @@ struct ChunkVoxelAudit
 	double groundPropBlocksPerChunk{0.0};
 	double aquaticVegBlocksPerChunk{0.0};
 	size_t submergedMangroveRootCols{0};
+	size_t acceptedTreeCount{0};
+	double acceptedTreesPerChunk{0.0};
+	std::array<size_t, worldgen::kFeatureFamilyCount> acceptedFamilyCounts{};
+	std::array<size_t, 4> acceptedAgeCounts{}; // Young, Standard, Tall, OldGrowth
+	bool treeSpacingAvailable{false};          // true only on contiguous chunk grids (chunkStride == 1)
 	QuantileStats treeHeightBlocks{};
 	QuantileStats treeNearestSpacingBlocks{};
 	ConnectedComponentSummary canopyStands{};

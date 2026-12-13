@@ -138,6 +138,13 @@ public:
                          const ChunkGenerationTarget &target);
   ChunkData generateChunkProfiled(int chunkX, int chunkZ,
                                   TerrainGenerationProfile &profile);
+  // CPU-only diagnostic overload (P3-01 / P3-04): generates the chunk identically
+  // to generateChunkInto() and appends every accepted Matern tree anchor whose
+  // center lies inside [chunkX, chunkX + CHUNK_SIZE) x [chunkZ, chunkZ + CHUNK_SIZE).
+  // Zero cost in normal generation when unused.
+  void generateChunkIntoWithAnchors(int chunkX, int chunkZ,
+                                    const ChunkGenerationTarget &target,
+                                    std::vector<worldgen::AcceptedTreeAnchor> &outAnchors);
 
   // Getter for thread-local generator to avoid redundant node graph setup
   static TerrainGenerator &getThreadLocal(int seed);
@@ -466,6 +473,7 @@ private:
   // Generation parameters
   int m_seed;
   TerrainGenerationProfile *m_activeProfile{nullptr};
+  std::vector<worldgen::AcceptedTreeAnchor> *m_activeAnchorSink{nullptr};
 
   // Biome configurations (static)
   static std::array<BiomeConfig, BIOME_COUNT> s_biomeConfigs;
@@ -568,50 +576,50 @@ private:
   void placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,
                           int baseY, worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
                           int worldX, int worldZ, uint32_t hash,
-                          const int *bedOffset5x5 = nullptr);
+                          const worldgen::SupportGrid5x5 *support = nullptr);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
   void placeOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                    worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                    worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                          uint32_t hash, const int *bedOffset5x5 = nullptr);
+                          uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                      worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureBirchTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                            uint32_t hash, const int *bedOffset5x5 = nullptr);
+                            uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureSpruceTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                             uint32_t hash, const int *bedOffset5x5 = nullptr);
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureJungleTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                             uint32_t hash, const int *bedOffset5x5 = nullptr);
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureAcaciaTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                             uint32_t hash, const int *bedOffset5x5 = nullptr);
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                        worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                        worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureDarkOakTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                              uint32_t hash, const int *bedOffset5x5 = nullptr);
+                              uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                       worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureCherryTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                             uint32_t hash, const int *bedOffset5x5 = nullptr);
+                             uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                        worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                        worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureRedwoodTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                              uint32_t hash, const int *bedOffset5x5 = nullptr);
+                              uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placePalmTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                     const int *bedOffset5x5 = nullptr);
+                     const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                         worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const int *bedOffset5x5 = nullptr);
+                         worldgen::TreeAgeClass age = worldgen::TreeAgeClass::Standard, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeMatureMangroveTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                               uint32_t hash, const int *bedOffset5x5 = nullptr);
+                               uint32_t hash, const worldgen::SupportGrid5x5 *support = nullptr);
   void placeBamboo(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                   const int *bedOffset5x5 = nullptr);
+                   const worldgen::SupportGrid5x5 *support = nullptr);
   void placeGiantMushroom(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ,
-                          const int *bedOffset5x5 = nullptr);
+                          const worldgen::SupportGrid5x5 *support = nullptr);
   void placeIceSpike(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, int worldX, int worldZ);
 
   // Per-tree deterministic RNG from world position
