@@ -3245,20 +3245,53 @@ static void testRegionalGeologyVoxelContinuity()
 			   t == LAPIS_ORE || t == REDSTONE_ORE || t == DIAMOND_ORE || t == EMERALD_ORE ||
 			   (t >= DEEPSLATE_COAL_ORE && t <= DEEPSLATE_REDSTONE_ORE);
 	};
-	auto isBorderExempt = [&](uint8_t t) {
-		// Core/shell contract: ores, cave decorations, and surface vegetation/props are
-		// placed in core-only passes after the base terrain + border shell pass.
-		const auto tt = static_cast<TextureType>(t);
-		return isOreVoxel(t) || tt == MOSS_BLOCK || tt == DRIPSTONE_BLOCK || tt == MAGMA ||
-			   blockIsLeaves(tt) || tt == OAK_LOG || tt == BIRCH_LOG || tt == SPRUCE_LOG ||
-			   tt == JUNGLE_LOG || tt == ACACIA_LOG || tt == DARK_OAK_LOG ||
-			   tt == CHERRY_LOG || tt == MANGROVE_LOG || tt == SHORT_GRASS || tt == FERN ||
-			   tt == WILDFLOWER || tt == DRY_SHRUB || tt == LILY_PAD || tt == CACTUS ||
-			   tt == BAMBOO_STALK || tt == KELP || tt == KELP_TOP || tt == SEAGRASS ||
-			   tt == COBBLESTONE || tt == MOSSY_COBBLESTONE || tt == PACKED_ICE ||
-			   tt == RED_MUSHROOM_BLOCK || tt == BROWN_MUSHROOM_BLOCK || tt == MUSHROOM_STEM ||
-			   (tt >= TUBE_CORAL_BLOCK && tt <= HORN_CORAL_BLOCK);
+	// Exact core/shell contract predicate (P3-02):
+	// Surface vegetation, props, ice, boulders, and surface/cliff geology (including
+	// surface MOSS_BLOCK, MAGMA, DRIPSTONE_BLOCK) are generated in BOTH core and shell
+	// and MUST match bit-for-bit. Only the two core-only underground passes may differ:
+	//   1) Ores replacing an ore-host rock in the core.
+	//   2) Underground cave decorations (y < min(80, h - 6)): DRIPSTONE_BLOCK grown
+	//      into cave AIR, or MOSS_BLOCK/MAGMA replacing an underground ore-host rock.
+	auto isAuthorizedCoreOnlyOverwrite = [&](int y, int colHeight, uint8_t shellVoxel, uint8_t coreVoxel) {
+		if (shellVoxel == coreVoxel)
+			return true;
+		const auto shellT = static_cast<TextureType>(shellVoxel);
+		const auto coreT = static_cast<TextureType>(coreVoxel);
+		if (isOreVoxel(coreVoxel) && blockIsOreHost(shellT))
+			return true;
+		const int caveDecoLimit = std::min(80, colHeight - 6);
+		if (y > TerrainGenerator::BEDROCK_LEVEL + 1 && y < caveDecoLimit)
+		{
+			if (coreT == DRIPSTONE_BLOCK && shellT == AIR)
+				return true;
+			if ((coreT == MOSS_BLOCK || coreT == MAGMA) && blockIsOreHost(shellT))
+				return true;
+		}
+		return false;
 	};
+	// Negative self-tests (P3-02): verify geological and surface mismatches are caught.
+	{
+		CHECK(!isAuthorizedCoreOnlyOverwrite(90, 95, STONE, GRANITE),
+			  "base-terrain geological mismatch (STONE vs GRANITE) is rejected");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(80, 90, TERRACOTTA, RED_SANDSTONE),
+			  "badlands strata mismatch (TERRACOTTA vs RED_SANDSTONE) is rejected");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, BASALT, MAGMA),
+			  "surface volcanic MAGMA mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, GRASS_TOP, MOSS_BLOCK),
+			  "surface MOSS_BLOCK mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(92, 95, DIORITE, DRIPSTONE_BLOCK),
+			  "cliff-face DRIPSTONE_BLOCK mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(40, 95, MAGMA, BASALT),
+			  "shell-side MAGMA mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, GRASS_TOP, OAK_LOG),
+			  "surface vegetation mismatch is not exempted");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, STONE, IRON_ORE),
+			  "core-only ore over ore-host is authorized");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, AIR, DRIPSTONE_BLOCK),
+			  "underground cave dripstone in air is authorized");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, STONE, MOSS_BLOCK),
+			  "underground cave moss over ore-host is authorized");
+	}
 	auto isExposedVoxel = [](const ChunkData &c, int x, int y, int z) {
 		auto sample = [&](int nx, int ny, int nz) -> uint8_t {
 			if (ny < 0 || ny >= CHUNK_HEIGHT) return AIR;
@@ -3355,15 +3388,14 @@ static void testRegionalGeologyVoxelContinuity()
 				const int borderX = xAxis ? 17 : (t + 1);
 				const int borderZ = xAxis ? (t + 1) : 17;
 
-				// A) Independent core/shell parity across full vertical column.
+				// A) Independent core/shell parity across full vertical column (P3-02).
+				const int hCore = b.heightMap[bz * CHUNK_SIZE + bx];
 				for (int y = 1; y < CHUNK_HEIGHT - 1; ++y)
 				{
 					const uint8_t bv = b.voxels[y * CHUNK_SIZE * CHUNK_SIZE + bz * CHUNK_SIZE + bx].type;
 					const uint8_t ab = a.borderVoxels[(y + 1) * 18 * 18 + borderZ * 18 + borderX];
-					if (isBorderExempt(bv) || isBorderExempt(ab))
-						continue;
 					++shellChecked;
-					if (ab != bv)
+					if (!isAuthorizedCoreOnlyOverwrite(y, hCore, ab, bv))
 						++shellMismatches;
 				}
 
@@ -3551,6 +3583,67 @@ static void testRegionalGeologyVoxelContinuity()
 	CHECK(deepVolcanicChecked > 1000 && deepVolcanicNonHost == 0,
 		  "deep substrate under volcanic regions remains 100% ore-hosting");
 	CHECK(foundTransition, "province transition zone exhibits interfingered multi-rock diversity");
+
+	// 2b. Real geological province transect (P3-03): Sedimentary -> Granitic ridge
+	//     on seed 42 along z = -1700 from x = 160 to x = 1200. Verifies smooth weight
+	//     progression, bounded strataOffset gradient, and characteristic lithologies
+	//     interfingering across the transition zone rather than an abrupt palette snap.
+	{
+		constexpr int kZ = -1700;
+		constexpr int kStartX = 160, kEndX = 1200, kStep = 16;
+		constexpr size_t kSed = static_cast<size_t>(worldgen::GeologyProvince::Sedimentary);
+		constexpr size_t kGran = static_cast<size_t>(worldgen::GeologyProvince::Granitic);
+		bool sawSedCore = false, sawMixZone = false, sawGranCore = false;
+		size_t mixSteps = 0;
+		float maxWeightStep = 0.f, maxStrataStep = 0.f;
+		auto prevG = gen42.sampleGeology(kStartX, kZ);
+		for (int x = kStartX; x <= kEndX; x += kStep)
+		{
+			const auto g = gen42.sampleGeology(x, kZ);
+			if (x > kStartX)
+			{
+				const float dw = std::max(std::abs(g.weights[kSed] - prevG.weights[kSed]),
+										  std::abs(g.weights[kGran] - prevG.weights[kGran]));
+				maxWeightStep = std::max(maxWeightStep, dw);
+				maxStrataStep = std::max(maxStrataStep, std::abs(g.strataOffset - prevG.strataOffset));
+			}
+			prevG = g;
+			if (g.dominant == worldgen::GeologyProvince::Sedimentary && g.weights[kSed] >= 0.70f)
+				sawSedCore = true;
+			if (g.weights[kSed] >= 0.20f && g.weights[kGran] >= 0.20f)
+			{
+				sawMixZone = true;
+				++mixSteps;
+			}
+			if (g.dominant == worldgen::GeologyProvince::Granitic && g.weights[kGran] >= 0.70f)
+				sawGranCore = true;
+		}
+		CHECK(sawSedCore && sawMixZone && sawGranCore && mixSteps >= 8,
+			  "transect spans Sedimentary core -> wide mixing zone (>=128b) -> Granitic core");
+		CHECK(maxWeightStep < 0.08f && maxStrataStep < 5.0f,
+			  "transect weights and strataOffset vary smoothly without abrupt step discontinuity");
+
+		// Sample real generated chunks at the Sedimentary core, mixing zone, and Granitic core.
+		auto countGraniticRocks = [](const ChunkData &c) {
+			size_t n = 0;
+			for (int y = 24; y < CHUNK_HEIGHT - 1; ++y)
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+					{
+						const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+						if (t == GRANITE) ++n;
+					}
+			return n;
+		};
+		const size_t granAtSed  = countGraniticRocks(gen42.generateChunk(256, -1712));
+		const size_t granAtMix  = countGraniticRocks(gen42.generateChunk(688, -1712));
+		const size_t granAtGran = countGraniticRocks(gen42.generateChunk(1120, -1712));
+		CHECK(granAtSed == 0 && granAtMix > 0 && granAtGran > granAtMix,
+			  "real chunks show progressive GRANITE emergence across Sedimentary -> mix -> Granitic transect ("
+				  << granAtSed << " -> " << granAtMix << " -> " << granAtGran << ")");
+		std::cout << "geology transect (seed 42, z=-1700): mix_steps=" << mixSteps
+				  << " GRANITE voxels sed/mix/gran=" << granAtSed << "/" << granAtMix << "/" << granAtGran << "\n";
+	}
 
 	// 3. Coral reef bed composition audit (P3-04): gravel-dominant with continuous sand & clay patches.
 	{

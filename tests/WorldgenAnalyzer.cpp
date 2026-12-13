@@ -1792,6 +1792,10 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		int maxHeightDelta = 0;
 		size_t surfaceMatCompared = 0;
 		size_t surfaceMatMatches = 0;
+		size_t surfaceMatPerturb3d = 0;
+		size_t surfaceMatCave = 0;
+		size_t surfaceMatDecor = 0;
+		size_t surfaceMatRuleMismatch = 0;
 
 		ReusableChunkBuffers chunkBuf;
 		const auto vt0 = std::chrono::steady_clock::now();
@@ -1819,29 +1823,43 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					++heightDeltaCount;
 				}
 				// Verify canonical sampleSurfaceBlock() against actual generated chunk voxels
-				// on 4 interior columns where exact 1-block cardinal slope is in-chunk.
+				// at y = ctx.postErosionHeight (the solid terrain surface / seabed) on 4 interior
+				// columns, classifying every divergence explicitly.
 				for (const auto &pt : std::array<std::pair<int, int>, 4>{{{4, 4}, {8, 8}, {11, 4}, {4, 11}}})
 				{
 					const int lx = pt.first, lz = pt.second;
-					const int colIdx = lz * CHUNK_SIZE + lx;
-					const int h = chunkBuf.heightMap[static_cast<size_t>(colIdx)];
+					const int wx = worldChunkX + lx, wz = worldChunkZ + lz;
+					const auto ctx = gen.sampleSurfaceContext(wx, wz);
+					const int h = ctx.postErosionHeight;
 					if (h <= TerrainGenerator::BEDROCK_LEVEL || h >= CHUNK_HEIGHT)
 						continue;
-					const float slope = static_cast<float>(std::max({
-						std::abs(chunkBuf.heightMap[static_cast<size_t>(lz * CHUNK_SIZE + (lx - 1))] - h),
-						std::abs(chunkBuf.heightMap[static_cast<size_t>(lz * CHUNK_SIZE + (lx + 1))] - h),
-						std::abs(chunkBuf.heightMap[static_cast<size_t>((lz - 1) * CHUNK_SIZE + lx)] - h),
-						std::abs(chunkBuf.heightMap[static_cast<size_t>((lz + 1) * CHUNK_SIZE + lx)] - h)
-					}));
-					const int wx = worldChunkX + lx, wz = worldChunkZ + lz;
-					const auto s = gen.getTerrainSample(wx, wz);
-					const auto g = gen.sampleGeology(wx, wz);
-					const TextureType expected = gen.sampleSurfaceBlock(wx, wz, s, g, slope);
+					const TextureType expected = gen.sampleSurfaceBlock(wx, wz, ctx);
 					const TextureType actual = static_cast<TextureType>(
 						chunkBuf.voxels[static_cast<size_t>(chunkVoxelIndex(lx, h, lz))].type);
 					++surfaceMatCompared;
 					if (actual == expected)
+					{
 						++surfaceMatMatches;
+					}
+					else if (ctx.hasSurfacePerturbation)
+					{
+						++surfaceMatPerturb3d;
+					}
+					else if (actual == AIR || actual == WATER || actual == LAVA)
+					{
+						++surfaceMatCave;
+					}
+					else if (isLogBlock(actual) || blockIsLeaves(actual) || isSmallVegBlock(actual) ||
+							 isGroundPropBlock(actual) || isAquaticVegBlock(actual) ||
+							 oreGroupOf(actual) >= 0 || actual == DIRT || actual == PACKED_ICE ||
+							 (actual >= TUBE_CORAL_BLOCK && actual <= HORN_CORAL_BLOCK))
+					{
+						++surfaceMatDecor;
+					}
+					else
+					{
+						++surfaceMatRuleMismatch;
+					}
 				}
 
 				for (int lz = 0; lz < CHUNK_SIZE; ++lz)
@@ -1948,6 +1966,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 									: 0.0;
 		va.maxAbsHeightDelta = maxHeightDelta;
 		va.surfaceMaterialColumnsCompared = surfaceMatCompared;
+		va.surfaceMaterialExactMatches = surfaceMatMatches;
+		va.surfaceMaterialPerturb3dDivergences = surfaceMatPerturb3d;
+		va.surfaceMaterialCaveDivergences = surfaceMatCave;
+		va.surfaceMaterialDecorationDivergences = surfaceMatDecor;
+		va.surfaceMaterialRuleMismatches = surfaceMatRuleMismatch;
 		va.surfaceMaterialMatchPct = surfaceMatCompared
 										 ? 100.0 * static_cast<double>(surfaceMatMatches) /
 											   static_cast<double>(surfaceMatCompared)
@@ -2070,6 +2093,15 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 
 		if (config.writeMaps)
 		{
+			// Sample canonical 2D SurfaceContext with Halo=3 so materials.png uses
+			// exact ecological community, sediment, effectiveWaterLevel, and 1-block
+			// cardinal slope independent of map resolution/step and map/tile borders.
+			std::vector<TerrainGenerator::SurfaceContext> surfaceContexts;
+			if (!gen.getSurfaceContextRegion(grid, surfaceContexts))
+			{
+				outError = "getSurfaceContextRegion failed";
+				return false;
+			}
 			std::vector<uint8_t> heightImg(N * 3, 0);
 			std::vector<uint8_t> shadedImg(N * 3, 0);
 			std::vector<uint8_t> contImg(N * 3, 0), provinces(N * 3), traits(N * 3);
@@ -2234,25 +2266,12 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					}
 
 					// 2) materials.png: effective solid terrain surface material via canonical
-					// TerrainGenerator::sampleSurfaceBlock (dry surface on land; depth-tinted
-					// underwater substrate on submerged columns, excluding 3D caves/vegetation).
-					float slopeEst = 0.0f;
-					if (config.step == 1)
-					{
-						const int h0 = s.postErosionHeight;
-						slopeEst = static_cast<float>(std::max({
-							std::abs(samples[static_cast<size_t>(z * W + xl)].postErosionHeight - h0),
-							std::abs(samples[static_cast<size_t>(z * W + xr)].postErosionHeight - h0),
-							std::abs(samples[static_cast<size_t>(zu * W + x)].postErosionHeight - h0),
-							std::abs(samples[static_cast<size_t>(zd * W + x)].postErosionHeight - h0)
-						}));
-					}
-					else
-					{
-						slopeEst = static_cast<float>(std::max(std::abs(dhx), std::abs(dhz)));
-					}
+					// TerrainGenerator::sampleSurfaceBlock(x, z, SurfaceContext) — exact
+					// ecological community, sediment, effectiveWaterLevel, and 1-block cardinal
+					// slope independent of map step or pixel position. Hillshade uses grid gradient.
 					const glm::ivec2 col = grid.columnAt(x, z);
-					const TextureType surfBlock = gen.sampleSurfaceBlock(col.x, col.y, s, g, slopeEst);
+					const auto &sctx = surfaceContexts[i];
+					const TextureType surfBlock = gen.sampleSurfaceBlock(col.x, col.y, sctx);
 					const auto mc = materialColor(surfBlock);
 					if (submerged)
 					{
@@ -2626,6 +2645,11 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << ",\"max_abs\":" << va.maxAbsHeightDelta << "},\n"
 		   << "    \"surface_material_vs_chunk_parity\": {\"columns_compared\":" << va.surfaceMaterialColumnsCompared
 		   << ",\"sampling_kind\":\"sampled_4_interior_columns_per_chunk_4_4_8_8_11_4_4_11\""
+		   << ",\"exact_matches\":" << va.surfaceMaterialExactMatches
+		   << ",\"perturb_3d_divergences\":" << va.surfaceMaterialPerturb3dDivergences
+		   << ",\"cave_divergences\":" << va.surfaceMaterialCaveDivergences
+		   << ",\"decoration_divergences\":" << va.surfaceMaterialDecorationDivergences
+		   << ",\"material_rule_mismatches\":" << va.surfaceMaterialRuleMismatches
 		   << ",\"match_pct\":" << fmtNum(va.surfaceMaterialMatchPct, 2) << "}\n";
 	}
 	else

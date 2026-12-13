@@ -1275,13 +1275,19 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	CHECK(r1.hydrology.activeFlowSaturation.activeNodes == r1.hydrology.activeNodes,
 		  "activeFlowSaturation denominator matches activeNodes");
 
-	// P3-03 invariant: voxel audit denominators populated.
+	// P3-03 invariant: voxel audit denominators populated, zero 2D material-rule mismatches (P2-01).
 	CHECK(r1.voxelAudit.enabled && r1.voxelAudit.chunksSampled == 4 &&
 			  r1.voxelAudit.heightDeltaColumnsCompared == 16 &&
 			  r1.voxelAudit.surfaceMaterialColumnsCompared == 16 &&
-			  r1.voxelAudit.surfaceMaterialMatchPct >= 75.0 &&
+			  r1.voxelAudit.surfaceMaterialRuleMismatches == 0 &&
+			  r1.voxelAudit.surfaceMaterialExactMatches +
+					  r1.voxelAudit.surfaceMaterialPerturb3dDivergences +
+					  r1.voxelAudit.surfaceMaterialCaveDivergences +
+					  r1.voxelAudit.surfaceMaterialDecorationDivergences +
+					  r1.voxelAudit.surfaceMaterialRuleMismatches ==
+				  r1.voxelAudit.surfaceMaterialColumnsCompared &&
 			  r1.voxelAudit.caveCandidateVoxels > 0,
-		  "voxel audit populates explicit denominators and surface material parity");
+		  "voxel audit populates explicit denominators and classifies all surface divergences with 0 rule mismatches");
 
 	// P3-05 invariant: longest chain deterministic.
 	CHECK(r1.hydrology.longestChain.present == r2.hydrology.longestChain.present &&
@@ -1755,32 +1761,166 @@ void testRegionalGeologyAndStrata()
 	CHECK(sawGranite && sawBasalt && sawDioriteKarst && sawSandstoneSed,
 		  "each geological province exposes its characteristic lithology");
 
-	// 7. Canonical sampleSurfaceBlock semantics for dry and submerged columns (P2-02).
+	// 7. Canonical SurfaceContext & sampleSurfaceBlock semantics, resolution/border
+	//    independence (P2-01 + P3-01), ecological transitions, sediment banks, and elevated water.
 	{
+		// 7a. Direct SurfaceContext -> sampleSurfaceBlock checks.
 		const auto g0 = gen.sampleGeology(0, 0);
-		TerrainGenerator::TerrainSample plains{};
+		TerrainGenerator::SurfaceContext plains{};
 		plains.postErosionHeight = 74;
 		plains.biome = BIOME_PLAINS;
+		plains.surfaceBiome = BIOME_PLAINS;
 		plains.temperature = 0.2f;
 		plains.humidity = 0.1f;
 		plains.waterLevel = 0;
-		CHECK(gen.sampleSurfaceBlock(0, 0, plains, g0, 0.5f) == GRASS_TOP,
+		plains.effectiveWaterLevel = TerrainGenerator::SEA_LEVEL;
+		plains.slope = 0.5f;
+		plains.geology = g0;
+		CHECK(gen.sampleSurfaceBlock(0, 0, plains) == GRASS_TOP,
 			  "sampleSurfaceBlock returns GRASS_TOP on flat plains");
 
-		TerrainGenerator::TerrainSample snowyPeak = plains;
+		// Ecological community override (plains column borrowing desert community).
+		TerrainGenerator::SurfaceContext eco = plains;
+		eco.surfaceBiome = BIOME_DESERT;
+		CHECK(gen.sampleSurfaceBlock(0, 0, eco) == SAND,
+			  "sampleSurfaceBlock honors canonical ecological surfaceBiome");
+
+		// Sedimentary riverbank veneer.
+		TerrainGenerator::SurfaceContext sed = plains;
+		sed.sediment = true;
+		const TextureType sedBlock = gen.sampleSurfaceBlock(0, 0, sed);
+		CHECK(sedBlock == SAND || sedBlock == GRAVEL,
+			  "sampleSurfaceBlock honors canonical riverbank sediment flag");
+
+		// Elevated river: effectiveWaterLevel drives underwater bed even when height > SEA_LEVEL.
+		TerrainGenerator::SurfaceContext elev = plains;
+		elev.postErosionHeight = 95;
+		elev.biome = BIOME_RIVER;
+		elev.surfaceBiome = BIOME_RIVER;
+		elev.waterLevel = 100;
+		elev.effectiveWaterLevel = 100;
+		const TextureType elevBed = gen.sampleSurfaceBlock(0, 0, elev);
+		CHECK(elevBed == SAND || elevBed == GRAVEL || elevBed == CLAY,
+			  "sampleSurfaceBlock uses effectiveWaterLevel on elevated river beds");
+
+		// Snowy mountain peak.
+		TerrainGenerator::SurfaceContext snowyPeak = plains;
 		snowyPeak.postErosionHeight = 185;
 		snowyPeak.biome = BIOME_SNOWY_MOUNTAINS;
+		snowyPeak.surfaceBiome = BIOME_SNOWY_MOUNTAINS;
 		snowyPeak.temperature = -0.5f;
-		CHECK(gen.sampleSurfaceBlock(0, 0, snowyPeak, g0, 1.0f) == SNOW,
+		snowyPeak.slope = 1.0f;
+		CHECK(gen.sampleSurfaceBlock(0, 0, snowyPeak) == SNOW,
 			  "sampleSurfaceBlock returns SNOW on gentle high alpine peak");
 
-		TerrainGenerator::TerrainSample reef = plains;
-		reef.postErosionHeight = 52;
-		reef.biome = BIOME_CORAL_REEF;
-		reef.waterLevel = TerrainGenerator::SEA_LEVEL;
-		const TextureType reefBed = gen.sampleSurfaceBlock(0, 0, reef, g0, 0.5f);
-		CHECK(reefBed == GRAVEL || reefBed == SAND || reefBed == CLAY,
-			  "sampleSurfaceBlock returns underwater substrate for submerged coral reef");
+		// 7b. Resolution independence & map/tile border independence (P3-01):
+		// Same world coordinates must produce identical SurfaceContext (including exact
+		// 1-block cardinal slope) and identical sampleSurfaceBlock across step=1, step=16,
+		// and step=64 grids, including border pixels!
+		const std::array<std::pair<int, int>, 4> kResCoords = {{
+			{288, -32}, {464, -224}, {0, 0}, {-2208, -1600}
+		}};
+		for (const auto &[wx, wz] : kResCoords)
+		{
+			const auto ptCtx = gen.sampleSurfaceContext(wx, wz);
+			const TextureType ptBlock = gen.sampleSurfaceBlock(wx, wz, ptCtx);
+
+			// Verify step=1 (border pixel at (0,0)), step=16, and step=64 grids all match point query.
+			for (float step : {1.0f, 16.0f, 64.0f})
+			{
+				// Construct a 4x4 grid where pixel (0,0) maps to (wx, wz) — tests border pixel too!
+				const float centerX = static_cast<float>(wx) + 2.0f * step;
+				const float centerZ = static_cast<float>(wz) + 2.0f * step;
+				const BiomeRegionGrid grid = makeBiomeRegionGrid(centerX, centerZ, step, 4, 4);
+				const glm::ivec2 mapped = grid.columnAt(0, 0);
+				CHECK(mapped.x == wx && mapped.y == wz, "test grid pixel (0,0) hits target world coord");
+
+				std::vector<TerrainGenerator::SurfaceContext> ctxs;
+				CHECK(gen.getSurfaceContextRegion(grid, ctxs) && ctxs.size() == 16,
+					  "getSurfaceContextRegion succeeds at step=" << step);
+				const auto &c = ctxs[0];
+				CHECK(c.biome == ptCtx.biome &&
+						  c.surfaceBiome == ptCtx.surfaceBiome &&
+						  c.sediment == ptCtx.sediment &&
+						  c.postErosionHeight == ptCtx.postErosionHeight &&
+						  c.waterLevel == ptCtx.waterLevel &&
+						  c.effectiveWaterLevel == ptCtx.effectiveWaterLevel &&
+						  c.slope == ptCtx.slope &&
+						  gen.sampleSurfaceBlock(wx, wz, c) == ptBlock,
+					  "SurfaceContext and sampleSurfaceBlock are resolution- and border-independent (step=" << step << ")");
+			}
+		}
+
+		// 7c. Real-world ecological transition, riverbank sediment, and elevated water verification:
+		// Check exact height/slope/waterLevel parity on chunk (464, -224) and verify real
+		// elevated river, ecological community borrow, and riverbank sediment columns.
+		const ChunkData cRiver = gen.generateChunk(464, -224);
+		for (int lz = 0; lz < CHUNK_SIZE; ++lz)
+		{
+			for (int lx = 0; lx < CHUNK_SIZE; ++lx)
+			{
+				const int wx = 464 + lx, wz = -224 + lz;
+				const auto ctx = gen.sampleSurfaceContext(wx, wz);
+				const auto s = gen.getTerrainSample(wx, wz);
+				CHECK(ctx.waterLevel == s.waterLevel && ctx.postErosionHeight == s.postErosionHeight &&
+						  ctx.biome == s.biome,
+					  "SurfaceContext preserves TerrainSample diagnostic waterLevel/height/biome");
+				if (lx > 0 && lx < CHUNK_SIZE - 1 && lz > 0 && lz < CHUNK_SIZE - 1)
+				{
+					const int h = cRiver.heightMap[lz * CHUNK_SIZE + lx];
+					const float chunkSlope = static_cast<float>(std::max({
+						std::abs(cRiver.heightMap[lz * CHUNK_SIZE + (lx - 1)] - h),
+						std::abs(cRiver.heightMap[lz * CHUNK_SIZE + (lx + 1)] - h),
+						std::abs(cRiver.heightMap[(lz - 1) * CHUNK_SIZE + lx] - h),
+						std::abs(cRiver.heightMap[(lz + 1) * CHUNK_SIZE + lx] - h)
+					}));
+					CHECK(ctx.slope == chunkSlope,
+						  "SurfaceContext 1-block cardinal slope matches generateChunk bit-for-bit");
+				}
+			}
+		}
+		// Elevated river around known seed-1337 waterfall reach (2049, -1410).
+		bool sawElevatedWater = false, sawEcoBorrow = false, sawSediment = false;
+		{
+			const BiomeRegionGrid elevGrid = makeBiomeRegionGrid(2049.f, -1410.f, 1.f, 32, 32);
+			std::vector<TerrainGenerator::SurfaceContext> elevCtxs;
+			CHECK(gen.getSurfaceContextRegion(elevGrid, elevCtxs), "elevated river SurfaceContext region succeeds");
+			for (const auto &c : elevCtxs)
+			{
+				if (c.effectiveWaterLevel > TerrainGenerator::SEA_LEVEL) sawElevatedWater = true;
+				if (c.surfaceBiome != c.biome) sawEcoBorrow = true;
+				if (c.sediment) sawSediment = true;
+			}
+		}
+		// Scan known seed-202607 riparian bank (400, 348) at step=1 and ecotone (864, 92)
+		// to verify real ecological community borrow and riverbank sediment deposits.
+		{
+			TerrainGenerator genEco(202607);
+			for (const auto &[cx, cz, st] : std::array<std::tuple<float, float, float>, 2>{{{400.f, 348.f, 1.f}, {864.f, 92.f, 2.f}}})
+			{
+				const BiomeRegionGrid ecoGrid = makeBiomeRegionGrid(cx, cz, st, 64, 64);
+				std::vector<TerrainGenerator::SurfaceContext> ecoCtxs;
+				CHECK(genEco.getSurfaceContextRegion(ecoGrid, ecoCtxs), "ecological SurfaceContext region succeeds");
+				for (const auto &c : ecoCtxs)
+				{
+					if (c.surfaceBiome != c.biome) sawEcoBorrow = true;
+					if (c.sediment) sawSediment = true;
+				}
+			}
+			if (!sawSediment)
+			{
+				// Seed-42 badlands/desert river at (800, -1756) has low humidity (< 0.25)
+				// and active riparian banks (river < -0.90) that deposit sediment.
+				const BiomeRegionGrid aridRiverGrid = makeBiomeRegionGrid(800.f, -1756.f, 1.f, 64, 64);
+				std::vector<TerrainGenerator::SurfaceContext> aridCtxs;
+				CHECK(gen42.getSurfaceContextRegion(aridRiverGrid, aridCtxs), "arid riverbank SurfaceContext region succeeds");
+				for (const auto &c : aridCtxs)
+					if (c.sediment) sawSediment = true;
+			}
+		}
+		CHECK(sawElevatedWater, "SurfaceContext captures elevated river effectiveWaterLevel > SEA_LEVEL");
+		CHECK(sawEcoBorrow, "SurfaceContext captures real ecological surfaceBiome transitions");
+		CHECK(sawSediment, "SurfaceContext captures real riverbank sediment deposits");
 	}
 
 	// 8. Worker cache accounting includes geology stencil and stays well within 256 KiB.

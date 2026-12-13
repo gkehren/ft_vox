@@ -322,14 +322,43 @@ public:
                               const BiomeCancelCheck &shouldCancel = {},
                               BiomeRegionStats *outStats = nullptr) const;
 
-  // Canonical solid terrain surface block at (worldX, worldZ) using the same
-  // getVoxelTypeAt path as chunk generation (terrestrial surface on dry columns,
-  // underwater substrate at postErosionHeight when submerged; excludes 3D caves
-  // and vegetation).
+  // Canonical 2D surface composition context matching chunk generation
+  // (extSurfaceBiomes, surfaceMaterial, surfaceWaterLevel, and exact 1-block
+  // cardinal slope). Independent of map step/resolution and map/tile borders.
+  struct SurfaceContext
+  {
+    BiomeType biome{BIOME_PLAINS};
+    BiomeType surfaceBiome{BIOME_PLAINS};
+    bool sediment{false};
+    bool hasSurfacePerturbation{false}; // true iff 3D surface noise perturbs density at this column
+    int postErosionHeight{SEA_LEVEL};
+    int waterLevel{0};                  // Diagnostic water level (TerrainSample::waterLevel)
+    int effectiveWaterLevel{SEA_LEVEL}; // Generator water level (surfaceWaterLevel)
+    float temperature{0.0f};
+    float humidity{0.0f};
+    float slope{0.0f};                  // Exact 1-block cardinal max |delta H|
+    worldgen::GeologySample geology{};
+  };
+
+  SurfaceContext sampleSurfaceContext(int worldX, int worldZ) const;
+  bool getSurfaceContextRegionTile(const BiomeRegionGrid &grid, const BiomeRegionTile &tile,
+                                   std::vector<SurfaceContext> &outContexts,
+                                   BiomeRegionScratch *scratch = nullptr,
+                                   const BiomeCancelCheck &shouldCancel = {},
+                                   BiomeRegionStats *outStats = nullptr) const;
+  bool getSurfaceContextRegion(const BiomeRegionGrid &grid,
+                               std::vector<SurfaceContext> &outContexts,
+                               BiomeRegionScratch *scratch = nullptr,
+                               const BiomeCancelCheck &shouldCancel = {},
+                               BiomeRegionStats *outStats = nullptr) const;
+
+  // Canonical solid terrain surface block at (worldX, worldZ) using the exact
+  // getVoxelTypeAt path and 2D context of chunk generation (dry surface on land,
+  // underwater substrate at postErosionHeight when submerged; excludes 3D
+  // surface perturbation, caves, ores, and vegetation/props).
   TextureType sampleSurfaceBlock(int worldX, int worldZ,
-                                 const TerrainSample &sample,
-                                 const worldgen::GeologySample &geology,
-                                 float slope) const;
+                                 const SurfaceContext &ctx) const;
+  TextureType sampleSurfaceBlock(int worldX, int worldZ) const;
 
   // Batch biome sampling for map visualization. `grid` is the single source
   // of truth for the pixel <-> world <-> voxel-column mapping (see
@@ -494,7 +523,11 @@ private:
       const TerrainColumnBuffers &buffers,
       int extIndex, int x, int z) const;
 
-  template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+  SurfaceContext evaluateSurfaceContextAt(
+      const TerrainColumnBuffers &buffers,
+      int extIndex, int stride, int x, int z) const;
+
+  template <int Halo = 2, typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
   bool sampleRegionTileImpl(const BiomeRegionGrid &grid,
                             const BiomeRegionTile &tile,
                             std::vector<OutElem> &out,
@@ -514,6 +547,13 @@ private:
     BiomeType community;
     bool sediment{false};
   };
+  static BiomeType resolveSurfaceBiome(
+      BiomeType biome, int height, float altitude,
+      float temperature, float humidity, float erosion,
+      float flora, float weirdness, uint32_t hash);
+  static SurfaceMaterial resolveSurfaceMaterial(
+      BiomeType biome, BiomeType surfaceBiome, int height,
+      float humidity, float river, uint32_t hash);
   static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);

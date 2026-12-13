@@ -796,18 +796,47 @@ inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
 
 } // namespace
 
+BiomeType TerrainGenerator::resolveSurfaceBiome(
+    BiomeType biome, int height, float altitude,
+    float temperature, float humidity, float erosion,
+    float flora, float weirdness, uint32_t hash)
+{
+  const auto &cfg = getBiomeConfig(biome);
+  const auto low = biome == BIOME_MOUNTAINS
+      ? worldgen::lowland(temperature, humidity, erosion, flora, weirdness, altitude, SEA_LEVEL)
+      : biome;
+  const float mountain = cfg.hasSnow || cfg.palette == worldgen::Palette::Marine || biome == BIOME_VOLCANIC
+      ? 0.f : worldgen::mountainWeight(temperature, altitude);
+  const auto edge = worldgen::ecotone(low, humidity, erosion, flora);
+  const auto &other = getBiomeConfig(edge.neighbor);
+  if (height <= SEA_LEVEL + 2 ||
+      !worldgen::canExchangeSurface(cfg.palette, cfg.hasSnow, other.palette, other.hasSnow))
+    return biome;
+  return float(hash >> 16) < mountain * 65536.f ? BIOME_MOUNTAINS
+      : float(hash & 0xffffu) < edge.weight * 65536.f ? edge.neighbor : low;
+}
+
+TerrainGenerator::SurfaceMaterial TerrainGenerator::resolveSurfaceMaterial(
+    BiomeType biome, BiomeType surfaceBiome, int height,
+    float humidity, float river, uint32_t hash)
+{
+  if (river < -0.90f && humidity < 0.25f && height < 150)
+  {
+    const auto &cfg = getBiomeConfig(biome);
+    if (!cfg.hasSnow && cfg.palette != worldgen::Palette::Marine &&
+        hash % 5u != 0u)
+      return {surfaceBiome, true};
+  }
+  return {surfaceBiome, false};
+}
+
 // A sediment veneer changes only the top block. Community stays intact.
 TerrainGenerator::SurfaceMaterial TerrainGenerator::surfaceMaterial(int i, int x, int z, int seed)
 {
   const auto &b = s_genBuffers;
-  if (b.river[i] < -0.90f && b.humidity[i] < 0.25f && b.extHeights[i] < 150)
-  {
-    const auto &cfg = TerrainGenerator::getBiomeConfig(b.extBiomes[i]);
-    if (!cfg.hasSnow && cfg.palette != worldgen::Palette::Marine &&
-        treeHash(x, z, seed + 35000) % 5u != 0u)
-      return {b.extSurfaceBiomes[i], true};
-  }
-  return {b.extSurfaceBiomes[i]};
+  const uint32_t hash = treeHash(x, z, seed + 35000);
+  return resolveSurfaceMaterial(b.extBiomes[i], b.extSurfaceBiomes[i],
+                                b.extHeights[i], b.humidity[i], b.river[i], hash);
 }
 
 TerrainGenerator &TerrainGenerator::getThreadLocal(int seed)
@@ -1039,15 +1068,18 @@ worldgen::GeologySample TerrainGenerator::sampleGeology(int worldX, int worldZ) 
 }
 
 TextureType TerrainGenerator::sampleSurfaceBlock(int worldX, int worldZ,
-                                                 const TerrainSample &sample,
-                                                 const worldgen::GeologySample &geology,
-                                                 float slope) const
+                                                 const SurfaceContext &ctx) const
 {
-  return getVoxelTypeAt(worldX, sample.postErosionHeight, worldZ,
-                        sample.postErosionHeight, sample.biome,
-                        sample.temperature, sample.humidity, slope,
-                        0.0f, SurfaceMaterial{sample.biome, false},
-                        sample.waterLevel, geology);
+  return getVoxelTypeAt(worldX, ctx.postErosionHeight, worldZ,
+                        ctx.postErosionHeight, ctx.biome,
+                        ctx.temperature, ctx.humidity, ctx.slope,
+                        0.0f, SurfaceMaterial{ctx.surfaceBiome, ctx.sediment},
+                        ctx.effectiveWaterLevel, ctx.geology);
+}
+
+TextureType TerrainGenerator::sampleSurfaceBlock(int worldX, int worldZ) const
+{
+  return sampleSurfaceBlock(worldX, worldZ, sampleSurfaceContext(worldX, worldZ));
 }
 
 size_t TerrainGenerator::provinceCacheBytes()
@@ -1564,13 +1596,9 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
 
       const uint32_t hash = treeHash(chunkX + extX - EXT_CORE_OFFSET,
                                      chunkZ + extZ - EXT_CORE_OFFSET, m_seed + 35000);
-      auto &surface = s_genBuffers.extSurfaceBiomes[extIndex];
-      surface = biome;
-      if (height <= SEA_LEVEL + 2 ||
-          !worldgen::canExchangeSurface(cfg.palette, cfg.hasSnow, other.palette, other.hasSnow))
-        continue;
-      surface = float(hash >> 16) < mountain * 65536.f ? BIOME_MOUNTAINS
-          : float(hash & 0xffffu) < edge.weight * 65536.f ? edge.neighbor : low;
+      s_genBuffers.extSurfaceBiomes[extIndex] = resolveSurfaceBiome(
+          biome, height, altitude, t, wet, erosion, flora,
+          weirdnessResults[extIndex], hash);
     }
   }
 
@@ -1972,6 +2000,102 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
           geo.landFactor, geo.shelfFactor};
 }
 
+TerrainGenerator::SurfaceContext TerrainGenerator::evaluateSurfaceContextAt(
+    const TerrainColumnBuffers &buffers,
+    int extIndex, int stride, int x, int z) const
+{
+  auto roundHeight = [](float v) {
+    return std::clamp(static_cast<int>(std::round(v)),
+                      1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
+  };
+  const BiomeType biome = evaluateBiomeAt(buffers, extIndex);
+  const float altitude = buffers.heightMap[extIndex];
+  const int height = roundHeight(altitude);
+  const float t = std::clamp(buffers.temperature[extIndex], -1.0f, 1.0f);
+  const float wet = std::clamp(buffers.humidity[extIndex], -1.0f, 1.0f);
+  const float riverVal = buffers.river[extIndex];
+  const int diagWaterLevel = riverVal > 0.f ? static_cast<int>(riverVal)
+      : (height < SEA_LEVEL ? SEA_LEVEL : 0);
+  const int effWaterLevel = std::max(SEA_LEVEL, static_cast<int>(riverVal));
+
+  const uint32_t hash = treeHash(x, z, m_seed + 35000);
+  const BiomeType surfaceBiome = resolveSurfaceBiome(
+      biome, height, altitude, t, wet,
+      buffers.erosion[extIndex], buffers.peaksValleys[extIndex],
+      buffers.weirdness[extIndex], hash);
+  const SurfaceMaterial mat = resolveSurfaceMaterial(
+      biome, surfaceBiome, height, buffers.humidity[extIndex], riverVal, hash);
+
+  const int hL = roundHeight(buffers.heightMap[extIndex - 1]);
+  const int hR = roundHeight(buffers.heightMap[extIndex + 1]);
+  const int hD = roundHeight(buffers.heightMap[extIndex - stride]);
+  const int hU = roundHeight(buffers.heightMap[extIndex + stride]);
+  const float slope = static_cast<float>(std::max({
+      std::abs(hL - height), std::abs(hR - height),
+      std::abs(hD - height), std::abs(hU - height)
+  }));
+
+  const bool hasPerturb = (riverVal == 0.f) &&
+      (getBiomeConfig(biome).surfacePerturbAmp > 0.f);
+
+  return SurfaceContext{
+      biome,
+      mat.community,
+      mat.sediment,
+      hasPerturb,
+      height,
+      diagWaterLevel,
+      effWaterLevel,
+      t,
+      wet,
+      slope,
+      sampleGeology(x, z)};
+}
+
+TerrainGenerator::SurfaceContext TerrainGenerator::sampleSurfaceContext(int worldX, int worldZ) const
+{
+  // Halo = 3 (7x7 window) ensures the center column AND all 4 cardinal
+  // neighbors have at least 2 cells of erosion halo, matching generateChunk.
+  constexpr int HALO = 3;
+  constexpr int EXT_W = 1 + 2 * HALO;
+  constexpr int EXT_H = 1 + 2 * HALO;
+  constexpr int EXT_COUNT = EXT_W * EXT_H;
+
+  std::array<float, EXT_COUNT> cont;
+  std::array<float, EXT_COUNT> erosion;
+  std::array<float, EXT_COUNT> pv;
+  std::array<float, EXT_COUNT> ridge;
+  std::array<float, EXT_COUNT> temp;
+  std::array<float, EXT_COUNT> humid;
+  std::array<float, EXT_COUNT> weird;
+  std::array<float, EXT_COUNT> river;
+  std::array<float, EXT_COUNT> heightMap;
+  std::array<float, EXT_COUNT> erosionTemp;
+
+  TerrainColumnBuffers buffers{
+      .continental = cont.data(),
+      .erosion = erosion.data(),
+      .peaksValleys = pv.data(),
+      .ridge = ridge.data(),
+      .temperature = temp.data(),
+      .humidity = humid.data(),
+      .weirdness = weird.data(),
+      .river = river.data(),
+      .heightMap = heightMap.data(),
+      .erosionTemp = erosionTemp.data()};
+
+  const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
+  const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
+
+  sampleTerrainColumnFields(buffers, extStartX, extStartZ, EXT_W, EXT_H);
+  calculateTerrainHeights(buffers, EXT_W, EXT_H);
+  applyCanonicalErosion(buffers.heightMap, EXT_W, EXT_H, buffers.erosionTemp);
+  shapeRivers(buffers, worldX - HALO, worldZ - HALO, EXT_W, EXT_H);
+
+  constexpr int centerIndex = HALO * EXT_W + HALO;
+  return evaluateSurfaceContextAt(buffers, centerIndex, EXT_W, worldX, worldZ);
+}
+
 TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, int worldZ) const
 {
   constexpr int HALO = 2;
@@ -2069,7 +2193,7 @@ TerrainGenerator::buildBiomeRegionPlan(const BiomeRegionGrid &grid)
   return plan;
 }
 
-template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+template <int Halo, typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
 bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
                                             const BiomeRegionTile &tile,
                                             std::vector<OutElem> &out,
@@ -2164,7 +2288,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
         const int denseZ = col.y - denseStartZ;
         out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
             static_cast<size_t>(xi)] =
-            evalDense(buffers, denseZ * denseW + denseX, col.x, col.y);
+            evalDense(buffers, denseZ * denseW + denseX, denseW, col.x, col.y);
       }
     }
   };
@@ -2180,7 +2304,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
   const int64_t spanX = maxWorldX - minWorldX + 1;
   const int64_t spanZ = maxWorldZ - minWorldZ + 1;
 
-  constexpr int HALO = 2;
+  constexpr int HALO = Halo;
   const int64_t denseWidth = spanX + 2 * HALO;
   const int64_t denseHeight = spanZ + 2 * HALO;
   const int64_t totalDensePoints = denseWidth * denseHeight;
@@ -2348,9 +2472,9 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
                                           const BiomeCancelCheck &shouldCancel,
                                           BiomeRegionStats *outStats) const
 {
-  return sampleRegionTileImpl(
+  return sampleRegionTileImpl<2>(
       grid, tile, outBiomes, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx, int, int) {
+      [this](const TerrainColumnBuffers &buffers, int idx, int, int, int) {
         return evaluateBiomeAt(buffers, idx);
       },
       [this](int wx, int wz) {
@@ -2365,9 +2489,9 @@ bool TerrainGenerator::getTerrainSampleRegionTile(const BiomeRegionGrid &grid,
                                                   const BiomeCancelCheck &shouldCancel,
                                                   BiomeRegionStats *outStats) const
 {
-  return sampleRegionTileImpl(
+  return sampleRegionTileImpl<2>(
       grid, tile, outSamples, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx, int x, int z) {
+      [this](const TerrainColumnBuffers &buffers, int idx, int, int x, int z) {
         return evaluateSampleAt(buffers, idx, x, z);
       },
       [this](int wx, int wz) {
@@ -2383,6 +2507,33 @@ bool TerrainGenerator::getTerrainSampleRegion(const BiomeRegionGrid &grid,
 {
   return getTerrainSampleRegionTile(grid, {0, 0, grid.width, grid.height},
                                     outSamples, scratch, shouldCancel, outStats);
+}
+
+bool TerrainGenerator::getSurfaceContextRegionTile(const BiomeRegionGrid &grid,
+                                                   const BiomeRegionTile &tile,
+                                                   std::vector<SurfaceContext> &outContexts,
+                                                   BiomeRegionScratch *scratch,
+                                                   const BiomeCancelCheck &shouldCancel,
+                                                   BiomeRegionStats *outStats) const
+{
+  return sampleRegionTileImpl<3>(
+      grid, tile, outContexts, scratch, shouldCancel, outStats,
+      [this](const TerrainColumnBuffers &buffers, int idx, int stride, int x, int z) {
+        return evaluateSurfaceContextAt(buffers, idx, stride, x, z);
+      },
+      [this](int wx, int wz) {
+        return sampleSurfaceContext(wx, wz);
+      });
+}
+
+bool TerrainGenerator::getSurfaceContextRegion(const BiomeRegionGrid &grid,
+                                               std::vector<SurfaceContext> &outContexts,
+                                               BiomeRegionScratch *scratch,
+                                               const BiomeCancelCheck &shouldCancel,
+                                               BiomeRegionStats *outStats) const
+{
+  return getSurfaceContextRegionTile(grid, {0, 0, grid.width, grid.height},
+                                     outContexts, scratch, shouldCancel, outStats);
 }
 
 // =============================================

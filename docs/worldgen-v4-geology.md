@@ -78,7 +78,35 @@ render-free geological model exposed through
   exposure, altitude (smooth wavy snow line with steep alpine cliff rock
   exposure), and local moisture/water.
 
-## Diagnostic maps (`WorldgenAnalyzer`)
+## Diagnostic maps (`WorldgenAnalyzer`) & `sampleSurfaceBlock()` contract
+
+`TerrainGenerator::sampleSurfaceContext(x, z)` and `getSurfaceContextRegion()`
+evaluate a canonical 2D `SurfaceContext` using `Halo = 3` (ensuring the center
+column and all 4 immediate cardinal neighbors have ≥2 cells of erosion halo,
+matching `generateChunk()`). This guarantees that `SurfaceContext` — including
+owner `biome`, ecological community `surfaceBiome` (`extSurfaceBiomes`),
+riverbank `sediment` (`surfaceMaterial`), generator `effectiveWaterLevel`
+(`surfaceWaterLevel`, distinct from diagnostic `TerrainSample::waterLevel`),
+`hasSurfacePerturbation`, exact 1-block cardinal `slope`, and `geology` — is
+**100% independent of map resolution/step, pixel position, and map/tile borders**.
+`TerrainGenerator::sampleSurfaceBlock(x, z, ctx)` delegates directly to
+`getVoxelTypeAt(..., density = 0.0f)` with that exact context (zero duplicated
+material rules).
+
+**2D vs 3D volumetric limits:** `sampleSurfaceBlock()` represents the canonical
+2D solid terrain surface (dry surface at `postErosionHeight` on land; underwater
+substrate at `postErosionHeight` when submerged). It intentionally excludes 3D
+surface noise perturbation (`hasSurfacePerturbation`, e.g. mountains/badlands
+overhangs where `density != 0` at `y = postErosionHeight`), 3D caves/ravines,
+ores, and surface vegetation/boulders. When `--chunks N` is enabled,
+`voxel_audit_exact.surface_material_vs_chunk_parity` classifies every audited
+interior column against real generated chunk voxels at `y = ctx.postErosionHeight`:
+- Seed `1337` (256 cols): `219` exact matches (`85.55%`), `34` 3D-perturbation
+  divergences, `2` cave divergences, `0` decoration divergences, `1` remaining
+  mismatch (`0.39%`, e.g. surface boulder rock overwrite).
+- Seed `42` (256 cols): `148` exact matches (`57.81%`), `99` 3D-perturbation
+  divergences, `2` cave divergences, `0` decoration divergences, `7` remaining
+  mismatches (`2.73%`).
 
 The analyzer writes three distinct geological/material diagnostics:
 
@@ -86,17 +114,31 @@ The analyzer writes three distinct geological/material diagnostics:
 |---|---|
 | `geology.png` | Smooth `C²` geological province weights and transitions (shaded by terrain hillshade; water dimmed). |
 | `potential_lithology.png` | Potential regional bedrock/strata (`badlandsStrataAt` / `rockStrataAt` at `density=0, exposedCliff=true`) independent of soil/snow cover; water masked. |
-| `materials.png` | Effective solid terrain surface material via canonical `TerrainGenerator::sampleSurfaceBlock()` (same `getVoxelTypeAt` path as chunk generation, excluding 3D caves and vegetation). Terrestrial columns show actual surface soils/snow/ice/strata/exposed rock; submerged columns show the canonical underwater substrate (`SAND`/`GRAVEL`/`CLAY`/`MUD`) blended with depth-attenuated water/ice tint. Uses exact 1-block cardinal slope at `step=1` and grid gradient at `step>1` (zero extra terrain queries at macro scale). When `--chunks N` is enabled, `voxel_audit_exact.surface_material_vs_chunk_parity` validates `sampleSurfaceBlock()` directly against generated chunk voxels (`85.55%` exact match on seed 1337, `72.27%` on seed 42; deltas are vegetation/boulders/3D surface perturbation). |
+| `materials.png` | Effective solid terrain surface material via canonical `getSurfaceContextRegion()` + `sampleSurfaceBlock()`. Terrestrial columns show actual surface soils/snow/ice/strata/exposed rock; submerged columns show the canonical underwater substrate (`SAND`/`GRAVEL`/`CLAY`/`MUD`) blended with depth-attenuated water/ice tint. Hillshade uses grid gradient independently of the exact 1-block `ctx.slope` used for material selection. |
 
-| Macro geology provinces (seed 1337, 16 km) | Potential lithology (seed 1337, 16 km) | Effective terrain materials (seed 1337, 16 km) |
-|---|---|---|
-| ![Macro geology provinces](images/worldgen-v4-geology/macro-1337-geology.png) | ![Macro potential lithology](images/worldgen-v4-geology/macro-1337-potential-lithology.png) | ![Macro effective terrain materials](images/worldgen-v4-geology/macro-1337-materials.png) |
+| Macro geology provinces (seed 1337, 16 km) | Potential lithology (seed 1337, 16 km) |
+|---|---|
+| ![Macro geology provinces](images/worldgen-v4-geology/macro-1337-geology.png) | ![Macro potential lithology](images/worldgen-v4-geology/macro-1337-potential-lithology.png) |
 
-## Visual before/after comparisons (v7 vs v8)
+**Effective terrain materials before/after (identical canonical `SurfaceContext` semantics, seed 1337, 16 km):**
 
-Adaptive Vulkan captures (`RTX 4070 Ti`, `640 × 360`, `voxel_ok=true`, `medium=air`)
-at identical seeds, coordinates, and camera angles comparing v7 (`101db8d`, pre-Phase F,
-which inherited v3's column-hashed badlands and uniform speckled stone) against v8:
+| Before: v7 (`101db8d`) | After: v8 (Phase F) |
+|---|---|
+| ![Macro materials v7](images/worldgen-v4-geology/macro-1337-materials-v7.png) | ![Macro materials v8](images/worldgen-v4-geology/macro-1337-materials.png) |
+
+## Visual before/after comparisons (v3 baseline & v7 vs v8)
+
+Against the [v3 baseline](worldgen-v4-baseline.md)
+([`fixed_camera_views_v3.png`](images/worldgen-v3-baseline/fixed_camera_views_v3.png)),
+where terrain relief was constrained (land p95 Y=120), badlands bands broke on
+every column (`colHash & 7u`), and exposed mountain rock was uniform grey stone
+with 2% per-voxel speckles, v8 combines v4's continental/alpine relief with
+regionally coherent geological provinces and strata. Because v4 Phases B–E
+changed continental geography and mountain heights compared to v3, the exact
+side-by-side camera comparisons below pair **v7 (`101db8d`)** (which retains
+v3's material/strata rules on v4 relief) against **v8** at identical seeds,
+coordinates, and adaptive camera angles (`RTX 4070 Ti`, `640 × 360`,
+`voxel_ok=true`, `medium=air`):
 
 | Landscape (seed, camera) | Before (v7) | After (v8) |
 |---|---|---|
@@ -137,16 +179,17 @@ which inherited v3's column-hashed badlands and uniform speckled stone) against 
 
 ## Measured CPU cost and memory
 
-Seed `1337`, Windows x64 Release (`--analyze-perf`, nearest-rank quantiles):
+Seed `1337`, Windows x64 Release (`--analyze-perf`, nearest-rank quantiles; two
+consecutive uncontended runs to separate OS scheduling jitter from regression):
 
-| Metric | Soft / Hard Target | Initial PR #364 | Final v8 |
+| Metric | Soft / Hard Target | `18faa04` | Final v8 (Run 1 / Run 2) |
 |---|---:|---:|---:|
-| Cold / warm chunk p50 (ms) | 1.85 / 1.75 (2.25 / 2.10) | 1.642 / 1.617 | **1.710 / 1.680** |
-| Dispersed pass1 p95 / p99 (ms) | 2.50 / 3.00 (3.10 / 3.75) | 2.278 / 2.728 | **2.294 / 3.175** |
-| Warm biome point p50 / p95 (µs) | 6 / 8 (10 / 15) | 4.4 / 5.1 | **4.4 / 5.4** |
-| Cold biome point p95 (µs) | 90 (150) | 48.3 | **72.2** |
-| Dense biome map p95 cold / warm (ms) | 16 (25) | 13.584 / 11.858 | **10.709 / 10.118** |
-| Tiled biome map (zoom 0.10) p95 cold / warm (ms) | 950 (1,250) | 869.5 / 857.8 | **877.5 / 839.3** |
+| Cold / warm chunk p50 (ms) | 1.85 / 1.75 (2.25 / 2.10) | 1.710 / 1.680 | **1.749 / 1.740** · **1.838 / 1.847** |
+| Dispersed pass1 p95 / p99 (ms) | 2.50 / 3.00 (3.10 / 3.75) | 2.294 / 3.175 | **2.663 / 3.179** · **2.427 / 2.728** |
+| Warm biome point p50 / p95 (µs) | 6 / 8 (10 / 15) | 4.4 / 5.4 | **4.5 / 6.2** · **4.4 / 5.7** |
+| Cold biome point p95 (µs) | 90 (150) | 72.2 | **58.1** · **49.1** |
+| Dense biome map p95 cold / warm (ms) | 16 (25) | 10.709 / 10.118 | **10.311 / 10.730** · **12.721 / 12.966** |
+| Tiled biome map (zoom 0.10) p95 cold / warm (ms) | 950 (1,250) | 877.5 / 839.3 | **970.7 / 969.7** · **975.2 / 967.0** |
 | Worker caches total (bytes) | 256 KiB (512 KiB) | 78,604 | **78,604** (drainage 77,824 + province 264 + geology 516) |
 
 ## Reproduction
