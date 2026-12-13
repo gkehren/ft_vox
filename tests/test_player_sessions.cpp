@@ -502,7 +502,7 @@ void testRemovalIsolation(ThreadPool &pool)
 	CoutSilencer silence;
 	sim::GameSimulation sim(&pool);
 	sim::GameSimulation::Config cfg;
-	cfg.seed = 1337;
+	cfg.seed = 20; // dry v7 spawn for a grounded pickup
 	const glm::dvec3 boot = sim.initialize(cfg, glm::dvec3(8.0, 100.0, 8.0));
 	sim.bootstrapTerrain(boot);
 	sim.finalizePlayerSpawn(boot);
@@ -790,7 +790,7 @@ void testPickupActorAware(ThreadPool &pool)
 	CoutSilencer silence;
 	sim::GameSimulation sim(&pool);
 	sim::GameSimulation::Config cfg;
-	cfg.seed = 1337;
+	cfg.seed = 20; // dry v7 spawn for a grounded pickup
 	const glm::dvec3 boot = sim.initialize(cfg, glm::dvec3(8.0, 100.0, 8.0));
 	sim.bootstrapTerrain(boot);
 	sim.finalizePlayerSpawn(boot);

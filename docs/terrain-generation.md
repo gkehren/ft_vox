@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for Worldgen v4, generator version 6.
-See [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
+This document is the implementation reference for Worldgen v4, generator version 7.
+See [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
@@ -139,7 +139,7 @@ height, so canonical queries cannot develop seams.
   real sub-sea water floor), and volcanic cones.
 - **Rivers** use `worldgen::Drainage` and `TerrainGenerator::shapeRivers`
   for the same channel floor and water level in chunks, point queries and
-  biome maps. [Regional drainage](river-drainage-plan.md) describes the
+  biome maps. [Regional drainage](worldgen-v4-hydrology.md) describes the
   routing rules and diagnostic atlas.
 - **Surface palettes**: each `BiomeConfig` carries a `worldgen::Palette` and a
   `worldgen::Decoration` set. Continuous affinities blend color and select the surface

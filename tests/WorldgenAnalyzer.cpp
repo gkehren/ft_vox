@@ -19,6 +19,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <map>
 #include <queue>
 #include <sstream>
 #include <string>
@@ -165,11 +166,7 @@ int chunkVoxelIndex(int x, int y, int z)
 
 bool isActiveDrainageNode(const worldgen::DrainageNode &n)
 {
-	if (n.elevation <= TerrainGenerator::SEA_LEVEL)
-		return false;
-	if (n.flow == 1 && (n.terminal() || (n.hash & 3u) != 0u))
-		return false;
-	return true;
+	return n.active(TerrainGenerator::SEA_LEVEL);
 }
 
 const char *connectivityStatusName(ConnectivityStatus s)
@@ -588,7 +585,7 @@ ConnectedComponentSummary computeLabelComponents(
 }
 
 FlowSaturationSummary computeActiveFlowSaturation(
-	const std::array<size_t, 7> &activeHistogram, int flowCapValue)
+	const std::array<size_t, worldgen::catchmentCap + 1> &activeHistogram, int flowCapValue)
 {
 	FlowSaturationSummary out{};
 	out.flowCapValue = flowCapValue;
@@ -623,10 +620,10 @@ bool checkRasterLinkConnectivity(
 	if (startLevel < targetLevel || startLevel <= 0)
 		return false;
 
-	const int xLo = std::max(0, std::min(axPx, bxPx) - 17);
-	const int xHi = std::min(width - 1, std::max(axPx, bxPx) + 17);
-	const int zLo = std::max(0, std::min(azPx, bzPx) - 17);
-	const int zHi = std::min(height - 1, std::max(azPx, bzPx) + 17);
+	const int xLo = std::max(0, std::min(axPx, bxPx) - 52);
+	const int xHi = std::min(width - 1, std::max(axPx, bxPx) + 52);
+	const int zLo = std::max(0, std::min(azPx, bzPx) - 52);
+	const int zHi = std::min(height - 1, std::max(azPx, bzPx) + 52);
 	const int bw = xHi - xLo + 1;
 	const int bh = zHi - zLo + 1;
 	std::vector<int> bestSeen(static_cast<size_t>(bw) * static_cast<size_t>(bh), -1);
@@ -853,6 +850,88 @@ uint64_t queryProcessPeakRssBytes()
 #endif
 }
 
+// Only count the stage component touching the sink. Bound incoming
+// aprons by the maximum radial support of this basin.
+// Returns ok=false if the canonical sample query fails so callers never
+// treat an unavailable query as a genuinely empty (0-area) basin.
+LakeMeasurement measureLake(
+	TerrainGenerator &gen, const worldgen::DrainageNode &n,
+	const TerrainGenerator::BiomeCancelCheck &shouldCancel)
+{
+	const int radius = int(std::ceil(n.radius() * 1.30f));
+	const int side = 2 * (radius + 1); // even grids put the center on a column
+	const auto grid = makeBiomeRegionGrid(float(n.x), float(n.z), 1.f, side, side);
+	if (!grid.valid())
+		return {};
+	std::vector<TerrainGenerator::TerrainSample> cols;
+	if (!gen.getTerrainSampleRegion(grid, cols, nullptr, shouldCancel) ||
+		cols.size() != static_cast<size_t>(side) * static_cast<size_t>(side))
+		return {};
+	const auto first = grid.columnAt(0, 0);
+	const int startX = n.x - first.x;
+	const int startZ = n.z - first.y;
+	if (startX < 0 || startX >= side || startZ < 0 || startZ >= side)
+		return {};
+	std::queue<int> pending;
+	pending.push(startZ * side + startX);
+	int area = 0, depth = 0;
+	while (!pending.empty())
+	{
+		const int i = pending.front();
+		pending.pop();
+		auto &col = cols[static_cast<size_t>(i)];
+		const int x = i % side, z = i / side;
+		const int dx = first.x + x - n.x, dz = first.y + z - n.z;
+		if (col.waterLevel != n.level || !isRiverBiome(col.biome) ||
+			dx * dx + dz * dz > radius * radius)
+			continue;
+		col.waterLevel = 0;
+		++area;
+		depth = std::max(depth, n.level - col.postErosionHeight);
+		if (x) pending.push(i - 1);
+		if (z) pending.push(i - side);
+		if (x + 1 < side) pending.push(i + 1);
+		if (z + 1 < side) pending.push(i + side);
+	}
+	return {true, area, depth};
+}
+
+void recordTerminalLakeMeasurement(
+	HydrologyMetrics &hyd, std::vector<double> &areas, std::vector<double> &depths,
+	const LakeMeasurement &m)
+{
+	++hyd.inlandTerminalLakes;
+	if (!m.ok)
+	{
+		++hyd.lakeMeasurementsFailed;
+		return;
+	}
+	++hyd.lakeMeasurementsSucceeded;
+	if (m.area == 0)
+		++hyd.lakeMeasurementsEmpty;
+	areas.push_back(static_cast<double>(m.area));
+	depths.push_back(static_cast<double>(m.depth));
+}
+
+void recordChainLakeArrival(HydrologyMetrics &hyd, const LakeMeasurement &m)
+{
+	if (!m.ok)
+		++hyd.chainsToUnmeasuredLake;
+	else if (m.area >= 2000)
+		++hyd.chainsToConnectedLake;
+}
+
+std::string classifyLakeMeasurementStatus(const HydrologyMetrics &hyd)
+{
+	if (hyd.inlandTerminalLakes == 0 && hyd.chainsToUnmeasuredLake == 0)
+		return "none";
+	if (hyd.lakeMeasurementsFailed == 0 && hyd.chainsToUnmeasuredLake == 0)
+		return "complete";
+	if (hyd.lakeMeasurementsSucceeded > 0)
+		return "partial";
+	return "unavailable";
+}
+
 bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::string &outError)
 {
 	if (!validateAnalyzerConfig(config, outError))
@@ -923,6 +1002,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	std::array<size_t, static_cast<size_t>(worldgen::Relief::Count)> domReliefCounts{};
 	std::array<double, static_cast<size_t>(worldgen::Relief::Count)> reliefWeightSums{};
 
+	std::vector<double> cuts, fills, areas, depths;
 	std::vector<double> heightsAll;
 	std::vector<double> heightsLand;
 	heightsAll.reserve(N);
@@ -958,6 +1038,10 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		if (isRiver)
 		{
 			++riverCount;
+			const auto pos = grid.columnAt(int(i % W), int(i / W));
+			const double delta = gen.sampleRelief(pos.x, pos.y).height - s.postErosionHeight;
+			cuts.push_back(std::max(0.0, delta));
+			fills.push_back(std::max(0.0, -delta));
 			riverMask[i] = 1;
 		}
 		if (!isOcean && s.waterLevel > 0)
@@ -1365,9 +1449,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	struct DrainageEdgeRecord
 	{
 		int ax, az, bx, bz;
-		int flow;
-		int drop;
-		bool toOcean;
+		int order;
 	};
 	std::vector<DrainageEdgeRecord> edgesToDraw;
 	std::vector<std::pair<int, int>> lakeMarkers;
@@ -1388,7 +1470,13 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		const int minCz = worldgen::drainageCell(outReport.worldMinZ);
 		const int maxCz = worldgen::drainageCell(outReport.worldMaxZ);
 
-		std::vector<double> reachDrops;
+		std::vector<double> nominalWidths, reachDrops;
+		std::map<std::pair<int,int>, LakeMeasurement> lakes;
+		auto basin = [&](const worldgen::DrainageNode &n) {
+			auto [it, fresh] = lakes.try_emplace(std::pair{n.x,n.z});
+			if (fresh) it->second = measureLake(gen,n);
+			return it->second;
+		};
 		std::vector<double> chainHops;
 		std::vector<double> chainBlocks;
 		size_t chainsToOcean = 0;
@@ -1405,17 +1493,19 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				++hyd.drainageCellsTotal;
 				if (n.elevation > TerrainGenerator::SEA_LEVEL)
 					++hyd.drainageCellsLand;
-				const int clampedFlow = std::clamp(n.flow, 0, kDrainageFlowCapV3);
+				const int clampedFlow = std::clamp(n.flow, 0, kDrainageFlowCap);
 				++hyd.flowHistogramAll[static_cast<size_t>(clampedFlow)];
 
 				if (!isActiveDrainageNode(n))
 				{
-					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.terminal() && n.flow == 1)
+					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.terminal())
 						++hyd.drySinks;
 					continue;
 				}
 
 				++hyd.activeNodes;
+				++hyd.dischargeHistogram[n.discharge];
+				hyd.openTarns += n.tarn();
 				++hyd.flowHistogramActive[static_cast<size_t>(clampedFlow)];
 
 				int activeInflow = 0;
@@ -1453,6 +1543,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					std::string termKind;
 					if (truncated)
 					{
+						++hyd.truncatedChains;
 						termKind = "truncated";
 					}
 					else if (cur.elevation <= TerrainGenerator::SEA_LEVEL)
@@ -1463,7 +1554,9 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					else
 					{
 						++chainsToInland;
-						termKind = (cur.flow > 1) ? "inland_terminal_lake" : "other";
+						recordChainLakeArrival(hyd, basin(cur));
+						if (cur.radius() >= 32.f) ++hyd.chainsToMajorLake;
+						termKind = (isActiveDrainageNode(cur)) ? "inland_terminal_lake" : "other";
 					}
 
 					// Deterministic longest-chain selection (P3-05):
@@ -1503,19 +1596,18 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 
 				if (n.terminal())
 				{
-					if (n.elevation > TerrainGenerator::SEA_LEVEL && n.flow > 1)
+					recordTerminalLakeMeasurement(hyd, areas, depths, basin(n));
+					lakeMarkers.emplace_back(n.x, n.z);
+					if (!hasTerminalLakePoi || n.radius() > bestLakeNode.radius())
 					{
-						++hyd.inlandTerminalLakes;
-						lakeMarkers.emplace_back(n.x, n.z);
-						if (!hasTerminalLakePoi || n.flow > bestLakeNode.flow)
-						{
-							hasTerminalLakePoi = true;
-							bestLakeNode = n;
-						}
+						hasTerminalLakePoi = true;
+						bestLakeNode = n;
 					}
 					continue;
 				}
 
+				++hyd.orders[n.order() - 1];
+				nominalWidths.push_back(2.0 * n.radius());
 				const auto d = gen.drainageNode(cx + n.dx, cz + n.dz);
 				++hyd.activeLinks;
 				const int drop = std::max(0, n.level - d.level);
@@ -1540,11 +1632,11 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					bestDropNode = n;
 				}
 
-				edgesToDraw.push_back({n.x, n.z, d.x, d.z, n.flow, drop, toOcean});
+				edgesToDraw.push_back({n.x, n.z, d.x, d.z, n.order()});
 
 				if (config.step == 1)
 				{
-					constexpr int kMargin = 16;
+					constexpr int kMargin = 52;
 					const int axPx = n.x - outReport.worldMinX;
 					const int azPx = n.z - outReport.worldMinZ;
 					const int bxPx = d.x - outReport.worldMinX;
@@ -1561,7 +1653,12 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			}
 		}
 
-		hyd.activeFlowSaturation = computeActiveFlowSaturation(hyd.flowHistogramActive, kDrainageFlowCapV3);
+		hyd.activeFlowSaturation = computeActiveFlowSaturation(hyd.flowHistogramActive, kDrainageFlowCap);
+		hyd.lakeArea = computeQuantiles(std::move(areas));
+		hyd.lakeDepth = computeQuantiles(std::move(depths));
+		hyd.excavation = computeQuantiles(std::move(cuts));
+		hyd.fill = computeQuantiles(std::move(fills));
+		hyd.nominalWidthBlocks = computeQuantiles(std::move(nominalWidths));
 		hyd.reachElevationDrop = computeQuantiles(std::move(reachDrops));
 		hyd.chainHops = computeQuantiles(std::move(chainHops));
 		hyd.chainLengthBlocks = computeQuantiles(std::move(chainBlocks));
@@ -1571,7 +1668,15 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				100.0 * static_cast<double>(chainsToOcean) / static_cast<double>(hyd.activeChains);
 			hyd.chainTerminatingInlandPct =
 				100.0 * static_cast<double>(chainsToInland) / static_cast<double>(hyd.activeChains);
+			if (hyd.chainsToUnmeasuredLake == 0)
+			{
+				hyd.chainReachingOceanOrConnectedLakeAvailable = true;
+				hyd.chainReachingOceanOrConnectedLakePct =
+					100.0 * static_cast<double>(chainsToOcean + hyd.chainsToConnectedLake) /
+					static_cast<double>(hyd.activeChains);
+			}
 		}
+		hyd.lakeMeasurementStatus = classifyLakeMeasurementStatus(hyd);
 		if (hyd.rasterLinksTested == 0)
 		{
 			hyd.rasterLinkConnectivityStatus = ConnectivityStatus::NoEligibleLinks;
@@ -1851,7 +1956,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 			if (!csv) { outError = "cannot open samples.csv"; return false; }
 			csv << "x,z,post_erosion_height,biome,relief,continentality,erosion,weirdness,"
 				   "temperature,humidity,water_level,region_id,geology_id,feature_mask,"
-				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor\n";
+				   "node_x,node_z,elevation,stage,rank,downstream_x,downstream_z,flow,terminal,uplift,fragmentation,land_factor,shelf_factor,runoff,discharge,active\n";
 			for (int z = 0; z < H; ++z)
 			{
 				for (int x = 0; x < W; ++x)
@@ -1874,7 +1979,8 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 						<< node.level << ',' << node.rank << ','
 						<< next.x << ',' << next.z << ',' << node.flow << ','
 						<< node.terminal() << ',' << s.uplift << ',' << s.fragmentation
-						<< ',' << s.landFactor << ',' << s.shelfFactor << '\n';
+						<< ',' << s.landFactor << ',' << s.shelfFactor << ',' << node.runoff
+						<< ',' << node.discharge << ',' << isActiveDrainageNode(node) << '\n';
 				}
 			}
 			if (!csv) { outError = "failed writing samples.csv"; return false; }
@@ -1967,17 +2073,14 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					glm::vec2(static_cast<float>(wx), static_cast<float>(wz)));
 				return {p.x, p.y};
 			};
-			const int minDrawFlow = (config.step >= 32) ? 4 : 1;
 			const int markerRadius = (config.step >= 32) ? 0 : ((config.step <= 16) ? 2 : 1);
 			for (const auto &e : edgesToDraw)
 			{
-				if (e.flow < minDrawFlow)
-					continue;
 				const auto [x0, y0] = toPx(e.ax, e.az);
 				const auto [x1, y1] = toPx(e.bx, e.bz);
-				const double t = std::clamp(double(e.flow - 1) / 5.0, 0.0, 1.0);
+				const double t = double(e.order - 1) / 3.0;
 				const auto col = lerpRgb({70, 175, 255}, {255, 215, 64}, t);
-				const int thickness = (e.flow >= 5 && config.step <= 16) ? 1 : 0;
+				const int thickness = (e.order >= 3 && config.step <= 16) ? 1 : 0;
 				drawLine(drainageImg, W, H, x0, y0, x1, y1, col, thickness);
 			}
 			for (const auto &[lxPos, lzPos] : lakeMarkers)
@@ -2048,7 +2151,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"surface_2d_grid\": \""
 	   << (r.config.step == 1 ? "exact_canonical_block_grid_post_erosion_2d" : "sampled_canonical_2d_approximation")
 	   << "\",\n"
-	   << "    \"drainage_graph\": \"exact_80x80_cell_graph_over_window\",\n"
+	   << "    \"drainage_graph\": \"exact_320x320_cell_graph_over_window\",\n"
 	   << "    \"chunk_voxels\": \""
 	   << (r.voxelAudit.enabled ? "exact_generated_chunk_voxels" : "not_run") << "\"\n"
 	   << "  },\n"
@@ -2137,6 +2240,27 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"cells_land\": " << h.drainageCellsLand << ",\n"
 	   << "      \"active_nodes\": " << h.activeNodes << ",\n"
 	   << "      \"active_links\": " << h.activeLinks << ",\n"
+	   << "      \"open_tarns\": " << h.openTarns << ",\n"
+	   << "      \"chains_to_connected_lake_ge_2000\": " << h.chainsToConnectedLake << ",\n"
+	   << "      \"chains_to_unmeasured_lake\": " << h.chainsToUnmeasuredLake << ",\n"
+	   << "      \"lake_measurement_status\": \"" << (h.lakeMeasurementStatus.empty() ? std::string("none") : jsonEscape(h.lakeMeasurementStatus)) << "\",\n"
+	   << "      \"lake_measurements_succeeded\": " << h.lakeMeasurementsSucceeded << ",\n"
+	   << "      \"lake_measurements_empty\": " << h.lakeMeasurementsEmpty << ",\n"
+	   << "      \"lake_measurements_failed\": " << h.lakeMeasurementsFailed << ",\n"
+	   << "      \"discharge_cap\": " << worldgen::dischargeCap << ",\n"
+	   << "      \"discharge_saturation_pct\": "
+	   << (h.activeNodes ? fmtNum(100.0 * h.dischargeHistogram.back() / h.activeNodes, 4) : "null") << ",\n"
+	   << "      \"discharge_histogram\": [";
+	for (size_t i = 0; i < h.dischargeHistogram.size(); ++i)
+		os << (i ? "," : "") << h.dischargeHistogram[i];
+	os << "],\n"
+	   << "      \"lake_area\": "; writeQuantilesJson(os,h.lakeArea,1); os << ",\n"
+	   << "      \"lake_depth\": "; writeQuantilesJson(os,h.lakeDepth,1); os << ",\n"
+	   << "      \"excavation\": "; writeQuantilesJson(os,h.excavation,2); os << ",\n"
+	   << "      \"fill\": "; writeQuantilesJson(os,h.fill,2); os << ",\n"
+	   << "      \"links_by_order\": [" << h.orders[0] << "," << h.orders[1] << "," << h.orders[2] << "," << h.orders[3] << "],\n"
+	   << "      \"chains_to_lake_radius_ge_32\": " << h.chainsToMajorLake << ",\n"
+	   << "      \"nominal_width_blocks\": "; writeQuantilesJson(os, h.nominalWidthBlocks, 2); os << ",\n"
 	   << "      \"headwaters\": " << h.headwaterNodes << ",\n"
 	   << "      \"confluences\": " << h.confluenceNodes << ",\n"
 	   << "      \"ocean_outlets\": " << h.oceanOutlets << ",\n"
@@ -2164,10 +2288,13 @@ std::string formatReportJson(const AnalyzerReport &r)
 	os << "\n      },\n"
 	   << "      \"reach_elevation_drop\": "; writeQuantilesJson(os, h.reachElevationDrop, 2); os << ",\n"
 	   << "      \"active_chains\": " << h.activeChains << ",\n"
+	   << "      \"truncated_chains\": " << h.truncatedChains << ",\n"
 	   << "      \"chain_hops\": "; writeQuantilesJson(os, h.chainHops, 2); os << ",\n"
 	   << "      \"chain_length_blocks\": "; writeQuantilesJson(os, h.chainLengthBlocks, 1); os << ",\n"
 	   << "      \"chain_reaching_ocean_pct\": " << fmtNum(h.chainReachingOceanPct, 3) << ",\n"
 	   << "      \"chain_terminating_inland_pct\": " << fmtNum(h.chainTerminatingInlandPct, 3) << ",\n"
+	   << "      \"chain_reaching_ocean_or_connected_lake_pct\": "
+	   << (h.chainReachingOceanOrConnectedLakeAvailable ? fmtNum(h.chainReachingOceanOrConnectedLakePct, 3) : std::string("null")) << ",\n"
 	   << "      \"longest_chain\": {\n"
 	   << "        \"present\": " << (h.longestChain.present ? "true" : "false") << ",\n"
 	   << "        \"truncated\": " << (h.longestChain.truncated ? "true" : "false") << ",\n"
@@ -2306,7 +2433,7 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "- **Provenance:** 2D surface = `"
 	   << (r.config.step == 1 ? "exact canonical block grid (post-erosion 2D)"
 							  : "sampled 2D approximation at step=" + std::to_string(r.config.step))
-	   << "`, drainage graph = `exact 80x80 cell graph`, chunk voxels = `"
+	   << "`, drainage graph = `exact 320x320 cell graph`, chunk voxels = `"
 	   << (r.voxelAudit.enabled ? "exact generated chunks" : "not run") << "`\n\n";
 
 	os << "## Coverage & Fragmentation (sampled 2D)\n\n"
@@ -2396,11 +2523,25 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << r.hydrology.headwaterNodes << " / " << r.hydrology.confluenceNodes << " / "
 	   << r.hydrology.oceanOutlets << " / " << r.hydrology.inlandTerminalLakes << " / "
 	   << r.hydrology.drySinks << " |\n"
-	   << "| Active flow histogram [1..6] | "
-	   << r.hydrology.flowHistogramActive[1] << " / " << r.hydrology.flowHistogramActive[2] << " / "
-	   << r.hydrology.flowHistogramActive[3] << " / " << r.hydrology.flowHistogramActive[4] << " / "
-	   << r.hydrology.flowHistogramActive[5] << " / " << r.hydrology.flowHistogramActive[6] << " |\n"
-	   << "| Active flow cap saturation (flow==" << r.hydrology.activeFlowSaturation.flowCapValue << ") | ";
+	   << "| Links by discharge order (1–4) | " << r.hydrology.orders[0] << " / "
+	   << r.hydrology.orders[1] << " / " << r.hydrology.orders[2] << " / " << r.hydrology.orders[3] << " |\n"
+	   << "| Discharge at cap " << worldgen::dischargeCap << " | " << r.hydrology.dischargeHistogram.back()
+	   << "/" << r.hydrology.activeNodes << " |\n"
+	   << "| Open tarns / arrivals at connected lakes >= 2000 blocks | " << r.hydrology.openTarns
+	   << " / " << r.hydrology.chainsToConnectedLake << " |\n"
+	   << "| Lake measurements (ok / empty / failed / status) | "
+	   << r.hydrology.lakeMeasurementsSucceeded << " / " << r.hydrology.lakeMeasurementsEmpty
+	   << " / " << r.hydrology.lakeMeasurementsFailed << " ("
+	   << (r.hydrology.lakeMeasurementStatus.empty() ? std::string("none") : r.hydrology.lakeMeasurementStatus) << ") |\n"
+	   << "| Chains reaching ocean or connected lake >= 2000 | "
+	   << (r.hydrology.chainReachingOceanOrConnectedLakeAvailable
+			   ? (fmtNum(r.hydrology.chainReachingOceanOrConnectedLakePct, 2) + "%")
+			   : ("N/A (" + std::to_string(r.hydrology.chainsToUnmeasuredLake) + " unmeasured)"))
+	   << " |\n"
+	   << "| Active catchment histogram [1.." << kDrainageFlowCap << "] | ";
+	for (int k = 1; k <= kDrainageFlowCap; ++k)
+		os << r.hydrology.flowHistogramActive[k] << (k == kDrainageFlowCap ? " |\n" : " / ");
+	os << "| Active flow cap saturation (flow==" << r.hydrology.activeFlowSaturation.flowCapValue << ") | ";
 	if (r.hydrology.activeFlowSaturation.defined)
 	{
 		os << r.hydrology.activeFlowSaturation.activeSaturatedNodes << "/"
@@ -2411,6 +2552,20 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	{
 		os << "N/A (0 active nodes) |\n";
 	}
+	const auto distribution = [&](const char *name, const QuantileStats &q) {
+		os << "| " << name << " p50 / p90 / p99 / max | ";
+		if (q.count)
+			os << fmtNum(q.p50, 2) << " / " << fmtNum(q.p90, 2) << " / "
+			   << fmtNum(q.p99, 2) << " / " << fmtNum(q.max, 2);
+		else
+			os << "N/A";
+		os << " |\n";
+	};
+	distribution("Nominal width", r.hydrology.nominalWidthBlocks);
+	distribution("Connected lake area", r.hydrology.lakeArea);
+	distribution("Lake depth", r.hydrology.lakeDepth);
+	distribution("Excavation", r.hydrology.excavation);
+	distribution("Fill", r.hydrology.fill);
 	os << "| Chain length p50 / p90 / max (blocks) | "
 	   << fmtNum(r.hydrology.chainLengthBlocks.p50, 0) << " / "
 	   << fmtNum(r.hydrology.chainLengthBlocks.p90, 0) << " / "

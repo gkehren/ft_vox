@@ -217,6 +217,33 @@ def make_summary(gen_v: int = 3) -> dict:
 
 
 class WorldgenComparatorTests(unittest.TestCase):
+    def test_hydrology_mixed_schema(self) -> None:
+        base = make_summary(3)
+        candidate = copy.deepcopy(base)
+        window = next(iter(candidate["windows"].values()))
+        window["schema_version"] = 3
+        graph = window["hydrology"]["drainage_graph_exact"]
+        graph.update(active_links=18, links_by_order=[10, 4, 3, 1], active_chains=10,
+                     chains_to_connected_lake_ge_2000=3, open_tarns=1, discharge_cap=24, discharge_saturation_pct=20,
+                     chain_terminating_inland_pct=50.0,
+                     discharge_histogram=[0]*23+[16, 4], flow_histogram_active=[0]*23+[16, 4])
+        graph["active_flow_saturation"]["flow_cap_value"] = 24
+        for key in wa.WATER_DISTRIBUTIONS:
+            cnt = 18 if key == "nominal_width_blocks" else 2
+            graph[key] = dict(count=cnt, p50=1, p90=2, p99=2, max=2)
+        rc, report, msgs = wa.compare_summaries(base, candidate, allow_partial=False)
+        self.assertEqual(rc, 0, msgs)
+        self.assertIn("water_discharge_at_24_pct", report)
+        self.assertIn("caps 6", report)
+        self.assertIn("`discharge_at_24_pct` | N/A | 20.000", report)
+        self.assertIn("`connected_lake_ge_2000_pct` | N/A | 30.000", report)
+        for key, value in (("discharge_saturation_pct", 99), ("discharge_histogram", [1]), ("lake_area", {}), ("links_by_order", None)):
+            saved = graph.pop(key)
+            self.assertNotEqual(wa.compare_summaries(base, candidate, allow_partial=False)[0], 0)
+            graph[key] = value
+            self.assertNotEqual(wa.compare_summaries(base, candidate, allow_partial=False)[0], 0)
+            graph[key] = saved
+
     def test_self_comparison_passes_and_includes_all_sections(self) -> None:
         base = make_summary(3)
         rc, report, msgs = wa.compare_summaries(base, copy.deepcopy(base), allow_partial=False)
@@ -865,6 +892,235 @@ class WorldgenComparatorTests(unittest.TestCase):
             rc, _, msgs = wa.compare_summaries(base_v4, c_neg, allow_partial=partial)
             self.assertNotEqual(rc, 0)
             self.assertTrue(any("non-negative integer" in m for m in msgs))
+
+    def test_p3_01_v3_hydrology_cross_validation(self) -> None:
+        def make_v3_summary() -> dict:
+            s = make_summary(4)
+            for w in s["windows"].values():
+                w["schema_version"] = 3
+                g = w["hydrology"]["drainage_graph_exact"]
+                g.update(
+                    active_links=18,
+                    links_by_order=[10, 4, 3, 1],
+                    active_chains=10,
+                    headwaters=10,
+                    ocean_outlets=2,
+                    inland_terminal_lakes=2,
+                    chains_to_connected_lake_ge_2000=2,
+                    chains_to_unmeasured_lake=0,
+                    lake_measurements_succeeded=2,
+                    lake_measurements_empty=0,
+                    lake_measurements_failed=0,
+                    lake_measurement_status="complete",
+                    open_tarns=1,
+                    discharge_cap=24,
+                    discharge_saturation_pct=20.0,
+                    chain_reaching_ocean_pct=50.0,
+                    chain_terminating_inland_pct=50.0,
+                    chain_reaching_ocean_or_connected_lake_pct=70.0,
+                    discharge_histogram=[0] * 23 + [16, 4],
+                    flow_histogram_active=[0] * 23 + [16, 4],
+                    longest_chain={"present": True, "truncated": False, "hops": 4, "length_blocks": 480.0},
+                )
+                g["chain_length_blocks"] = {"count": 10, "p50": 160.0, "p90": 320.0, "max": 480.0}
+                g["active_flow_saturation"]["flow_cap_value"] = 24
+                for key in wa.WATER_DISTRIBUTIONS:
+                    cnt = 18 if key == "nominal_width_blocks" else 2
+                    g[key] = {"count": cnt, "min": 1.0, "p50": 1.0, "p90": 2.0, "p99": 2.0, "max": 2.0, "mean": 1.5, "stddev": 0.5}
+                w["hydrology"]["drainage_graph_exact"] = g
+            for grp_name, grp in list(s["aggregates"].items()):
+                preset, pgroup = grp_name.split("_", 1)
+                subset = [w for w in s["windows"].values() if w["window"]["preset"] == preset and w["protocol_group"] == pgroup]
+                s["aggregates"][grp_name] = wa.aggregate_group(subset)
+            return s
+
+        base_v2 = make_summary(3)
+        base_v3 = make_v3_summary()
+
+        # Valid v2 vs v2 and v3 vs v3 pass strictly; v2 <-> v3 pass with allow_partial=True.
+        for a, b in ((base_v2, make_summary(3)), (base_v3, make_v3_summary())):
+            rc, _, msgs = wa.compare_summaries(a, b, allow_partial=False)
+            self.assertEqual(rc, 0, f"expected strict valid comparison, got {msgs}")
+        for a, b in ((base_v2, base_v3), (base_v3, base_v2)):
+            rc, rep, msgs = wa.compare_summaries(a, b, allow_partial=True)
+            self.assertEqual(rc, 0, f"expected v2/v3 partial comparison, got {msgs}")
+            self.assertIn("PARTIAL COMPARISON", rep)
+
+        def mutate_cand(fn) -> dict:
+            c = make_v3_summary()
+            g = next(iter(c["windows"].values()))["hydrology"]["drainage_graph_exact"]
+            fn(g)
+            for grp_name in list(c["aggregates"].keys()):
+                preset, pgroup = grp_name.split("_", 1)
+                subset = [w for w in c["windows"].values() if w["window"]["preset"] == preset and w["protocol_group"] == pgroup]
+                c["aggregates"][grp_name] = wa.aggregate_group(subset)
+            return c
+
+        # 1. Incorrect active_flow_saturation percentage.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["active_flow_saturation"].update(saturation_pct=99.0)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("active_flow_saturation.saturation_pct" in m for m in msgs))
+
+        # 2. active_flow_saturation disagrees with flow_histogram_active or active_nodes.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["active_flow_saturation"].update(saturated_active_nodes=5, saturation_pct=25.0)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("flow_histogram_active" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["active_flow_saturation"].update(active_nodes=19)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("active_flow_saturation.active_nodes" in m for m in msgs))
+
+        # 3. nominal_width_blocks.count != active_links.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["nominal_width_blocks"].update(count=17)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("nominal_width_blocks.count" in m for m in msgs))
+
+        # 4. lake_area / lake_depth population mismatch and lake count vs terminal lakes mismatch.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["lake_depth"].update(count=1)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("lake_area.count" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(inland_terminal_lakes=5)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("inland_terminal_lakes" in m for m in msgs))
+
+        # 5. open_tarns > active_links.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(open_tarns=19)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("open_tarns" in m for m in msgs))
+
+        # 6. Invalid quantiles: non-monotonic, mean out of bounds, or empty distribution with non-zero stats.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["excavation"].update(p90=5.0, p99=3.0)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid excavation quantiles" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g["excavation"].update(mean=10.0)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("outside [min, max]" in m for m in msgs))
+
+        def empty_nonzero(g: dict) -> None:
+            g["inland_terminal_lakes"] = 0
+            g["lake_measurements_succeeded"] = 0
+            g["lake_measurement_status"] = "none"
+            g["lake_area"] = {"count": 0, "min": 0.0, "p50": 5.0, "p90": 5.0, "p99": 5.0, "max": 5.0, "mean": 5.0, "stddev": 0.0}
+            g["lake_depth"] = {"count": 0, "min": 0.0, "p50": 0.0, "p90": 0.0, "p99": 0.0, "max": 0.0, "mean": 0.0, "stddev": 0.0}
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(empty_nonzero))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("count=0" in m for m in msgs))
+
+        # 7. Unavailable / failed lake measurements: rejected in strict mode, never turned into 0 in partial mode.
+        def unmeasured_valid(g: dict) -> None:
+            g["inland_terminal_lakes"] = 2
+            g["lake_measurements_succeeded"] = 1
+            g["lake_measurements_failed"] = 1
+            g["lake_measurement_status"] = "partial"
+            g["chains_to_unmeasured_lake"] = 1
+            g["chains_to_connected_lake_ge_2000"] = 1
+            g["chain_reaching_ocean_or_connected_lake_pct"] = None
+            g["lake_area"]["count"] = 1
+            g["lake_depth"]["count"] = 1
+
+        c_unm = mutate_cand(unmeasured_valid)
+        rc, _, msgs = wa.compare_summaries(base_v3, c_unm, allow_partial=False)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("unmeasured" in m or "failed/unavailable" in m for m in msgs))
+
+        rc_p, rep_p, _ = wa.compare_summaries(base_v3, c_unm, allow_partial=True)
+        self.assertEqual(rc_p, 0)
+        self.assertIn("PARTIAL COMPARISON", rep_p)
+        # connected_lake_ge_2000_pct must NOT be emitted as a numeric percentage when unmeasured lakes exist.
+        self.assertNotIn("| `macro_s1337_origin` | `connected_lake_ge_2000_pct` | 20.000 | 10.000 |", rep_p)
+        self.assertNotIn("| `macro_s1337_origin` | `connected_lake_ge_2000_pct` | 20.000 | 0.000 |", rep_p)
+        self.assertIn("| `macro_s1337_origin` | `connected_lake_ge_2000_pct` | 20.000 | N/A |", rep_p)
+
+        # Unmeasured lakes with non-null combined arrival percentage -> always rejected.
+        def unmeasured_fake_pct(g: dict) -> None:
+            unmeasured_valid(g)
+            g["chain_reaching_ocean_or_connected_lake_pct"] = 60.0
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(unmeasured_fake_pct), allow_partial=True)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("must be null" in m for m in msgs))
+
+        # 8. Inconsistent chain arrival metrics.
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(chains_to_connected_lake_ge_2000=6)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("exceed chain_terminating_inland_pct" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(chain_terminating_inland_pct=60.0)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid chain arrival percentages" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(lambda g: g.update(headwaters=9)))
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("headwaters" in m for m in msgs))
+
+        # 9. P3-01 truncated chain scenarios:
+        # 9a. All chains reach outlets (truncated_chains=0, longest.truncated=False) -> accepted.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=0, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertEqual(rc, 0, f"all-outlet v3 must pass, got {msgs}")
+
+        # 9b. Longest chain not truncated, another chain truncated (both explicit truncated_chains and legacy omitted) -> accepted.
+        for cand_fn in (
+            lambda g: g.update(truncated_chains=1, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=40.0),
+            lambda g: g.update(chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=40.0),
+        ):
+            rc, _, msgs = wa.compare_summaries(base_v3, mutate_cand(cand_fn))
+            self.assertEqual(rc, 0, f"non-longest truncated chain must be accepted, got {msgs}")
+
+        # 9c. Longest chain truncated -> accepted.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(
+                lambda g: g.update(
+                    truncated_chains=1,
+                    chain_reaching_ocean_pct=40.0,
+                    chain_terminating_inland_pct=50.0,
+                    chain_reaching_ocean_or_connected_lake_pct=60.0,
+                    longest_chain={"present": True, "truncated": True, "hops": 64, "length_blocks": 480.0},
+                )
+            ),
+        )
+        self.assertEqual(rc, 0, f"longest-truncated chain must be accepted, got {msgs}")
+
+        # 9d. Termination percentages > 100% -> rejected.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(chain_reaching_ocean_pct=60.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid chain arrival percentages" in m for m in msgs))
+
+        # 9e. Inconsistent termination accounting -> rejected.
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=1, chain_reaching_ocean_pct=50.0, chain_terminating_inland_pct=50.0)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("inconsistent chain termination accounting" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(lambda g: g.update(truncated_chains=11)),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("invalid truncated_chains" in m for m in msgs))
+
+        rc, _, msgs = wa.compare_summaries(
+            base_v3,
+            mutate_cand(
+                lambda g: g.update(
+                    truncated_chains=0,
+                    longest_chain={"present": True, "truncated": True, "hops": 64, "length_blocks": 480.0},
+                )
+            ),
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("conflicts with longest_chain.truncated" in m for m in msgs))
 
 
 if __name__ == "__main__":

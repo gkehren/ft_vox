@@ -166,7 +166,8 @@ AnchorHashes computeAnchorHashes(TerrainGenerator &gen, int cx, int cz)
 			const auto n = gen.drainageNode(dcx + dx, dcz + dz);
 			dh.i32(n.x); dh.i32(n.z); dh.i32(n.elevation); dh.i32(n.level);
 			dh.i32(n.rank); dh.i32(n.dx); dh.i32(n.dz); dh.i32(n.flow);
-			dh.u32(n.hash);
+			dh.u32(n.hash); dh.i32(n.runoff); dh.i32(n.discharge); dh.f32(n.bend); dh.f32(n.midGrade);
+			dh.f32(n.firstGrade); dh.f32(n.lastGrade);
 		}
 	}
 	return {ch.h, sh.h, dh.h, gh.h};
@@ -192,21 +193,21 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 }
 
 // ---------------------------------------------------------------------------
-// Phase D regression anchors at the same coordinates as the v3 corpus.
+// Phase E regression anchors at the same coordinates as the v3 corpus.
 // Compiler/architecture reproducibility note:
 // These golden hashes serialize raw IEEE-754 float32 bits of FastNoise2/relief
 // outputs and were captured on MSVC x64 Release (/O2, FastNoise2 AVX2/SSE).
 // Cross-compiler FMA contraction (-ffp-contract=fast on GCC/Clang) or Debug
 // builds can differ by 1 ULP in raw float bits; therefore the exact bit-level
-// comparison against the v6 MSVC x64 Release corpus is asserted strictly
+// comparison against the v7 MSVC x64 Release corpus is asserted strictly
 // on MSVC x64 Release without relaxing tolerances, while cache-reset, reverse
-// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==6
+// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==7
 // invariants are enforced unconditionally on every compiler and architecture.
 // ---------------------------------------------------------------------------
-void testV6NonRegression()
+void testV7NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 6,
-		  "Phase D requires version 6");
+	CHECK(TerrainGenerator::kGeneratorVersion == 7,
+		  "Phase E requires version 7");
 
 	struct ReferenceAnchor
 	{
@@ -218,16 +219,16 @@ void testV6NonRegression()
 		uint64_t expectedGeographyHash;
 	};
 
-	// Captured with Phase D ecology (MSVC 14.52 x64 Release).
+	// Captured with Phase E hydrology (MSVC 14.52 x64 Release).
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0x30e275397663f209ull, 0x373fabd80986fe06ull, 0x34e3ba036995e889ull, 0x3bb83a87eeb4cfe8ull},
-		{1337, 288, -32, "s1337_mountains", 0x764a23b471efe0beull, 0x4247cc09d461438dull, 0x739c67f3e18247faull, 0xbc763aef867ac0fcull},
-		{1337, 464, -224, "s1337_river_steps", 0x344d9aaf28ed48beull, 0xddda71f656b6a70bull, 0x66e159a506eb69b6ull, 0xdd19ff894e71c8fbull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0x55e56f4a330e89f6ull, 0x92dc190a2a256e12ull},
-		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x203e8d2e04cceeceull, 0x7a8f3c495f567434ull},
-		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0x00ffd286fa2e1770ull, 0xedf191acad16e384ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x304680341bdf2824ull, 0x8a551f4cfdd77001ull, 0xcf302cbaf5be343dull, 0xaffc05135cbf6c95ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0xa40c90ff68fa2ea6ull, 0xaa95514fae6e7561ull},
+		{1337, 0, 0, "s1337_origin", 0x9fc9af2fd0526a9bull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull},
+		{1337, 288, -32, "s1337_mountains", 0x4e9ffa61c2e7f1f1ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull},
+		{1337, 464, -224, "s1337_river_steps", 0x10d3263961be6130ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull},
+		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull},
+		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x17c311be79ecdbb3ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -238,13 +239,13 @@ void testV6NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches v6 reference: " << a.label << " got " << std::hex << forward[i].chunkHash << std::dec);
+			  "chunk fingerprint matches v7 reference: " << a.label << " got " << std::hex << forward[i].chunkHash << std::dec);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
-			  "TerrainSample fingerprint matches v6 reference: " << a.label);
+			  "TerrainSample fingerprint matches v7 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
-			  "DrainageNode fingerprint matches v6 reference: " << a.label);
+			  "DrainageNode fingerprint matches v7 reference: " << a.label << " got 0x" << std::hex << forward[i].drainageHash << "ull" << std::dec);
 		CHECK(forward[i].geographyHash == a.expectedGeographyHash,
-			  "Geography fingerprint matches v6 reference: " << a.label);
+			  "Geography fingerprint matches v7 reference: " << a.label);
 #endif
 	}
 
@@ -321,11 +322,11 @@ void testRegionalEcology()
 				  "only the canonical water biome determines the ice crust");
 	}
 
-	// The cold/temperate gallery transect crosses a chunk seam at X=496.
+	// The cold/temperate transect crosses a chunk seam at X=528.
 	int snow = 0, grass = 0, edges = 0;
-	for (int cx : {480, 496})
+	for (int cx : {512, 528})
 	{
-		const auto chunk = gen.generateChunk(cx, -80);
+		const auto chunk = gen.generateChunk(cx, 0);
 		for (int i = 0; i < CHUNK_SIZE * CHUNK_SIZE; ++i)
 		{
 			const int y = chunk.heightMap[i];
@@ -367,18 +368,18 @@ void testCommunityTransects()
 		  lowland(0.f, 0.1f, 0.f, 0.f, 0.f, 121.f, 64.f) == BIOME_FOREST,
 		  "mountain foot uses regional community");
 	TerrainGenerator warm(202607), cold(-54321);
-	const auto bank = warm.getTerrainSample(-392, 312);
-	CHECK(warm.sampleRelief(-392, 312).height > 120.f && bank.postErosionHeight < 102 &&
-		  bank.biome == BIOME_PLAINS && warm.generateChunk(-400, 304).biomes[136] == bank.biome,
+	const auto bank = warm.getTerrainSample(6256, -6960);
+	CHECK(warm.sampleRelief(6256, -6960).height > 120.f && bank.postErosionHeight < 102 &&
+		  bank.biome == BIOME_PLAINS && warm.generateChunk(6256, -6960).biomes[0] == bank.biome,
 		  "deeply incised bank leaves mountain band");
-	// The same valley climbs out across the east shell of the bank chunk.
-	const auto west = warm.generateChunk(-400, 304);
-	const auto east = warm.generateChunk(-384, 304);
+	// A second valley climbs out across the east shell of a river chunk.
+	const auto west = warm.generateChunk(-4624, -6576);
+	const auto east = warm.generateChunk(-4608, -6576);
 	int exposed = 0;
 	for (int z = 0; z < CHUNK_SIZE; ++z)
 	{
-		const auto column = warm.getTerrainSample(-384, 304 + z);
-		const auto adjacent = warm.getTerrainSample(-385, 304 + z);
+		const auto column = warm.getTerrainSample(-4608, -6576 + z);
+		const auto adjacent = warm.getTerrainSample(-4609, -6576 + z);
 		if (column.biome != BIOME_MOUNTAINS ||
 			std::abs(column.postErosionHeight - adjacent.postErosionHeight) <= 2) continue;
 		const int y = east.heightMap[z * CHUNK_SIZE];
@@ -395,8 +396,8 @@ void testCommunityTransects()
 	const auto floor = marine.voxels[bed.postErosionHeight * 256].type;
 	CHECK(bed.biome == BIOME_OCEAN && (floor == SAND || floor == CLAY || floor == GRAVEL) &&
 		  marine.voxels[64 * 256].type == WATER, "marine bed and open water");
-	const auto frozen = cold.getTerrainSample(-808, -880);
-	const auto ice = cold.generateChunk(-816, -880);
+	const auto frozen = cold.getTerrainSample(120, 512);
+	const auto ice = cold.generateChunk(112, 512);
 	CHECK(frozen.biome == BIOME_FROZEN_RIVER && frozen.waterLevel > 80 &&
 		  ice.voxels[frozen.waterLevel * 256 + 8].type == ICE &&
 		  ice.voxels[(frozen.waterLevel - 1) * 256 + 8].type == WATER &&
@@ -603,7 +604,7 @@ void testProvinces()
 		previous = p;
 	}
 	CHECK(transitions >= 6 && transitions <= 24, "regional scale along a 16k transect");
-	const auto a = gen.getTerrainSample(-6464, -2816);
+	const auto a = gen.getTerrainSample(-6576, -2816);
 	const auto b = gen.getTerrainSample(3968, 3584);
 	CHECK(a.biome == BIOME_PLAINS && b.biome == BIOME_PLAINS && a.regionId != b.regionId &&
 		  b.uplift - a.uplift > 1.5f && b.continentality - a.continentality > 0.2f,
@@ -899,18 +900,147 @@ void testNearestRankQuantiles()
 // ---------------------------------------------------------------------------
 // P2-04: Synthetic active flow saturation tests
 // ---------------------------------------------------------------------------
+void testRoutingAndReplay()
+{
+	using namespace worldgen;
+	// The eastern receiver is lower, but a ridge at the midpoint
+	// makes the southern valley the better route.
+	resetDrainageCache();
+	const auto synthetic = [](int x, int z) {
+		const int i = drainageCell(x), j = drainageCell(z);
+		const float h = i == 0 && j == 0 ? 110.f : i == 1 && j == 0 ? 80.f :
+			i == 0 && j == 1 ? 95.f : 130.f;
+		return DrainageSample{h, 0.f};
+	};
+	const auto pass = [](int x, int) { return x > 220 ? 160.f : 100.f; };
+	const auto route = Drainage(8123, 64, synthetic, pass).link(0,0);
+	CHECK(route.dx == 0 && route.dz == 1, "route chooses the open saddle");
+	resetDrainageCache();
+	CHECK(passageCost(110,80,150) > passageCost(110,95,101) &&
+		  passageCost(110,95,65) > passageCost(110,80,92), "prefer a valley to a ridge or fill");
+
+	// P3-02: Synthetic tests covering adaptive third-exit routing fallback.
+	{
+		const auto threeExitsRelief = [](int x, int z) {
+			const int i = drainageCell(x), j = drainageCell(z);
+			float h = 150.f;
+			if (i == 0 && j == 0) h = 120.f;
+			else if (i == 1 && j == 0) h = 80.f;   // lowest (rank ~640)
+			else if (i == 0 && j == -1) h = 110.f; // gentlest downhill (rank ~880)
+			else if (i == 0 && j == 1) h = 95.f;   // third valid downhill exit
+			else if (i == 1 && j == 1) h = 90.f;   // blocked by crossing diagonal against (1,0)
+			return DrainageSample{h, 0.f};
+		};
+
+		// Case A: Both low (1,0) and gentle (0,-1) exceed threshold 35 -> adaptive probes third exit (0,1).
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passA = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 150.f; // toward (1,0): ridge, cost > 35
+				if (z <= 40) return 155.f;               // toward (0,-1): ridge, cost > 35
+				if (x <= 200 && z >= 280) return 104.f;  // toward (0,1): smooth valley, cost < 35
+				return 90.f;
+			};
+			const auto routeA = Drainage(8123, 64, threeExitsRelief, passA).link(0, 0);
+			CHECK(routeA.dx == 0 && routeA.dz == 1, "adaptive routing selects third low-cost valley exit");
+			CHECK(midpointQueries == 3, "adaptive fallback samples only valid 3rd exit (3 midpoint queries total)");
+		}
+
+		// Case B1: Lowest exit already costs <= 35 -> no extra midpoint query.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passB1 = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 97.f;  // toward (1,0): cost 9.6 <= 35
+				if (z <= 40) return 155.f;              // toward (0,-1): ridge
+				if (x <= 200 && z >= 280) return 104.f; // toward (0,1): must not be queried
+				return 90.f;
+			};
+			const auto routeB1 = Drainage(8123, 64, threeExitsRelief, passB1).link(0, 0);
+			CHECK(routeB1.dx == 1 && routeB1.dz == 0, "keeps low exit when already below threshold");
+			CHECK(midpointQueries == 2, "no adaptive probe when low exit cost <= 35");
+		}
+
+		// Case B2: Lowest exit > 35, but gentle exit <= 35 -> stops after 2 queries.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			const auto passB2 = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z <= 200) return 150.f; // toward (1,0): ridge, cost > 35
+				if (z <= 40) return 112.f;              // toward (0,-1): gentle saddle, cost 2.4 <= 35
+				if (x <= 200 && z >= 280) return 104.f; // toward (0,1): must not be queried
+				return 90.f;
+			};
+			const auto routeB2 = Drainage(8123, 64, threeExitsRelief, passB2).link(0, 0);
+			CHECK(routeB2.dx == 0 && routeB2.dz == -1, "keeps gentle exit when cost <= 35");
+			CHECK(midpointQueries == 2, "no adaptive probe when gentle exit cost <= 35");
+		}
+
+		// Case C: Diagonal (1,1) and uphill (-1,0) have ideal midpoints (cost ~0),
+		// but violate crossing-diagonal and strict-descent rank constraints -> never probed or chosen.
+		{
+			resetDrainageCache();
+			int midpointQueries = 0;
+			bool forbiddenQueried = false;
+			const auto passC = [&](int x, int z) {
+				++midpointQueries;
+				if (x >= 280 && z >= 280) { forbiddenQueried = true; return 102.f; } // (1,1) diag-blocked
+				if (x <= 40) { forbiddenQueried = true; return 117.f; }               // (-1,0) uphill
+				if (x >= 280 && z <= 200) return 150.f;                              // (1,0) cost > 35
+				if (z <= 40) return 155.f;                                             // (0,-1) cost > 35
+				if (x <= 200 && z >= 280) return 135.f;                              // (0,1) high cost, still < (1,0)
+				return 90.f;
+			};
+			const auto routeC = Drainage(8123, 64, threeExitsRelief, passC).link(0, 0);
+			CHECK(routeC.dx == 0 && routeC.dz == 1, "adaptive routing respects diagonal and uphill rank guards");
+			CHECK(!forbiddenQueried && midpointQueries == 3,
+				  "diagonal-blocked and uphill neighbors are never probed adaptively");
+		}
+		resetDrainageCache();
+	}
+	for (int cap : {catchmentCap, dischargeCap})
+	{
+		std::array<size_t, catchmentCap+1> bins{};
+		CHECK(!worldgen_analyzer::computeActiveFlowSaturation(bins, cap).defined, "empty population");
+		bins[cap] = 4;
+		CHECK(worldgen_analyzer::computeActiveFlowSaturation(bins, cap).activeSaturationPct == 100, "full cap");
+		bins[cap-1] = 1;
+		bins[3] = 3;
+		CHECK(worldgen_analyzer::computeActiveFlowSaturation(bins, cap).activeSaturationPct == 50, "mixed cap");
+	}
+	for (auto [seed,x,z] : std::array<std::array<int,3>,3>{{{987654,4,-22},{42,2,-2},{202607,0,15}}})
+	{
+		TerrainGenerator terrain(seed);
+		const auto node = terrain.drainageNode(x,z);
+		const int left = node.x - int(uint32_t(node.x) % 16);
+		const int top = node.z - int(uint32_t(node.z) % 16);
+		const auto anchor = computeAnchorHashes(terrain,left,top);
+		TerrainGenerator::resetDiagnosticCaches();
+		TerrainGenerator other(seed+1);
+		for (int i=32;i>=0;--i) other.drainageNode(x+i,z-i);
+		const auto replay = computeAnchorHashes(terrain,left,top);
+		CHECK(anchor.chunkHash == replay.chunkHash && anchor.drainageHash == replay.drainageHash &&
+			  anchor.sampleHash == replay.sampleHash, "hydrology anchor survives eviction");
+	}
+
+}
+
 void testActiveFlowSaturation()
 {
 	// Empty active population -> undefined.
 	{
-		const std::array<size_t, 7> empty{};
+		const std::array<size_t, worldgen::catchmentCap + 1> empty{};
 		const auto s = worldgen_analyzer::computeActiveFlowSaturation(empty, 6);
 		CHECK(!s.defined && s.activeNodes == 0 && s.activeSaturatedNodes == 0,
 			  "0 active nodes -> saturation undefined");
 	}
 	// Partial saturation: 2/10 = 20%.
 	{
-		const std::array<size_t, 7> hist{0, 3, 2, 1, 1, 1, 2};
+		const std::array<size_t, worldgen::catchmentCap + 1> hist{0, 3, 2, 1, 1, 1, 2};
 		const auto s = worldgen_analyzer::computeActiveFlowSaturation(hist, 6);
 		CHECK(s.defined && s.activeNodes == 10 && s.activeSaturatedNodes == 2 &&
 				  std::abs(s.activeSaturationPct - 20.0) < 1e-6,
@@ -918,7 +1048,7 @@ void testActiveFlowSaturation()
 	}
 	// Full saturation: 5/5 = 100%.
 	{
-		const std::array<size_t, 7> hist{0, 0, 0, 0, 0, 0, 5};
+		const std::array<size_t, worldgen::catchmentCap + 1> hist{0, 0, 0, 0, 0, 0, 5};
 		const auto s = worldgen_analyzer::computeActiveFlowSaturation(hist, 6);
 		CHECK(s.defined && s.activeNodes == 5 && s.activeSaturatedNodes == 5 &&
 				  std::abs(s.activeSaturationPct - 100.0) < 1e-6,
@@ -1086,12 +1216,19 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 6, "report records generator version 6");
+	CHECK(r1.generatorVersion == 7, "report records generator version 7");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
 
+	size_t links = 0;
+	for (size_t count : r1.hydrology.orders) links += count;
+	CHECK(links == r1.hydrology.activeLinks && links == r1.hydrology.nominalWidthBlocks.count,
+		  "each active link has one order and one nominal width");
 	// P2-04 invariant: active flow histogram sums exactly to activeNodes.
+	size_t dischargeSum = 0;
+	for (size_t c : r1.hydrology.dischargeHistogram) dischargeSum += c;
+	CHECK(dischargeSum == r1.hydrology.activeNodes, "one discharge bin per active node");
 	size_t activeHistSum = 0;
 	for (size_t c : r1.hydrology.flowHistogramActive) activeHistSum += c;
 	CHECK(activeHistSum == r1.hydrology.activeNodes,
@@ -1150,7 +1287,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 6 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 7 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
@@ -1179,11 +1316,120 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	fs::remove_all(tmpDir, ec);
 }
 
+void testLakeMeasurementSeparation()
+{
+	using namespace worldgen_analyzer;
+	TerrainGenerator gen(42);
+
+	// 1. Valid active terminal lake measurement.
+	worldgen::DrainageNode realLake{};
+	bool foundLake = false;
+	for (int cz = -8; cz <= 8 && !foundLake; ++cz)
+	{
+		for (int cx = -8; cx <= 8 && !foundLake; ++cx)
+		{
+			const auto n = gen.drainageNode(cx, cz);
+			if (n.active(TerrainGenerator::SEA_LEVEL) && n.terminal() && n.elevation > TerrainGenerator::SEA_LEVEL)
+			{
+				realLake = n;
+				foundLake = true;
+			}
+		}
+	}
+	CHECK(foundLake, "found active inland terminal lake on seed 42");
+	const LakeMeasurement validM = measureLake(gen, realLake);
+	CHECK(validM.ok && validM.area > 0 && validM.depth > 0,
+		  "valid lake measurement succeeds with positive area and depth");
+
+	// 2. Genuinely empty basin (valid query at a dry column).
+	worldgen::DrainageNode dryBasin{};
+	bool foundDry = false;
+	for (int cz = -4; cz <= 4 && !foundDry; ++cz)
+	{
+		for (int cx = -4; cx <= 4 && !foundDry; ++cx)
+		{
+			const auto n = gen.drainageNode(cx, cz);
+			const auto s = gen.getTerrainSample(n.x, n.z);
+			if (n.elevation > TerrainGenerator::SEA_LEVEL + 5 && s.waterLevel == 0)
+			{
+				dryBasin = n;
+				dryBasin.dx = 0;
+				dryBasin.dz = 0;
+				foundDry = true;
+			}
+		}
+	}
+	CHECK(foundDry, "found dry column for empty basin measurement");
+	const LakeMeasurement emptyM = measureLake(gen, dryBasin);
+	CHECK(emptyM.ok && emptyM.area == 0 && emptyM.depth == 0,
+		  "genuinely empty basin returns ok=true with zero area and depth");
+
+	// 3. Query failure path (canonical getTerrainSampleRegion returns false).
+	const LakeMeasurement failedM = measureLake(gen, realLake, []() { return true; });
+	CHECK(!failedM.ok && failedM.area == 0 && failedM.depth == 0,
+		  "failed canonical query returns ok=false rather than empty zero");
+
+	// 4. Accounting: failed measurements never pollute distributions or arrive counts.
+	HydrologyMetrics onlyFailed{};
+	onlyFailed.activeChains = 4;
+	std::vector<double> failedAreas, failedDepths;
+	recordTerminalLakeMeasurement(onlyFailed, failedAreas, failedDepths, failedM);
+	recordChainLakeArrival(onlyFailed, failedM);
+	onlyFailed.lakeArea = computeQuantiles(std::move(failedAreas));
+	onlyFailed.lakeDepth = computeQuantiles(std::move(failedDepths));
+	onlyFailed.lakeMeasurementStatus = classifyLakeMeasurementStatus(onlyFailed);
+	CHECK(onlyFailed.inlandTerminalLakes == 1 &&
+			  onlyFailed.lakeMeasurementsSucceeded == 0 &&
+			  onlyFailed.lakeMeasurementsEmpty == 0 &&
+			  onlyFailed.lakeMeasurementsFailed == 1 &&
+			  onlyFailed.chainsToUnmeasuredLake == 1 &&
+			  onlyFailed.chainsToConnectedLake == 0 &&
+			  onlyFailed.lakeArea.count == 0 &&
+			  onlyFailed.lakeDepth.count == 0 &&
+			  onlyFailed.lakeMeasurementStatus == "unavailable" &&
+			  !onlyFailed.chainReachingOceanOrConnectedLakeAvailable,
+		  "failed lake query does not pollute distributions or simulate a small basin");
+
+	AnalyzerReport repFailed{};
+	repFailed.config.width = 4;
+	repFailed.config.height = 4;
+	repFailed.config.step = 8;
+	repFailed.hydrology = onlyFailed;
+	const std::string jsonFailed = formatReportJson(repFailed);
+	const std::string mdFailed = formatReportMarkdown(repFailed);
+	CHECK(jsonFailed.find("\"lake_measurement_status\": \"unavailable\"") != std::string::npos &&
+			  jsonFailed.find("\"lake_measurements_failed\": 1") != std::string::npos &&
+			  jsonFailed.find("\"chains_to_unmeasured_lake\": 1") != std::string::npos &&
+			  jsonFailed.find("\"chain_reaching_ocean_or_connected_lake_pct\": null") != std::string::npos &&
+			  mdFailed.find("N/A (1 unmeasured)") != std::string::npos,
+		  "JSON and Markdown report unavailable lake arrival proportion explicitly");
+
+	// 5. Mixed accounting: valid + empty + failed stays partial with count == 2.
+	HydrologyMetrics mixed{};
+	std::vector<double> mixedAreas, mixedDepths;
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, validM);
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, emptyM);
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, failedM);
+	mixed.lakeArea = computeQuantiles(std::move(mixedAreas));
+	mixed.lakeDepth = computeQuantiles(std::move(mixedDepths));
+	mixed.lakeMeasurementStatus = classifyLakeMeasurementStatus(mixed);
+	CHECK(mixed.inlandTerminalLakes == 3 &&
+			  mixed.lakeMeasurementsSucceeded == 2 &&
+			  mixed.lakeMeasurementsEmpty == 1 &&
+			  mixed.lakeMeasurementsFailed == 1 &&
+			  mixed.lakeArea.count == 2 &&
+			  mixed.lakeDepth.count == 2 &&
+			  mixed.lakeArea.min == 0.0 &&
+			  mixed.lakeArea.max == static_cast<double>(validM.area) &&
+			  mixed.lakeMeasurementStatus == "partial",
+		  "mixed lake measurements separate valid, empty, and failed counts");
+}
+
 } // namespace
 
 int main()
 {
-	testV6NonRegression();
+	testV7NonRegression();
 	testProvinces();
 	testRegionalRelief();
 	testStructuralGrid();
@@ -1193,17 +1439,19 @@ int main()
 	testProvinceCacheDeterminism();
 	testCanonicalBatchSampleParity();
 	testNearestRankQuantiles();
+	testRoutingAndReplay();
 	testActiveFlowSaturation();
 	testSyntheticRasterConnectivity();
 	testConfigBoundsAndMinimalGrid();
 	testConnectedComponentsBoundaryCensoring();
 	testAnalyzerEndToEndDeterminismAndOutputs();
+	testLakeMeasurementSeparation();
 
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";
 		return 1;
 	}
-	std::cout << "PASS: WorldgenAnalyzer v6 regression, bounds, quantiles, hydrology, and outputs\n";
+	std::cout << "PASS: WorldgenAnalyzer v7 regression, bounds, quantiles, hydrology, and outputs\n";
 	return 0;
 }

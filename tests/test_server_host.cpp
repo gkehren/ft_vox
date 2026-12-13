@@ -150,7 +150,7 @@ void testHost(const fs::path &root)
 void testAnchorParticipation(const fs::path &root)
 {
 	server::HostConfig config;
-	config.world = {.seed = 4, .worldName = "anchor_participation", .savesRoot = root};
+	config.world = {.seed = 20, .worldName = "anchor_participation", .savesRoot = root};
 	config.workers = 0;
 	config.interestRadiusChunks = 2;
 	server::ServerHost host(config);
@@ -171,7 +171,7 @@ void testAnchorParticipation(const fs::path &root)
 	const auto dropId = items.spawn({items::ItemId::Dirt, 3}, anchorFeet, {}, 3);
 	CHECK_EXPR(dropId != 0);
 
-	// Seed 4 has a forest chunk just north of spawn. A grass pad covers
+	// Seed 20 has a grassland or forest chunk just north of spawn. A grass pad covers
 	// every candidate column in its group so the default-policy control
 	// can witness a scan with a guaranteed spawn chance.
 	for (int z = -13; z <= -4; ++z)
