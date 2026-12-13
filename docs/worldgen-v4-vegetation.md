@@ -181,11 +181,11 @@ Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-per
 |---|---:|---:|---:|---:|
 | `--profile 32` Vegetation stage | `0.085 ms/chunk` (`5.7%`) | `0.101 ms/chunk` (`6.6%`) | `0.193 ms/chunk` (`9.8%`) | `0.358 ms/chunk` (`16.5%`) |
 | `--profile 32` Total chunk gen | `1.487 ms/chunk` | `1.544 ms/chunk` | `1.960 ms/chunk` | `2.169 ms/chunk` |
-| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.553 / 1.999 / 2.288 ms` | `1.916 / 2.895 / 3.129 ms` | `2.106 / 2.851 / 3.123 ms` |
+| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.538 / 1.717 / 1.887 ms` | `1.916 / 2.895 / 3.129 ms` | `2.089 / 2.399 / 2.994 ms` |
 | Worker cache footprint | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) |
 | Reusable chunk target buffers | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) |
-| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.61 MiB` | `16.49 MiB` | `16.61 MiB` |
-| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `5.55 ms` (`mangrove_roots`) | — | `0.62–5.55 ms/frame` (6 scenes) |
+| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.70 MiB` | `16.49 MiB` | `16.57 MiB` |
+| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `3.86 ms` (`mangrove_roots`) | — | `0.48–7.43 ms/frame` (6 scenes) |
 
 **Measurement limitations & deferred items:** v8 lacked `AcceptedTreeAnchor` diagnostics, nominal geometry heights, and contiguous stand/clearing metrics, so direct v8/v9 deltas cover voxel-level audits (`Canopy %`, `Logs/Foliage/Trunk-Proxy`), chunk/streaming timings, and worker/target memory accounting across both `seed 1337` and dense-forest `seed 42`. Under 100% land dense forest (`seed 42`), the 12×12 Matérn Type II candidate evaluation, multi-column support checks, and stack `HaloWoodTable` pre-validation add `+0.165 ms/chunk` in the vegetation stage (`+0.209 ms/chunk` total, `0` heap allocations). Spatial-hash nearest-neighbor lookup avoids the prior all-pairs quadratic scan on bounded-density Matérn placements (`auditMs` includes all spatial-hash build + Hanisch border-censored queries), though worst-case dense degenerate synthetic point clouds still visit cells within radius; standalone v8 vs v9 chunk meshing / GPU LOD deltas are deferred to Phase J (#348) full-pipeline integration calibration.
 
