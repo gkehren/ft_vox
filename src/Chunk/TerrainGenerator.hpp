@@ -13,6 +13,7 @@
 #include <Chunk/BiomeRegionGrid.hpp>
 #include <Chunk/TerrainProfiles.hpp>
 #include <Chunk/Drainage.hpp>
+#include <Chunk/Geology.hpp>
 #include <Chunk/ChunkBorders.hpp>
 #include <Block/BlockTraits.hpp>
 
@@ -113,7 +114,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 7;
+  static constexpr uint32_t kGeneratorVersion = 8;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -183,6 +184,10 @@ public:
   };
   GeographySample sampleGeography(int worldX, int worldZ) const;
 
+  // Regional geology and continuous stratigraphic fields (Phase F / #344).
+  // Independent of climate; shared by surface materials, landmarks, caves and ores.
+  worldgen::GeologySample sampleGeology(int worldX, int worldZ) const;
+
   // Continuous structural surface before thermal redistribution and river
   // carving. Slope is the maximum absolute cardinal rise over one block.
   struct ReliefSample
@@ -217,7 +222,8 @@ public:
   static void resetDiagnosticCaches();
   static constexpr size_t drainageCacheBytes() { return worldgen::kDrainageCacheBytes; }
   static size_t provinceCacheBytes();
-  static size_t workerCacheBytes() { return drainageCacheBytes() + provinceCacheBytes(); }
+  static constexpr size_t geologyCacheBytes() { return worldgen::geologyCacheBytes(); }
+  static size_t workerCacheBytes() { return drainageCacheBytes() + provinceCacheBytes() + geologyCacheBytes(); }
 
   // Optional early-exit hook polled between region tiles; return true to
   // cancel. Kept as a lightweight std::function so TerrainGenerator stays
@@ -315,6 +321,44 @@ public:
                               BiomeRegionScratch *scratch = nullptr,
                               const BiomeCancelCheck &shouldCancel = {},
                               BiomeRegionStats *outStats = nullptr) const;
+
+  // Canonical 2D surface composition context matching chunk generation
+  // (extSurfaceBiomes, surfaceMaterial, surfaceWaterLevel, and exact 1-block
+  // cardinal slope). Independent of map step/resolution and map/tile borders.
+  struct SurfaceContext
+  {
+    BiomeType biome{BIOME_PLAINS};
+    BiomeType surfaceBiome{BIOME_PLAINS};
+    bool sediment{false};
+    bool hasSurfacePerturbation{false}; // true iff 3D surface noise perturbs density at this column
+    int postErosionHeight{SEA_LEVEL};
+    int waterLevel{0};                  // Diagnostic water level (TerrainSample::waterLevel)
+    int effectiveWaterLevel{SEA_LEVEL}; // Generator water level (surfaceWaterLevel)
+    float temperature{0.0f};
+    float humidity{0.0f};
+    float slope{0.0f};                  // Exact 1-block cardinal max |delta H|
+    worldgen::GeologySample geology{};
+  };
+
+  SurfaceContext sampleSurfaceContext(int worldX, int worldZ) const;
+  bool getSurfaceContextRegionTile(const BiomeRegionGrid &grid, const BiomeRegionTile &tile,
+                                   std::vector<SurfaceContext> &outContexts,
+                                   BiomeRegionScratch *scratch = nullptr,
+                                   const BiomeCancelCheck &shouldCancel = {},
+                                   BiomeRegionStats *outStats = nullptr) const;
+  bool getSurfaceContextRegion(const BiomeRegionGrid &grid,
+                               std::vector<SurfaceContext> &outContexts,
+                               BiomeRegionScratch *scratch = nullptr,
+                               const BiomeCancelCheck &shouldCancel = {},
+                               BiomeRegionStats *outStats = nullptr) const;
+
+  // Canonical solid terrain surface block at (worldX, worldZ) using the exact
+  // getVoxelTypeAt path and 2D context of chunk generation (dry surface on land,
+  // underwater substrate at postErosionHeight when submerged; excludes 3D
+  // surface perturbation, caves, ores, and vegetation/props).
+  TextureType sampleSurfaceBlock(int worldX, int worldZ,
+                                 const SurfaceContext &ctx) const;
+  TextureType sampleSurfaceBlock(int worldX, int worldZ) const;
 
   // Batch biome sampling for map visualization. `grid` is the single source
   // of truth for the pixel <-> world <-> voxel-column mapping (see
@@ -479,7 +523,11 @@ private:
       const TerrainColumnBuffers &buffers,
       int extIndex, int x, int z) const;
 
-  template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+  SurfaceContext evaluateSurfaceContextAt(
+      const TerrainColumnBuffers &buffers,
+      int extIndex, int stride, int x, int z) const;
+
+  template <int Halo = 2, typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
   bool sampleRegionTileImpl(const BiomeRegionGrid &grid,
                             const BiomeRegionTile &tile,
                             std::vector<OutElem> &out,
@@ -499,6 +547,13 @@ private:
     BiomeType community;
     bool sediment{false};
   };
+  static BiomeType resolveSurfaceBiome(
+      BiomeType biome, int height, float altitude,
+      float temperature, float humidity, float erosion,
+      float flora, float weirdness, uint32_t hash);
+  static SurfaceMaterial resolveSurfaceMaterial(
+      BiomeType biome, BiomeType surfaceBiome, int height,
+      float humidity, float river, uint32_t hash);
   static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void placeTree(const ChunkGenerationTarget &chunkData, int localX, int localZ, int baseY, BiomeType biome, int worldX, int worldZ);
@@ -529,7 +584,7 @@ private:
   }
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
-  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float slope, float density, SurfaceMaterial surface, int waterLevel) const;
+  TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float humidity, float slope, float density, SurfaceMaterial surface, int waterLevel, const worldgen::GeologySample &geology) const;
 
   // =============================================
   // UTILITY FUNCTIONS

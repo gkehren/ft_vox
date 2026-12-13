@@ -250,6 +250,13 @@ struct ChunkVoxelAudit
 	size_t heightDeltaColumnsCompared{0};
 	double meanAbsHeightDelta{0.0};
 	int maxAbsHeightDelta{0};
+	size_t surfaceMaterialColumnsCompared{0};
+	size_t surfaceMaterialExactMatches{0};
+	size_t surfaceMaterialPossiblePerturb3d{0};
+	size_t surfaceMaterialPossibleCave{0};
+	size_t surfaceMaterialPossibleDecoration{0};
+	size_t surfaceMaterialUnexplainedMismatches{0};
+	double surfaceMaterialMatchPct{0.0};
 	double auditMs{0.0};
 };
 
@@ -262,6 +269,17 @@ struct PointOfInterest
 	int waterLevel{0};
 	BiomeType biome{BIOME_PLAINS};
 	std::string detail;
+};
+
+struct GeologyMetrics
+{
+	size_t uniqueProvinceSites{0};
+	std::array<double, worldgen::kGeologyProvinceCount> provinceCoveragePct{};
+	QuantileStats hardness{};
+	QuantileStats karstPotential{};
+	QuantileStats volcanicPotential{};
+	QuantileStats mineralRichness{};
+	QuantileStats strataOffset{};
 };
 
 struct AnalyzerReport
@@ -296,6 +314,7 @@ struct AnalyzerReport
 
 	ReliefMetrics relief{};
 	HydrologyMetrics hydrology{};
+	GeologyMetrics geology{};
 	ChunkVoxelAudit voxelAudit{};
 	std::vector<PointOfInterest> pois;
 };
@@ -337,6 +356,7 @@ struct PerfBenchmarkReport
 	TerrainGenerationProfile stageProfile{};
 	size_t drainageCacheBytesPerWorker{0};
 	size_t provinceCacheBytesPerWorker{0};
+	size_t geologyCacheBytesPerWorker{0};
 	size_t workerCacheBytesPerWorker{0};
 	size_t denseScratchCapBytes{0};
 	size_t tiledScratchCapBytes{0};

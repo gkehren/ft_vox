@@ -3233,6 +3233,464 @@ static void testBiomeRegionMultiStepAndZoomConsistency()
 			  << totalUniqueChunks << " unique chunks generated via cache)\n";
 }
 
+static void testRegionalGeologyVoxelContinuity()
+{
+	auto isStrataBand = [](uint8_t t) {
+		return t == TERRACOTTA || t == ORANGE_TERRACOTTA || t == YELLOW_TERRACOTTA ||
+			   t == RED_TERRACOTTA || t == BROWN_TERRACOTTA || t == WHITE_TERRACOTTA ||
+			   t == RED_SANDSTONE;
+	};
+	auto isOreVoxel = [](uint8_t t) {
+		return t == COAL_ORE || t == IRON_ORE || t == COPPER_ORE || t == GOLD_ORE ||
+			   t == LAPIS_ORE || t == REDSTONE_ORE || t == DIAMOND_ORE || t == EMERALD_ORE ||
+			   (t >= DEEPSLATE_COAL_ORE && t <= DEEPSLATE_REDSTONE_ORE);
+	};
+	// Exact core/shell contract predicate (P3-02):
+	// Surface vegetation, props, ice, boulders, and surface/cliff geology (including
+	// surface MOSS_BLOCK, MAGMA, DRIPSTONE_BLOCK) are generated in BOTH core and shell
+	// and MUST match bit-for-bit. Only the two core-only underground passes may differ:
+	//   1) Ores replacing an ore-host rock in the core.
+	//   2) Underground cave decorations (y < min(80, h - 6)): DRIPSTONE_BLOCK grown
+	//      into cave AIR, or MOSS_BLOCK/MAGMA replacing an underground ore-host rock.
+	auto isAuthorizedCoreOnlyOverwrite = [&](int y, int colHeight, uint8_t shellVoxel, uint8_t coreVoxel) {
+		if (shellVoxel == coreVoxel)
+			return true;
+		const auto shellT = static_cast<TextureType>(shellVoxel);
+		const auto coreT = static_cast<TextureType>(coreVoxel);
+		if (isOreVoxel(coreVoxel) && blockIsOreHost(shellT))
+			return true;
+		const int caveDecoLimit = std::min(80, colHeight - 6);
+		if (y > TerrainGenerator::BEDROCK_LEVEL + 1 && y < caveDecoLimit)
+		{
+			if (coreT == DRIPSTONE_BLOCK && shellT == AIR)
+				return true;
+			if ((coreT == MOSS_BLOCK || coreT == MAGMA) && blockIsOreHost(shellT))
+				return true;
+		}
+		return false;
+	};
+	// Negative self-tests (P3-02): verify geological and surface mismatches are caught.
+	{
+		CHECK(!isAuthorizedCoreOnlyOverwrite(90, 95, STONE, GRANITE),
+			  "base-terrain geological mismatch (STONE vs GRANITE) is rejected");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(80, 90, TERRACOTTA, RED_SANDSTONE),
+			  "badlands strata mismatch (TERRACOTTA vs RED_SANDSTONE) is rejected");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, BASALT, MAGMA),
+			  "surface volcanic MAGMA mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, GRASS_TOP, MOSS_BLOCK),
+			  "surface MOSS_BLOCK mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(92, 95, DIORITE, DRIPSTONE_BLOCK),
+			  "cliff-face DRIPSTONE_BLOCK mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(40, 95, MAGMA, BASALT),
+			  "shell-side MAGMA mismatch is not exempted");
+		CHECK(!isAuthorizedCoreOnlyOverwrite(95, 95, GRASS_TOP, OAK_LOG),
+			  "surface vegetation mismatch is not exempted");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, STONE, IRON_ORE),
+			  "core-only ore over ore-host is authorized");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, AIR, DRIPSTONE_BLOCK),
+			  "underground cave dripstone in air is authorized");
+		CHECK(isAuthorizedCoreOnlyOverwrite(40, 95, STONE, MOSS_BLOCK),
+			  "underground cave moss over ore-host is authorized");
+	}
+	auto isExposedVoxel = [](const ChunkData &c, int x, int y, int z) {
+		auto sample = [&](int nx, int ny, int nz) -> uint8_t {
+			if (ny < 0 || ny >= CHUNK_HEIGHT) return AIR;
+			if (nx >= 0 && nx < CHUNK_SIZE && nz >= 0 && nz < CHUNK_SIZE)
+				return c.voxels[ny * CHUNK_SIZE * CHUNK_SIZE + nz * CHUNK_SIZE + nx].type;
+			return c.borderVoxels[(ny + 1) * 18 * 18 + (nz + 1) * 18 + (nx + 1)];
+		};
+		const int dirs[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+		for (const auto &d : dirs)
+		{
+			const uint8_t nb = sample(x + d[0], y + d[1], z + d[2]);
+			if (nb == AIR || nb == WATER)
+				return true;
+		}
+		return false;
+	};
+
+	// 0. Synthetic negative self-test (P3-02): verify continuity metric catches
+	//    artificial strata disappearance and abrupt phase jumps at chunk borders.
+	{
+		struct SyntheticMetric {
+			size_t expected{0}, nonStrataTransitions{0}, exact{0}, smoothDip{0};
+		};
+		auto evalSynthetic = [&](const std::vector<uint8_t> &sideA,
+								 const std::vector<uint8_t> &sideB) {
+			SyntheticMetric m{};
+			for (size_t y = 1; y + 1 < sideA.size(); ++y)
+			{
+				++m.expected;
+				if (isStrataBand(sideA[y]) != isStrataBand(sideB[y]))
+					++m.nonStrataTransitions;
+				if (isStrataBand(sideA[y]) && isStrataBand(sideB[y]))
+				{
+					if (sideA[y] == sideB[y]) ++m.exact;
+					if (sideA[y] == sideB[y] || sideA[y] == sideB[y - 1] || sideA[y] == sideB[y + 1])
+						++m.smoothDip;
+				}
+			}
+			return m;
+		};
+		const std::vector<uint8_t> goodA = {
+			TERRACOTTA, TERRACOTTA, ORANGE_TERRACOTTA, ORANGE_TERRACOTTA,
+			YELLOW_TERRACOTTA, RED_SANDSTONE, RED_TERRACOTTA, WHITE_TERRACOTTA,
+			BROWN_TERRACOTTA, TERRACOTTA};
+		const std::vector<uint8_t> droppedB(goodA.size(), STONE);
+		const std::vector<uint8_t> jumpedB = {
+			WHITE_TERRACOTTA, BROWN_TERRACOTTA, RED_TERRACOTTA, RED_SANDSTONE,
+			TERRACOTTA, WHITE_TERRACOTTA, YELLOW_TERRACOTTA, ORANGE_TERRACOTTA,
+			RED_SANDSTONE, BROWN_TERRACOTTA};
+		const auto mDrop = evalSynthetic(goodA, droppedB);
+		const auto mJump = evalSynthetic(goodA, jumpedB);
+		CHECK(mDrop.nonStrataTransitions == mDrop.expected && mDrop.exact == 0,
+			  "badlands continuity metric catches artificial strata disappearance");
+		CHECK(static_cast<double>(mJump.smoothDip) / static_cast<double>(mJump.expected) < 0.50,
+			  "badlands continuity metric catches large phase discontinuity");
+	}
+
+	// 1. Real generated Badlands chunks across BOTH X and Z chunk boundaries,
+	//    including negative coordinates (P3-02).
+	TerrainGenerator gen42(42);
+	int badlandsX = 0, badlandsZ = 0;
+	bool foundBadlands = false;
+	// Prefer negative coordinates so both axes & negative math are exercised.
+	for (int cz = -2048; cz <= 2048 && !foundBadlands; cz += 64)
+	{
+		for (int cx = -2048; cx <= 2048 && !foundBadlands; cx += 64)
+		{
+			if (cx >= 0 && cz >= 0) continue;
+			if (gen42.getBiomeAt(cx + 15, cz + 8) == BIOME_BADLANDS &&
+				gen42.getBiomeAt(cx + 16, cz + 8) == BIOME_BADLANDS &&
+				gen42.getBiomeAt(cx + 8, cz + 15) == BIOME_BADLANDS &&
+				gen42.getBiomeAt(cx + 8, cz + 16) == BIOME_BADLANDS)
+			{
+				badlandsX = cx;
+				badlandsZ = cz;
+				foundBadlands = true;
+			}
+		}
+	}
+	CHECK(foundBadlands, "located negative-coordinate badlands X+Z chunk boundaries on seed 42");
+	if (foundBadlands)
+	{
+		const ChunkData base  = gen42.generateChunk(badlandsX, badlandsZ);
+		const ChunkData east  = gen42.generateChunk(badlandsX + CHUNK_SIZE, badlandsZ);
+		const ChunkData north = gen42.generateChunk(badlandsX, badlandsZ + CHUNK_SIZE);
+
+		auto auditBoundary = [&](const ChunkData &a, const ChunkData &b, bool xAxis, const char *label) {
+			size_t expectedPairs = 0, nonStrataTransitions = 0, strataMatches = 0, smoothDipMatches = 0;
+			size_t shellChecked = 0, shellMismatches = 0;
+			for (int t = 0; t < CHUNK_SIZE; ++t)
+			{
+				const int ax = xAxis ? 15 : t, az = xAxis ? t : 15;
+				const int bx = xAxis ? 0  : t, bz = xAxis ? t : 0;
+				const int borderX = xAxis ? 17 : (t + 1);
+				const int borderZ = xAxis ? (t + 1) : 17;
+
+				// A) Independent core/shell parity across full vertical column (P3-02).
+				const int hCore = b.heightMap[bz * CHUNK_SIZE + bx];
+				for (int y = 1; y < CHUNK_HEIGHT - 1; ++y)
+				{
+					const uint8_t bv = b.voxels[y * CHUNK_SIZE * CHUNK_SIZE + bz * CHUNK_SIZE + bx].type;
+					const uint8_t ab = a.borderVoxels[(y + 1) * 18 * 18 + borderZ * 18 + borderX];
+					++shellChecked;
+					if (!isAuthorizedCoreOnlyOverwrite(y, hCore, ab, bv))
+						++shellMismatches;
+				}
+
+				// B) Badlands strata continuity in the expected strata zone.
+				if (a.biomes[az * CHUNK_SIZE + ax] != BIOME_BADLANDS ||
+					b.biomes[bz * CHUNK_SIZE + bx] != BIOME_BADLANDS)
+					continue;
+				const int hA = a.heightMap[az * CHUNK_SIZE + ax];
+				const int hB = b.heightMap[bz * CHUNK_SIZE + bx];
+				const int minH = std::min(hA, hB);
+				const int maxH = std::max(hA, hB);
+				// Stay inside the expected 16-block badlands strata zone (with 4-block margin
+				// for 3D surface perturbation) and below the 1-block RED_SAND surface cap.
+				const int yLo = std::max(66, maxH - 12);
+				const int yHi = minH - 1;
+				for (int y = yLo; y < yHi; ++y)
+				{
+					const uint8_t av = a.voxels[y * CHUNK_SIZE * CHUNK_SIZE + az * CHUNK_SIZE + ax].type;
+					const uint8_t bv = b.voxels[y * CHUNK_SIZE * CHUNK_SIZE + bz * CHUNK_SIZE + bx].type;
+					// Exclude legitimate cave/air/water/ore/surface-sand exceptions.
+					if (av == AIR || bv == AIR || av == WATER || bv == WATER || av == LAVA || bv == LAVA ||
+						isOreVoxel(av) || isOreVoxel(bv) || av == RED_SAND || bv == RED_SAND)
+						continue;
+					++expectedPairs;
+					const bool aBand = isStrataBand(av);
+					const bool bBand = isStrataBand(bv);
+					if (aBand != bBand)
+					{
+						++nonStrataTransitions;
+					}
+					else if (aBand && bBand)
+					{
+						const uint8_t bvDn = b.voxels[(y - 1) * CHUNK_SIZE * CHUNK_SIZE + bz * CHUNK_SIZE + bx].type;
+						const uint8_t bvUp = b.voxels[(y + 1) * CHUNK_SIZE * CHUNK_SIZE + bz * CHUNK_SIZE + bx].type;
+						if (av == bv) ++strataMatches;
+						if (av == bv || av == bvDn || av == bvUp) ++smoothDipMatches;
+					}
+				}
+			}
+			CHECK(shellChecked > 500 && shellMismatches == 0,
+				  "core/shell parity exact on badlands " << label << " boundary");
+			CHECK(expectedPairs >= 16,
+				  "badlands " << label << " boundary sampled expected strata zone");
+			const double nonStrataPct = expectedPairs > 0
+				? static_cast<double>(nonStrataTransitions) / static_cast<double>(expectedPairs) : 1.0;
+			const double exactRatio = expectedPairs > 0
+				? static_cast<double>(strataMatches) / static_cast<double>(expectedPairs) : 0.0;
+			const double dipRatio = expectedPairs > 0
+				? static_cast<double>(smoothDipMatches) / static_cast<double>(expectedPairs) : 0.0;
+			CHECK(nonStrataPct <= 0.02,
+				  "badlands " << label << " boundary has no abrupt strata disappearance");
+			CHECK(exactRatio >= 0.65,
+				  "real badlands strata stay coherent across " << label << " chunk boundary");
+			CHECK(dipRatio >= 0.95,
+				  "real badlands strata transitions across " << label << " boundary are smooth (<=1 block dip)");
+			std::cout << "geology badlands continuity [" << label << "]: (" << badlandsX << "," << badlandsZ
+					  << ") expected=" << expectedPairs << " non_strata=" << nonStrataTransitions
+					  << " exact=" << (exactRatio * 100.0) << "% smooth_dip=" << (dipRatio * 100.0)
+					  << "% shell_checked=" << shellChecked << " shell_mismatches=" << shellMismatches << "\n";
+		};
+
+		auditBoundary(base, east, true, "X-axis");
+		auditBoundary(base, north, false, "Z-axis");
+
+		// Verify exposed badlands strata (P2-03): not just buried colored blocks.
+		size_t exposedStrata = 0;
+		std::array<bool, COUNT> seenExposedBands{};
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+		{
+			for (int x = 0; x < CHUNK_SIZE; ++x)
+			{
+				for (int y = 64; y < CHUNK_HEIGHT - 1; ++y)
+				{
+					const uint8_t t = base.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+					if (isStrataBand(t) && isExposedVoxel(base, x, y, z))
+					{
+						++exposedStrata;
+						seenExposedBands[t] = true;
+					}
+				}
+			}
+		}
+		size_t distinctExposedBands = 0;
+		for (bool b : seenExposedBands) if (b) ++distinctExposedBands;
+		CHECK(exposedStrata >= 40 && distinctExposedBands >= 3,
+			  "badlands chunk exposes readable multi-band strata faces (exposed="
+				  << exposedStrata << ", bands=" << distinctExposedBands << ")");
+	}
+
+	// 2. Exposed rock faces per province + deep ore-host preservation in real chunks (P2-01 & P2-03).
+	TerrainGenerator gen1337(1337);
+	bool foundGraniticMountain = false, foundVolcanicRegion = false, foundTransition = false;
+	size_t deepVolcanicNonHost = 0, deepVolcanicChecked = 0;
+	for (int cz = -4096; cz <= 4096 && (!foundGraniticMountain || !foundVolcanicRegion || !foundTransition); cz += 128)
+	{
+		for (int cx = -4096; cx <= 4096 && (!foundGraniticMountain || !foundVolcanicRegion || !foundTransition); cx += 128)
+		{
+			const auto s = gen1337.getTerrainSample(cx + 8, cz + 8);
+			const auto g = gen1337.sampleGeology(cx + 8, cz + 8);
+			if (!foundGraniticMountain && s.biome == BIOME_MOUNTAINS &&
+				g.dominant == worldgen::GeologyProvince::Granitic)
+			{
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				size_t totalGranitic = 0, exposedGranitic = 0;
+				for (int y = 24; y < CHUNK_HEIGHT - 1; ++y)
+					for (int z = 0; z < CHUNK_SIZE; ++z)
+						for (int x = 0; x < CHUNK_SIZE; ++x)
+						{
+							const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+							if (t == GRANITE || t == DIORITE)
+							{
+								++totalGranitic;
+								if (isExposedVoxel(c, x, y, z))
+									++exposedGranitic;
+							}
+						}
+				if (totalGranitic > 500 && exposedGranitic > 40)
+				{
+					foundGraniticMountain = true;
+					std::cout << "geology granitic mountain: (" << cx << "," << cz
+							  << ") total=" << totalGranitic << " exposed=" << exposedGranitic << "\n";
+				}
+			}
+			if (!foundVolcanicRegion && s.postErosionHeight >= 80 &&
+				(s.biome == BIOME_VOLCANIC || g.dominant == worldgen::GeologyProvince::Volcanic))
+			{
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				size_t totalVolcanic = 0, exposedVolcanic = 0;
+				for (int y = 24; y < CHUNK_HEIGHT - 1; ++y)
+					for (int z = 0; z < CHUNK_SIZE; ++z)
+						for (int x = 0; x < CHUNK_SIZE; ++x)
+						{
+							const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+							if (t == BASALT || t == BLACKSTONE)
+							{
+								++totalVolcanic;
+								if (isExposedVoxel(c, x, y, z))
+									++exposedVolcanic;
+							}
+							const int h = c.heightMap[z * CHUNK_SIZE + x];
+							if (y < h - 12 && t != AIR && t != WATER && t != LAVA &&
+								!isOreVoxel(t) && t != MOSS_BLOCK && t != DRIPSTONE_BLOCK && t != MAGMA)
+							{
+								++deepVolcanicChecked;
+								if (!blockIsOreHost(static_cast<TextureType>(t)))
+									++deepVolcanicNonHost;
+							}
+						}
+				if (totalVolcanic > 100 && exposedVolcanic > 40)
+				{
+					foundVolcanicRegion = true;
+					std::cout << "geology volcanic region: (" << cx << "," << cz
+							  << ") total=" << totalVolcanic << " exposed=" << exposedVolcanic
+							  << " deep_checked=" << deepVolcanicChecked
+							  << " deep_non_host=" << deepVolcanicNonHost << "\n";
+				}
+			}
+			if (!foundTransition && s.postErosionHeight >= 85 &&
+				g.weights[static_cast<size_t>(g.dominant)] < 0.62f)
+			{
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				std::array<bool, COUNT> rockTypes{};
+				size_t rockVoxels = 0;
+				for (int y = 24; y < CHUNK_HEIGHT - 1; ++y)
+					for (int z = 0; z < CHUNK_SIZE; ++z)
+						for (int x = 0; x < CHUNK_SIZE; ++x)
+						{
+							const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+							if (t == STONE || t == ANDESITE || t == DIORITE || t == GRANITE ||
+								t == BASALT || t == BLACKSTONE || t == SANDSTONE)
+							{
+								rockTypes[t] = true;
+								++rockVoxels;
+							}
+						}
+				size_t distinctRocks = 0;
+				for (bool b : rockTypes) if (b) ++distinctRocks;
+				if (rockVoxels > 1000 && distinctRocks >= 3)
+					foundTransition = true;
+			}
+		}
+	}
+	CHECK(foundGraniticMountain, "granitic mountain chunk exposes visible granite/diorite rock faces");
+	CHECK(foundVolcanicRegion, "volcanic region exposes visible basalt/blackstone rock faces");
+	CHECK(deepVolcanicChecked > 1000 && deepVolcanicNonHost == 0,
+		  "deep substrate under volcanic regions remains 100% ore-hosting");
+	CHECK(foundTransition, "province transition zone exhibits interfingered multi-rock diversity");
+
+	// 2b. Real geological province transect (P3-03): Sedimentary -> Granitic ridge
+	//     on seed 42 along z = -1700 from x = 160 to x = 1200. Verifies smooth weight
+	//     progression, bounded strataOffset gradient, and characteristic lithologies
+	//     interfingering across the transition zone rather than an abrupt palette snap.
+	{
+		constexpr int kZ = -1700;
+		constexpr int kStartX = 160, kEndX = 1200, kStep = 16;
+		constexpr size_t kSed = static_cast<size_t>(worldgen::GeologyProvince::Sedimentary);
+		constexpr size_t kGran = static_cast<size_t>(worldgen::GeologyProvince::Granitic);
+		bool sawSedCore = false, sawMixZone = false, sawGranCore = false;
+		size_t mixSteps = 0;
+		float maxWeightStep = 0.f, maxStrataStep = 0.f;
+		auto prevG = gen42.sampleGeology(kStartX, kZ);
+		for (int x = kStartX; x <= kEndX; x += kStep)
+		{
+			const auto g = gen42.sampleGeology(x, kZ);
+			if (x > kStartX)
+			{
+				const float dw = std::max(std::abs(g.weights[kSed] - prevG.weights[kSed]),
+										  std::abs(g.weights[kGran] - prevG.weights[kGran]));
+				maxWeightStep = std::max(maxWeightStep, dw);
+				maxStrataStep = std::max(maxStrataStep, std::abs(g.strataOffset - prevG.strataOffset));
+			}
+			prevG = g;
+			if (g.dominant == worldgen::GeologyProvince::Sedimentary && g.weights[kSed] >= 0.70f)
+				sawSedCore = true;
+			if (g.weights[kSed] >= 0.20f && g.weights[kGran] >= 0.20f)
+			{
+				sawMixZone = true;
+				++mixSteps;
+			}
+			if (g.dominant == worldgen::GeologyProvince::Granitic && g.weights[kGran] >= 0.70f)
+				sawGranCore = true;
+		}
+		CHECK(sawSedCore && sawMixZone && sawGranCore && mixSteps >= 8,
+			  "transect spans Sedimentary core -> wide mixing zone (>=128b) -> Granitic core");
+		CHECK(maxWeightStep < 0.08f && maxStrataStep < 5.0f,
+			  "transect weights and strataOffset vary smoothly without abrupt step discontinuity");
+
+		// Sample real generated chunks at the Sedimentary core, mixing zone, and Granitic core.
+		auto countGraniticRocks = [](const ChunkData &c) {
+			size_t n = 0;
+			for (int y = 24; y < CHUNK_HEIGHT - 1; ++y)
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+					{
+						const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+						if (t == GRANITE) ++n;
+					}
+			return n;
+		};
+		const size_t granAtSed  = countGraniticRocks(gen42.generateChunk(256, -1712));
+		const size_t granAtMix  = countGraniticRocks(gen42.generateChunk(688, -1712));
+		const size_t granAtGran = countGraniticRocks(gen42.generateChunk(1120, -1712));
+		CHECK(granAtSed == 0 && granAtMix > 0 && granAtGran > granAtMix,
+			  "real chunks show progressive GRANITE emergence across Sedimentary -> mix -> Granitic transect ("
+				  << granAtSed << " -> " << granAtMix << " -> " << granAtGran << ")");
+		std::cout << "geology transect (seed 42, z=-1700): mix_steps=" << mixSteps
+				  << " GRANITE voxels sed/mix/gran=" << granAtSed << "/" << granAtMix << "/" << granAtGran << "\n";
+	}
+
+	// 3. Coral reef bed composition audit (P3-04): gravel-dominant with continuous sand & clay patches.
+	{
+		size_t gravelCols = 0, sandCols = 0, clayCols = 0, coralBlocks = 0, reefChunks = 0;
+		for (int cz = -4096; cz <= 4096 && reefChunks < 6; cz += 128)
+		{
+			for (int cx = -4096; cx <= 4096 && reefChunks < 6; cx += 128)
+			{
+				if (gen1337.getBiomeAt(cx + 8, cz + 8) != BIOME_CORAL_REEF)
+					continue;
+				const ChunkData c = gen1337.generateChunk(cx, cz);
+				++reefChunks;
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+				{
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+					{
+						if (c.biomes[z * CHUNK_SIZE + x] != BIOME_CORAL_REEF)
+							continue;
+						const int h = c.heightMap[z * CHUNK_SIZE + x];
+						if (h > TerrainGenerator::BEDROCK_LEVEL && h < TerrainGenerator::SEA_LEVEL - 1)
+						{
+							const uint8_t t = c.voxels[h * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+							if (t == GRAVEL) ++gravelCols;
+							else if (t == SAND) ++sandCols;
+							else if (t == CLAY) ++clayCols;
+						}
+						for (int y = h + 1; y < TerrainGenerator::SEA_LEVEL; ++y)
+						{
+							const uint8_t t = c.voxels[y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x].type;
+							if (t >= TUBE_CORAL_BLOCK && t <= HORN_CORAL_BLOCK)
+								++coralBlocks;
+						}
+					}
+				}
+			}
+		}
+		const size_t totalBed = gravelCols + sandCols + clayCols;
+		CHECK(reefChunks >= 3 && totalBed > 200, "sampled real coral reef chunks for substrate audit");
+		CHECK(gravelCols > sandCols, "coral reef bed preserves v7 gravel-dominant composition");
+		CHECK(sandCols > 0 && clayCols > 0, "coral reef bed includes continuous sand and clay patches");
+		CHECK(coralBlocks > 0, "coral reef generates coral structures without regression");
+		std::cout << "geology coral reef bed: chunks=" << reefChunks
+				  << " gravel=" << gravelCols << " sand=" << sandCols
+				  << " clay=" << clayCols << " coral_blocks=" << coralBlocks << "\n";
+	}
+}
+
 // ---------------------------------------------------------------------------
 
 int main(int argc, char **argv)
@@ -3284,6 +3742,7 @@ int main(int argc, char **argv)
 	testOasisPonds();
 	testPhase5AquaticPolish();
 	testPhase4Underground();
+	testRegionalGeologyVoxelContinuity();
 	testWorldInvariants();
 
 	if (testmain::fails != 0)

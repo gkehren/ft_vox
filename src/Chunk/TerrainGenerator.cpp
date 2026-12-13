@@ -796,18 +796,47 @@ inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
 
 } // namespace
 
+BiomeType TerrainGenerator::resolveSurfaceBiome(
+    BiomeType biome, int height, float altitude,
+    float temperature, float humidity, float erosion,
+    float flora, float weirdness, uint32_t hash)
+{
+  const auto &cfg = getBiomeConfig(biome);
+  const auto low = biome == BIOME_MOUNTAINS
+      ? worldgen::lowland(temperature, humidity, erosion, flora, weirdness, altitude, SEA_LEVEL)
+      : biome;
+  const float mountain = cfg.hasSnow || cfg.palette == worldgen::Palette::Marine || biome == BIOME_VOLCANIC
+      ? 0.f : worldgen::mountainWeight(temperature, altitude);
+  const auto edge = worldgen::ecotone(low, humidity, erosion, flora);
+  const auto &other = getBiomeConfig(edge.neighbor);
+  if (height <= SEA_LEVEL + 2 ||
+      !worldgen::canExchangeSurface(cfg.palette, cfg.hasSnow, other.palette, other.hasSnow))
+    return biome;
+  return float(hash >> 16) < mountain * 65536.f ? BIOME_MOUNTAINS
+      : float(hash & 0xffffu) < edge.weight * 65536.f ? edge.neighbor : low;
+}
+
+TerrainGenerator::SurfaceMaterial TerrainGenerator::resolveSurfaceMaterial(
+    BiomeType biome, BiomeType surfaceBiome, int height,
+    float humidity, float river, uint32_t hash)
+{
+  if (river < -0.90f && humidity < 0.25f && height < 150)
+  {
+    const auto &cfg = getBiomeConfig(biome);
+    if (!cfg.hasSnow && cfg.palette != worldgen::Palette::Marine &&
+        hash % 5u != 0u)
+      return {surfaceBiome, true};
+  }
+  return {surfaceBiome, false};
+}
+
 // A sediment veneer changes only the top block. Community stays intact.
 TerrainGenerator::SurfaceMaterial TerrainGenerator::surfaceMaterial(int i, int x, int z, int seed)
 {
   const auto &b = s_genBuffers;
-  if (b.river[i] < -0.90f && b.humidity[i] < 0.25f && b.extHeights[i] < 150)
-  {
-    const auto &cfg = TerrainGenerator::getBiomeConfig(b.extBiomes[i]);
-    if (!cfg.hasSnow && cfg.palette != worldgen::Palette::Marine &&
-        treeHash(x, z, seed + 35000) % 5u != 0u)
-      return {b.extSurfaceBiomes[i], true};
-  }
-  return {b.extSurfaceBiomes[i]};
+  const uint32_t hash = treeHash(x, z, seed + 35000);
+  return resolveSurfaceMaterial(b.extBiomes[i], b.extSurfaceBiomes[i],
+                                b.extHeights[i], b.humidity[i], b.river[i], hash);
 }
 
 TerrainGenerator &TerrainGenerator::getThreadLocal(int seed)
@@ -1033,6 +1062,26 @@ TerrainGenerator::GeographySample TerrainGenerator::sampleGeography(int worldX, 
   return geographyFrom(composed, p);
 }
 
+worldgen::GeologySample TerrainGenerator::sampleGeology(int worldX, int worldZ) const
+{
+  return worldgen::sampleGeology(worldX, worldZ, m_seed);
+}
+
+TextureType TerrainGenerator::sampleSurfaceBlock(int worldX, int worldZ,
+                                                 const SurfaceContext &ctx) const
+{
+  return getVoxelTypeAt(worldX, ctx.postErosionHeight, worldZ,
+                        ctx.postErosionHeight, ctx.biome,
+                        ctx.temperature, ctx.humidity, ctx.slope,
+                        0.0f, SurfaceMaterial{ctx.surfaceBiome, ctx.sediment},
+                        ctx.effectiveWaterLevel, ctx.geology);
+}
+
+TextureType TerrainGenerator::sampleSurfaceBlock(int worldX, int worldZ) const
+{
+  return sampleSurfaceBlock(worldX, worldZ, sampleSurfaceContext(worldX, worldZ));
+}
+
 size_t TerrainGenerator::provinceCacheBytes()
 {
   return sizeof(ProvinceStencil);
@@ -1144,6 +1193,7 @@ void TerrainGenerator::resetDiagnosticCaches()
 {
   provinceStencil.x = std::numeric_limits<int>::max();
   worldgen::resetDrainageCache();
+  worldgen::resetGeologyCache();
 }
 
 // Rasterize after thermal erosion so a steep bank cannot dump material
@@ -1546,13 +1596,9 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
 
       const uint32_t hash = treeHash(chunkX + extX - EXT_CORE_OFFSET,
                                      chunkZ + extZ - EXT_CORE_OFFSET, m_seed + 35000);
-      auto &surface = s_genBuffers.extSurfaceBiomes[extIndex];
-      surface = biome;
-      if (height <= SEA_LEVEL + 2 ||
-          !worldgen::canExchangeSurface(cfg.palette, cfg.hasSnow, other.palette, other.hasSnow))
-        continue;
-      surface = float(hash >> 16) < mountain * 65536.f ? BIOME_MOUNTAINS
-          : float(hash & 0xffffu) < edge.weight * 65536.f ? edge.neighbor : low;
+      s_genBuffers.extSurfaceBiomes[extIndex] = resolveSurfaceBiome(
+          biome, height, altitude, t, wet, erosion, flora,
+          weirdnessResults[extIndex], hash);
     }
   }
 
@@ -1678,6 +1724,8 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       BiomeType biome = chunkData.biomes[colIndex];
       int extIndex = (localZ + EXT_CORE_OFFSET) * EXTENDED_SIZE + (localX + EXT_CORE_OFFSET);
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
+      float humidity = std::clamp(humidityResults[extIndex], -1.0f, 1.0f);
+      const auto geology = sampleGeology(chunkX + localX, chunkZ + localZ);
 
       // Max absolute height delta to the 4 neighbors (rock exposure on cliffs)
       const auto material = surfaceMaterial(extIndex, chunkX + localX, chunkZ + localZ, m_seed);
@@ -1736,7 +1784,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         // Single call (review §4.5): both branches of the old density test
         // invoked getVoxelTypeAt with identical arguments; only the cave
         // carve below is density-gated.
-        type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, columnSlope, density, material, surfaceWaterLevel(extIndex));
+        type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
         if (density >= 0.0f && inNoiseBand && type != TextureType::BEDROCK && type != TextureType::WATER)
         {
           if (column.inLake(y) || shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
@@ -1948,8 +1996,105 @@ TerrainGenerator::TerrainSample TerrainGenerator::evaluateSampleAt(
           waterLevel,
           worldgen::reliefWeights(geo.uplift, geo.fragmentation, buffers.erosion[extIndex],
                                   buffers.weirdness[extIndex]),
-          geo.regionId, 0u, 0u, geo.uplift, geo.fragmentation,
+          geo.regionId, worldgen::geologyProvinceId(x, z, m_seed), 0u, geo.uplift, geo.fragmentation,
           geo.landFactor, geo.shelfFactor};
+}
+
+TerrainGenerator::SurfaceContext TerrainGenerator::evaluateSurfaceContextAt(
+    const TerrainColumnBuffers &buffers,
+    int extIndex, int stride, int x, int z) const
+{
+  auto roundHeight = [](float v) {
+    return std::clamp(static_cast<int>(std::round(v)),
+                      1, CHUNK_HEIGHT - HEIGHT_CEILING_MARGIN);
+  };
+  const BiomeType biome = evaluateBiomeAt(buffers, extIndex);
+  const float altitude = buffers.heightMap[extIndex];
+  const int height = roundHeight(altitude);
+  const float t = std::clamp(buffers.temperature[extIndex], -1.0f, 1.0f);
+  const float wet = std::clamp(buffers.humidity[extIndex], -1.0f, 1.0f);
+  const float riverVal = buffers.river[extIndex];
+  const int diagWaterLevel = riverVal > 0.f ? static_cast<int>(riverVal)
+      : (height < SEA_LEVEL ? SEA_LEVEL : 0);
+  const int effWaterLevel = std::max(SEA_LEVEL, static_cast<int>(riverVal));
+
+  const uint32_t hash = treeHash(x, z, m_seed + 35000);
+  const BiomeType surfaceBiome = resolveSurfaceBiome(
+      biome, height, altitude,
+      buffers.temperature[extIndex], buffers.humidity[extIndex],
+      buffers.erosion[extIndex], buffers.ridge[extIndex],
+      buffers.weirdness[extIndex], hash);
+  const SurfaceMaterial mat = resolveSurfaceMaterial(
+      biome, surfaceBiome, height, buffers.humidity[extIndex], riverVal, hash);
+
+  const int hL = roundHeight(buffers.heightMap[extIndex - 1]);
+  const int hR = roundHeight(buffers.heightMap[extIndex + 1]);
+  const int hD = roundHeight(buffers.heightMap[extIndex - stride]);
+  const int hU = roundHeight(buffers.heightMap[extIndex + stride]);
+  const float slope = static_cast<float>(std::max({
+      std::abs(hL - height), std::abs(hR - height),
+      std::abs(hD - height), std::abs(hU - height)
+  }));
+
+  const bool hasPerturb = (riverVal == 0.f) &&
+      (getBiomeConfig(biome).surfacePerturbAmp > 0.f);
+
+  return SurfaceContext{
+      biome,
+      mat.community,
+      mat.sediment,
+      hasPerturb,
+      height,
+      diagWaterLevel,
+      effWaterLevel,
+      t,
+      wet,
+      slope,
+      sampleGeology(x, z)};
+}
+
+TerrainGenerator::SurfaceContext TerrainGenerator::sampleSurfaceContext(int worldX, int worldZ) const
+{
+  // Halo = 3 (7x7 window) ensures the center column AND all 4 cardinal
+  // neighbors have at least 2 cells of erosion halo, matching generateChunk.
+  constexpr int HALO = 3;
+  constexpr int EXT_W = 1 + 2 * HALO;
+  constexpr int EXT_H = 1 + 2 * HALO;
+  constexpr int EXT_COUNT = EXT_W * EXT_H;
+
+  std::array<float, EXT_COUNT> cont;
+  std::array<float, EXT_COUNT> erosion;
+  std::array<float, EXT_COUNT> pv;
+  std::array<float, EXT_COUNT> ridge;
+  std::array<float, EXT_COUNT> temp;
+  std::array<float, EXT_COUNT> humid;
+  std::array<float, EXT_COUNT> weird;
+  std::array<float, EXT_COUNT> river;
+  std::array<float, EXT_COUNT> heightMap;
+  std::array<float, EXT_COUNT> erosionTemp;
+
+  TerrainColumnBuffers buffers{
+      .continental = cont.data(),
+      .erosion = erosion.data(),
+      .peaksValleys = pv.data(),
+      .ridge = ridge.data(),
+      .temperature = temp.data(),
+      .humidity = humid.data(),
+      .weirdness = weird.data(),
+      .river = river.data(),
+      .heightMap = heightMap.data(),
+      .erosionTemp = erosionTemp.data()};
+
+  const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
+  const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
+
+  sampleTerrainColumnFields(buffers, extStartX, extStartZ, EXT_W, EXT_H);
+  calculateTerrainHeights(buffers, EXT_W, EXT_H);
+  applyCanonicalErosion(buffers.heightMap, EXT_W, EXT_H, buffers.erosionTemp);
+  shapeRivers(buffers, worldX - HALO, worldZ - HALO, EXT_W, EXT_H);
+
+  constexpr int centerIndex = HALO * EXT_W + HALO;
+  return evaluateSurfaceContextAt(buffers, centerIndex, EXT_W, worldX, worldZ);
 }
 
 TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, int worldZ) const
@@ -2049,7 +2194,7 @@ TerrainGenerator::buildBiomeRegionPlan(const BiomeRegionGrid &grid)
   return plan;
 }
 
-template <typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
+template <int Halo, typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
 bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
                                             const BiomeRegionTile &tile,
                                             std::vector<OutElem> &out,
@@ -2144,7 +2289,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
         const int denseZ = col.y - denseStartZ;
         out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
             static_cast<size_t>(xi)] =
-            evalDense(buffers, denseZ * denseW + denseX, col.x, col.y);
+            evalDense(buffers, denseZ * denseW + denseX, denseW, col.x, col.y);
       }
     }
   };
@@ -2160,7 +2305,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
   const int64_t spanX = maxWorldX - minWorldX + 1;
   const int64_t spanZ = maxWorldZ - minWorldZ + 1;
 
-  constexpr int HALO = 2;
+  constexpr int HALO = Halo;
   const int64_t denseWidth = spanX + 2 * HALO;
   const int64_t denseHeight = spanZ + 2 * HALO;
   const int64_t totalDensePoints = denseWidth * denseHeight;
@@ -2328,9 +2473,9 @@ bool TerrainGenerator::getBiomeRegionTile(const BiomeRegionGrid &grid,
                                           const BiomeCancelCheck &shouldCancel,
                                           BiomeRegionStats *outStats) const
 {
-  return sampleRegionTileImpl(
+  return sampleRegionTileImpl<2>(
       grid, tile, outBiomes, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx, int, int) {
+      [this](const TerrainColumnBuffers &buffers, int idx, int, int, int) {
         return evaluateBiomeAt(buffers, idx);
       },
       [this](int wx, int wz) {
@@ -2345,9 +2490,9 @@ bool TerrainGenerator::getTerrainSampleRegionTile(const BiomeRegionGrid &grid,
                                                   const BiomeCancelCheck &shouldCancel,
                                                   BiomeRegionStats *outStats) const
 {
-  return sampleRegionTileImpl(
+  return sampleRegionTileImpl<2>(
       grid, tile, outSamples, scratch, shouldCancel, outStats,
-      [this](const TerrainColumnBuffers &buffers, int idx, int x, int z) {
+      [this](const TerrainColumnBuffers &buffers, int idx, int, int x, int z) {
         return evaluateSampleAt(buffers, idx, x, z);
       },
       [this](int wx, int wz) {
@@ -2363,6 +2508,33 @@ bool TerrainGenerator::getTerrainSampleRegion(const BiomeRegionGrid &grid,
 {
   return getTerrainSampleRegionTile(grid, {0, 0, grid.width, grid.height},
                                     outSamples, scratch, shouldCancel, outStats);
+}
+
+bool TerrainGenerator::getSurfaceContextRegionTile(const BiomeRegionGrid &grid,
+                                                   const BiomeRegionTile &tile,
+                                                   std::vector<SurfaceContext> &outContexts,
+                                                   BiomeRegionScratch *scratch,
+                                                   const BiomeCancelCheck &shouldCancel,
+                                                   BiomeRegionStats *outStats) const
+{
+  return sampleRegionTileImpl<3>(
+      grid, tile, outContexts, scratch, shouldCancel, outStats,
+      [this](const TerrainColumnBuffers &buffers, int idx, int stride, int x, int z) {
+        return evaluateSurfaceContextAt(buffers, idx, stride, x, z);
+      },
+      [this](int wx, int wz) {
+        return sampleSurfaceContext(wx, wz);
+      });
+}
+
+bool TerrainGenerator::getSurfaceContextRegion(const BiomeRegionGrid &grid,
+                                               std::vector<SurfaceContext> &outContexts,
+                                               BiomeRegionScratch *scratch,
+                                               const BiomeCancelCheck &shouldCancel,
+                                               BiomeRegionStats *outStats) const
+{
+  return getSurfaceContextRegionTile(grid, {0, 0, grid.width, grid.height},
+                                     outContexts, scratch, shouldCancel, outStats);
 }
 
 // =============================================
@@ -2685,8 +2857,10 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (y <= surfaceWaterLevel(i) || y + bounds.height >= CHUNK_HEIGHT || y > 195) continue;
       if (columnSlopeAt(b.extHeights.data(), EXT_SIZE, i) > bounds.maxSlope) continue;
       const auto ground = getVoxelTypeAt(chunkX + x, y, chunkZ + z, y, b.extBiomes[i],
-                                         b.temperature[i], columnSlopeAt(b.extHeights.data(), EXT_SIZE, i), 0.f,
-                                         surfaceMaterial(i, chunkX + x, chunkZ + z, m_seed), surfaceWaterLevel(i));
+                                         b.temperature[i], std::clamp(b.humidity[i], -1.0f, 1.0f),
+                                         columnSlopeAt(b.extHeights.data(), EXT_SIZE, i), 0.f,
+                                         surfaceMaterial(i, chunkX + x, chunkZ + z, m_seed), surfaceWaterLevel(i),
+                                         sampleGeology(chunkX + x, chunkZ + z));
       // Oasis palms can root on the sandy pond margin. Sediment alone
       // never promotes a temperate tree into a palm.
       if (!blockIsPlantableSurface(ground) || ground == RED_SAND ||
@@ -2748,9 +2922,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         placeIceSpike(data, x, z, y + 1, chunkX + x, chunkZ + z);
       if (unit(hash ^ 0x8793u) < config.rockDensity)
       {
-        TextureType rock = config.palette == worldgen::Palette::Wet || config.palette == worldgen::Palette::Fungal
-            ? MOSSY_COBBLESTONE : config.palette == worldgen::Palette::Volcanic ? BASALT
-            : config.palette == worldgen::Palette::Arid ? SANDSTONE : COBBLESTONE;
+        const auto geo = sampleGeology(chunkX + x, chunkZ + z);
+        TextureType rock = worldgen::boulderRockForGeology(geo, config.palette);
         const int r = 1 + static_cast<int>((hash >> 16) & 1u);
         for (int dz = -r; dz <= r; ++dz)
           for (int dx = -r; dx <= r; ++dx)
@@ -2775,8 +2948,10 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         const int j = extIndex(px, pz);
         if (support(px, pz) != y || y <= surfaceWaterLevel(j)) return false;
         const auto soil = getVoxelTypeAt(chunkX + px, y, chunkZ + pz, y, b.extBiomes[j], b.temperature[j],
+            std::clamp(b.humidity[j], -1.0f, 1.0f),
             columnSlopeAt(b.extHeights.data(), EXT_SIZE, j), 0.f,
-            surfaceMaterial(j, chunkX + px, chunkZ + pz, m_seed), surfaceWaterLevel(j));
+            surfaceMaterial(j, chunkX + px, chunkZ + pz, m_seed), surfaceWaterLevel(j),
+            sampleGeology(chunkX + px, chunkZ + pz));
         return blockIsPlantableSurface(soil) && soil != SAND && soil != RED_SAND;
       };
       if (unit(hash ^ 0x343fu) < plants.fallenLogDensity)
@@ -2870,142 +3045,122 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
 namespace
 {
 
-TextureType deepStoneAt(int worldY, uint32_t cellHash)
+/// Biome surface composition: multi-scale continuous fields (macro/meso/fine),
+/// local moisture, slope, and regional geology replace 4x4 grids & salt-and-pepper.
+TextureType surfaceBlockForBiome(BiomeType biome, const BiomeConfig &config,
+                                 int worldY, float slope, float humidity,
+                                 float density, const worldgen::GeologySample &geology)
 {
-  if (worldY < 16)
-    return TextureType::DEEPSLATE;
-  if (worldY < 24)
-  {
-    const uint32_t r = cellHash % 5;
-    if (r < 2)
-      return TextureType::TUFF;
-    if (r < 4)
-      return TextureType::DEEPSLATE;
-    return TextureType::STONE;
-  }
-  const uint32_t r = cellHash % 100;
-  if (r < 2)
-    return TextureType::GRANITE;
-  if (r < 4)
-    return TextureType::DIORITE;
-  if (r < 6)
-    return TextureType::ANDESITE;
-  return TextureType::STONE;
-}
+  const float patch = geology.mesoPatch + 0.35f * geology.finePatch;
 
-TextureType badlandsBandAt(int worldY, uint32_t colHash)
-{
-  static constexpr TextureType kBands[] = {
-      TextureType::TERRACOTTA,        TextureType::ORANGE_TERRACOTTA, TextureType::YELLOW_TERRACOTTA,
-      TextureType::RED_TERRACOTTA,    TextureType::BROWN_TERRACOTTA,  TextureType::WHITE_TERRACOTTA,
-      TextureType::RED_SANDSTONE,     TextureType::TERRACOTTA,
-  };
-  const int idx = static_cast<int>((static_cast<uint32_t>(worldY) + (colHash & 7u)) % 8u);
-  return kBands[idx];
-}
-
-/// Biome surface patches: rare alternates, otherwise BiomeConfig::surfaceBlock.
-TextureType surfaceBlockForBiome(BiomeType biome, uint32_t colHash, const BiomeConfig &config,
-                                 int worldY)
-{
   if (config.palette == worldgen::Palette::Alpine && config.surfaceBlock == STONE)
-    return (colHash % 7u == 0u) ? DIORITE : (colHash % 3u == 0u) ? ANDESITE : STONE;
-  if (config.relief == worldgen::Relief::Cliffs && config.palette == worldgen::Palette::Volcanic && colHash % 3u == 0u)
-    return BLACKSTONE;
+    return worldgen::rockStrataAt(worldY, geology, biome, density, true);
+  if (biome == BIOME_VOLCANIC)
+  {
+    if (slope <= 2.0f && geology.mesoPatch < -0.45f && geology.finePatch < -0.35f)
+      return TextureType::MAGMA;
+    return worldgen::rockStrataAt(worldY, geology, biome, density, true);
+  }
+
   switch (biome)
   {
   case BIOME_SNOWY_TAIGA:
   case BIOME_REDWOOD_FOREST:
-    if ((colHash % 7u) == 0u)
+    if (patch + 0.25f * humidity > 0.38f)
       return TextureType::PODZOL;
     break;
   case BIOME_SAVANNA:
-    if ((colHash % 5u) == 0u)
+    if (patch - 0.35f * humidity > 0.38f)
       return TextureType::COARSE_DIRT;
     break;
   case BIOME_SWAMP:
   case BIOME_MANGROVE_SWAMP:
-    if ((colHash % 5u) == 0u)
+    if (patch > 0.32f)
       return TextureType::MOSS_BLOCK;
-    if ((colHash % 4u) == 0u)
+    if (patch < -0.34f)
       return TextureType::CLAY;
     break; // config.surfaceBlock is MUD
   case BIOME_JUNGLE:
   case BIOME_BAMBOO_JUNGLE:
-    if ((colHash % 11u) == 0u)
+    if (patch + 0.30f * humidity > 0.56f)
       return TextureType::MOSS_BLOCK;
     break;
   case BIOME_AUTUMN_FOREST:
-    if ((colHash % 6u) == 0u)
+    if (patch > 0.36f)
       return TextureType::PODZOL;
-    if ((colHash % 5u) == 0u)
+    if (patch < -0.44f && geology.finePatch < 0.15f)
       return TextureType::COARSE_DIRT;
     break;
   case BIOME_MOOR:
-    if ((colHash % 4u) == 0u)
+    if (geology.mesoPatch + 0.25f * slope > 0.45f)
       return TextureType::GRAVEL;
+    if (patch < -0.48f)
+      return TextureType::COARSE_DIRT;
     break;
   case BIOME_GLACIER:
-    if ((colHash % 9u) == 0u)
+    if (geology.mesoPatch > 0.42f && geology.finePatch > 0.0f)
       return TextureType::BLUE_ICE;
     break;
-  case BIOME_VOLCANIC:
-    if ((colHash % 19u) == 0u)
-      return TextureType::MAGMA;
-    if ((colHash % 5u) == 0u)
-      return TextureType::BLACKSTONE;
-    break;
   case BIOME_OASIS:
-    if ((colHash % 7u) == 0u)
+    if (patch > 0.36f)
       return TextureType::MOSS_BLOCK;
     break;
   case BIOME_BADLANDS:
-    if ((colHash % 4u) == 0u)
-      return badlandsBandAt(worldY, colHash);
+    // Flatter benches hold red sand; slopes and terraces expose unbroken strata.
+    if (slope > 1.5f || geology.mesoPatch <= -0.22f)
+      return worldgen::badlandsStrataAt(worldY, geology);
     break; // config.surfaceBlock is RED_SAND
   case BIOME_RIVER:
   case BIOME_FROZEN_RIVER:
-    if ((colHash % 3u) == 0u)
+    if (patch < -0.28f)
       return TextureType::CLAY;
-    if (((colHash >> 3) % 3u) == 0u)
-      return TextureType::GRAVEL; // gravel banks
+    if (patch > 0.26f)
+      return TextureType::GRAVEL;
     break;
   default:
     break;
   }
+
+  // Moderate-slope talus / soil-thinning shoulder on vegetated terrain.
+  if (slope > 2.2f && config.surfaceBlock == TextureType::GRASS_TOP && patch > 0.52f)
+    return (geology.hardness > 0.65f) ? TextureType::GRAVEL : TextureType::COARSE_DIRT;
+
   return config.surfaceBlock;
 }
 
 TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
-                                           uint32_t patchHash,
+                                           const worldgen::GeologySample &geology,
                                            const BiomeConfig &config)
 {
-  // Four-by-four world cells produce readable material patches instead of
-  // per-column salt-and-pepper noise. The hash is world-coordinate based, so
-  // a patch remains identical across chunk boundaries.
+  // Continuous multi-scale sediment bars (no 4x4 square-grid artifacts).
+  const float bar = 0.60f * geology.macroPatch + 0.40f * geology.mesoPatch;
+  const float lens = geology.mesoPatch + 0.30f * geology.finePatch;
   switch (biome)
   {
   case BIOME_OCEAN:
-    if (patchHash % 13u == 0u)
+    if (lens < -0.52f)
       return TextureType::CLAY;
-    if (patchHash % 5u == 0u)
+    if (bar > 0.32f)
       return TextureType::GRAVEL;
     return TextureType::SAND;
   case BIOME_FROZEN_OCEAN:
-    if (patchHash % 11u == 0u)
+    if (lens < -0.46f)
       return TextureType::CLAY;
-    if (patchHash % 4u == 0u)
+    if (bar < -0.18f)
       return TextureType::SAND;
     return TextureType::GRAVEL;
   case BIOME_CORAL_REEF:
-    if (patchHash % 9u == 0u)
+    // Preserve v7's gravel-dominant reef bed (~67% gravel, ~22% sand, ~11% clay)
+    // using continuous meso/fine sediment lenses on opposing tails so every reef
+    // exhibits gravel dominance with natural sand and clay pockets.
+    if (lens < -0.46f)
       return TextureType::CLAY;
-    if (patchHash % 3u == 0u)
+    if (lens > 0.32f)
       return TextureType::SAND;
     return TextureType::GRAVEL;
   case BIOME_SWAMP:
   case BIOME_MANGROVE_SWAMP:
-    return (patchHash % 3u == 0u) ? TextureType::CLAY : TextureType::MUD;
+    return (lens < -0.25f) ? TextureType::CLAY : TextureType::MUD;
   default:
     return config.underwaterBlock;
   }
@@ -3014,23 +3169,21 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
 } // namespace
 
 TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight,
-                                             BiomeType biome, float temperature, float slope, float density, SurfaceMaterial surface, int waterLevel) const
+                                             BiomeType biome, float temperature, float humidity,
+                                             float slope, float density, SurfaceMaterial surface,
+                                             int waterLevel, const worldgen::GeologySample &geology) const
 {
+  (void)worldX;
+  (void)worldZ;
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
 
   if (density == -1.0f)
     density = static_cast<float>(terrainHeight - worldY);
 
-  const uint32_t colHash =
-      (static_cast<uint32_t>(worldX) * 374761393u + static_cast<uint32_t>(worldZ) * 668265263u) ^
-      static_cast<uint32_t>(m_seed);
-  const uint32_t cellHash = colHash ^ (static_cast<uint32_t>(worldY) * 2654435761u);
-
   if (density >= 0.0f)
   {
     const BiomeConfig &config = getBiomeConfig(biome);
-
     const auto materialBiome = surface.community;
     const auto &materialConfig = getBiomeConfig(materialBiome);
     const auto erodible = [](TextureType block) {
@@ -3039,56 +3192,71 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
     };
     const bool cliff = slope > ROCKY_SLOPE_THRESHOLD &&
         (erodible(config.surfaceBlock) || erodible(materialConfig.surfaceBlock) ||
-         biome == BIOME_MOUNTAINS || materialBiome == BIOME_MOUNTAINS);
+         biome == BIOME_MOUNTAINS || materialBiome == BIOME_MOUNTAINS ||
+         biome == BIOME_SNOWY_MOUNTAINS || materialBiome == BIOME_SNOWY_MOUNTAINS);
 
     if (density < 1.0f)
     {
       if (worldY <= waterLevel + 2)
       {
-        if (config.surfaceBlock == STONE || (biome == BIOME_BEACH && slope > ROCKY_SLOPE_THRESHOLD))
-          return STONE;
-        const auto floorDiv4 = [](int value) {
-          return value >= 0 ? value / 4 : -((-value + 3) / 4);
-        };
-        const uint32_t patchHash =
-            treeHash(floorDiv4(worldX), floorDiv4(worldZ), m_seed + 26000);
-        return underwaterSurfaceBlockForBiome(biome, patchHash, config);
+        if (config.surfaceBlock == STONE ||
+            (biome == BIOME_BEACH && slope > ROCKY_SLOPE_THRESHOLD) ||
+            slope > ROCKY_SLOPE_THRESHOLD + 1.0f)
+          return worldgen::rockStrataAt(worldY, geology, biome, density, true);
+        return underwaterSurfaceBlockForBiome(biome, geology, config);
       }
 
-      // Global snow line: any land biome caps in snow at altitude (dithered edge).
-      const float snowLine = 160.0f + temperature * 10.0f;
-      const float dither = static_cast<float>(colHash & 0xFFFF) / 65535.0f;
-      if (worldY > snowLine + (dither - 0.5f) * 15.0f)
+      // Global snow line: smooth multi-scale undulating snowline; very steep
+      // alpine cliffs keep rock exposed peeking through snow.
+      const float snowLine = 160.0f + temperature * 10.0f +
+                             5.5f * geology.mesoPatch + 2.0f * geology.finePatch;
+      if (static_cast<float>(worldY) > snowLine)
+      {
+        if (slope > 4.2f && geology.finePatch < 0.25f)
+          return worldgen::rockStrataAt(worldY, geology, biome, density, true);
         return TextureType::SNOW;
+      }
 
-      // Rock exposure on steep vegetated slopes (cliffs, scree).
+      // Rock exposure on steep vegetated slopes (regional strata + coherent scree).
       if (cliff)
       {
-        return ((colHash >> 8) % 4 == 0) ? TextureType::GRAVEL : TextureType::STONE;
+        if (biome == BIOME_BADLANDS)
+          return worldgen::badlandsStrataAt(worldY, geology);
+        if (slope <= ROCKY_SLOPE_THRESHOLD + 1.8f &&
+            geology.mesoPatch + 0.40f * geology.finePatch > 0.35f)
+        {
+          return (geology.dominant == worldgen::GeologyProvince::Volcanic || biome == BIOME_VOLCANIC)
+                     ? TextureType::BLACKSTONE
+                     : TextureType::GRAVEL;
+        }
+        return worldgen::rockStrataAt(worldY, geology, biome, density, true);
       }
 
-      const uint32_t patchHash = treeHash(worldgen::cellAt(worldX), worldgen::cellAt(worldZ), m_seed + 34000);
-      if (surface.sediment) return SAND;
-      return surfaceBlockForBiome(materialBiome, patchHash, materialConfig, worldY);
+      if (surface.sediment)
+        return (geology.mesoPatch > 0.35f) ? TextureType::GRAVEL : TextureType::SAND;
+      return surfaceBlockForBiome(materialBiome, materialConfig, worldY, slope, humidity, density, geology);
     }
 
-    if (density < static_cast<float>(config.subsurfaceDepth + 1))
+    const int effectiveSubsurfaceDepth = std::max(1, config.subsurfaceDepth - (slope > 2.0f ? 1 : 0));
+    if (density < static_cast<float>(effectiveSubsurfaceDepth + 1))
     {
       if (worldY <= waterLevel + 2 && config.subsurfaceBlock != TextureType::STONE)
         return config.underwaterBlock;
-      // Bare rock under exposed cliff faces (matches the surface override).
       if (cliff)
-        return TextureType::STONE;
-      // Badlands: banded cliffs; other biomes use BiomeConfig::subsurfaceBlock
-      // (desert sandstone, etc. already set on the config).
+        return (biome == BIOME_BADLANDS)
+                   ? worldgen::badlandsStrataAt(worldY, geology)
+                   : worldgen::rockStrataAt(worldY, geology, biome, density, true);
       if (biome == BIOME_BADLANDS)
-        return badlandsBandAt(worldY, colHash);
+        return worldgen::badlandsStrataAt(worldY, geology);
+      if (biome == BIOME_VOLCANIC)
+        return worldgen::rockStrataAt(worldY, geology, biome, density, true);
       return config.subsurfaceBlock;
     }
 
     if (biome == BIOME_BADLANDS && density < static_cast<float>(config.subsurfaceDepth + 12))
-      return badlandsBandAt(worldY, colHash);
-    return deepStoneAt(worldY, cellHash);
+      return worldgen::badlandsStrataAt(worldY, geology);
+    const bool exposedCliffFace = cliff && density < std::clamp(slope + 3.0f, 5.0f, 10.0f);
+    return worldgen::rockStrataAt(worldY, geology, biome, density, exposedCliffFace);
   }
 
   if (worldY <= waterLevel)
@@ -3221,6 +3389,8 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       int height = extHeights[extIndex];
       BiomeType biome = extBiomes[extIndex];
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
+      float humidity = std::clamp(s_genBuffers.humidity[extIndex], -1.0f, 1.0f);
+      const auto geology = sampleGeology(chunkX + lx, chunkZ + lz);
       const auto material = surfaceMaterial(extIndex, chunkX + lx, chunkZ + lz, m_seed);
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
       const float perturbAmp = perturbation(extIndex);
@@ -3245,7 +3415,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
 
         TextureType type;
         if (density >= 0.0f) {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, material, surfaceWaterLevel(extIndex));
+            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
 
             if (inNoiseBand && type != TextureType::AIR && type != TextureType::BEDROCK && type != TextureType::WATER)
             {
@@ -3269,7 +3439,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
               }
             }
         } else {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, columnSlope, density, material, surfaceWaterLevel(extIndex));
+            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
         }
 
         if (type != TextureType::AIR)
