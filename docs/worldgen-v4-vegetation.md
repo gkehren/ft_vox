@@ -173,21 +173,32 @@ contiguous grids (all audit post-processing timed in `auditMs`):
 | Seed `1337`, `(0,0)`, 16×16 dispersed (`stride=11`, ~75% ocean) | `4.45% → 4.11%` | `6.18 / 40.52 / 0.52 → 3.89 / 31.39 / 0.40` | `68` (`0.27`) | `15 / 27 / 22 / 4` (`5.9%` mature) | `10.0 / 18.0 / 27.0` (`10.0`) | `N/A` (dispersed stride) |
 | Seed `863251` (held-out), `(0,0)`, 16×16 dispersed (`stride=11`) | `2.84%` (v9) | `4.55 / 24.16 / 0.33` (v9) | `35` (`0.14`) | `10 / 14 / 7 / 4` (`11.4%` mature) | `10.0 / 22.0 / 25.0` (`10.0`) | `N/A` (dispersed stride) |
 
+## Collision priority & structural occupancy contract (Pass 4)
+
+Vegetation collision resolution follows a four-level deterministic hierarchy across `EXT_SIZE == 56` (`maxFeatureRadius == 8`) with zero loaded-neighbor access and zero heap allocations:
+
+1. **Matérn Type II selection priority (`higherMaternPriority`)**: `priorityTier` descending (Mature `3` > Medium `2` > Standard `1` > Bamboo `0`; Phase H landmarks `>= 4`), with deterministic tie-breaking by `hash` desc → `worldZ` desc → `worldX` desc.
+2. **Structural reservation priority (`worldgen::StructuralOccupancyMap<4096>`)**: Phase 1 (`dryRun = true`) evaluates each surviving Matérn candidate's structural wood/roots against canonical background terrain only (`VegHaloCtx::lookupBackgroundAt`, matching `getVoxelTypeAt` including 3D perturbation, frozen-surface `ICE` at `waterLevel`, and `bedSeal`-protected surface caves) and records canonically valid structural voxels with `(ownerId, priorityRank)` into `nominalOccupancy`. All three coordinates `(x, y, z)` mix through a 32-bit avalanche finalizer (`hashCoord`) with full open-addressing linear probing (zero 16-probe silent drops) and explicit deterministic saturation fallback (`isSaturated()`). Higher `priorityRank` always wins regardless of insertion order, eliminating transitive `A → B → C` cascades and window-boundary drift.
+3. **Owner-tagged replacement & attempt decoupling**: `StructuralReservationSink` is strictly separated from `VoxelAttemptRecorder` (pre-clipping bounds test instrumentation). Refused writes never create phantom occupancies, rejected features leave zero residual reservations, valid structural placements outside `[-1, 16]` remain recorded in `realizedOccupancy`, and `isOwnedBy(x, y, z, ownerId, block)` prevents same-material wood from another feature from falsely self-matching.
+4. **Canopy layering & `LocalGroundPass` ordering**: Phase 2 (`dryRun = false`) places surviving Matérn trees against `nominalOccupancy` in ascending priority order so higher-priority canopies paint last while structural wood collisions remain 100% order-independent (higher priority wins). Phase 3a evaluates `CoralCluster` (`[-4, 19]`) and `IceSpike`/`Boulder` (`[-6, 21]`, `dryRun` outside `[-4, 19]`) against `realizedOccupancy`, recording validated local rock/ice structures into `realizedOccupancy` before Phase 3b (`FallenLog`/`Bush` over `[-4, 19]`).
+
+**Dense-forest occupancy telemetry (`seed 42`, 8×8 dense forest chunks):** `maxFill = 815 / 4096` (`19.90%`), `maxProbes = 6`, `saturations = 0`, `insertFailures = 0`. Temporary worker scratch in thread-local `GenBuffers` adds `64 KiB` (`nominalOccupancy` + `realizedOccupancy`, `32 KiB` each) + `14.4 KiB` cached `candidateSupports` (`0` heap allocations, `0` stack growth).
+
 ## Performance & memory budgets
 
-Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-perf --seed <seed>` (MSVC x64 Release, same-machine v8 `ec85226` vs v9 Pass 3):
+Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-perf --seed <seed>` (MSVC x64 Release, same-machine v8 `ec85226` vs v9 Pass 4):
 
-| Benchmark | v8 (`seed 1337`) | v9 (`seed 1337`) | v8 Dense Forest (`seed 42`) | v9 Dense Forest (`seed 42`, 100% land) |
+| Benchmark | v8 (`seed 1337`) | v9 Pass 4 (`seed 1337`) | v8 Dense Forest (`seed 42`) | v9 Pass 4 Dense Forest (`seed 42`, 100% land) |
 |---|---:|---:|---:|---:|
-| `--profile 32` Vegetation stage | `0.085 ms/chunk` (`5.7%`) | `0.101 ms/chunk` (`6.6%`) | `0.193 ms/chunk` (`9.8%`) | `0.358 ms/chunk` (`16.5%`) |
-| `--profile 32` Total chunk gen | `1.487 ms/chunk` | `1.544 ms/chunk` | `1.960 ms/chunk` | `2.169 ms/chunk` |
-| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.538 / 1.717 / 1.887 ms` | `1.916 / 2.895 / 3.129 ms` | `2.089 / 2.399 / 2.994 ms` |
+| `--profile 32` Vegetation stage | `0.085 ms/chunk` (`5.7%`) | `0.150 ms/chunk` (`8.5%`) | `0.193 ms/chunk` (`9.8%`) | `0.569 ms/chunk` (`21.6%`) |
+| `--profile 32` Total chunk gen | `1.487 ms/chunk` | `1.756 ms/chunk` | `1.960 ms/chunk` | `2.632 ms/chunk` |
+| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.747 / 2.478 / 2.851 ms` | `1.916 / 2.895 / 3.129 ms` | `2.383 / 3.285 / 3.701 ms` |
 | Worker cache footprint | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) |
 | Reusable chunk target buffers | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) |
-| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.70 MiB` | `16.49 MiB` | `16.57 MiB` |
-| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `3.86 ms` (`mangrove_roots`) | — | `0.48–7.43 ms/frame` (6 scenes) |
+| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.72 MiB` | `16.49 MiB` | `16.72 MiB` |
+| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `0.75 ms` (`mangrove_roots`) | — | `0.34–1.55 ms/frame` (6 scenes) |
 
-**Measurement limitations & deferred items:** v8 lacked `AcceptedTreeAnchor` diagnostics, nominal geometry heights, and contiguous stand/clearing metrics, so direct v8/v9 deltas cover voxel-level audits (`Canopy %`, `Logs/Foliage/Trunk-Proxy`), chunk/streaming timings, and worker/target memory accounting across both `seed 1337` and dense-forest `seed 42`. Under 100% land dense forest (`seed 42`), the 12×12 Matérn Type II candidate evaluation, multi-column support checks, and stack `HaloWoodTable` pre-validation add `+0.165 ms/chunk` in the vegetation stage (`+0.209 ms/chunk` total, `0` heap allocations). Spatial-hash nearest-neighbor lookup avoids the prior all-pairs quadratic scan on bounded-density Matérn placements (`auditMs` includes all spatial-hash build + Hanisch border-censored queries), though worst-case dense degenerate synthetic point clouds still visit cells within radius; standalone v8 vs v9 chunk meshing / GPU LOD deltas are deferred to Phase J (#348) full-pipeline integration calibration.
+**Measurement limitations & deferred items:** v8 lacked `AcceptedTreeAnchor` diagnostics, nominal geometry heights, and contiguous stand/clearing metrics, so direct v8/v9 deltas cover voxel-level audits (`Canopy %`, `Logs/Foliage/Trunk-Proxy`), chunk/streaming timings, and worker/target memory accounting across both `seed 1337` and dense-forest `seed 42`. Under 100% land dense forest (`seed 42`), the 2-phase canonical structural reservation (`nominalOccupancy` + `realizedOccupancy`), multi-column support checks, and `[-6, 21]` local-prop halo pre-pass keep `stream_chunk_adjacent_pass2` p50 at `2.383 ms/chunk` (`0` heap allocations). Spatial-hash nearest-neighbor lookup avoids the prior all-pairs quadratic scan on bounded-density Matérn placements (`auditMs` includes all spatial-hash build + Hanisch border-censored queries), though worst-case dense degenerate synthetic point clouds still visit cells within radius; standalone v8 vs v9 chunk meshing / GPU LOD deltas are deferred to Phase J (#348) full-pipeline integration calibration.
 
 ## Visual evidence
 

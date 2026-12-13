@@ -66,6 +66,7 @@ struct ChunkGenerationTarget
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors;
   worldgen::VoxelAttemptRecorder *attemptRecorder{nullptr};
+  worldgen::StructuralReservationSink *structuralSink{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -475,6 +476,7 @@ private:
   int m_seed;
   TerrainGenerationProfile *m_activeProfile{nullptr};
   std::vector<worldgen::AcceptedTreeAnchor> *m_activeAnchorSink{nullptr};
+  worldgen::StructuralOccupancyStats *m_activeOccupancyStats{nullptr};
 
   // Biome configurations (static)
   static std::array<BiomeConfig, BIOME_COUNT> s_biomeConfigs;
@@ -671,11 +673,22 @@ private:
   }
 
   // Spatial chunk+shell clipping helper; delegates replacement filtering to VoxelReplacePolicy.
+  // VoxelAttemptRecorder (pre-clipping test instrumentation) and StructuralReservationSink
+  // (canonically validated structural occupancy) are kept strictly separate (Pass 4 P2-03).
   inline bool setVoxelWithPolicy(const ChunkGenerationTarget &data, int x, int y, int z,
                                  TextureType type, worldgen::VoxelReplacePolicy policy)
   {
-    if (data.attemptRecorder && data.attemptRecorder->onAttempt)
+    const bool isDryRun = (data.structuralSink != nullptr && data.structuralSink->dryRun);
+    if (!isDryRun && data.attemptRecorder && data.attemptRecorder->onAttempt)
       data.attemptRecorder->onAttempt(data.attemptRecorder->ctx, x, y, z, type);
+    if (data.structuralSink && data.structuralSink->record &&
+        policy != worldgen::VoxelReplacePolicy::Leaves && !blockIsLeaves(type))
+    {
+      if (!data.structuralSink->record(data.structuralSink->ctx, x, y, z, type, policy))
+        return false;
+    }
+    if (isDryRun)
+      return true;
     if (x < -1 || x > CHUNK_SIZE || z < -1 || z > CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT)
       return false;
     const auto old = featureVoxel(data, x, y, z);
