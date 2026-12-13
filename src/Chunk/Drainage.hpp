@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Chunk/TerrainProfiles.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -114,6 +116,8 @@ class Drainage
     // alternative. Only these two require an extra relief query.
     int low = -1, gentle = -1;
     std::array<int, 8> ranks{};
+    uint8_t validMask = 0;
+    int validCount = 0;
     if (n.elevation > sea)
       for (int i = 0; i < 8; ++i)
       {
@@ -122,6 +126,8 @@ class Drainage
         if (rank >= n.rank) continue;
         // Opposite diagonals must never cross inside a square.
         if (dx && dz && rank >= std::min(ranks[dx < 0], ranks[2 + (dz < 0)])) continue;
+        validMask |= uint8_t(1u << i);
+        ++validCount;
         if (low < 0 || rank < ranks[low]) low = i;
         if (gentle < 0 || rank > ranks[gentle]) gentle = i;
       }
@@ -132,7 +138,32 @@ class Drainage
         const auto &d = sample(cx + dx, cz + dz).node;
         return passageCost(n.level, d.level, height(n.x + (d.x - n.x) / 2, n.z + (d.z - n.z) / 2));
       };
-      const int chosen = low != gentle && score(gentle) < score(low) ? gentle : low;
+      int chosen = low;
+      float bestCost = score(low);
+      if (gentle != low)
+      {
+        const float gentleCost = score(gentle);
+        if (gentleCost < bestCost)
+        {
+          bestCost = gentleCost;
+          chosen = gentle;
+        }
+      }
+      // Only probe remaining valid neighbors when both shortlisted exits
+      // carry an unfavorable passage cost.
+      if (validCount > 2 && bestCost > 35.f)
+      {
+        for (int i = 0; i < 8; ++i)
+        {
+          if (!(validMask & (1u << i)) || i == low || i == gentle) continue;
+          const float candidateCost = score(i);
+          if (candidateCost < bestCost)
+          {
+            bestCost = candidateCost;
+            chosen = i;
+          }
+        }
+      }
       n.dx = offsets[chosen][0];
       n.dz = offsets[chosen][1];
     }
@@ -206,6 +237,67 @@ public:
       sample(cx, cz).node = n;
     }
     return n;
+  }
+};
+
+// Shared geometric description of a drainage reach (used by both production
+// channel rasterization and connectivity verification without duplicating
+// channel constants or coupling tests to voxel emission).
+struct ReachCorridor
+{
+  float vx{}, vz{}, span{}, ux{}, uz{};
+  float meander{}, sway{}, width{};
+  int drop{};
+  uint32_t hash{};
+  float bend{};
+  bool split{};
+
+  static ReachCorridor from(const DrainageNode &a, const DrainageNode &d, int sea)
+  {
+    ReachCorridor r;
+    const bool lake = a.terminal();
+    r.drop = a.level - d.level;
+    r.vx = float(d.x - a.x);
+    r.vz = float(d.z - a.z);
+    r.span = lake ? 1.f : std::sqrt(r.vx * r.vx + r.vz * r.vz);
+    r.ux = lake ? 1.f : r.vx / r.span;
+    r.uz = lake ? 0.f : r.vz / r.span;
+    r.meander = float(int((a.hash >> 20) % 25) - 12) * (r.drop > 12 ? 0.3f : 1.f);
+    r.width = a.radius();
+    r.split = !lake && d.elevation <= sea && a.order() >= 2;
+    r.sway = lake || r.drop > 12 ? 0.f : 6.f + float((a.hash >> 6) % 5);
+    r.hash = a.hash;
+    r.bend = a.bend;
+    return r;
+  }
+
+  float centerOffset(float t) const
+  {
+    const float envelope = 4.f * t * (1.f - t);
+    const float wave = sway > 0.f
+        ? sway * std::sin(((hash & 4u) ? 25.132741f : 12.566371f) * t) : 0.f;
+    return (bend + meander * (2.f * t - 1.f) + wave) * envelope * envelope;
+  }
+
+  float estuaryFan(float t) const
+  {
+    return split ? blend(0.38f, 0.68f, t) * (1.f - blend(0.82f, 1.f, t)) : 0.f;
+  }
+
+  float estuaryDrift(float fan, float t, float erosion) const
+  {
+    return split ? fan * (7.f * std::sin(15.f * t) + 5.f * std::clamp(erosion, -1.f, 1.f)) : 0.f;
+  }
+
+  float armRadius(float fan, bool positiveSide) const
+  {
+    const float narrowing = (positiveSide == bool(hash & 1u)) ? 0.14f : 0.46f;
+    return width * (1.f - narrowing * fan);
+  }
+
+  bool armsSeparated(float fan) const
+  {
+    return split && fan * (width + 3.f) > width * (1.f - 0.14f * fan) + 0.45f;
   }
 };
 }

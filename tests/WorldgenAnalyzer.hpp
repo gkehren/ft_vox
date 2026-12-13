@@ -149,6 +149,13 @@ struct FlowSaturationSummary
 	double activeSaturationPct{0.0};
 };
 
+struct LakeMeasurement
+{
+	bool ok{false};
+	int area{0};
+	int depth{0};
+};
+
 struct HydrologyMetrics
 {
 	// Exact drainage-cell graph metrics over all 320x320 cells intersecting the window.
@@ -159,6 +166,11 @@ struct HydrologyMetrics
 	std::array<size_t, 4> orders{};
 	QuantileStats nominalWidthBlocks{};
 	size_t chainsToMajorLake{0}, chainsToConnectedLake{}, openTarns{};
+	size_t chainsToUnmeasuredLake{0};
+	size_t lakeMeasurementsSucceeded{0};
+	size_t lakeMeasurementsEmpty{0};
+	size_t lakeMeasurementsFailed{0};
+	std::string lakeMeasurementStatus{"none"};
 	std::array<size_t, worldgen::dischargeCap + 1> dischargeHistogram{};
 	QuantileStats lakeArea{}, lakeDepth{}, excavation{}, fill{};
 	size_t headwaterNodes{0};
@@ -176,6 +188,8 @@ struct HydrologyMetrics
 	QuantileStats chainLengthBlocks{};
 	double chainReachingOceanPct{0.0};
 	double chainTerminatingInlandPct{0.0};
+	bool chainReachingOceanOrConnectedLakeAvailable{false};
+	double chainReachingOceanOrConnectedLakePct{0.0};
 	LongestDrainageChain longestChain{};
 
 	// Rasterized water/river metrics over the sampled grid (exact when step == 1).
@@ -330,6 +344,14 @@ struct PerfBenchmarkReport
 };
 
 // Pure helpers (exposed for unit tests).
+LakeMeasurement measureLake(
+	TerrainGenerator &gen, const worldgen::DrainageNode &n,
+	const TerrainGenerator::BiomeCancelCheck &shouldCancel = {});
+void recordTerminalLakeMeasurement(
+	HydrologyMetrics &hyd, std::vector<double> &areas, std::vector<double> &depths,
+	const LakeMeasurement &m);
+void recordChainLakeArrival(HydrologyMetrics &hyd, const LakeMeasurement &m);
+std::string classifyLakeMeasurementStatus(const HydrologyMetrics &hyd);
 QuantileStats computeQuantiles(std::vector<double> values);
 ConnectedComponentSummary computeLabelComponents(
 	const std::vector<uint8_t> &labels, int width, int height, int step, uint8_t targetLabel);

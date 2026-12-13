@@ -352,3 +352,40 @@ river_lake | 0.548605 | 0.548605
 river_confluence | 0.258184 | 0.258677
 river_mouth | 0.512651 | 0.512651
 water_flight | 0.014345 | 0.013950
+
+## Final review pass (P2-01..P3-02)
+
+### P2-01 — Extreme earthworks inspection & adaptive routing fix
+
+Inspection across the 8 macro windows (`256x256`, stride 64), 8 regional windows (`256x256`, stride 8), and 4 local windows (`1024x1024`, stride 1) showed that natural thermal erosion (`natEro`) contributes at most `0.17` blocks at extreme sites; the largest deltas are channel-driven (`chanDelta`). Inspecting the top 12 cuts and top 12 fills revealed three artifacts where `Drainage::route()` (`src/Chunk/Drainage.hpp`) evaluated only the `low` and `gentle` neighbor candidates:
+
+- Cut #2 prior (`seed=4217`, `(256,-4736)`, node `(0,-15)`): chose `low` `(1,-1)` (`cost=119.20`, `cut=100.98`), missing valid neighbor `[2] (0,1)` (`cost=6.75`).
+- Cut #9 prior (`seed=-54321`, `(384,2048)`): chose `low` (`cost=67.95`, `cut=78.16`), missing valid neighbor `[0]` (`cost=13.40`).
+- Fill #1 prior (`seed=4217`, `(-3712,5632)`, node `(-12,17)`): chose `low` `(-1,1)` (`cost=37.93`, `fill=42.70`), creating a 42-block aqueduct at `t=0.10`, missing valid neighbor `[3] (0,-1)` (`cost=12.76`).
+
+`Drainage::route()` now tracks `validMask`/`validCount` across the 8 neighbors and adaptively samples the remaining valid downhill neighbors only when `validCount > 2 && bestCost > 35.f` (zero extra height queries otherwise). After this change:
+
+- The two artificial ridge cuts (`(256,-4736)` and `(384,2048)`) and the `42.70`-block aqueduct (`(-3712,5632)`) are eliminated.
+- Remaining top cuts (`#1` `105.48` at `seed=733199 (960,4032)`, `#2` `94.23` at `seed=42 (-7296,6592)`) occur at nodes with only 1 valid downhill neighbor; Vulkan inspection confirms a steep mountain canyon / cliff outlet rather than a routing mistake.
+- Remaining top fill (`#1` `39.67` at `seed=202607 (5888,3136)`, node `(18,10)`) is a localized valley crossing where the chosen neighbor `[3] (0,-1)` scored `cost=1.63` at the midpoint while adjacent sub-cells dip to `rel=74.33` under water surface `116`.
+- Across the 8 macro seeds after the fix: length `p50/p90/max` medians `710.5 / 1486.15 / 2987.8` (global max `4756.3`), sea+connected-lake arrivals `92.25%–95.87%`, active catchment cap saturation `0.063%–0.332%`, cut `p90/p99/max` medians `13.67 / 38.53` (max `105.48`), fill `p99/max` `7.20 / 39.67`.
+- `test_terrain --analyze-perf --seed 1337`: `micro_chunk_cold p50=1.628 ms`, `micro_chunk_warm p50=1.509 ms`, `dispersed_pass1 p95/p99=2.358 / 2.721 ms`, `map_biome_256_zoom0.10_tiled_cold p95=1035.075 ms`, `worldgen_cache=78088` bytes (all within hard limits).
+
+### P2-02 — VisualRegression qualification (`main` vs `9e43834` vs PR #363)
+
+Running `ft_vox_visual_tests` under identical hardware/driver settings (RTX 4070 Ti, Vulkan 1.4.357, `640x360`) on `main` (`68aa77f`), `9e43834`, and revised PR #363 yields 31 failures on `main` and 32 on `9e43834` / `edce860` / revised PR #363:
+
+- 29 reference mismatches + 2 exceptions (`water_shore`, `water_shallow_grazing` failing with `no usable shore crossing` on `main`, resolved by PR #363 coastlines) already failed on `main`.
+- `water_flight` (`seed=863251`, `cam=(64,112,40)`, `groundY=21`, `biome=Ocean`) is the only scene moving from `PASS` on `main` to `FAIL` (`mean_abs=0.014345` initial -> `0.013950` revised) due to ocean bathymetry changes.
+- `water_shore` (`cam=(11492,74,16)`, `groundY=61`, `biome=River`) and `water_shallow_grazing` (`cam=(11501,65.4,16)`, `groundY=58`, `biome=River`): `findShoreCrossing()` relocated dynamically to a different River bank between `9e43834` (`0.138000` / `0.138914`) and `edce860` (`0.248274` / `0.148912`); no renderer defect is involved.
+- `cave_basin` (`(504.5,36.5,14.5)`, `groundY=38`, `water=64`, `biome=Ocean`): already underwater on `main` (`0.452228`), deepened further (`0.539596` -> `0.559614`).
+- Historical v3 river fixtures (`seed=1337`): `river_steps` `(464,79,-232)` (`groundY=28 Ocean`), `river_lake` `(45,111,78)` (`groundY=62 Beach`), `river_confluence` `(463,110,-217)` (`groundY=28 Ocean`), `river_mouth` `(-2204,104,-1594)` (`groundY=83 Snowy Taiga`) no longer sit on their v3 landforms; v7 already exercises those features in the opt-in hydrology camera pairs (`frozen_falls`, `regional_lake`, `tributaries`, `estuary`, 12/12 passing). Committed reference PNGs and tolerances were left untouched pending explicit approval.
+
+### P2-03 — Estuary branch connectivity hardening
+
+`worldgen::ReachCorridor` in `src/Chunk/Drainage.hpp` shares the exact corridor frame, fan projection, split/rejoin envelope, and arm separation bounds with `TerrainGenerator::shapeRivers()`. `tests/test_terrain.cpp::traceReachArm()` now enforces arm separation (`armsSeparated`) and longitudinal/transverse corridor bounds on both arms independently, preventing detours through the opposite arm or open ocean. `testEstuaryConnectivityRules()` verifies all 7 synthetic scenarios (both continuous, left break, right break, opposite-arm detour blocked, ocean detour blocked, asymmetric continuous arms, and vertical waterfall discontinuity failing). Real local terrain connectivity preserves 100% continuity (`33` reaches, `5` mouths, `28` unique links, `10` arms, `8` basin arrivals).
+
+### P3-02 & P3-01 — Lake measurement failure separation and v3 validator cross-checks
+
+- `tests/WorldgenAnalyzer.*` (`measureLake`, `HydrologyMetrics`, `formatReportJson`, `formatReportMarkdown`): `LakeMeasurement` replaces `{0, 0}` on failure (`succeeded`, `empty`, `failed`); failed canonical queries increment `lakeMeasurementsFailed` / `chainsToUnmeasuredLake` without entering `lake_area`/`lake_depth` quantiles. `chain_reaching_ocean_or_connected_lake_pct` and Python `connected_lake_ge_2000_pct` are withheld as unavailable when `chains_to_unmeasured_lake > 0`, while genuinely empty basins remain distinguishable. Covered by `testLakeMeasurementSeparation()`.
+- `tests/worldgen_analyzer.py` & `tests/test_worldgen_comparator.py`: `_validate_window()` (`schema_version == 3`) now cross-checks `active_flow_saturation` against `flow_histogram_active` (`sum == active_nodes`, `saturated_count == histogram[cap-1]`, percentage within tolerance), `nominal_width_blocks.count == active_links`, `lake_area` vs `lake_depth` vs `inland_terminal_lakes` accounting (`measured + unmeasured == inland_terminal_lakes`), `open_tarns <= active_links`, valid empty distributions (`count == 0`, `defined == false`), and chain arrival consistency while preserving v2 report compatibility. Covered by `test_p3_01_v3_hydrology_cross_validation()` (24 comparator tests passing).

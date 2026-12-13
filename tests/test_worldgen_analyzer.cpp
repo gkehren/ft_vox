@@ -225,10 +225,10 @@ void testV7NonRegression()
 		{1337, 288, -32, "s1337_mountains", 0x4e9ffa61c2e7f1f1ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull},
 		{1337, 464, -224, "s1337_river_steps", 0x10d3263961be6130ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull},
 		{1337, -2208, -1600, "s1337_river_mouth", 0x4b6876b79f2e517bull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull},
-		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x014d8e6e2214ee52ull, 0x7a8f3c495f567434ull},
-		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0x194e461bf1857e63ull, 0xedf191acad16e384ull},
+		{42, 384, 560, "s42_badlands", 0xc07089d613e36303ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull},
+		{42, 0, 0, "s42_forest", 0xe246b6e2f83e7380ull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull},
 		{863251, -3072, 2048, "s863251_coast_highland", 0x17c311be79ecdbb3ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0x4082d9f5830dfd12ull, 0xaa95514fae6e7561ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0x363dbc4158966ad2ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -243,7 +243,7 @@ void testV7NonRegression()
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
 			  "TerrainSample fingerprint matches v7 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
-			  "DrainageNode fingerprint matches v7 reference: " << a.label);
+			  "DrainageNode fingerprint matches v7 reference: " << a.label << " got 0x" << std::hex << forward[i].drainageHash << "ull" << std::dec);
 		CHECK(forward[i].geographyHash == a.expectedGeographyHash,
 			  "Geography fingerprint matches v7 reference: " << a.label);
 #endif
@@ -1232,6 +1232,115 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	fs::remove_all(tmpDir, ec);
 }
 
+void testLakeMeasurementSeparation()
+{
+	using namespace worldgen_analyzer;
+	TerrainGenerator gen(42);
+
+	// 1. Valid active terminal lake measurement.
+	worldgen::DrainageNode realLake{};
+	bool foundLake = false;
+	for (int cz = -8; cz <= 8 && !foundLake; ++cz)
+	{
+		for (int cx = -8; cx <= 8 && !foundLake; ++cx)
+		{
+			const auto n = gen.drainageNode(cx, cz);
+			if (n.active(TerrainGenerator::SEA_LEVEL) && n.terminal() && n.elevation > TerrainGenerator::SEA_LEVEL)
+			{
+				realLake = n;
+				foundLake = true;
+			}
+		}
+	}
+	CHECK(foundLake, "found active inland terminal lake on seed 42");
+	const LakeMeasurement validM = measureLake(gen, realLake);
+	CHECK(validM.ok && validM.area > 0 && validM.depth > 0,
+		  "valid lake measurement succeeds with positive area and depth");
+
+	// 2. Genuinely empty basin (valid query at a dry column).
+	worldgen::DrainageNode dryBasin{};
+	bool foundDry = false;
+	for (int cz = -4; cz <= 4 && !foundDry; ++cz)
+	{
+		for (int cx = -4; cx <= 4 && !foundDry; ++cx)
+		{
+			const auto n = gen.drainageNode(cx, cz);
+			const auto s = gen.getTerrainSample(n.x, n.z);
+			if (n.elevation > TerrainGenerator::SEA_LEVEL + 5 && s.waterLevel == 0)
+			{
+				dryBasin = n;
+				dryBasin.dx = 0;
+				dryBasin.dz = 0;
+				foundDry = true;
+			}
+		}
+	}
+	CHECK(foundDry, "found dry column for empty basin measurement");
+	const LakeMeasurement emptyM = measureLake(gen, dryBasin);
+	CHECK(emptyM.ok && emptyM.area == 0 && emptyM.depth == 0,
+		  "genuinely empty basin returns ok=true with zero area and depth");
+
+	// 3. Query failure path (canonical getTerrainSampleRegion returns false).
+	const LakeMeasurement failedM = measureLake(gen, realLake, []() { return true; });
+	CHECK(!failedM.ok && failedM.area == 0 && failedM.depth == 0,
+		  "failed canonical query returns ok=false rather than empty zero");
+
+	// 4. Accounting: failed measurements never pollute distributions or arrive counts.
+	HydrologyMetrics onlyFailed{};
+	onlyFailed.activeChains = 4;
+	std::vector<double> failedAreas, failedDepths;
+	recordTerminalLakeMeasurement(onlyFailed, failedAreas, failedDepths, failedM);
+	recordChainLakeArrival(onlyFailed, failedM);
+	onlyFailed.lakeArea = computeQuantiles(std::move(failedAreas));
+	onlyFailed.lakeDepth = computeQuantiles(std::move(failedDepths));
+	onlyFailed.lakeMeasurementStatus = classifyLakeMeasurementStatus(onlyFailed);
+	CHECK(onlyFailed.inlandTerminalLakes == 1 &&
+			  onlyFailed.lakeMeasurementsSucceeded == 0 &&
+			  onlyFailed.lakeMeasurementsEmpty == 0 &&
+			  onlyFailed.lakeMeasurementsFailed == 1 &&
+			  onlyFailed.chainsToUnmeasuredLake == 1 &&
+			  onlyFailed.chainsToConnectedLake == 0 &&
+			  onlyFailed.lakeArea.count == 0 &&
+			  onlyFailed.lakeDepth.count == 0 &&
+			  onlyFailed.lakeMeasurementStatus == "unavailable" &&
+			  !onlyFailed.chainReachingOceanOrConnectedLakeAvailable,
+		  "failed lake query does not pollute distributions or simulate a small basin");
+
+	AnalyzerReport repFailed{};
+	repFailed.config.width = 4;
+	repFailed.config.height = 4;
+	repFailed.config.step = 8;
+	repFailed.hydrology = onlyFailed;
+	const std::string jsonFailed = formatReportJson(repFailed);
+	const std::string mdFailed = formatReportMarkdown(repFailed);
+	CHECK(jsonFailed.find("\"lake_measurement_status\": \"unavailable\"") != std::string::npos &&
+			  jsonFailed.find("\"lake_measurements_failed\": 1") != std::string::npos &&
+			  jsonFailed.find("\"chains_to_unmeasured_lake\": 1") != std::string::npos &&
+			  jsonFailed.find("\"chain_reaching_ocean_or_connected_lake_pct\": null") != std::string::npos &&
+			  mdFailed.find("N/A (1 unmeasured)") != std::string::npos,
+		  "JSON and Markdown report unavailable lake arrival proportion explicitly");
+
+	// 5. Mixed accounting: valid + empty + failed stays partial with count == 2.
+	HydrologyMetrics mixed{};
+	std::vector<double> mixedAreas, mixedDepths;
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, validM);
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, emptyM);
+	recordTerminalLakeMeasurement(mixed, mixedAreas, mixedDepths, failedM);
+	mixed.lakeArea = computeQuantiles(std::move(mixedAreas));
+	mixed.lakeDepth = computeQuantiles(std::move(mixedDepths));
+	mixed.lakeMeasurementStatus = classifyLakeMeasurementStatus(mixed);
+	CHECK(mixed.inlandTerminalLakes == 3 &&
+			  mixed.lakeMeasurementsSucceeded == 2 &&
+			  mixed.lakeMeasurementsEmpty == 1 &&
+			  mixed.lakeMeasurementsFailed == 1 &&
+			  mixed.lakeArea.count == 2 &&
+			  mixed.lakeDepth.count == 2 &&
+			  mixed.lakeArea.min == 0.0 &&
+			  mixed.lakeArea.max == static_cast<double>(validM.area) &&
+			  mixed.lakeMeasurementStatus == "partial",
+		  "mixed lake measurements separate valid, empty, and failed counts");
+}
+
 } // namespace
 
 int main()
@@ -1252,6 +1361,7 @@ int main()
 	testConfigBoundsAndMinimalGrid();
 	testConnectedComponentsBoundaryCensoring();
 	testAnalyzerEndToEndDeterminismAndOutputs();
+	testLakeMeasurementSeparation();
 
 	if (testmain::fails != 0)
 	{

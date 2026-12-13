@@ -689,18 +689,191 @@ static void testBorderTrunks()
 	std::cout << "cross-chunk vegetation: " << trunkColumns << " border trunk columns found\n";
 }
 
+struct ReachColumn
+{
+	int top{};
+	int bottom{};
+	bool ice{};
+	float erosion{};
+};
+
+struct ReachTraceStats
+{
+	int frozen{};
+	int thaw{};
+	int falls{};
+};
+
+template <typename ColumnFn>
+static bool traceReachArm(const worldgen::DrainageNode &from, const worldgen::DrainageNode &to,
+						  int sea, int arm, ColumnFn &&column, ReachTraceStats &stats)
+{
+	using Point = std::pair<int, int>;
+	const auto corridor = worldgen::ReachCorridor::from(from, to, sea);
+	std::map<Point, ReachColumn> visited;
+	std::queue<Point> queue;
+	queue.emplace(from.x, from.z);
+	visited[queue.front()] = column(from.x, from.z);
+	while (!queue.empty())
+	{
+		const auto [x, z] = queue.front();
+		queue.pop();
+		if (x == to.x && z == to.z)
+			return true;
+		const auto current = visited.at({x, z});
+		stats.frozen += current.ice;
+		for (auto delta : {glm::ivec2(1, 0), glm::ivec2(-1, 0), glm::ivec2(0, 1), glm::ivec2(0, -1)})
+		{
+			const int u = x + delta.x, v = z + delta.y;
+			if (u < std::min(from.x, to.x) - 52 || u > std::max(from.x, to.x) + 52 ||
+				v < std::min(from.z, to.z) - 52 || v > std::max(from.z, to.z) + 52 ||
+				visited.contains({u, v}))
+				continue;
+			const auto next = column(u, v);
+			if (next.top < to.level || next.top > current.top || current.bottom > next.top)
+				continue;
+			if (corridor.split)
+			{
+				const float along = float(u - from.x) * corridor.ux + float(v - from.z) * corridor.uz;
+				if (along < -corridor.width - 2.f || along > corridor.span + corridor.width + 2.f)
+					continue;
+				const float t = std::clamp(along / corridor.span, 0.f, 1.f);
+				const float cross = float(v - from.z) * corridor.ux - float(u - from.x) * corridor.uz;
+				const float fan = corridor.estuaryFan(t);
+				const float side = cross - corridor.centerOffset(t) - corridor.estuaryDrift(fan, t, next.erosion);
+				if (corridor.armsSeparated(fan) && float(arm) * side <= 0.f)
+					continue;
+				if (fan > 0.f)
+				{
+					const float armCenter = float(arm) * fan * (corridor.width + 3.f);
+					const float r = corridor.armRadius(fan, arm > 0);
+					if (std::abs(side - armCenter) > r + 2.5f)
+						continue;
+				}
+			}
+			stats.thaw += current.ice != next.ice;
+			stats.falls += current.top - next.top >= 8;
+			visited.emplace(Point{u, v}, next);
+			queue.emplace(u, v);
+		}
+	}
+	return false;
+}
+
+static void testEstuaryConnectivityRules()
+{
+	constexpr int sea = TerrainGenerator::SEA_LEVEL;
+	worldgen::DrainageNode from{};
+	from.x = 0;
+	from.z = 0;
+	from.elevation = 69;
+	from.level = 66;
+	from.rank = 69 * 8;
+	from.dx = 1;
+	from.dz = 0;
+	from.flow = 20;
+	from.discharge = 20; // order 4 -> split estuary
+	from.hash = 0x12345679u; // odd -> positive side wider (0.14), negative side narrower (0.46)
+	from.bend = 8.f;
+	from.midGrade = 0.5f;
+	from.lastGrade = 0.8f;
+
+	worldgen::DrainageNode to{};
+	to.x = 360;
+	to.z = 0;
+	to.elevation = 60;
+	to.level = sea;
+	to.rank = 60 * 8;
+
+	const auto corridor = worldgen::ReachCorridor::from(from, to, sea);
+	const auto buildGrid = [&](float gapTLo, float gapTHi, int gapArm, bool floodOuterOcean, bool asymmetricErosion) {
+		return [&, gapTLo, gapTHi, gapArm, floodOuterOcean, asymmetricErosion](int x, int z) -> ReachColumn {
+			const float along = float(x - from.x) * corridor.ux + float(z - from.z) * corridor.uz;
+			const float t = std::clamp(along / corridor.span, 0.f, 1.f);
+			const float cross = float(z - from.z) * corridor.ux - float(x - from.x) * corridor.uz;
+			const float erosion = asymmetricErosion ? 0.65f * std::sin(0.04f * float(x) + 0.03f * float(z)) : 0.f;
+			const float fan = corridor.estuaryFan(t);
+			const float side = cross - corridor.centerOffset(t) - corridor.estuaryDrift(fan, t, erosion);
+			const float lateral = std::abs(side) - fan * (corridor.width + 3.f);
+			const float end = along - t * corridor.span;
+			const float dist = std::hypot(lateral, end);
+			const float r = corridor.armRadius(fan, side > 0.f);
+			const int sideArm = side >= 0.f ? 1 : -1;
+			const bool inGap = (gapArm == 0 || sideArm == gapArm) && (t >= gapTLo && t <= gapTHi);
+			if (!inGap && dist <= r)
+				return {t < 0.5f ? from.level : to.level, to.level - 2, false, erosion};
+			if (floodOuterOcean && std::abs(side) > fan * (corridor.width + 3.f) + r + 3.f && t >= 0.35f)
+				return {sea, sea - 4, false, erosion};
+			return {0, 0, false, erosion};
+		};
+	};
+
+	ReachTraceStats stats{};
+	// 1. Both continuous arms pass (even with asymmetric widths & erosion drift).
+	auto bothOk = buildGrid(2.f, 1.f, 0, false, true);
+	CHECK(traceReachArm(from, to, sea, -1, bothOk, stats) &&
+			  traceReachArm(from, to, sea, 1, bothOk, stats),
+		  "synthetic estuary: both continuous asymmetric arms pass");
+
+	// 2. Left arm interrupted -> left fails, right passes.
+	auto leftCut = buildGrid(0.70f, 0.74f, -1, false, true);
+	CHECK(!traceReachArm(from, to, sea, -1, leftCut, stats) &&
+			  traceReachArm(from, to, sea, 1, leftCut, stats),
+		  "synthetic estuary: interrupted left arm fails without blocking right");
+
+	// 3. Right arm interrupted -> right fails, left passes.
+	auto rightCut = buildGrid(0.70f, 0.74f, 1, false, true);
+	CHECK(traceReachArm(from, to, sea, -1, rightCut, stats) &&
+			  !traceReachArm(from, to, sea, 1, rightCut, stats),
+		  "synthetic estuary: interrupted right arm fails without blocking left");
+
+	// 4. Bypass via sibling arm outside the old [0.68, 0.77] band -> must fail.
+	auto earlyCut = buildGrid(0.62f, 0.65f, -1, false, true);
+	auto lateCut = buildGrid(0.82f, 0.85f, 1, false, true);
+	CHECK(!traceReachArm(from, to, sea, -1, earlyCut, stats) &&
+			  !traceReachArm(from, to, sea, 1, lateCut, stats),
+		  "synthetic estuary: interruption near split/rejoin cannot bypass via sibling arm");
+
+	// 5. Bypass via outer ocean -> must fail.
+	auto oceanBypass = buildGrid(0.70f, 0.74f, -1, true, true);
+	CHECK(!traceReachArm(from, to, sea, -1, oceanBypass, stats),
+		  "synthetic estuary: interrupted arm cannot bypass via outer ocean");
+
+	// 6. Vertical discontinuity (level drop without vertical voxel overlap) -> must fail.
+	worldgen::DrainageNode steepFrom = from;
+	steepFrom.level = 72;
+	steepFrom.discharge = 4; // single-channel non-split reach
+	worldgen::DrainageNode steepTo{120, 0, 67, 64, 67 * 8, 0, 0, 0, 0};
+	auto brokenStep = [&](int x, int z) -> ReachColumn {
+		if (std::abs(z) > 2 || x < -2 || x > 122) return {0, 0, false, 0.f};
+		if (x < 60) return {72, 70, false, 0.f}; // bottom=70 > next.top=64 -> vertical gap!
+		return {64, 61, false, 0.f};
+	};
+	CHECK(!traceReachArm(steepFrom, steepTo, sea, 0, brokenStep, stats),
+		  "synthetic reach: elevation drop without vertical water continuity fails");
+	auto connectedStep = [&](int x, int z) -> ReachColumn {
+		if (std::abs(z) > 2 || x < -2 || x > 122) return {0, 0, false, 0.f};
+		if (x == 59) return {72, 64, false, 0.f}; // plunging face reaches lower stage
+		if (x < 59) return {72, 70, false, 0.f};
+		return {64, 61, false, 0.f};
+	};
+	CHECK(traceReachArm(steepFrom, steepTo, sea, 0, connectedStep, stats),
+		  "synthetic reach: plunging step with vertical continuity passes");
+}
+
 // ---------------------------------------------------------------------------
 // Follow actual fluid intervals, including frozen surfaces. A step is
 // traversable only if the upper column extends into the lower pool.
 // Retain compact intervals instead of whole chunks along a watershed.
 static void testReachConnectivity()
 {
+	testEstuaryConnectivityRules();
 	constexpr int sea = TerrainGenerator::SEA_LEVEL;
-	struct Column { int top{}, bottom{}; bool ice{}; };
 	using Point = std::pair<int, int>;
 	std::set<std::array<int,3>> unique;
-	int splitArms = 0, thaw = 0;
-	int reaches = 0, high = 0, frozen = 0, falls = 0, mouths = 0, basins = 0;
+	int splitArms = 0;
+	ReachTraceStats traceStats{};
+	int reaches = 0, high = 0, falls = 0, mouths = 0, basins = 0;
 	std::vector<std::array<int, 3>> sources{
 		{202607,-3,8}, {202607,-2,8}, {202607,-2,9}, {202607,-1,9},
 		{202607,0,15}, {-54321,0,2}, {-54321,0,1}, {-54321,-1,1},
@@ -733,8 +906,8 @@ static void testReachConnectivity()
 	for (const auto &[seed, sx, sz] : sources)
 	{
 		TerrainGenerator gen(seed);
-		std::map<Point, std::array<Column, CHUNK_SIZE * CHUNK_SIZE>> chunks;
-		auto column = [&](int x, int z) {
+		std::map<Point, std::array<ReachColumn, CHUNK_SIZE * CHUNK_SIZE>> chunks;
+		auto column = [&](int x, int z, bool needErosion) {
 			const int u = int(uint32_t(x) % CHUNK_SIZE), v = int(uint32_t(z) % CHUNK_SIZE);
 			auto [it, inserted] = chunks.try_emplace(Point{x-u, z-v});
 			if (inserted)
@@ -748,7 +921,7 @@ static void testReachConnectivity()
 					for (int y = CHUNK_HEIGHT - 1; y >= sea; --y)
 					{
 						if (!blockContainsWater(at(y)) && at(y) != ICE) continue;
-						c = {y,y,at(y) == ICE};
+						c = {y,y,at(y) == ICE,0.f};
 						while (c.bottom > 1 && blockContainsWater(at(c.bottom-1))) --c.bottom;
 						CHECK(at(c.bottom-1) != AIR && at(c.bottom-1) != LAVA,
 							  "generated surface water has a sealed bed");
@@ -756,7 +929,10 @@ static void testReachConnectivity()
 					}
 				}
 			}
-			return it->second[v * CHUNK_SIZE + u];
+			auto c = it->second[v * CHUNK_SIZE + u];
+			if (needErosion)
+				c.erosion = gen.getTerrainSample(x, z).erosion;
+			return c;
 		};
 		int cx = sx, cz = sz;
 		auto from = gen.drainageNode(cx, cz);
@@ -769,56 +945,16 @@ static void testReachConnectivity()
 			cx += from.dx;
 			cz += from.dz;
 			const auto to = gen.drainageNode(cx, cz);
-			CHECK(column(from.x,from.z).top == from.level && column(to.x,to.z).top == to.level,
-				  "voxel stages agree with both graph junctions");
 			// Run two independent searches through opposite sides of the
-			// bar. Neither can use its sibling to cross the split interval.
+			// bar. Neither can use its sibling or the outer ocean to cross.
 			const bool split = to.elevation <= sea && from.order() >= 2;
-			const float dx = float(to.x-from.x), dz = float(to.z-from.z);
-			const float span = std::hypot(dx,dz);
+			CHECK(column(from.x,from.z,split).top == from.level && column(to.x,to.z,split).top == to.level,
+				  "voxel stages agree with both graph junctions");
+			auto splitCol = [&](int x, int z) { return column(x, z, split); };
 			for (int arm = split ? -1 : 0; arm <= int(split); arm += 2)
 			{
-				std::map<Point, Column> visited;
-				std::queue<Point> queue;
-				queue.emplace(from.x, from.z);
-				visited[queue.front()] = column(from.x,from.z);
-				while (!queue.empty())
-				{
-					const auto [x,z] = queue.front();
-					queue.pop();
-					if (x == to.x && z == to.z) break;
-					const auto current = visited.at({x,z});
-					frozen += current.ice;
-					for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
-					{
-						const int u = x + delta.x, v = z + delta.y;
-						if (u < std::min(from.x,to.x)-52 || u > std::max(from.x,to.x)+52 ||
-							v < std::min(from.z,to.z)-52 || v > std::max(from.z,to.z)+52 ||
-							visited.contains({u,v})) continue;
-						if (split)
-						{
-							const float t = ((u-from.x)*dx + (v-from.z)*dz)/(span*span);
-							if (t >= 0.68f && t <= 0.77f)
-							{
-								const float cross = ((v-from.z)*dx - (u-from.x)*dz)/span;
-								const float e = 4.f*t*(1.f-t);
-								const float m = float(int((from.hash >> 20) % 25) - 12) *
-									(from.level-to.level > 12 ? 0.3f : 1.f);
-								const float wave = from.level-to.level > 12 ? 0.f :
-									(6.f + float((from.hash >> 6) % 5))*std::sin(((from.hash & 4u) ? 25.132741f : 12.566371f)*t);
-								const float axis = (from.bend + m*(2.f*t-1.f) + wave)*e*e + 7.f*std::sin(15.f*t);
-								if (arm*(cross-axis) < 1.f || std::abs(cross-axis) > 2*from.radius()+9) continue;
-							}
-						}
-						const auto next = column(u,v);
-						if (next.top < to.level || next.top > current.top || current.bottom > next.top) continue;
-						thaw += current.ice != next.ice;
-						falls += current.top - next.top >= 8;
-						visited.emplace(Point{u,v}, next);
-						queue.emplace(u,v);
-					}
-				}
-				CHECK(visited.contains({to.x,to.z}), "four-connected descending fluid reaches downstream node");
+				const bool reached = traceReachArm(from, to, sea, arm, splitCol, traceStats);
+				CHECK(reached, "four-connected descending fluid reaches downstream node");
 				if (split) ++splitArms;
 			}
 			++reaches;
@@ -837,13 +973,13 @@ static void testReachConnectivity()
 			const auto [x,z] = shoreline.front();
 			shoreline.pop();
 			if (!seen.emplace(x,z).second || std::abs(x-from.x)>77 || std::abs(z-from.z)>77) continue;
-			const auto c = column(x,z);
+			const auto c = column(x,z,false);
 			++area;
 			depth = std::max(depth, c.top - c.bottom + 1);
 			for (auto delta : {glm::ivec2(1,0), glm::ivec2(-1,0), glm::ivec2(0,1), glm::ivec2(0,-1)})
 			{
 				const int u = x + delta.x, v = z + delta.y;
-				const auto neighbor = column(u,v);
+				const auto neighbor = column(u,v,false);
 				if (neighbor.top == from.level) { shoreline.emplace(u,v); continue; }
 				CHECK(neighbor.top >= from.level || gen.getTerrainSample(u,v).postErosionHeight >= from.level,
 					  "terminal lake shore is supported up to stage");
@@ -855,7 +991,8 @@ static void testReachConnectivity()
 				  << " stage footprint=" << area << " depth=" << depth << " shore=" << shore << "\n";
 
 	}
-	CHECK(unique.size() > 12 && splitArms >= 2 && thaw && tarns && high && frozen && falls && mouths && basins,
+	falls = traceStats.falls;
+	CHECK(unique.size() > 12 && splitArms >= 2 && traceStats.thaw && tarns && high && traceStats.frozen && falls && mouths && basins,
 		  "complete voxel routes include falls, ice, high sources, mouths and lakes");
 	std::cout << "connected voxel routes: " << reaches << " reaches, " << mouths
 			  << " mouths, " << unique.size() << " unique links, " << splitArms << " arms, " << basins << " basin arrivals\n";

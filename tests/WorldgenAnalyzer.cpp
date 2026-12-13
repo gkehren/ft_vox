@@ -852,35 +852,84 @@ uint64_t queryProcessPeakRssBytes()
 
 // Only count the stage component touching the sink. Bound incoming
 // aprons by the maximum radial support of this basin.
-static std::pair<int,int> measureLake(TerrainGenerator &gen, const worldgen::DrainageNode &n)
+// Returns ok=false if the canonical sample query fails so callers never
+// treat an unavailable query as a genuinely empty (0-area) basin.
+LakeMeasurement measureLake(
+	TerrainGenerator &gen, const worldgen::DrainageNode &n,
+	const TerrainGenerator::BiomeCancelCheck &shouldCancel)
 {
 	const int radius = int(std::ceil(n.radius() * 1.30f));
 	const int side = 2 * (radius + 1); // even grids put the center on a column
 	const auto grid = makeBiomeRegionGrid(float(n.x), float(n.z), 1.f, side, side);
+	if (!grid.valid())
+		return {};
 	std::vector<TerrainGenerator::TerrainSample> cols;
-	if (!gen.getTerrainSampleRegion(grid, cols)) return {};
+	if (!gen.getTerrainSampleRegion(grid, cols, nullptr, shouldCancel) ||
+		cols.size() != static_cast<size_t>(side) * static_cast<size_t>(side))
+		return {};
+	const auto first = grid.columnAt(0, 0);
+	const int startX = n.x - first.x;
+	const int startZ = n.z - first.y;
+	if (startX < 0 || startX >= side || startZ < 0 || startZ >= side)
+		return {};
 	std::queue<int> pending;
-	const auto first = grid.columnAt(0,0);
-	pending.push((n.z-first.y)*side + n.x-first.x);
+	pending.push(startZ * side + startX);
 	int area = 0, depth = 0;
 	while (!pending.empty())
 	{
 		const int i = pending.front();
 		pending.pop();
-		auto &col = cols[i];
+		auto &col = cols[static_cast<size_t>(i)];
 		const int x = i % side, z = i / side;
 		const int dx = first.x + x - n.x, dz = first.y + z - n.z;
 		if (col.waterLevel != n.level || !isRiverBiome(col.biome) ||
-			dx*dx + dz*dz > radius*radius) continue;
+			dx * dx + dz * dz > radius * radius)
+			continue;
 		col.waterLevel = 0;
 		++area;
 		depth = std::max(depth, n.level - col.postErosionHeight);
-		if (x) pending.push(i-1);
-		if (z) pending.push(i-side);
-		if (x+1 < side) pending.push(i+1);
-		if (z+1 < side) pending.push(i+side);
+		if (x) pending.push(i - 1);
+		if (z) pending.push(i - side);
+		if (x + 1 < side) pending.push(i + 1);
+		if (z + 1 < side) pending.push(i + side);
 	}
-	return {area, depth};
+	return {true, area, depth};
+}
+
+void recordTerminalLakeMeasurement(
+	HydrologyMetrics &hyd, std::vector<double> &areas, std::vector<double> &depths,
+	const LakeMeasurement &m)
+{
+	++hyd.inlandTerminalLakes;
+	if (!m.ok)
+	{
+		++hyd.lakeMeasurementsFailed;
+		return;
+	}
+	++hyd.lakeMeasurementsSucceeded;
+	if (m.area == 0)
+		++hyd.lakeMeasurementsEmpty;
+	areas.push_back(static_cast<double>(m.area));
+	depths.push_back(static_cast<double>(m.depth));
+}
+
+void recordChainLakeArrival(HydrologyMetrics &hyd, const LakeMeasurement &m)
+{
+	if (!m.ok)
+		++hyd.chainsToUnmeasuredLake;
+	else if (m.area >= 2000)
+		++hyd.chainsToConnectedLake;
+}
+
+std::string classifyLakeMeasurementStatus(const HydrologyMetrics &hyd)
+{
+	if (hyd.inlandTerminalLakes == 0 && hyd.chainsToUnmeasuredLake == 0)
+		return "none";
+	if (hyd.lakeMeasurementsFailed == 0 && hyd.chainsToUnmeasuredLake == 0)
+		return "complete";
+	if (hyd.lakeMeasurementsSucceeded > 0)
+		return "partial";
+	return "unavailable";
 }
 
 bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::string &outError)
@@ -1422,7 +1471,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		const int maxCz = worldgen::drainageCell(outReport.worldMaxZ);
 
 		std::vector<double> nominalWidths, reachDrops;
-		std::map<std::pair<int,int>, std::pair<int,int>> lakes;
+		std::map<std::pair<int,int>, LakeMeasurement> lakes;
 		auto basin = [&](const worldgen::DrainageNode &n) {
 			auto [it, fresh] = lakes.try_emplace(std::pair{n.x,n.z});
 			if (fresh) it->second = measureLake(gen,n);
@@ -1504,7 +1553,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					else
 					{
 						++chainsToInland;
-						if (basin(cur).first >= 2000) ++hyd.chainsToConnectedLake;
+						recordChainLakeArrival(hyd, basin(cur));
 						if (cur.radius() >= 32.f) ++hyd.chainsToMajorLake;
 						termKind = (isActiveDrainageNode(cur)) ? "inland_terminal_lake" : "other";
 					}
@@ -1546,10 +1595,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 
 				if (n.terminal())
 				{
-					++hyd.inlandTerminalLakes;
-					const auto [area, depth] = basin(n);
-					areas.push_back(area);
-					depths.push_back(depth);
+					recordTerminalLakeMeasurement(hyd, areas, depths, basin(n));
 					lakeMarkers.emplace_back(n.x, n.z);
 					if (!hasTerminalLakePoi || n.radius() > bestLakeNode.radius())
 					{
@@ -1621,7 +1667,15 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				100.0 * static_cast<double>(chainsToOcean) / static_cast<double>(hyd.activeChains);
 			hyd.chainTerminatingInlandPct =
 				100.0 * static_cast<double>(chainsToInland) / static_cast<double>(hyd.activeChains);
+			if (hyd.chainsToUnmeasuredLake == 0)
+			{
+				hyd.chainReachingOceanOrConnectedLakeAvailable = true;
+				hyd.chainReachingOceanOrConnectedLakePct =
+					100.0 * static_cast<double>(chainsToOcean + hyd.chainsToConnectedLake) /
+					static_cast<double>(hyd.activeChains);
+			}
 		}
+		hyd.lakeMeasurementStatus = classifyLakeMeasurementStatus(hyd);
 		if (hyd.rasterLinksTested == 0)
 		{
 			hyd.rasterLinkConnectivityStatus = ConnectivityStatus::NoEligibleLinks;
@@ -2187,6 +2241,11 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"active_links\": " << h.activeLinks << ",\n"
 	   << "      \"open_tarns\": " << h.openTarns << ",\n"
 	   << "      \"chains_to_connected_lake_ge_2000\": " << h.chainsToConnectedLake << ",\n"
+	   << "      \"chains_to_unmeasured_lake\": " << h.chainsToUnmeasuredLake << ",\n"
+	   << "      \"lake_measurement_status\": \"" << (h.lakeMeasurementStatus.empty() ? std::string("none") : jsonEscape(h.lakeMeasurementStatus)) << "\",\n"
+	   << "      \"lake_measurements_succeeded\": " << h.lakeMeasurementsSucceeded << ",\n"
+	   << "      \"lake_measurements_empty\": " << h.lakeMeasurementsEmpty << ",\n"
+	   << "      \"lake_measurements_failed\": " << h.lakeMeasurementsFailed << ",\n"
 	   << "      \"discharge_cap\": " << worldgen::dischargeCap << ",\n"
 	   << "      \"discharge_saturation_pct\": "
 	   << (h.activeNodes ? fmtNum(100.0 * h.dischargeHistogram.back() / h.activeNodes, 4) : "null") << ",\n"
@@ -2232,6 +2291,8 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "      \"chain_length_blocks\": "; writeQuantilesJson(os, h.chainLengthBlocks, 1); os << ",\n"
 	   << "      \"chain_reaching_ocean_pct\": " << fmtNum(h.chainReachingOceanPct, 3) << ",\n"
 	   << "      \"chain_terminating_inland_pct\": " << fmtNum(h.chainTerminatingInlandPct, 3) << ",\n"
+	   << "      \"chain_reaching_ocean_or_connected_lake_pct\": "
+	   << (h.chainReachingOceanOrConnectedLakeAvailable ? fmtNum(h.chainReachingOceanOrConnectedLakePct, 3) : std::string("null")) << ",\n"
 	   << "      \"longest_chain\": {\n"
 	   << "        \"present\": " << (h.longestChain.present ? "true" : "false") << ",\n"
 	   << "        \"truncated\": " << (h.longestChain.truncated ? "true" : "false") << ",\n"
@@ -2466,6 +2527,15 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "/" << r.hydrology.activeNodes << " |\n"
 	   << "| Open tarns / arrivals at connected lakes >= 2000 blocks | " << r.hydrology.openTarns
 	   << " / " << r.hydrology.chainsToConnectedLake << " |\n"
+	   << "| Lake measurements (ok / empty / failed / status) | "
+	   << r.hydrology.lakeMeasurementsSucceeded << " / " << r.hydrology.lakeMeasurementsEmpty
+	   << " / " << r.hydrology.lakeMeasurementsFailed << " ("
+	   << (r.hydrology.lakeMeasurementStatus.empty() ? std::string("none") : r.hydrology.lakeMeasurementStatus) << ") |\n"
+	   << "| Chains reaching ocean or connected lake >= 2000 | "
+	   << (r.hydrology.chainReachingOceanOrConnectedLakeAvailable
+			   ? (fmtNum(r.hydrology.chainReachingOceanOrConnectedLakePct, 2) + "%")
+			   : ("N/A (" + std::to_string(r.hydrology.chainsToUnmeasuredLake) + " unmeasured)"))
+	   << " |\n"
 	   << "| Active catchment histogram [1.." << kDrainageFlowCap << "] | ";
 	for (int k = 1; k <= kDrainageFlowCap; ++k)
 		os << r.hydrology.flowHistogramActive[k] << (k == kDrainageFlowCap ? " |\n" : " / ");

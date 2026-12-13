@@ -1205,17 +1205,15 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
       const int drop = a.level - d.level;
       const bool falls = drop >= 18 && (a.hash & 3u) == 0;
       const int steps = std::clamp(drop, 1, falls ? 3 : 16);
-      const float vx = float(d.x - a.x), vz = float(d.z - a.z);
-      const float span = lake ? 1.f : std::sqrt(vx * vx + vz * vz);
-      const float ux = lake ? 1.f : vx / span, uz = lake ? 0.f : vz / span;
-      const float meander = float(int((a.hash >> 20) % 25) - 12) * (drop > 12 ? 0.3f : 1.f);
-      const float width = a.radius();
+      const auto corridor = worldgen::ReachCorridor::from(a, d, SEA_LEVEL);
+      const float span = corridor.span;
+      const float ux = corridor.ux, uz = corridor.uz;
+      const float width = corridor.width;
       const float tarn = a.tarn() ? 12.f + float(a.hash % 8) : 0.f;
       const float shoulder = dry ? 4.f : 8.f + a.order() * 4.f;
-      const bool split = mouth && a.order() >= 2;
-      const float sway = lake || drop > 12 ? 0.f : 6.f + float((a.hash >> 6) % 5);
-      const float spread = lake ? 18.f : std::abs(a.bend) + std::abs(meander)
-          + sway + (split ? 30.f : 0.f) + 1.f;
+      const bool split = corridor.split;
+      const float spread = lake ? 18.f : std::abs(a.bend) + std::abs(corridor.meander)
+          + corridor.sway + (split ? 30.f : 0.f) + 1.f;
       const int reach = int(std::ceil(width + std::max(spread, tarn + 1.f) + shoulder));
       const int left = std::max(x0, std::min(a.x, d.x) - reach);
       const int right = std::min(x1, std::max(a.x, d.x) + reach);
@@ -1231,18 +1229,13 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
           const float t = lake ? 0.f : std::clamp(along / span, 0.f, 1.f);
           // Straighten the approaches to a junction. Converging reaches
           // should share a pool before their banks overlap at unequal levels.
-          const float envelope = 4.f * t * (1.f - t);
           // Secondary lowland bends vanish at the sampled quarter
           // points. Their length varies with the reach and its seed.
-          const float wave = sway > 0.f
-              ? sway * std::sin(((a.hash & 4u) ? 25.132741f : 12.566371f) * t) : 0.f;
-          const float center = (a.bend + meander * (2.f * t - 1.f) + wave) * envelope * envelope;
-          const float fan = split
-              ? worldgen::blend(0.38f, 0.68f, t) * (1.f - worldgen::blend(0.82f, 1.f, t)) : 0.f;
+          const float center = corridor.centerOffset(t);
+          const float fan = corridor.estuaryFan(t);
           // Skew the bar and favor one arm. The two distributaries
           // share stage and rejoin before the outlet.
-          const float drift = split ? fan * (7.f * std::sin(15.f * t)
-              + 5.f * std::clamp(b.erosion[i], -1.f, 1.f)) : 0.f;
+          const float drift = corridor.estuaryDrift(fan, t, b.erosion[i]);
           const float side = cross - center - drift;
           const float lateral = std::abs(side) - fan * (width + 3.f);
           const float end = along - t * span;
@@ -1263,8 +1256,7 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
           // A perched source basin spills into the first reach before
           // its first drop. The upstream cap and taper share one stage.
           const float pool = tarn * (1.f - worldgen::blend(0.f, 0.09f, t));
-          const float narrowing = (side > 0.f) == bool(a.hash & 1u) ? 0.14f : 0.46f;
-          const float radius = pool + width * (1.f - narrowing * fan)
+          const float radius = pool + corridor.armRadius(fan, side > 0.f)
               + (lake ? shore : noise * 0.45f);
           const float bank = distance - radius;
           if (bank > shoulder) continue;

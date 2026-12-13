@@ -532,7 +532,7 @@ def water_metrics(graph: dict[str, Any]) -> dict[str, float]:
     cap = graph["discharge_cap"]
     if graph["active_nodes"]:
         result[f"discharge_at_{cap}_pct"] = 100 * graph["discharge_histogram"][cap] / graph["active_nodes"]
-    if graph["active_chains"]:
+    if graph["active_chains"] and graph.get("chains_to_unmeasured_lake", 0) == 0:
         result["connected_lake_ge_2000_pct"] = 100 * graph["chains_to_connected_lake_ge_2000"] / graph["active_chains"]
     for i, count in enumerate(graph["links_by_order"], 1):
         result[f"order_{i}_links"] = count
@@ -1030,7 +1030,8 @@ def _validate_window(
         graph = graph.get("drainage_graph_exact") if isinstance(graph, dict) else None
         if not isinstance(graph, dict):
             return errs + [f"{ctx}: missing v3 drainage graph"]
-        for key in ("active_links", "active_nodes", "active_chains", "open_tarns", "chains_to_connected_lake_ge_2000"):
+        for key in ("active_links", "active_nodes", "active_chains", "open_tarns",
+                    "chains_to_connected_lake_ge_2000", "inland_terminal_lakes"):
             if not _is_int(graph.get(key)) or graph[key] < 0:
                 errs.append(f"{ctx}: invalid {key}")
         for key, size, population in (("links_by_order", 4, "active_links"),
@@ -1040,13 +1041,21 @@ def _validate_window(
             if (not isinstance(bins, list) or len(bins) != size or
                     any(not _is_int(n) or n < 0 for n in bins) or sum(bins) != graph.get(population)):
                 errs.append(f"{ctx}: invalid {key}")
+        if (_is_int(graph.get("open_tarns")) and _is_int(graph.get("active_links"))
+                and graph["open_tarns"] > graph["active_links"]):
+            errs.append(f"{ctx}: open_tarns ({graph['open_tarns']}) exceeds active_links ({graph['active_links']})")
+        if (_is_int(graph.get("headwaters")) and _is_int(graph.get("active_chains"))
+                and graph["headwaters"] != graph["active_chains"]):
+            errs.append(f"{ctx}: headwaters ({graph['headwaters']}) != active_chains ({graph['active_chains']})")
+        if (_is_int(graph.get("ocean_outlets")) and _is_int(graph.get("active_links"))
+                and graph["ocean_outlets"] > graph["active_links"]):
+            errs.append(f"{ctx}: ocean_outlets ({graph['ocean_outlets']}) exceeds active_links ({graph['active_links']})")
+
         cap_info = graph.get("active_flow_saturation")
-        if (_is_int(graph.get("active_chains")) and _is_int(graph.get("chains_to_connected_lake_ge_2000"))
-                and graph["chains_to_connected_lake_ge_2000"] > graph["active_chains"]):
-            errs.append(f"{ctx}: connected lake arrivals exceed total chains")
         if (graph.get("discharge_cap") != 24 or not isinstance(cap_info, dict)
                 or cap_info.get("flow_cap_value") != 24):
             errs.append(f"{ctx}: invalid v3 saturation caps")
+
         nodes = graph.get("active_nodes")
         discharge = graph.get("discharge_histogram")
         pct = graph.get("discharge_saturation_pct")
@@ -1055,14 +1064,181 @@ def _validate_window(
         elif _is_int(nodes) and nodes > 0 and isinstance(discharge, list) and discharge and _is_int(discharge[-1]):
             if not _is_finite_num(pct) or abs(pct - 100 * discharge[-1] / nodes) > 0.000051:
                 errs.append(f"{ctx}: discharge saturation disagrees with histogram")
+
+        flow_hist = graph.get("flow_histogram_active")
+        if isinstance(cap_info, dict) and _is_int(nodes) and nodes >= 0:
+            cap_nodes = cap_info.get("active_nodes")
+            cap_sat = cap_info.get("saturated_active_nodes")
+            cap_def = cap_info.get("defined")
+            cap_pct = cap_info.get("saturation_pct")
+            if not _is_int(cap_nodes) or cap_nodes != nodes:
+                errs.append(f"{ctx}: active_flow_saturation.active_nodes ({cap_nodes!r}) != active_nodes ({nodes})")
+            if not _is_int(cap_sat) or cap_sat < 0 or cap_sat > nodes:
+                errs.append(f"{ctx}: invalid active_flow_saturation.saturated_active_nodes ({cap_sat!r})")
+            elif isinstance(flow_hist, list) and len(flow_hist) == 25 and _is_int(flow_hist[-1]):
+                if cap_sat != flow_hist[-1]:
+                    errs.append(
+                        f"{ctx}: active_flow_saturation.saturated_active_nodes ({cap_sat}) "
+                        f"!= flow_histogram_active[-1] ({flow_hist[-1]})"
+                    )
+            if not isinstance(cap_def, bool) or cap_def != (nodes > 0):
+                errs.append(f"{ctx}: active_flow_saturation.defined ({cap_def!r}) inconsistent with active_nodes ({nodes})")
+            elif not cap_def:
+                if cap_pct is not None or ( _is_int(cap_sat) and cap_sat != 0):
+                    errs.append(f"{ctx}: undefined active_flow_saturation must have saturation_pct=null and saturated_active_nodes=0")
+            elif _is_int(cap_sat):
+                if not _is_finite_num(cap_pct) or abs(cap_pct - 100.0 * cap_sat / nodes) > 0.000051:
+                    errs.append(f"{ctx}: active_flow_saturation.saturation_pct ({cap_pct!r}) disagrees with active counts ({cap_sat}/{nodes})")
+
         for key in WATER_DISTRIBUTIONS:
             stats = graph.get(key)
             if not isinstance(stats, dict) or not _is_int(stats.get("count")) or stats["count"] < 0:
                 errs.append(f"{ctx}: invalid {key} distribution")
                 continue
-            values = [stats.get(q) for q in ("p50", "p90", "p99", "max")]
-            if any(not _is_finite_num(v) or v < 0 for v in values) or values != sorted(values):
+            cnt = stats["count"]
+            if cnt == 0:
+                for zkey in ("min", "p05", "p25", "p50", "p75", "p90", "p95", "p99", "max", "mean", "stddev"):
+                    if zkey in stats:
+                        zv = stats[zkey]
+                        if not _is_finite_num(zv) or float(zv) != 0.0:
+                            errs.append(f"{ctx}: empty {key} distribution (count=0) must have {zkey}=0 (got {zv!r})")
+                continue
+            qorder = [k for k in ("min", "p05", "p25", "p50", "p75", "p90", "p95", "p99", "max") if k in stats]
+            if any(k not in stats for k in ("p50", "p90", "p99", "max")):
+                errs.append(f"{ctx}: {key} missing required quantiles")
+                continue
+            values = [stats[q] for q in qorder]
+            if any(not _is_finite_num(v) or float(v) < 0 for v in values) or [float(v) for v in values] != sorted(float(v) for v in values):
                 errs.append(f"{ctx}: invalid {key} quantiles")
+            if "mean" in stats:
+                mv = stats["mean"]
+                if not _is_finite_num(mv):
+                    errs.append(f"{ctx}: {key}.mean must be finite (got {mv!r})")
+                elif "min" in stats and "max" in stats and _is_finite_num(stats["min"]) and _is_finite_num(stats["max"]):
+                    if float(mv) < float(stats["min"]) - 0.06 or float(mv) > float(stats["max"]) + 0.06:
+                        errs.append(f"{ctx}: {key}.mean ({mv}) outside [min, max] ([{stats['min']}, {stats['max']}])")
+            if "stddev" in stats and (not _is_finite_num(stats["stddev"]) or float(stats["stddev"]) < 0):
+                errs.append(f"{ctx}: {key}.stddev must be non-negative (got {stats['stddev']!r})")
+
+        nom = graph.get("nominal_width_blocks")
+        if isinstance(nom, dict) and _is_int(nom.get("count")) and _is_int(graph.get("active_links")):
+            if nom["count"] != graph["active_links"]:
+                errs.append(
+                    f"{ctx}: nominal_width_blocks.count ({nom['count']}) != active_links ({graph['active_links']})"
+                )
+
+        la = graph.get("lake_area")
+        ld = graph.get("lake_depth")
+        if isinstance(la, dict) and isinstance(ld, dict) and _is_int(la.get("count")) and _is_int(ld.get("count")):
+            if la["count"] != ld["count"]:
+                errs.append(f"{ctx}: lake_area.count ({la['count']}) != lake_depth.count ({ld['count']})")
+
+        lakes_total = graph.get("inland_terminal_lakes")
+        lake_cnt = la.get("count") if isinstance(la, dict) else None
+        has_lake_meta = any(
+            k in graph for k in (
+                "lake_measurements_succeeded",
+                "lake_measurements_empty",
+                "lake_measurements_failed",
+                "lake_measurement_status",
+                "chains_to_unmeasured_lake",
+                "chain_reaching_ocean_or_connected_lake_pct",
+            )
+        )
+        if has_lake_meta:
+            lsuc = graph.get("lake_measurements_succeeded")
+            lemp = graph.get("lake_measurements_empty")
+            lfail = graph.get("lake_measurements_failed")
+            lstat = graph.get("lake_measurement_status")
+            cunm = graph.get("chains_to_unmeasured_lake")
+            for mkey, mval in (
+                ("lake_measurements_succeeded", lsuc),
+                ("lake_measurements_empty", lemp),
+                ("lake_measurements_failed", lfail),
+                ("chains_to_unmeasured_lake", cunm),
+            ):
+                if not _is_int(mval) or mval < 0:
+                    errs.append(f"{ctx}: invalid {mkey} ({mval!r})")
+            if _is_int(lsuc) and _is_int(lake_cnt) and lsuc != lake_cnt:
+                errs.append(f"{ctx}: lake_measurements_succeeded ({lsuc}) != lake_area.count ({lake_cnt})")
+            if _is_int(lsuc) and _is_int(lemp) and lemp > lsuc:
+                errs.append(f"{ctx}: lake_measurements_empty ({lemp}) > lake_measurements_succeeded ({lsuc})")
+            if _is_int(lsuc) and _is_int(lfail) and _is_int(lakes_total) and lsuc + lfail != lakes_total:
+                errs.append(
+                    f"{ctx}: lake_measurements_succeeded + failed ({lsuc}+{lfail}) != inland_terminal_lakes ({lakes_total})"
+                )
+            if _is_int(lakes_total) and _is_int(lsuc) and _is_int(lfail) and _is_int(cunm):
+                if lakes_total == 0 and cunm == 0:
+                    expected_lstat = "none"
+                elif lfail == 0 and cunm == 0:
+                    expected_lstat = "complete"
+                elif lsuc > 0:
+                    expected_lstat = "partial"
+                else:
+                    expected_lstat = "unavailable"
+                if lstat != expected_lstat:
+                    errs.append(f"{ctx}: lake_measurement_status={lstat!r} inconsistent (expected {expected_lstat!r})")
+            if _is_int(lfail) and lfail > 0:
+                completeness_issues.append(f"{ctx}: {lfail} terminal lake measurement(s) failed/unavailable")
+            if _is_int(cunm) and cunm > 0:
+                completeness_issues.append(f"{ctx}: {cunm} inland chain(s) ended at an unmeasured lake")
+            if "chain_reaching_ocean_or_connected_lake_pct" not in graph:
+                errs.append(f"{ctx}: missing chain_reaching_ocean_or_connected_lake_pct")
+            else:
+                comb_pct = graph.get("chain_reaching_ocean_or_connected_lake_pct")
+                ac = graph.get("active_chains")
+                if _is_int(ac) and _is_int(cunm):
+                    if ac == 0 or cunm > 0:
+                        if comb_pct is not None:
+                            errs.append(
+                                f"{ctx}: chain_reaching_ocean_or_connected_lake_pct must be null when "
+                                f"active_chains==0 or chains_to_unmeasured_lake>0 (got {comb_pct!r})"
+                            )
+                    elif _is_int(graph.get("chains_to_connected_lake_ge_2000")) and _is_finite_num(graph.get("chain_reaching_ocean_pct")):
+                        exp_comb = float(graph["chain_reaching_ocean_pct"]) + 100.0 * graph["chains_to_connected_lake_ge_2000"] / ac
+                        if not _is_finite_num(comb_pct) or abs(float(comb_pct) - exp_comb) > 0.0021:
+                            errs.append(
+                                f"{ctx}: chain_reaching_ocean_or_connected_lake_pct ({comb_pct!r}) "
+                                f"inconsistent with ocean + connected_lake ({exp_comb:.3f})"
+                            )
+        elif _is_int(lake_cnt) and _is_int(lakes_total) and lake_cnt != lakes_total:
+            errs.append(
+                f"{ctx}: lake_area.count ({lake_cnt}) != inland_terminal_lakes ({lakes_total}) "
+                "without unavailable measurement accounting"
+            )
+
+        ac = graph.get("active_chains")
+        c_conn = graph.get("chains_to_connected_lake_ge_2000")
+        c_unm = graph.get("chains_to_unmeasured_lake", 0)
+        ocean_pct = graph.get("chain_reaching_ocean_pct")
+        inland_pct = graph.get("chain_terminating_inland_pct")
+        if _is_int(ac) and _is_int(c_conn) and _is_int(c_unm):
+            if c_conn + c_unm > ac:
+                errs.append(f"{ctx}: connected + unmeasured lake arrivals ({c_conn}+{c_unm}) exceed active_chains ({ac})")
+            if ac == 0:
+                if _is_finite_num(ocean_pct) and float(ocean_pct) != 0.0:
+                    errs.append(f"{ctx}: active_chains=0 requires chain_reaching_ocean_pct=0 (got {ocean_pct!r})")
+                if _is_finite_num(inland_pct) and float(inland_pct) != 0.0:
+                    errs.append(f"{ctx}: active_chains=0 requires chain_terminating_inland_pct=0 (got {inland_pct!r})")
+            elif _is_finite_num(ocean_pct) and _is_finite_num(inland_pct):
+                op, ip = float(ocean_pct), float(inland_pct)
+                if op < 0.0 or op > 100.0 or ip < 0.0 or ip > 100.0 or op + ip > 100.002:
+                    errs.append(f"{ctx}: invalid chain arrival percentages ocean={op}, inland={ip}")
+                lc = graph.get("longest_chain")
+                if isinstance(lc, dict) and lc.get("present") is True and lc.get("truncated") is False:
+                    if abs((op + ip) - 100.0) > 0.002:
+                        errs.append(f"{ctx}: non-truncated chains ocean ({op}) + inland ({ip}) != 100%")
+                if 100.0 * (c_conn + c_unm) / ac > ip + 0.002:
+                    errs.append(
+                        f"{ctx}: inland lake arrivals ({c_conn}+{c_unm} of {ac}) exceed "
+                        f"chain_terminating_inland_pct ({ip}%)"
+                    )
+        cl = graph.get("chain_length_blocks")
+        if isinstance(cl, dict) and _is_int(cl.get("count")) and _is_int(ac) and cl["count"] != ac:
+            errs.append(f"{ctx}: chain_length_blocks.count ({cl['count']}) != active_chains ({ac})")
+        ch = graph.get("chain_hops")
+        if isinstance(ch, dict) and _is_int(ch.get("count")) and _is_int(ac) and ch["count"] != ac:
+            errs.append(f"{ctx}: chain_hops.count ({ch['count']}) != active_chains ({ac})")
 
     # Active flow saturation.
     found_sat, sat = _get_path(w, ("hydrology", "drainage_graph_exact", "active_flow_saturation"))
