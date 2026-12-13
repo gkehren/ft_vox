@@ -3698,9 +3698,10 @@ struct TerrainVegetationTestAccess
 							int localX, int localZ, int baseY,
 							worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
 							int worldX, int worldZ, uint32_t hash,
-							const worldgen::SupportGrid5x5 *support = nullptr)
+							const worldgen::SupportGrid5x5 *support = nullptr,
+							const worldgen::HaloQueryFn *halo = nullptr)
 	{
-		return gen.placeFeatureFamily(target, localX, localZ, baseY, family, age, worldX, worldZ, hash, support);
+		return gen.placeFeatureFamily(target, localX, localZ, baseY, family, age, worldX, worldZ, hash, support, halo);
 	}
 
 	static bool setWithPolicy(TerrainGenerator &gen, const ChunkGenerationTarget &target,
@@ -4514,6 +4515,511 @@ void testForestCompositionAndVegetationContract()
 		}
 		CHECK(vegBorderMismatches == 0,
 			  "zero vegetation/prop chunk-border seams across 4x4 forested region (mismatches=" << vegBorderMismatches << ")");
+	}
+
+	// 7. Pass 3 (P3-02, P3-03, P3-01): pre-clipping bounds, collision connectivity, zero partial mutation,
+	//    nominal height invariance, LocalGroundPass geometric checks, and unfiltered E/W/N/S + corner parity.
+	{
+		TerrainGenerator gen(42);
+		const int baseY = 72;
+
+		auto voxelAt = [&](int lx, int y, int lz) -> TextureType {
+			if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE)
+				return static_cast<TextureType>(voxels[voxelIndex(lx, y, lz)].type);
+			return static_cast<TextureType>(borders.at(lx, y, lz));
+		};
+		auto setSyntheticBlock = [&](int lx, int y, int lz, TextureType t) {
+			if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE)
+				voxels[voxelIndex(lx, y, lz)].type = static_cast<uint8_t>(t);
+			else
+				borders.mutableAt(lx, y, lz) = static_cast<uint8_t>(t);
+		};
+
+		// 7a. Pre-clipping attempt instrumentation at corner/edge anchors (P3-02)
+		{
+			struct AttemptBoundsCtx
+			{
+				int lx, lz, by;
+				worldgen::FeatureSpec spec;
+				size_t oob{0};
+				size_t count{0};
+			} recCtx{};
+			auto onAttempt = [](const void *p, int ax, int ay, int az, TextureType) {
+				auto *c = const_cast<AttemptBoundsCtx *>(static_cast<const AttemptBoundsCtx *>(p));
+				++c->count;
+				const int dx = ax - c->lx;
+				const int dz = az - c->lz;
+				const int dy = ay - c->by;
+				if (dx < c->spec.minX || dx > c->spec.maxX ||
+					dz < c->spec.minZ || dz > c->spec.maxZ ||
+					dy < c->spec.minY || dy > c->spec.maxY)
+					++c->oob;
+			};
+			worldgen::VoxelAttemptRecorder recorder{&recCtx, onAttempt};
+			constexpr int kEdgeAnchors[4][2] = {{0, 0}, {15, 15}, {0, 15}, {15, 0}};
+			size_t totalPreClipOob = 0;
+
+			for (size_t fi = 0; fi < worldgen::kFeatureFamilyCount; ++fi)
+			{
+				const auto family = static_cast<worldgen::FeatureFamily>(fi);
+				const auto &spec = worldgen::featureSpec(family);
+				if (spec.competition == worldgen::CompetitionMode::LocalGroundPass &&
+					family != worldgen::FeatureFamily::IceSpike)
+					continue;
+				for (const auto &anch : kEdgeAnchors)
+				{
+					const bool isIce = (family == worldgen::FeatureFamily::IceSpike);
+					const bool isWet = (spec.support == worldgen::SupportPolicy::ShallowWater);
+					fillBaseFloor(baseY - 1, isIce ? PACKED_ICE : (isWet ? MUD : GRASS_TOP), DIRT);
+					const auto sg = isIce ? worldgen::SupportGrid5x5::flatGlacial(-1)
+										  : worldgen::SupportGrid5x5::flatDry(-1);
+					recCtx = AttemptBoundsCtx{anch[0], anch[1], baseY, spec, 0, 0};
+					target.attemptRecorder = &recorder;
+					const int nh = TerrainVegetationTestAccess::placeFeature(
+						gen, target, anch[0], anch[1], baseY, family,
+						worldgen::TreeAgeClass::OldGrowth, 1000 + anch[0], 2000 + anch[1], 0x55AA3311u, &sg);
+					target.attemptRecorder = nullptr;
+					CHECK(nh > 0 && recCtx.count > 0,
+						  "pre-clipping edge placement produced attempts for " << worldgen::featureFamilyName(family));
+					totalPreClipOob += recCtx.oob;
+				}
+			}
+			CHECK(totalPreClipOob == 0,
+				  "zero pre-clipping out-of-bounds attempts across 22 families on chunk corners (oob=" << totalPreClipOob << ")");
+		}
+
+		// 7b. Mid-trunk obstacle & GiantMushroom partial-mutation + Palm/Acacia connectivity (P2-02, P2-03)
+		{
+			// GiantMushroom blocked at y = baseY + 2 must reject (0) with ZERO residual stem/cap voxels
+			fillBaseFloor(baseY - 1, GRASS_TOP, DIRT);
+			setSyntheticBlock(8, baseY + 2, 8, STONE);
+			const auto sgDry = worldgen::SupportGrid5x5::flatDry(-1);
+			const int mushRet = TerrainVegetationTestAccess::placeFeature(
+				gen, target, 8, 8, baseY, worldgen::FeatureFamily::GiantMushroom,
+				worldgen::TreeAgeClass::Standard, 123, 456, 0x1111u, &sgDry);
+			size_t residualMush = 0;
+			for (int y = baseY; y <= baseY + 15; ++y)
+				for (int z = 2; z <= 14; ++z)
+					for (int x = 2; x <= 14; ++x)
+					{
+						const auto t = voxelAt(x, y, z);
+						if (t == MUSHROOM_STEM || t == RED_MUSHROOM_BLOCK || t == BROWN_MUSHROOM_BLOCK)
+							++residualMush;
+					}
+			CHECK(mushRet == 0 && residualMush == 0,
+				  "GiantMushroom blocked mid-stem returns 0 with zero partial mutations (ret="
+				  << mushRet << ", residual=" << residualMush << ")");
+
+			// Mid-1x1 trunk obstacle (Oak, Palm, Acacia) must leave zero floating wood/leaves above obstacle
+			constexpr worldgen::FeatureFamily kMidObsFamilies[] = {
+				worldgen::FeatureFamily::Oak,
+				worldgen::FeatureFamily::Palm,
+				worldgen::FeatureFamily::Acacia,
+			};
+			for (auto fam : kMidObsFamilies)
+			{
+				fillBaseFloor(baseY - 1, fam == worldgen::FeatureFamily::Palm ? SAND : GRASS_TOP, DIRT);
+				setSyntheticBlock(8, baseY + 2, 8, STONE);
+				const auto sg = worldgen::SupportGrid5x5::flatDry(-1);
+				TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, baseY, fam, worldgen::TreeAgeClass::Standard, 321, 654, 0x2222u, &sg);
+				size_t floatingAboveObs = 0;
+				for (int y = baseY + 3; y <= baseY + 20; ++y)
+					for (int z = 1; z <= 15; ++z)
+						for (int x = 1; x <= 15; ++x)
+						{
+							const auto t = voxelAt(x, y, z);
+							if (isStructuralWood(t) || blockIsLeaves(t))
+								++floatingAboveObs;
+						}
+				CHECK(floatingAboveObs == 0,
+					  "mid-trunk STONE obstacle produces zero floating segments/canopy for "
+					  << worldgen::featureFamilyName(fam) << " (floating=" << floatingAboveObs << ")");
+			}
+
+			// MatureOak & MatureAcacia nominalHeight invariance + branch obstacle no floating wood/leaves
+			{
+				const uint32_t mHash = 0x13572468u;
+				fillBaseFloor(baseY - 1, GRASS_TOP, DIRT);
+				const int clearHeightOak = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, baseY, worldgen::FeatureFamily::MatureOak,
+					worldgen::TreeAgeClass::OldGrowth, 700, 900, mHash, &sgDry);
+				fillBaseFloor(baseY - 1, GRASS_TOP, DIRT);
+				// Surround upper ring at distance 2 around fork height to force limb truncation
+				for (int y = baseY + 6; y <= baseY + 18; ++y)
+					for (int dz = -2; dz <= 2; ++dz)
+						for (int dx = -2; dx <= 2; ++dx)
+							if (std::abs(dx) == 2 || std::abs(dz) == 2)
+								setSyntheticBlock(8 + dx, y, 8 + dz, STONE);
+				const int obsHeightOak = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, baseY, worldgen::FeatureFamily::MatureOak,
+					worldgen::TreeAgeClass::OldGrowth, 700, 900, mHash, &sgDry);
+				CHECK(clearHeightOak == obsHeightOak && clearHeightOak > 0,
+					  "MatureOak nominalHeight is independent of limb obstacles (" << clearHeightOak << " vs " << obsHeightOak << ")");
+
+				// Verify all structural wood in the obstructed MatureOak remains 6-connected to trunk base
+				std::vector<std::array<int, 3>> q;
+				std::vector<uint8_t> vis(CHUNK_VOLUME, 0);
+				if (isStructuralWood(voxelAt(8, baseY, 8)))
+				{
+					q.push_back({8, baseY, 8});
+					vis[voxelIndex(8, baseY, 8)] = 1;
+				}
+				size_t head = 0;
+				constexpr int kD6[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+				while (head < q.size())
+				{
+					const auto p = q[head++];
+					for (const auto &d : kD6)
+					{
+						const int nx = p[0] + d[0], ny = p[1] + d[1], nz = p[2] + d[2];
+						if (nx < 0 || nx >= CHUNK_SIZE || nz < 0 || nz >= CHUNK_SIZE || ny < baseY || ny > baseY + 25)
+							continue;
+						const int vi = voxelIndex(nx, ny, nz);
+						if (!vis[vi] && isStructuralWood(voxelAt(nx, ny, nz)))
+						{
+							vis[vi] = 1;
+							q.push_back({nx, ny, nz});
+						}
+					}
+				}
+				size_t discWood = 0;
+				for (int y = baseY; y <= baseY + 25; ++y)
+					for (int z = 1; z < CHUNK_SIZE - 1; ++z)
+						for (int x = 1; x < CHUNK_SIZE - 1; ++x)
+							if (isStructuralWood(voxelAt(x, y, z)) && !vis[voxelIndex(x, y, z)])
+								++discWood;
+				CHECK(discWood == 0,
+					  "MatureOak structural wood stays 6-connected after limb obstacles (disconnected=" << discWood << ")");
+
+				fillBaseFloor(baseY - 1, GRASS_TOP, DIRT);
+				const int clearAcacia = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, baseY, worldgen::FeatureFamily::MatureAcacia,
+					worldgen::TreeAgeClass::OldGrowth, 710, 910, mHash, &sgDry);
+				fillBaseFloor(baseY - 1, GRASS_TOP, DIRT);
+				for (int y = baseY + 5; y <= baseY + 16; ++y)
+					for (int dz = -2; dz <= 2; ++dz)
+						for (int dx = -2; dz <= 2 && dx <= 2; ++dx)
+							if (std::abs(dx) == 2 || std::abs(dz) == 2)
+								setSyntheticBlock(8 + dx, y, 8 + dz, STONE);
+				const int obsAcacia = TerrainVegetationTestAccess::placeFeature(
+					gen, target, 8, 8, baseY, worldgen::FeatureFamily::MatureAcacia,
+					worldgen::TreeAgeClass::OldGrowth, 710, 910, mHash, &sgDry);
+				CHECK(clearAcacia == obsAcacia && clearAcacia > 0,
+					  "MatureAcacia nominalHeight is independent of limb obstacles (" << clearAcacia << " vs " << obsAcacia << ")");
+			}
+		}
+
+		// 7c. Direct cross-border parity test with shared world-space HaloQueryFn across Chunk 0 [0..15] & Chunk 1 [16..31] (P2-01, P3-03)
+		{
+			// Virtual world volume covering worldX in [-4..35], worldZ in [0..15], Y in [0..CH]
+			// Obstacle sits at worldX = 17 (OUTSIDE Chunk 0 shell [-1, 16], INSIDE Chunk 1 core [16..31]!)
+			constexpr int kVX0 = -4;
+			constexpr int kVW = 40;
+			struct VirtualWorld
+			{
+				int chunkX{0};
+				int floorY{71};
+				std::vector<uint8_t> blocks; // size kVW * CHUNK_HEIGHT * CHUNK_SIZE
+				TextureType getWorld(int wx, int y, int wz) const
+				{
+					if (y < 0 || y >= CHUNK_HEIGHT || wx < kVX0 || wx >= kVX0 + kVW || wz < 0 || wz >= CHUNK_SIZE)
+						return AIR;
+					return static_cast<TextureType>(blocks[(y * CHUNK_SIZE + wz) * kVW + (wx - kVX0)]);
+				}
+				void setWorld(int wx, int y, int wz, TextureType t)
+				{
+					blocks[(y * CHUNK_SIZE + wz) * kVW + (wx - kVX0)] = static_cast<uint8_t>(t);
+				}
+			} vw;
+			vw.blocks.assign(kVW * CHUNK_HEIGHT * CHUNK_SIZE, static_cast<uint8_t>(AIR));
+			for (int y = 0; y <= vw.floorY; ++y)
+				for (int wz = 0; wz < CHUNK_SIZE; ++wz)
+					for (int wx = kVX0; wx < kVX0 + kVW; ++wx)
+						vw.setWorld(wx, y, wz, y == vw.floorY ? GRASS_TOP : DIRT);
+
+			// Place solid STONE wall at worldX = 17, worldZ = 8 across baseY..baseY+14 (outside Chunk 0 shell!)
+			for (int y = baseY; y <= baseY + 14; ++y)
+				vw.setWorld(17, y, 8, STONE);
+
+			auto vCanOccupy = [](const void *ctx, int lx, int wy, int lz, worldgen::VoxelReplacePolicy pol) -> bool {
+				const auto *w = static_cast<const VirtualWorld *>(ctx);
+				return worldgen::canReplaceVoxel(w->getWorld(w->chunkX + lx, wy, lz), pol);
+			};
+			auto vMatches = [](const void *ctx, int lx, int wy, int lz, TextureType t) -> bool {
+				const auto *w = static_cast<const VirtualWorld *>(ctx);
+				return w->getWorld(w->chunkX + lx, wy, lz) == t;
+			};
+
+			auto checkBorderFeature = [&](worldgen::FeatureFamily fam, worldgen::TreeAgeClass age,
+										  int anchorWorldX, int anchorWorldZ, uint32_t fHash, bool glacial,
+										  int minYOff, int maxYOff) -> size_t {
+				std::vector<Voxel> v0(CHUNK_VOLUME, Voxel{AIR}), v1(CHUNK_VOLUME, Voxel{AIR});
+				ChunkNeighborBorders b0{}, b1{};
+				b0.resetToAir();
+				b1.resetToAir();
+				for (int y = 0; y <= vw.floorY; ++y)
+				{
+					for (int z = 0; z < CHUNK_SIZE; ++z)
+					{
+						for (int x = 0; x < CHUNK_SIZE; ++x)
+						{
+							v0[voxelIndex(x, y, z)].type = static_cast<uint8_t>(vw.getWorld(x, y, z));
+							v1[voxelIndex(x, y, z)].type = static_cast<uint8_t>(vw.getWorld(CHUNK_SIZE + x, y, z));
+						}
+						b0.mutableAt(-1, y, z) = static_cast<uint8_t>(vw.getWorld(-1, y, z));
+						b0.mutableAt(CHUNK_SIZE, y, z) = static_cast<uint8_t>(vw.getWorld(CHUNK_SIZE, y, z));
+						b1.mutableAt(-1, y, z) = static_cast<uint8_t>(vw.getWorld(CHUNK_SIZE - 1, y, z));
+						b1.mutableAt(CHUNK_SIZE, y, z) = static_cast<uint8_t>(vw.getWorld(CHUNK_SIZE * 2, y, z));
+					}
+				}
+				for (int y = baseY; y <= baseY + 14; ++y)
+					if (y >= 0 && y < CHUNK_HEIGHT)
+						v1[voxelIndex(1, y, 8)].type = static_cast<uint8_t>(STONE); // wall at worldX=17, lz=8
+
+				std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> bm{};
+				std::array<int, CHUNK_SIZE * CHUNK_SIZE> hm{};
+				std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> gc{}, fc{};
+				ChunkGenerationTarget t0{std::span<Voxel, CHUNK_VOLUME>(v0.data(), CHUNK_VOLUME), &b0, bm, hm, gc, fc};
+				ChunkGenerationTarget t1{std::span<Voxel, CHUNK_VOLUME>(v1.data(), CHUNK_VOLUME), &b1, bm, hm, gc, fc};
+				const auto sg = glacial ? worldgen::SupportGrid5x5::flatGlacial(-1)
+										: worldgen::SupportGrid5x5::flatDry(-1);
+
+				vw.chunkX = 0;
+				worldgen::HaloQueryFn h0{&vw, vCanOccupy, vMatches};
+				const int nh0 = TerrainVegetationTestAccess::placeFeature(
+					gen, t0, anchorWorldX, anchorWorldZ, baseY, fam, age, anchorWorldX, anchorWorldZ, fHash, &sg, &h0);
+
+				vw.chunkX = CHUNK_SIZE;
+				worldgen::HaloQueryFn h1{&vw, vCanOccupy, vMatches};
+				const int nh1 = TerrainVegetationTestAccess::placeFeature(
+					gen, t1, anchorWorldX - CHUNK_SIZE, anchorWorldZ, baseY, fam, age, anchorWorldX, anchorWorldZ, fHash, &sg, &h1);
+
+				CHECK(nh0 == nh1,
+					  "cross-border nominalHeight identical across Chunk 0 & Chunk 1 for "
+					  << worldgen::featureFamilyName(fam) << " (" << nh0 << " vs " << nh1 << ")");
+
+				size_t diff = 0;
+				for (int y = baseY + minYOff; y <= baseY + maxYOff; ++y)
+					for (int z = 0; z < CHUNK_SIZE; ++z)
+					{
+						if (v0[voxelIndex(CHUNK_SIZE - 1, y, z)].type != b1.at(-1, y, z))
+							++diff;
+						if (b0.at(CHUNK_SIZE, y, z) != v1[voxelIndex(0, y, z)].type)
+							++diff;
+					}
+				return diff;
+			};
+
+			// Check GiantMushroom at worldX = 17 (stem blocked at 17; cap reaches 15..16)
+			{
+				const size_t diff = checkBorderFeature(
+					worldgen::FeatureFamily::GiantMushroom, worldgen::TreeAgeClass::Standard,
+					17, 8, 0x99887766u, false, 0, 14);
+				CHECK(diff == 0, "cross-border GiantMushroom with stem blocked outside shell has zero seam mismatches (diff=" << diff << ")");
+			}
+
+			// Check IceSpike at worldX = 17 (blocked at 17; thick base skirt reaches 16)
+			{
+				for (int y = 0; y <= vw.floorY; ++y)
+					for (int wz = 0; wz < CHUNK_SIZE; ++wz)
+						for (int wx = kVX0; wx < kVX0 + kVW; ++wx)
+							vw.setWorld(wx, y, wz, y == vw.floorY ? PACKED_ICE : DIRT);
+				size_t diff = 0;
+				for (int wz = 4; wz <= 12; ++wz)
+					diff += checkBorderFeature(
+						worldgen::FeatureFamily::IceSpike, worldgen::TreeAgeClass::Standard,
+						17, wz, 0u, true, -1, 25);
+				CHECK(diff == 0, "cross-border IceSpike blocked outside shell has zero seam mismatches (diff=" << diff << ")");
+			}
+
+			// Check MatureOak centered at worldX = 18 with limb hitting worldX = 17
+			{
+				for (int y = 0; y <= vw.floorY; ++y)
+					for (int wz = 0; wz < CHUNK_SIZE; ++wz)
+						for (int wx = kVX0; wx < kVX0 + kVW; ++wx)
+							vw.setWorld(wx, y, wz, y == vw.floorY ? GRASS_TOP : DIRT);
+				size_t diff = 0;
+				for (uint32_t k = 0; k < 4u; ++k)
+					diff += checkBorderFeature(
+						worldgen::FeatureFamily::MatureOak, worldgen::TreeAgeClass::OldGrowth,
+						18, 8, 0x12345678u + k * 0x101u, false, -1, 22);
+				CHECK(diff == 0, "cross-border MatureOak branch blocked outside shell has zero seam mismatches (diff=" << diff << ")");
+			}
+		}
+
+		// 7d. Unfiltered (all non-ore/non-deep-cave-decor block types) E/W/N/S + 4-corner parity & real LocalGroundPass geometric audit (P3-02, P3-03)
+		{
+			auto isChunkLocalUnderground = [](TextureType t, int y, int colHm) -> bool {
+				if ((t >= COAL_ORE && t <= REDSTONE_ORE) || (t >= DEEPSLATE_COAL_ORE && t <= DEEPSLATE_REDSTONE_ORE))
+					return true;
+				return y < std::min(80, colHm - 6) && (t == DRIPSTONE_BLOCK || t == MAGMA || t == MOSS_BLOCK);
+			};
+			auto verifyGridParity = [&](int seed, int cx0, int cz0, int gridW, const char *label) {
+				TerrainGenerator gFwd(seed), gRev(seed);
+				std::vector<ChunkData> fwd(gridW * gridW), rev(gridW * gridW);
+				for (int gz = 0; gz < gridW; ++gz)
+					for (int gx = 0; gx < gridW; ++gx)
+						fwd[gz * gridW + gx] = gFwd.generateChunk((cx0 + gx) * CHUNK_SIZE, (cz0 + gz) * CHUNK_SIZE);
+				for (int gz = gridW - 1; gz >= 0; --gz)
+					for (int gx = gridW - 1; gx >= 0; --gx)
+						rev[gz * gridW + gx] = gRev.generateChunk((cx0 + gx) * CHUNK_SIZE, (cz0 + gz) * CHUNK_SIZE);
+
+				size_t orderDiff = 0, edgeDiff = 0, cornerDiff = 0;
+				for (size_t i = 0; i < fwd.size(); ++i)
+					if (std::memcmp(fwd[i].voxels.data(), rev[i].voxels.data(), CHUNK_VOLUME * sizeof(Voxel)) != 0 ||
+						fwd[i].borderVoxels != rev[i].borderVoxels)
+						++orderDiff;
+
+				for (int gz = 0; gz < gridW; ++gz)
+				{
+					for (int gx = 0; gx < gridW; ++gx)
+					{
+						const auto &c = fwd[gz * gridW + gx];
+						if (gx + 1 < gridW)
+						{
+							const auto &e = fwd[gz * gridW + gx + 1];
+							for (int z = 0; z < CHUNK_SIZE; ++z)
+							{
+								const int hmE = e.heightMap[z * CHUNK_SIZE];
+								const int hmW = c.heightMap[z * CHUNK_SIZE + CHUNK_SIZE - 1];
+								for (int y = 0; y < CHUNK_HEIGHT; ++y)
+								{
+									const auto be = static_cast<TextureType>(c.borderVoxels[borderIndex(CHUNK_SIZE, y, z)]);
+									const auto ce = static_cast<TextureType>(e.voxels[voxelIndex(0, y, z)].type);
+									if (be != ce && !isChunkLocalUnderground(be, y, hmE) && !isChunkLocalUnderground(ce, y, hmE))
+										++edgeDiff;
+									const auto bw = static_cast<TextureType>(e.borderVoxels[borderIndex(-1, y, z)]);
+									const auto cw = static_cast<TextureType>(c.voxels[voxelIndex(CHUNK_SIZE - 1, y, z)].type);
+									if (bw != cw && !isChunkLocalUnderground(bw, y, hmW) && !isChunkLocalUnderground(cw, y, hmW))
+										++edgeDiff;
+								}
+							}
+						}
+						if (gz + 1 < gridW)
+						{
+							const auto &s = fwd[(gz + 1) * gridW + gx];
+							for (int x = 0; x < CHUNK_SIZE; ++x)
+							{
+								const int hmS = s.heightMap[x];
+								const int hmN = c.heightMap[(CHUNK_SIZE - 1) * CHUNK_SIZE + x];
+								for (int y = 0; y < CHUNK_HEIGHT; ++y)
+								{
+									const auto bs = static_cast<TextureType>(c.borderVoxels[borderIndex(x, y, CHUNK_SIZE)]);
+									const auto cs = static_cast<TextureType>(s.voxels[voxelIndex(x, y, 0)].type);
+									if (bs != cs && !isChunkLocalUnderground(bs, y, hmS) && !isChunkLocalUnderground(cs, y, hmS))
+										++edgeDiff;
+									const auto bn = static_cast<TextureType>(s.borderVoxels[borderIndex(x, y, -1)]);
+									const auto cn = static_cast<TextureType>(c.voxels[voxelIndex(x, y, CHUNK_SIZE - 1)].type);
+									if (bn != cn && !isChunkLocalUnderground(bn, y, hmN) && !isChunkLocalUnderground(cn, y, hmN))
+										++edgeDiff;
+								}
+							}
+						}
+						if (gx + 1 < gridW && gz + 1 < gridW)
+						{
+							const auto &se = fwd[(gz + 1) * gridW + gx + 1];
+							const auto &e = fwd[gz * gridW + gx + 1];
+							const auto &s = fwd[(gz + 1) * gridW + gx];
+							const int hmSE = se.heightMap[0];
+							const int hmBR = c.heightMap[(CHUNK_SIZE - 1) * CHUNK_SIZE + CHUNK_SIZE - 1];
+							const int hmTR = s.heightMap[CHUNK_SIZE - 1];
+							const int hmBL = e.heightMap[(CHUNK_SIZE - 1) * CHUNK_SIZE];
+							for (int y = 0; y < CHUNK_HEIGHT; ++y)
+							{
+								const auto cSE = static_cast<TextureType>(c.borderVoxels[borderIndex(CHUNK_SIZE, y, CHUNK_SIZE)]);
+								const auto dNW = static_cast<TextureType>(se.voxels[voxelIndex(0, y, 0)].type);
+								if (cSE != dNW && !isChunkLocalUnderground(cSE, y, hmSE) && !isChunkLocalUnderground(dNW, y, hmSE))
+									++cornerDiff;
+								const auto seNW = static_cast<TextureType>(se.borderVoxels[borderIndex(-1, y, -1)]);
+								const auto cBR = static_cast<TextureType>(c.voxels[voxelIndex(CHUNK_SIZE - 1, y, CHUNK_SIZE - 1)].type);
+								if (seNW != cBR && !isChunkLocalUnderground(seNW, y, hmBR) && !isChunkLocalUnderground(cBR, y, hmBR))
+									++cornerDiff;
+								const auto eSW = static_cast<TextureType>(e.borderVoxels[borderIndex(-1, y, CHUNK_SIZE)]);
+								const auto sTR = static_cast<TextureType>(s.voxels[voxelIndex(CHUNK_SIZE - 1, y, 0)].type);
+								if (eSW != sTR && !isChunkLocalUnderground(eSW, y, hmTR) && !isChunkLocalUnderground(sTR, y, hmTR))
+									++cornerDiff;
+								const auto sNE = static_cast<TextureType>(s.borderVoxels[borderIndex(CHUNK_SIZE, y, -1)]);
+								const auto eBL = static_cast<TextureType>(e.voxels[voxelIndex(0, y, CHUNK_SIZE - 1)].type);
+								if (sNE != eBL && !isChunkLocalUnderground(sNE, y, hmBL) && !isChunkLocalUnderground(eBL, y, hmBL))
+									++cornerDiff;
+							}
+						}
+					}
+				}
+				CHECK(orderDiff == 0 && edgeDiff == 0 && cornerDiff == 0,
+					  label << " unfiltered E/W/N/S, corner, and generation-order parity (order="
+					  << orderDiff << ", edge=" << edgeDiff << ", corner=" << cornerDiff << ")");
+			};
+
+			verifyGridParity(42, -2, -2, 4, "seed42 forested 4x4");
+			verifyGridParity(-54321, -6, -6, 3, "seed-54321 negative 3x3");
+			verifyGridParity(1337, 9, 61, 3, "seed1337 mangrove_wetland 3x3");
+
+			// Real-world LocalGroundPass checks: CoralCluster submerged in reef, IceSpike in spikes, Cactus in desert,
+			// Boulder/FallenLog/Bush grounded in forested terrain.
+			{
+				TerrainGenerator gIce(42);
+				const auto icePos = locateBiome(gIce, BIOME_ICE_SPIKES);
+				verifyGridParity(42, (icePos.x >> 4) - 1, (icePos.y >> 4) - 1, 2, "seed42 ice_spikes 2x2");
+				const ChunkData iceChunk = gIce.generateChunk((icePos.x >> 4) * CHUNK_SIZE, (icePos.y >> 4) * CHUNK_SIZE);
+				size_t floatingIce = 0;
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+						for (int y = 2; y < CHUNK_HEIGHT - 1; ++y)
+						{
+							const auto t = static_cast<TextureType>(iceChunk.voxels[voxelIndex(x, y, z)].type);
+							if (t == BLUE_ICE)
+							{
+								const auto below = static_cast<TextureType>(iceChunk.voxels[voxelIndex(x, y - 1, z)].type);
+								if (below == AIR || below == WATER)
+									++floatingIce;
+							}
+						}
+				CHECK(floatingIce == 0, "real IceSpike cores are continuously supported (floating=" << floatingIce << ")");
+
+				TerrainGenerator gDes(1337);
+				const auto desPos = locateBiome(gDes, BIOME_DESERT);
+				verifyGridParity(1337, (desPos.x >> 4) - 1, (desPos.y >> 4) - 1, 2, "seed1337 desert 2x2");
+				const ChunkData desChunk = gDes.generateChunk((desPos.x >> 4) * CHUNK_SIZE, (desPos.y >> 4) * CHUNK_SIZE);
+				size_t floatingCactus = 0;
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+						for (int y = 2; y < CHUNK_HEIGHT - 1; ++y)
+						{
+							if (desChunk.voxels[voxelIndex(x, y, z)].type == CACTUS)
+							{
+								const auto below = static_cast<TextureType>(desChunk.voxels[voxelIndex(x, y - 1, z)].type);
+								if (below != CACTUS && below != SAND && below != RED_SAND)
+									++floatingCactus;
+							}
+						}
+				CHECK(floatingCactus == 0, "real Cactus blocks rest only on sand/cactus (floating=" << floatingCactus << ")");
+
+				TerrainGenerator gReef(1337);
+				const auto reefPos = locateBiome(gReef, BIOME_CORAL_REEF);
+				verifyGridParity(1337, (reefPos.x >> 4) - 1, (reefPos.y >> 4) - 1, 2, "seed1337 coral_reef 2x2");
+				const ChunkData reefChunk = gReef.generateChunk((reefPos.x >> 4) * CHUNK_SIZE, (reefPos.y >> 4) * CHUNK_SIZE);
+				size_t floatingCoral = 0, exposedCoral = 0;
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int x = 0; x < CHUNK_SIZE; ++x)
+						for (int y = 2; y < CHUNK_HEIGHT - 1; ++y)
+						{
+							const auto t = static_cast<TextureType>(reefChunk.voxels[voxelIndex(x, y, z)].type);
+							if (t >= TUBE_CORAL_BLOCK && t <= HORN_CORAL_BLOCK)
+							{
+								const auto below = static_cast<TextureType>(reefChunk.voxels[voxelIndex(x, y - 1, z)].type);
+								if (below == AIR || below == WATER)
+									++floatingCoral;
+								if (y >= TerrainGenerator::SEA_LEVEL)
+									++exposedCoral;
+							}
+						}
+				CHECK(floatingCoral == 0 && exposedCoral == 0,
+					  "real CoralCluster blocks are strictly submerged and grounded (floating="
+					  << floatingCoral << ", exposed=" << exposedCoral << ")");
+			}
+		}
 	}
 }
 

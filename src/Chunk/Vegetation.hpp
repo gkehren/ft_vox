@@ -123,6 +123,50 @@ inline constexpr bool canReplaceVoxel(TextureType existing, VoxelReplacePolicy p
     }
 }
 
+// Solid rocky/mineral substrate that BoulderBase intentionally preserves at k=0 while
+// still supporting BoulderTop blocks directly above at k >= 1 (avoids floating boulders on logs/air/roots).
+inline constexpr bool isSolidBoulderFoundation(TextureType existing)
+{
+    if (canReplaceVoxel(existing, VoxelReplacePolicy::BoulderBase))
+        return existing != AIR;
+    return blockIsOreHost(existing) ||
+           existing == SANDSTONE || existing == RED_SANDSTONE ||
+           existing == BASALT || existing == BLACKSTONE ||
+           existing == DRIPSTONE_BLOCK;
+}
+
+// Lightweight optional hook invoked BEFORE spatial core/shell clipping (P3-02).
+// Null in normal generation paths (zero overhead); populated only by tests verifying pre-clipping bounds.
+struct VoxelAttemptRecorder
+{
+    const void *ctx{nullptr};
+    void (*onAttempt)(const void *ctx, int localX, int worldY, int localZ, TextureType type){nullptr};
+};
+
+// Chunk-independent world-halo occupancy probe for structural planning & collision resolution (P2-01).
+// Must return the identical answer regardless of whether (localX, worldY, localZ) lies inside [-1, 16]
+// or outside the local chunk+shell write buffer.
+struct HaloQueryFn
+{
+    const void *ctx{nullptr};
+    bool (*canOccupy)(const void *ctx, int localX, int worldY, int localZ, VoxelReplacePolicy policy){nullptr};
+    bool (*isSameBlock)(const void *ctx, int localX, int worldY, int localZ, TextureType type){nullptr};
+
+    inline bool available(int localX, int worldY, int localZ, VoxelReplacePolicy policy) const
+    {
+        if (worldY < 0 || worldY >= CHUNK_HEIGHT)
+            return false;
+        return canOccupy ? canOccupy(ctx, localX, worldY, localZ, policy) : true;
+    }
+
+    inline bool matchesBlock(int localX, int worldY, int localZ, TextureType type) const
+    {
+        if (worldY < 0 || worldY >= CHUNK_HEIGHT)
+            return false;
+        return isSameBlock ? isSameBlock(ctx, localX, worldY, localZ, type) : false;
+    }
+};
+
 // Complete per-family feature catalog (27 families) with declared anchor-relative
 // horizontal/vertical reach, slope limit, competition mode & spacing, priority
 // tier, support policy and scope.
@@ -514,7 +558,9 @@ struct MangroveRootPlan
 };
 
 inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, int seed,
-                                          uint32_t candidateHash, const SupportGrid5x5 &sg)
+                                          uint32_t candidateHash, const SupportGrid5x5 &sg,
+                                          int localX = 0, int localZ = 0, int anchorY = 0,
+                                          const HaloQueryFn *halo = nullptr)
 {
     MangroveRootPlan plan{};
     const auto &spec = featureSpec(mature ? FeatureFamily::MatureMangrove : FeatureFamily::Mangrove);
@@ -526,6 +572,14 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
     };
     const size_t loopCount = mature ? 6u : 4u;
 
+    auto haloRootClear = [&](int ox, int relY, int oz) -> bool {
+        if (!halo)
+            return true;
+        if (halo->matchesBlock(localX + ox, anchorY + relY, localZ + oz, MANGROVE_ROOTS))
+            return true;
+        return halo->available(localX + ox, anchorY + relY, localZ + oz, VoxelReplacePolicy::MangroveWood);
+    };
+
     auto shoulderClear = [&](int sx, int sz, int archY) -> bool {
         const auto &sc = sg.at(sx, sz);
         if (sc.touchesRiver())
@@ -533,6 +587,15 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
         // Solid terrain at or above archY would block the horizontal arch voxel and break 6-connectivity.
         if (sc.valid() && sc.deltaY >= archY)
             return false;
+        return haloRootClear(sx, archY, sz);
+    };
+
+    auto descentClear = [&](int rx, int rz, int archY, int groundStartY) -> bool {
+        for (int y = archY; y >= groundStartY; --y)
+        {
+            if (!haloRootClear(rx, y, rz))
+                return false;
+        }
         return true;
     };
 
@@ -548,20 +611,25 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
 
         int rx = wantWide ? dx * 2 : dx;
         int rz = wantWide ? dz * 2 : dz;
+        int startY = 0;
         bool ok = false;
 
         if (wantWide)
         {
             const auto &cWide = sg.at(rx, rz);
-            if (shoulderClear(dx, dz, archY) &&
-                cWide.compatibleWith(SupportPolicy::ShallowWater) &&
+            if (cWide.compatibleWith(SupportPolicy::ShallowWater) &&
                 cWide.canSeatWithin(spec.minY, archY - 1))
             {
-                ok = true;
+                const int candStart = std::max(spec.minY, static_cast<int>(cWide.deltaY) + 1);
+                if (shoulderClear(dx, dz, archY) && descentClear(rx, rz, archY, candStart))
+                {
+                    startY = candStart;
+                    ok = true;
+                }
             }
-            else
+            if (!ok)
             {
-                // Fallback to distance-1 column when outer column or shoulder is blocked/unseatable.
+                // Fallback to distance-1 column when outer column, shoulder, or descent is blocked.
                 rx = dx;
                 rz = dz;
             }
@@ -573,11 +641,15 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
             {
                 // L-shoulder via (dx, 0) -> (dx, dz) must be unobstructed at archY.
                 const auto &cDiag = sg.at(rx, rz);
-                if (shoulderClear(dx, 0, archY) &&
-                    cDiag.compatibleWith(SupportPolicy::ShallowWater) &&
+                if (cDiag.compatibleWith(SupportPolicy::ShallowWater) &&
                     cDiag.canSeatWithin(spec.minY, archY - 1))
                 {
-                    ok = true;
+                    const int candStart = std::max(spec.minY, static_cast<int>(cDiag.deltaY) + 1);
+                    if (shoulderClear(dx, 0, archY) && descentClear(rx, rz, archY, candStart))
+                    {
+                        startY = candStart;
+                        ok = true;
+                    }
                 }
             }
             else
@@ -586,7 +658,12 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
                 if (cNear.compatibleWith(SupportPolicy::ShallowWater) &&
                     cNear.canSeatWithin(spec.minY, archY - 1))
                 {
-                    ok = true;
+                    const int candStart = std::max(spec.minY, static_cast<int>(cNear.deltaY) + 1);
+                    if (descentClear(rx, rz, archY, candStart))
+                    {
+                        startY = candStart;
+                        ok = true;
+                    }
                 }
             }
         }
@@ -594,8 +671,6 @@ inline MangroveRootPlan planMangroveRoots(bool mature, int worldX, int worldZ, i
         if (!ok)
             continue;
 
-        const auto &dest = sg.at(rx, rz);
-        const int startY = std::max(spec.minY, static_cast<int>(dest.deltaY) + 1);
         MangroveRootPlan::Root r{};
         r.dx = dx;
         r.dz = dz;

@@ -308,17 +308,17 @@ void testV9NonRegression()
 		uint64_t expectedGeologyHash;
 	};
 
-	// Captured with Phase G Pass 2 forest composition & vegetation (MSVC 14.52 x64 Release).
+	// Captured with Phase G Pass 3 chunk-independent collision contracts (MSVC 14.52 x64 Release).
 	// Sample, drainage, geography and geology hashes remain bit-for-bit identical to v8.
 	constexpr ReferenceAnchor kCorpus[] = {
 		{1337, 0, 0, "s1337_origin", 0x19d71c3e2821a6e8ull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull, 0x726e8b3d7ecd9572ull},
 		{1337, 288, -32, "s1337_mountains", 0x78f29e8ccaf4e262ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull, 0xab8b7e48fee2457bull},
 		{1337, 464, -224, "s1337_river_steps", 0x251c2262605bf5caull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull, 0x9ba8d0315ac057c5ull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0x4bc3e0b31217f32dull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
-		{42, 384, 560, "s42_badlands", 0x3c31b95ea31cf795ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
-		{42, 0, 0, "s42_forest", 0xdebb2da6705f652aull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0xb18c0d49d8846da6ull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
+		{42, 384, 560, "s42_badlands", 0x58b02d125db5fd98ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
+		{42, 0, 0, "s42_forest", 0xab468ba30e4cf46aull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
 		{863251, -3072, 2048, "s863251_coast_highland", 0x65ae12aa1d85e550ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull, 0x48c2a36a64772d62ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0x696abc2cf80c03d7ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0xad3e601099ace41bull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
