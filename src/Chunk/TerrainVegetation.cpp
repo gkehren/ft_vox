@@ -45,6 +45,7 @@ int TerrainGenerator::placeFeatureFamily(const ChunkGenerationTarget &data, int 
                                          const worldgen::HaloQueryFn *halo)
 {
   using F = worldgen::FeatureFamily;
+  if (data.attemptRecorder) data.attemptRecorder->begin(family, localX, baseY, localZ);
   switch (family)
   {
   case F::Oak:            return placeOakTree(data, localX, localZ, baseY, worldX, worldZ, age, support, halo);
@@ -1776,7 +1777,8 @@ int TerrainGenerator::placeGiantMushroom(const ChunkGenerationTarget &chunkData,
         continue;
       const int edge = std::max(std::abs(dx), std::abs(dz));
       const int ly = topY - (red && edge >= radius - 1 ? 1 : (edge == radius ? 1 : 0));
-      setVoxelWithPolicy(chunkData, localX + dx, ly, localZ + dz, cap, worldgen::VoxelReplacePolicy::MushroomCap);
+      if (!halo || halo->available(localX + dx, ly, localZ + dz, worldgen::VoxelReplacePolicy::MushroomCap))
+        setVoxelWithPolicy(chunkData, localX + dx, ly, localZ + dz, cap, worldgen::VoxelReplacePolicy::MushroomCap);
     }
   }
   setVoxelWithPolicy(chunkData, localX, topY + 1, localZ, cap, worldgen::VoxelReplacePolicy::MushroomCap);
@@ -1826,6 +1828,7 @@ int TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int 
   }
 
   // Track ground-up continuity per peripheral 3x3 column (indices (dz+1)*3 + (dx+1)).
+  bool centerBlocked = false;
   bool skirtBlocked[9]{};
   for (int y = 0; y < effectiveHeight; ++y)
   {
@@ -1836,7 +1839,8 @@ int TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int 
     if (blueCore && y < height / 3)
       iceType = TextureType::BLUE_ICE;
 
-    setVoxelWithPolicy(chunkData, localX, baseY + y, localZ, iceType, worldgen::VoxelReplacePolicy::IceSpike);
+    if (!centerBlocked)
+      centerBlocked = !setVoxelWithPolicy(chunkData, localX, baseY + y, localZ, iceType, worldgen::VoxelReplacePolicy::IceSpike);
 
     if (radius > 0)
     {
@@ -1867,7 +1871,11 @@ int TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int 
                 skirtBlocked[colSlot] = true;
                 break;
               }
-              setVoxelWithPolicy(chunkData, localX + dx, baseY + sy, localZ + dz, iceType, worldgen::VoxelReplacePolicy::IceSpike);
+              if (!setVoxelWithPolicy(chunkData, localX + dx, baseY + sy, localZ + dz, iceType, worldgen::VoxelReplacePolicy::IceSpike))
+              {
+                skirtBlocked[colSlot] = true;
+                break;
+              }
             }
           }
           if (!skirtBlocked[colSlot] && y >= cStart)
@@ -1875,11 +1883,42 @@ int TerrainGenerator::placeIceSpike(const ChunkGenerationTarget &chunkData, int 
             if (!canOccupyStructural(chunkData, halo, localX + dx, baseY + y, localZ + dz, AIR, worldgen::VoxelReplacePolicy::IceSpike))
               skirtBlocked[colSlot] = true;
             else
-              setVoxelWithPolicy(chunkData, localX + dx, baseY + y, localZ + dz, iceType, worldgen::VoxelReplacePolicy::IceSpike);
+              skirtBlocked[colSlot] = !setVoxelWithPolicy(chunkData, localX + dx, baseY + y, localZ + dz, iceType, worldgen::VoxelReplacePolicy::IceSpike);
           }
         }
       }
     }
   }
   return height;
+}
+
+
+// The foundation and every dependent write share one XZ column, hence
+// clipping never splits a decision. A refused top terminates just this column.
+void TerrainGenerator::placeBoulder(const ChunkGenerationTarget &data, int x, int y, int z,
+                                    TextureType rock, int radius, const worldgen::SupportGrid5x5 &grid)
+{
+  using P = worldgen::VoxelReplacePolicy;
+  const auto policy = worldgen::featureSpec(worldgen::FeatureFamily::Boulder).support;
+  if (!grid.at(0, 0).compatibleWith(policy)) return;
+  if (data.attemptRecorder) data.attemptRecorder->begin(worldgen::FeatureFamily::Boulder, x, y, z);
+  for (int dz = -radius; dz <= radius; ++dz)
+    for (int dx = -radius; dx <= radius; ++dx)
+    {
+      const auto &cell = grid.at(dx, dz);
+      if (dx * dx + dz * dz > radius * radius + 1 || !cell.compatibleWith(policy)) continue;
+      const int px = x + dx, pz = z + dz, base = y + cell.deltaY;
+      // Out-of-shell proposals still reach the bounds recorder. Their
+      // result is never used by another column.
+      const bool visible = px >= -1 && px <= CHUNK_SIZE && pz >= -1 && pz <= CHUNK_SIZE;
+      if (visible)
+      {
+        const auto ground = featureVoxel(data, px, base, pz);
+        if (!worldgen::isSolidBoulderFoundation(ground)) continue;
+        if (worldgen::canReplaceVoxel(ground, P::BoulderBase))
+          setVoxelWithPolicy(data, px, base, pz, rock, P::BoulderBase);
+      }
+      if (setVoxelWithPolicy(data, px, base + 1, pz, rock, P::BoulderTop) && dx == 0 && dz == 0)
+        setVoxelWithPolicy(data, px, base + 2, pz, rock, P::BoulderTop);
+    }
 }

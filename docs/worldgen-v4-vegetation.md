@@ -67,18 +67,10 @@ render-free feature placement contract shared with Phase H (#346):
   `BoulderTop` above); `Coral` replaces only `WATER`; low ground plants
   (`AirOnly`) never overwrite solids or fluids; `LocalGroundPass` runs after
   `MaternTypeII` trees so ground props never sever or overwrite trees.
-- **Chunk-independent structural collision & pre-validation (`HaloQueryFn`):**
-  every geometric accept/reject, limb-truncation, `Boulder` center check,
-  `FallenLog` clearance check, `IceSpike` spine height, `GiantMushroom` stem/cap
-  check, and `MangroveRootPlan` evaluation queries procedural terrain/water plus
-  accepted `MaternTypeII` structural wood/stem footprints across the full
-  `EXT_SIZE == 56` halo (via a 16 KiB zero-heap stack `HaloWoodTable`), never
-  consulting `inChunkShellBounds()` or chunk-clipped voxels. Essential trunks,
-  mangrove roots and mushroom stems are pre-validated before any voxel mutation
-  (rejections leave zero residual blocks), optional branches/buttresses preserve
-  6-connectivity and suppress detached crowns when blocked on step 1, `nominalHeight`
-  reflects the selected tree geometry independently of collisions/clipping, and
-  core/shell clipping happens strictly at final write time.
+- **Structural preflight (`HaloQueryFn`)** uses the exposed terrain band and
+  immutable raw tree footprints. Essential trunks, stilt roots and mushroom
+  stems are checked before mutation. A stopped limb keeps its connected prefix.
+  Nominal heights follow the selected geometry even when a limb stops early.
 
 ## Multi-scale forest composition (WG-23)
 
@@ -144,7 +136,7 @@ every tree family in `test_terrain.cpp`):
 ## Deterministic spacing, supports & shallow-water mangroves (WG-25, WG-26)
 
 - **1-hop Matérn Type II thinning (`survivesMaternThinning`):** raw valid
-  candidates are enumerated in `[-16, 31]` (12×12 = 144 fixed stack cells, zero
+  candidates are enumerated in `[-15, 30]` (12×12 = 144 fixed stack cells, zero
   heap allocation, zero halo inflation inside `EXT_SIZE == 56`). A candidate in
   the placement window `[-9, 24]` survives iff no higher-priority valid raw
   candidate exists within `pairMinSpacing(a, b) <= 7`. Zero transitive chains,
@@ -173,36 +165,191 @@ contiguous grids (all audit post-processing timed in `auditMs`):
 | Seed `1337`, `(0,0)`, 16×16 dispersed (`stride=11`, ~75% ocean) | `4.45% → 4.11%` | `6.18 / 40.52 / 0.52 → 3.89 / 31.39 / 0.40` | `68` (`0.27`) | `15 / 27 / 22 / 4` (`5.9%` mature) | `10.0 / 18.0 / 27.0` (`10.0`) | `N/A` (dispersed stride) |
 | Seed `863251` (held-out), `(0,0)`, 16×16 dispersed (`stride=11`) | `2.84%` (v9) | `4.55 / 24.16 / 0.33` (v9) | `35` (`0.14`) | `10 / 14 / 7 / 4` (`11.4%` mature) | `10.0 / 22.0 / 25.0` (`10.0`) | `N/A` (dispersed stride) |
 
-## Collision priority & structural occupancy contract (Pass 4)
+## Placement and spatial bounds (Pass 5)
 
-Vegetation collision resolution follows a four-level deterministic hierarchy across `EXT_SIZE == 56` (`maxFeatureRadius == 8`) with zero loaded-neighbor access and zero heap allocations:
+### Trees
 
-1. **Matérn Type II selection priority (`higherMaternPriority`)**: `priorityTier` descending (Mature `3` > Medium `2` > Standard `1` > Bamboo `0`; Phase H landmarks `>= 4`), with deterministic tie-breaking by `hash` desc → `worldZ` desc → `worldX` desc.
-2. **Structural reservation priority (`worldgen::StructuralOccupancyMap<4096>`)**: Phase 1 (`dryRun = true`) evaluates each surviving Matérn candidate's structural wood/roots against canonical background terrain only (`VegHaloCtx::lookupBackgroundAt`, matching `getVoxelTypeAt` including 3D perturbation, frozen-surface `ICE` at `waterLevel`, and `bedSeal`-protected surface caves) and records canonically valid structural voxels with `(ownerId, priorityRank)` into `nominalOccupancy`. All three coordinates `(x, y, z)` mix through a 32-bit avalanche finalizer (`hashCoord`) with full open-addressing linear probing (zero 16-probe silent drops) and explicit deterministic saturation fallback (`isSaturated()`). Higher `priorityRank` always wins regardless of insertion order, eliminating transitive `A → B → C` cascades and window-boundary drift.
-3. **Owner-tagged replacement & attempt decoupling**: `StructuralReservationSink` is strictly separated from `VoxelAttemptRecorder` (pre-clipping bounds test instrumentation). Refused writes never create phantom occupancies, rejected features leave zero residual reservations, valid structural placements outside `[-1, 16]` remain recorded in `realizedOccupancy`, and `isOwnedBy(x, y, z, ownerId, block)` prevents same-material wood from another feature from falsely self-matching.
-4. **Canopy layering & `LocalGroundPass` ordering**: Phase 2 (`dryRun = false`) places surviving Matérn trees against `nominalOccupancy` in ascending priority order so higher-priority canopies paint last while structural wood collisions remain 100% order-independent (higher priority wins). Phase 3a evaluates `CoralCluster` (`[-4, 19]`) and `IceSpike`/`Boulder` (`[-6, 21]`, `dryRun` outside `[-4, 19]`) against `realizedOccupancy`, recording validated local rock/ice structures into `realizedOccupancy` before Phase 3b (`FallenLog`/`Bush` over `[-4, 19]`).
+The raw pool is the only reservation store. Each valid candidate reserves a
+square in XZ, regardless of height, eventual thinning or rejection. These
+squares express exclusion only. They never claim that a material was written.
+For a structural query the current tree ignores itself and all lower ranks.
+The order is the existing Matérn order (tier, hash, world Z, world X).
+Survivors still paint from low to high so overlapping leaves retain their
+layering. An earlier solid cannot occupy a higher-ranked tree's footprint.
+Leaves are replaceable by wood, roots and caps. The destination voxel is the
+only record of a realized material. No nominal placer replay, voxel owner
+map or foliage cache is needed.
 
-**Dense-forest occupancy telemetry (`seed 42`, 8×8 dense forest chunks):** `maxFill = 815 / 4096` (`19.90%`), `maxProbes = 6`, `saturations = 0`, `insertFailures = 0`. Temporary worker scratch in thread-local `GenBuffers` adds `64 KiB` (`nominalOccupancy` + `realizedOccupancy`, `32 KiB` each) + `14.4 KiB` cached `candidateSupports` (`0` heap allocations, `0` stack growth).
+This deliberately overestimates interference. For example, an unplaced raw
+tree can shorten a branch or exclude a log. The rule cannot propagate a
+decision from A through B to C. C tests B's raw square even when A blocks B.
+The species, age, stand fields and Matérn distance test are unchanged.
 
-## Performance & memory budgets
+| Solid XZ radius | Families and limiting geometry |
+|---:|---|
+| 0 | Oak, birch and spruce single stems |
+| 1 | Mature spruce, redwood, dark oak (2×2), cherry and acacia (lean), jungle (prop roots), bamboo (secondary stalk) |
+| 2 | Mature birch forks, mature redwood buttresses, mangrove roots and palm bends |
+| 3 | Mature cherry, acacia and mangrove limbs |
+| 4 | Mature dark oak (positive trunk offset + 3), giant mushroom cap |
+| 5 | Mature oak and jungle (positive trunk offset + 4) |
 
-Measured with `test_terrain --profile 32 <seed>` and `test_terrain --analyze-perf --seed <seed>` (MSVC x64 Release, same-machine v8 `ec85226` vs v9 Pass 4):
+All distances below are per axis, measured from the output including its
+shell `[-1,16]`. Both axes obey the same proof at a corner.
 
-| Benchmark | v8 (`seed 1337`) | v9 Pass 4 (`seed 1337`) | v8 Dense Forest (`seed 42`) | v9 Pass 4 Dense Forest (`seed 42`, 100% land) |
-|---|---:|---:|---:|---:|
-| `--profile 32` Vegetation stage | `0.085 ms/chunk` (`5.7%`) | `0.150 ms/chunk` (`8.5%`) | `0.193 ms/chunk` (`9.8%`) | `0.569 ms/chunk` (`21.6%`) |
-| `--profile 32` Total chunk gen | `1.487 ms/chunk` | `1.756 ms/chunk` | `1.960 ms/chunk` | `2.632 ms/chunk` |
-| `stream_chunk_adjacent_pass2_reused_cache` p50 / p95 / p99 | `1.515 / 1.621 / 1.679 ms` | `1.747 / 2.478 / 2.851 ms` | `1.916 / 2.895 / 3.129 ms` | `2.383 / 3.285 / 3.701 ms` |
-| Worker cache footprint | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) | `78,604 bytes` (`76 KiB`) | `78,604 bytes` (`0` added) |
-| Reusable chunk target buffers | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) | `87,040 bytes` (`85 KiB`) | `87,040 bytes` (`0` added) |
-| Process peak RSS (`--analyze-perf`) | `16.48 MiB` | `16.72 MiB` | `16.49 MiB` | `16.72 MiB` |
-| Offscreen Vulkan render (`361` chunks, RTX 4070 Ti) | — | `0.75 ms` (`mangrove_roots`) | — | `0.34–1.55 ms/frame` (6 scenes) |
+1. Placement uses each family's declared reach, at most 8. Matérn rejects
+   distances **strictly below** 7, so its largest integer axis offset is 6.
+   The raw interval is therefore `[-15,30]`. The 5×5 support grid adds 2,
+   slope and bed seal add 1, giving `[-18,33]`. Erosion reads two more
+   cells, exactly the existing `[-20,35]` domain. Raw mangrove validation
+   runs against terrain alone before the pool is attached.
+2. A mandatory spine or root plan can affect the whole tree. A 2×2 trunk
+   needs 1 extra step, a bent palm or mangrove needs 2 but has reach at most
+   6. Thus a footprint covering a mandatory query has its owner within
+   `max(8+1,6+2)+5 = 14`. No second Matérn test follows this lookup.
+3. For an optional solid that reaches the shell, its anchor is within 5,
+   but simply adding two solid radii to canopy reach would overcount.
+   A missing raw owner would have to be at distance at least 15 and could
+   affect only a query at distance at least 10. Such a query is on the
+   outward side of an anchor at distance at most 8. Buttresses, secondary
+   stalks and cap pixels never control another column. Limbs advance
+   monotonically away from the stem on each axis. Even on a refused step
+   their previous tip is at distance at least 9. The mature oak lobe clamp
+   can move it inward by at most 1, and tip foliage extends at most 4.
+   Neither that lobe nor a later step can reach the shell. Mature acacia's
+   fallback depends only on the first vertical step at the fork. Decisions
+   on remote limb tips therefore cannot change any exported voxel.
 
-**Measurement limitations & deferred items:** v8 lacked `AcceptedTreeAnchor` diagnostics, nominal geometry heights, and contiguous stand/clearing metrics, so direct v8/v9 deltas cover voxel-level audits (`Canopy %`, `Logs/Foliage/Trunk-Proxy`), chunk/streaming timings, and worker/target memory accounting across both `seed 1337` and dense-forest `seed 42`. Under 100% land dense forest (`seed 42`), the 2-phase canonical structural reservation (`nominalOccupancy` + `realizedOccupancy`), multi-column support checks, and `[-6, 21]` local-prop halo pre-pass keep `stream_chunk_adjacent_pass2` p50 at `2.383 ms/chunk` (`0` heap allocations). Spatial-hash nearest-neighbor lookup avoids the prior all-pairs quadratic scan on bounded-density Matérn placements (`auditMs` includes all spatial-hash build + Hanisch border-censored queries), though worst-case dense degenerate synthetic point clouds still visit cells within radius; standalone v8 vs v9 chunk meshing / GPU LOD deltas are deferred to Phase J (#348) full-pipeline integration calibration.
+### Local ground pass
+
+* Fallen logs have length 2–4 and run along positive X or Z. They check
+  every support and raw tree square first, then write dry wood over air or
+  foliage. An earlier potential log in world (Z,X) order vetoes an overlap
+  even if it later fails. For each segment only the preceding three anchors
+  on either axis can cover it. The upper probability bound is
+  `0.65 + 1.15 = 1.8`. No acceptance lookup occurs. The log window extends
+  3 beyond the shell, endpoints at most 6 and tree owners at most 11.
+  Bushes only paint air. The stand query is skipped when both density rolls
+  exceed their upper bounds.
+* Coral, spikes and rocks follow in ascending world (Z,X) order, in that
+  order at an identical anchor. Coral needs water, ice can replace ice,
+  and boulder tops preserve leaves, ice and wood. Earlier rock tops win,
+  later ice wins over ice. Overlap is resolved in one column, never by
+  reading a decorated center to decide whether to place the whole feature.
+  A blocked column stops vertically. Even a clipped spike center cannot
+  change its skirt through the result of a write. Rocks reach 2, ice and
+  coral reach 1, so `[-3,18]` suffices. Cactus and final low plants are
+  column-local. No local family inserts a reservation.
+* Support scans down to height minus 5. Deep cave noise starts at cover 7.
+  Missing support and the subsurface are closed to structural writes.
+  Above support a carved positive-density cell can be dry below water level.
+  The halo reuses surface density, the bed seal and frozen water rule.
+  Only boulder foundations can replace substrate. An ore and its shell
+  host are equally solid and both are preserved.
+
+### Regression evidence
+
+On `7d55e0ce` a temporary flat-soil fixture (seed 42, Z=8, ground 80,
+radius 2) forced anchors 8, 10, 12, 14 and 16 through the production loop.
+Origin 0 accepted 8/12/16 and origin 16 accepted 10/14. At (16,82,8)
+the results were rock and air. The current two-window regression exercises
+the full boulder placer and overlapping thick ice skirts, including a leaf
+obstacle. The old hash table survives only as a test fixture for its original
+collision, ownership and overflow checks. Production tests also fill the
+144 raw slots, exercise a distinct-anchor Matérn chain and check family
+bounds before clipping.
+
+The differential audit compares the core and shell before vegetation over
+64 dense chunks and four 5×5 biome fixtures. The initial water-line shortcut
+gave 251 differences. The final run covered 51,426 supported columns,
+74,581 water voxels, 2,620 ice voxels and 696 unperturbed cavity air voxels
+with zero mismatches (ore/host equivalence at the surface). Peak raw count
+was 68. Hash saturation and stale-owner risks were identified by inspection,
+without an observed naturally saturated chunk.
+
+## Performance and memory
+
+### Worker memory (MSVC x64 Release)
+
+| Storage | Bytes | Lifetime |
+|---|---:|---|
+| Drainage + province + geology caches | 78,604 | Persistent worker caches |
+| `sizeof(GenBuffers)` | 1,157,624 | Reused thread-local generation scratch, reported separately by the analyzer |
+| Reusable output buffers | 87,040 | Caller-owned chunk target |
+| Support heights | 6,272 | Stack, 56² signed 16-bit cells |
+| Raw candidates, Matérn keys and sorted indices | 7,632 | Stack, 144 × (36 + 16 + 1) |
+| One `SupportGrid5x5` | 100 | Local stack value per active placement |
+
+Stack rows describe array payloads, excluding call frames, alignment and
+placer locals. The scratch figure includes inline storage and the generator
+pointer, excluding pointees and separate optional map-query buffers.
+Pass 4 added two 32,800-byte hash tables including metadata and 14,400 bytes
+of support grids to this scratch. Pass 5 removes all 80,000 bytes. There are
+zero additional heap allocations on the normal placement path. Diagnostic
+anchor vectors remain opt-in.
+
+The 46-column interval intersects exactly 12 aligned 4-block cells per axis
+for a chunk origin divisible by 16. Each cell proposes at most one anchor.
+The 144 slots therefore suffice even with no thinning, including all mature
+families, bamboo and giant mushrooms. No number of voxels or local placements
+consumes another slot. A 145th insertion is unreachable by construction.
+The diagnostic peak counts raw anchors. Hash probes, collisions and failed
+insertions stay zero.
+
+MSVC x64 Release, same FastNoise library, three sequential runs per
+version and seed. All values are medians in ms/chunk. Vegetation and total
+come from `--profile 32 <seed>` (1,024 chunks). Streaming uses
+`stream_chunk_adjacent_pass2_reused_cache` (256 chunks, nearest rank).
+The repeated `--analyze-perf --seed <seed> --map-iters 1 --map-size 16`
+runs shorten only the unrelated map tests after the chunk measurements.
+The default analyzer also ran separately on both pass 5 seeds.
+
+| Seed | Version | Vegetation | Total | Streaming p50 | p95 | p99 |
+|---:|---|---:|---:|---:|---:|---:|
+| 1337 | v8 `ec85226` | 0.104 | 1.784 | 1.756 | 2.545 | 3.207 |
+| 1337 | Pass 3 `bf25abe2` | 0.115 | 1.753 | 1.662 | 2.333 | 2.613 |
+| 1337 | Pass 4 `7d55e0ce` | 0.151 | 1.804 | 1.704 | 2.426 | 2.821 |
+| 1337 | Pass 5 | 0.093 | 1.657 | 1.635 | 2.193 | 2.479 |
+| 42 | v8 `ec85226` | 0.222 | 2.217 | 2.047 | 2.911 | 3.531 |
+| 42 | Pass 3 `bf25abe2` | 0.387 | 2.346 | 2.235 | 2.914 | 3.216 |
+| 42 | Pass 4 `7d55e0ce` | 0.574 | 2.650 | 2.507 | 3.507 | 3.822 |
+| 42 | Pass 5 | 0.291 | 2.322 | 2.186 | 2.998 | 3.447 |
+
+Vegetation fell 38.5% and 49.3% relative to pass 4. Total time fell
+8.1% and 12.4%. The seed 1337 total narrowly missed 1.65 ms. Both p99
+medians exceeded the 2.10/3.30 ms targets, although they improved by
+12.1% and 9.8% over pass 4. Individual pass 5 p99 values were
+2.479/2.767/2.343 ms (1337) and 16.766/3.118/3.447 ms (42).
+The slow seed 42 run also had a cold streaming p99 of 28.058 ms.
+All samples are included. These wall times cover the entire chunk pipeline.
+The measurements do not isolate the cause of the outlier.
+
+### Validation scope
+
+All 13 selected CTest cases passed locally, including core include isolation,
+terrain generation, analyzer, world persistence, save, headless and mob tests.
+The eight MSVC x64 Release corpus anchors retained all 32 v8 field hashes
+(terrain, drainage, geography, geology). Only these four v9 chunk hashes
+changed relative to pass 4.
+
+| Anchor | Pass 5 FNV-1a |
+|---|---|
+| `s1337_river_mouth` | `0xd0c34898a9af245e` |
+| `s42_badlands` | `0x7c063539dfbb8566` |
+| `s42_forest` | `0x455cdc0cd5cbdebe` |
+| `sneg54321_neg_seed` | `0xae6f65f71c1d5966` |
+
+The audit covers the accessible surface band. Historical deep ore and cave
+decoration differences between core and shell remain outside this check.
 
 ## Visual evidence
 
-Captured via `ft_vox_visual_tests --worldgen-vegetation`:
+All six fixed `ft_vox_visual_tests --worldgen-vegetation` views passed on
+an RTX 4070 Ti. Five images changed. The mangrove capture was byte-identical.
+The forest edge shows rocks, fallen timber and understory. The boreal views
+retain the mature conifer silhouettes. A separate local inspection in the
+Ice Spikes biome used seed 1337, eye (-480,124,-4128), yaw 90°, pitch −32°
+and a six-chunk radius. It is outside the committed six-view suite.
 
 | Mixed forest & clearing (seed `42`) | Old-growth boreal/temperate stands (seed `-54321`) |
 |---|---|

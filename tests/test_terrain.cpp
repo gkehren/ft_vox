@@ -3,6 +3,7 @@
 //   ./test_terrain --histogram [size] [step]   (default 2048 blocks, step 4)
 #include <Chunk/TerrainGenerator.hpp>
 #include "TerrainAtlas.hpp"
+#include "Pass4Occupancy.hpp"
 #include "WorldgenAnalyzer.hpp"
 #include <Chunk/ChunkBorders.hpp>
 #include <Renderer/MinecraftTextures.hpp>
@@ -3704,6 +3705,12 @@ struct TerrainVegetationTestAccess
 		return gen.placeFeatureFamily(target, localX, localZ, baseY, family, age, worldX, worldZ, hash, support, halo);
 	}
 
+	static void boulder(TerrainGenerator &gen, const ChunkGenerationTarget &target,
+						int x, int y, int z, TextureType rock)
+	{
+		gen.placeBoulder(target, x, y, z, rock, 2, worldgen::SupportGrid5x5::flatDry(0));
+	}
+
 	static bool setWithPolicy(TerrainGenerator &gen, const ChunkGenerationTarget &target,
 							  int x, int y, int z, TextureType type, worldgen::VoxelReplacePolicy policy)
 	{
@@ -5030,7 +5037,7 @@ void testForestCompositionAndVegetationContract()
 			}
 
 			// =========================================================================
-			// Pass 4 P2-01 & P3-02: Direct tests of production StructuralOccupancyMap,
+			// Pass 4 P2-01 & P3-02: Reference tests of retired StructuralOccupancyMap,
 			// priority-ordered non-transitive collision resolution, attempt/occupancy
 			// decoupling, frozen surfaces, and real-world LocalGroundPass observation.
 			// =========================================================================
@@ -5099,9 +5106,9 @@ void testForestCompositionAndVegetationContract()
 						  "same-owner reinsert returns SameOwner");
 
 					OccMap mHighFirst{};
-					mHighFirst.insert(4, 72, 4, SPRUCE_LOG, 2, 50);
-					mHighFirst.insert(4, 72, 4, OAK_LOG, 1, 10);
-					mHighFirst.insert(4, 72, 4, BIRCH_LOG, 3, 20);
+					CHECK(mHighFirst.insert(4, 72, 4, SPRUCE_LOG, 2, 50) == worldgen::OccupancyInsertResult::Inserted, "fixture owner");
+					CHECK(mHighFirst.insert(4, 72, 4, OAK_LOG, 1, 10) == worldgen::OccupancyInsertResult::KeptHigherPriority, "fixture owner");
+					CHECK(mHighFirst.insert(4, 72, 4, BIRCH_LOG, 3, 20) == worldgen::OccupancyInsertResult::KeptHigherPriority, "fixture owner");
 
 					OccMap::Entry e1{}, e2{};
 					CHECK(mLowFirst.find(4, 72, 4, e1) && mHighFirst.find(4, 72, 4, e2) &&
@@ -5153,190 +5160,80 @@ void testForestCompositionAndVegetationContract()
 					for (int i = 0; i < 16; ++i)
 						CHECK(m16.insert(i, 70, 0, OAK_LOG, 1, 10) == worldgen::OccupancyInsertResult::Inserted,
 							  "16-slot map accepts 16 entries");
+					CHECK(m16.insert(2048,70,0,OAK_LOG,2,20) == worldgen::OccupancyInsertResult::OutOfDomain &&
+						  m16.size() == 16, "out-of-domain proposal cannot mutate the reference map");
 					const auto ov = m16.insert(16, 70, 0, OAK_LOG, 2, 20);
 					CHECK(ov == worldgen::OccupancyInsertResult::Saturated &&
-						  m16.isSaturated() && m16.stats().saturations == 1 && m16.stats().insertFailures == 1,
+						  m16.isSaturated() && m16.stats().saturations == 1 && m16.stats().insertFailures == 2,
 						  "17th entry triggers explicit deterministic saturation");
 					for (int i = 0; i < 16; ++i)
 						CHECK(m16.findBlock(i, 70, 0) == OAK_LOG,
 							  "existing entries preserved deterministically after saturation");
 				}
 
-				// 7. Separation of VoxelAttemptRecorder vs StructuralReservationSink:
-				//    - Refused write creates NO phantom occupancy (while attempt recorder still logs pre-clipping)
-				//    - Valid write OUTSIDE [-1, 16] shell preserves occupancy in StructuralOccupancyMap
-				//    - Rejected feature leaves ZERO residual reservations
+				// Raw reservations include competitors outside the writing window.
 				{
-					OccMap occ{};
-					struct SinkCtx
-					{
-						OccMap *map;
-						TextureType bgAtBlocked;
-						int blockedX, blockedY, blockedZ;
-						uint16_t ownerId;
-						uint16_t prio;
-					} sctx{&occ, STONE, 4, 70, 4, 1, 20};
-
-					worldgen::StructuralReservationSink sink{
-						&sctx,
-						[](const void *c, int px, int py, int pz, TextureType t, worldgen::VoxelReplacePolicy pol) -> bool {
-							auto *sc = static_cast<const SinkCtx *>(c);
-							const TextureType bg = (px == sc->blockedX && py == sc->blockedY && pz == sc->blockedZ)
-													   ? sc->bgAtBlocked
-													   : AIR;
-							if (!worldgen::canReplaceVoxel(bg, pol))
-								return false;
-							sc->map->insert(px, py, pz, t, sc->ownerId, sc->prio);
-							return true;
-						},
-						/*dryRun=*/false,
-					};
-					size_t attempts = 0;
-					worldgen::VoxelAttemptRecorder rec{
-						&attempts,
-						[](const void *c, int, int, int, TextureType) {
-							++(*const_cast<size_t *>(static_cast<const size_t *>(c)));
-						},
-					};
-					std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-					borders = {};
-					ChunkGenerationTarget tTarget = target;
-					tTarget.attemptRecorder = &rec;
-					tTarget.structuralSink = &sink;
-
-					// Refused write at blocked STONE cell -> false, 0 occupancy, 1 attempt
-					const bool blockedOk = TerrainVegetationTestAccess::setWithPolicy(
-						gen, tTarget, 4, 70, 4, OAK_LOG, worldgen::VoxelReplacePolicy::DryWood);
-					CHECK(!blockedOk && occ.size() == 0 && attempts == 1,
-						  "refused write creates zero phantom occupancy while attempt recorder still fires");
-
-					// Valid write outside [-1, 16] shell at x = -5 -> clipped (returns false) but occupancy recorded!
-					const bool clippedOk = TerrainVegetationTestAccess::setWithPolicy(
-						gen, tTarget, -5, 70, 4, OAK_LOG, worldgen::VoxelReplacePolicy::DryWood);
-					CHECK(!clippedOk && occ.findBlock(-5, 70, 4) == OAK_LOG && attempts == 2,
-						  "valid structural write outside shell preserves occupancy despite spatial clipping");
-
-					// Rejected GiantMushroom (stone obstacle inside stem at y=72) leaves 0 residual reservations
-					occ.clear();
-					sctx.blockedX = 8; sctx.blockedY = 72; sctx.blockedZ = 8;
-					const worldgen::HaloQueryFn blockedHalo{
-						&sctx,
-						[](const void *c, int px, int py, int pz, worldgen::VoxelReplacePolicy pol) -> bool {
-							const auto *sc = static_cast<const SinkCtx *>(c);
-							const TextureType bg = (px == sc->blockedX && py == sc->blockedY && pz == sc->blockedZ)
-													   ? sc->bgAtBlocked
-													   : AIR;
-							return worldgen::canReplaceVoxel(bg, pol);
-						},
-						nullptr,
-					};
-					const auto drySg = worldgen::SupportGrid5x5::flatDry(-1);
-					const int hMush = TerrainVegetationTestAccess::placeFeature(
-						gen, tTarget, 8, 8, 70, worldgen::FeatureFamily::GiantMushroom,
-						worldgen::TreeAgeClass::Standard, 8, 8, 0x1234u, &drySg, &blockedHalo);
-					CHECK(hMush == 0 && occ.size() == 0,
-						  "rejected GiantMushroom leaves zero residual structural reservations");
+					using F = worldgen::FeatureFamily;
+					using M = worldgen::MaternCandidate;
+					const M chain[] = {{-13,8,F::MatureOak,30}, {-6,8,F::MatureOak,20}, {1,8,F::MatureOak,10}};
+					for (const auto &c : chain)
+						CHECK(worldgen::survivesMaternThinning(c, chain, 3), "distinct chain anchors survive thinning");
+					CHECK(worldgen::reservedByTree(chain, 3, &chain[1], -9, 8) &&
+						  !worldgen::reservedByTree(chain+1, 2, &chain[1], -9, 8),
+						  "outside A competes for B branch");
+					CHECK(worldgen::reservedByTree(chain, 3, &chain[2], -3, 8) &&
+						  worldgen::reservedByTree(chain+1, 2, &chain[2], -3, 8),
+						  "B still competes for C branch with or without A");
+					std::array<M,144> full{};
+					size_t used = 0;
+					for (int z = -16; z < 32; z += 4)
+						for (int x = -16; x < 32; x += 4)
+							full[used++] = {x+1,z+1,F::Bamboo,1};
+					for (const auto &c : full)
+						CHECK(worldgen::reservedByTree(full.data(), used, nullptr, c.worldX, c.worldZ),
+							  "full 12x12 domain retains every raw reservation");
+					CHECK(!worldgen::reservedByTree(full.data(), used, nullptr, 3, 3),
+						  "full domain does not reject unrelated space");
 				}
 
-				// 8. Same-wood two features (OAK_LOG vs OAK_LOG): zero false self-match on material
-				// 9. 3-feature chain non-transitivity (A prio 30 -> B prio 20 -> C prio 10):
-				//    C's decision against B is identical whether A is present or absent.
+				// Pass 4 accepted 8/12/16 vs 10/14. Compare both shared
+				// columns with different materials and an obstructed top.
 				{
-					auto runChain = [&](bool includeA) -> std::pair<int, int> {
-						OccMap nom{};
-						struct ChainCtx
+					int iceZ = 8;
+					while (((worldgen::featureHash(14,iceZ,42+600) >> 4) & 7u) ||
+						   ((worldgen::featureHash(16,iceZ,42+600) >> 4) & 7u)) ++iceZ;
+					auto run = [&](int origin, bool ice) {
+						fillBaseFloor(80, ice ? PACKED_ICE : DIRT, DIRT);
+						setSyntheticBlock(15-origin,81,8,OAK_LEAVES);
+						for (int wx = 8; wx <= 16; wx += 2)
 						{
-							const OccMap *read;
-							OccMap *write;
-							uint16_t owner;
-							uint16_t prio;
-						} ctx{nullptr, &nom, 0, 0};
-
-						const worldgen::HaloQueryFn hq{
-							&ctx,
-							[](const void *c, int px, int py, int pz, worldgen::VoxelReplacePolicy pol) -> bool {
-								const auto *cc = static_cast<const ChainCtx *>(c);
-								if (cc->read)
-								{
-									OccMap::Entry e{};
-									if (cc->read->find(px, py, pz, e))
-									{
-										if (e.ownerId == cc->owner) return true;
-										if (e.priority > cc->prio) return false;
-										return worldgen::canReplaceVoxel(e.block, pol);
-									}
-									if (cc->read->isSaturated()) return false;
-								}
-								return worldgen::canReplaceVoxel(AIR, pol);
-							},
-							[](const void *c, int px, int py, int pz, TextureType t) -> bool {
-								const auto *cc = static_cast<const ChainCtx *>(c);
-								return cc->read && cc->read->isOwnedBy(px, py, pz, cc->owner, t);
-							},
-						};
-						auto recFn = [](const void *c, int px, int py, int pz,
-										TextureType t, worldgen::VoxelReplacePolicy pol) -> bool {
-							auto *cc = const_cast<ChainCtx *>(static_cast<const ChainCtx *>(c));
-							if (cc->read)
+							const int x = wx-origin;
+							if (x < -3 || x > 18) continue;
+							if (ice)
 							{
-								OccMap::Entry e{};
-								if (cc->read->find(px, py, pz, e) && e.ownerId != cc->owner && e.priority > cc->prio)
-									return false;
+								const auto grid = worldgen::SupportGrid5x5::flatGlacial(-1);
+								TerrainVegetationTestAccess::placeFeature(gen,target,x,8,81,worldgen::FeatureFamily::IceSpike,
+									worldgen::TreeAgeClass::Standard,wx,iceZ,0,&grid);
 							}
-							if (cc->write)
-								cc->write->insert(px, py, pz, t, cc->owner, cc->prio);
-							(void)pol;
-							return true;
-						};
-
-						const auto sg = worldgen::SupportGrid5x5::flatDry(-1);
-						// Phase 1: Nominal reservations against background only
-						worldgen::StructuralReservationSink drySink{&ctx, recFn, /*dryRun=*/true};
-						ChunkGenerationTarget dryT = target;
-						dryT.structuralSink = &drySink;
-						if (includeA)
-						{
-							ctx.owner = 1; ctx.prio = 30;
-							TerrainVegetationTestAccess::placeFeature(
-								gen, dryT, 4, 8, 70, worldgen::FeatureFamily::Oak,
-								worldgen::TreeAgeClass::Standard, 4, 8, 0x111u, &sg, &hq);
+							else
+								TerrainVegetationTestAccess::boulder(gen,target,x,80,8,wx == 16 ? GRANITE : STONE);
 						}
-						// B overlaps A at (4, 70..75, 8) if placed at (4, 8) and overlaps C at (4, 70..75, 8)
-						ctx.owner = 2; ctx.prio = 20;
-						TerrainVegetationTestAccess::placeFeature(
-							gen, dryT, 4, 8, 70, worldgen::FeatureFamily::Oak,
-							worldgen::TreeAgeClass::Standard, 4, 8, 0x222u, &sg, &hq);
-						ctx.owner = 3; ctx.prio = 10;
-						TerrainVegetationTestAccess::placeFeature(
-							gen, dryT, 4, 8, 70, worldgen::FeatureFamily::Oak,
-							worldgen::TreeAgeClass::Standard, 4, 8, 0x333u, &sg, &hq);
-
-						// Phase 2: Validated placement against nominal map
-						std::fill(voxels.begin(), voxels.end(), Voxel{AIR});
-						borders = {};
-						ctx.read = &nom;
-						ctx.write = nullptr;
-						worldgen::StructuralReservationSink realSink{&ctx, recFn, /*dryRun=*/false};
-						ChunkGenerationTarget realT = target;
-						realT.structuralSink = &realSink;
-
-						ctx.owner = 2; ctx.prio = 20;
-						const int hB = TerrainVegetationTestAccess::placeFeature(
-							gen, realT, 4, 8, 70, worldgen::FeatureFamily::Oak,
-							worldgen::TreeAgeClass::Standard, 4, 8, 0x222u, &sg, &hq);
-						ctx.owner = 3; ctx.prio = 10;
-						const int hC = TerrainVegetationTestAccess::placeFeature(
-							gen, realT, 4, 8, 70, worldgen::FeatureFamily::Oak,
-							worldgen::TreeAgeClass::Standard, 4, 8, 0x333u, &sg, &hq);
-						return {hB, hC};
+						std::vector<TextureType> result;
+						for (int wx : {15,16})
+							for (int z = 6; z <= 10; ++z)
+								for (int y = 80; y <= 106; ++y)
+									result.push_back(voxelAt(wx-origin,y,z));
+						if (ice)
+							CHECK(blockIsIce(voxelAt(15-origin,81,9)) && voxelAt(15-origin,82,8) == AIR,
+								  "thick skirts overlap and stop at obstructed leaves");
+						CHECK(voxelAt(15-origin,81,8) == OAK_LEAVES, "blocked top preserves foliage");
+						CHECK(ice ? blockIsIce(voxelAt(16-origin,82,8)) :
+							(voxelAt(16-origin,81,8) == STONE && voxelAt(16-origin,82,8) == AIR),
+							"shared center exercised, earlier rock owns top without a detached second block");
+						return result;
 					};
-
-					const auto [hBWithA, hCWithA] = runChain(true);
-					const auto [hBNoA, hCNoA] = runChain(false);
-					CHECK(hBWithA == 0 && hBNoA > 0,
-						  "same-wood higher-priority Oak A blocks Oak B (no false self-match on OAK_LOG)");
-					CHECK(hCWithA == 0 && hCNoA == 0,
-						  "3-feature chain A->B->C is non-transitive: C blocked by B regardless of A");
+					for (bool ice : {false,true})
+						CHECK(run(0,ice) == run(16,ice), "shifted local windows agree including blocked writes");
 				}
 
 				// 10. Frozen surface (BIOME_FROZEN_OCEAN / BIOME_FROZEN_RIVER):
@@ -5362,9 +5259,9 @@ void testForestCompositionAndVegetationContract()
 					// Block 3 of 4 cardinal directions at archY = 1..2 with a higher-priority owner (owner 1, prio 50)
 					for (int y = 60; y <= 75; ++y)
 					{
-						occ.insert(9, y, 8, MANGROVE_ROOTS, 1, 50);  // +X
-						occ.insert(7, y, 8, MANGROVE_ROOTS, 1, 50);  // -X
-						occ.insert(8, y, 9, MANGROVE_ROOTS, 1, 50);  // +Z
+						CHECK(occ.insert(9, y, 8, MANGROVE_ROOTS, 1, 50) == worldgen::OccupancyInsertResult::Inserted, "fixture owner");
+						CHECK(occ.insert(7, y, 8, MANGROVE_ROOTS, 1, 50) == worldgen::OccupancyInsertResult::Inserted, "fixture owner");
+						CHECK(occ.insert(8, y, 9, MANGROVE_ROOTS, 1, 50) == worldgen::OccupancyInsertResult::Inserted, "fixture owner");
 					}
 					struct MgrCtx { const OccMap *map; uint16_t owner; uint16_t prio; } mctx{&occ, 2, 10};
 					const worldgen::HaloQueryFn mHalo{
@@ -5417,85 +5314,57 @@ void testForestCompositionAndVegetationContract()
 						std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE>(dgc.data(), CHUNK_SIZE * CHUNK_SIZE),
 						std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE>(dfc.data(), CHUNK_SIZE * CHUNK_SIZE),
 					};
-					size_t boulderAttempts = 0, fallenLogOrTreeWoodAttempts = 0, bushOrLeafAttempts = 0;
+					using F = worldgen::FeatureFamily;
 					struct RecStats
 					{
-						size_t *boulder;
-						size_t *wood;
-						size_t *leaves;
-						size_t outOfHalo;
-					} rstats{&boulderAttempts, &fallenLogOrTreeWoodAttempts, &bushOrLeafAttempts, 0};
+						const worldgen::VoxelAttemptRecorder *rec;
+						size_t hits[worldgen::kFeatureFamilyCount]{};
+						size_t oob{};
+					} stats{};
 					worldgen::VoxelAttemptRecorder dRec{
-						&rstats,
-						[](const void *c, int px, int py, int pz, TextureType t) {
-							auto *rs = const_cast<RecStats *>(static_cast<const RecStats *>(c));
-							if (px < -20 || px > 35 || pz < -20 || pz > 35 || py < 0 || py >= CHUNK_HEIGHT)
-								++rs->outOfHalo;
-							if (t == STONE || t == GRANITE || t == DIORITE || t == ANDESITE || t == COBBLESTONE)
-								++(*rs->boulder);
-							else if (t == OAK_LOG || t == BIRCH_LOG || t == SPRUCE_LOG || t == JUNGLE_LOG ||
-									 t == ACACIA_LOG || t == DARK_OAK_LOG || t == CHERRY_LOG || t == MANGROVE_LOG)
-								++(*rs->wood);
-							else if (blockIsLeaves(t))
-								++(*rs->leaves);
+						&stats,
+						[](const void *c, int x, int y, int z, TextureType type) {
+							auto &st = *const_cast<RecStats *>(static_cast<const RecStats *>(c));
+							const auto &r = *st.rec;
+							if (r.family == F::Count) return;
+							const auto &spec = worldgen::featureSpec(r.family);
+							++st.hits[static_cast<size_t>(r.family)];
+							const int dx = x-r.anchorX, dy = y-r.anchorY, dz = z-r.anchorZ;
+							if (dx < spec.minX || dx > spec.maxX || dz < spec.minZ || dz > spec.maxZ ||
+								dy < spec.minY || dy > spec.maxY || y < 0 || y >= CHUNK_HEIGHT ||
+								x < -20 || x > 35 || z < -20 || z > 35 ||
+								(spec.competition == worldgen::CompetitionMode::MaternTypeII && !blockIsLeaves(type) &&
+								 std::max(std::abs(dx),std::abs(dz)) > worldgen::structuralRadius(r.family)))
+								++st.oob;
 						},
 					};
+					stats.rec = &dRec;
 					dTarget.attemptRecorder = &dRec;
 					for (int cz = -4; cz < 4; ++cz)
 						for (int cx = -4; cx < 4; ++cx)
 							TerrainVegetationTestAccess::generateWithOccupancyStats(
 								gDense, cx * CHUNK_SIZE, cz * CHUNK_SIZE, dTarget, denseStats);
 
-					CHECK(denseStats.saturations == 0 && denseStats.insertFailures == 0 &&
-						  denseStats.maxFill > 0 && denseStats.maxFill < OccMap::kCapacity &&
-						  rstats.outOfHalo == 0,
-						  "dense 8x8 forest occupancy stats clean (maxFill=" << denseStats.maxFill
-						  << "/" << OccMap::kCapacity << ", maxProbes=" << denseStats.maxProbes
-						  << ", collisions=" << denseStats.hashCollisions
-						  << ", sat=" << denseStats.saturations << ")");
-					CHECK(boulderAttempts > 0 && fallenLogOrTreeWoodAttempts > 0 && bushOrLeafAttempts > 0,
-						  "dense forest pre-clipping recorder observed boulders/wood/leaves ("
-						  << boulderAttempts << "/" << fallenLogOrTreeWoodAttempts << "/" << bushOrLeafAttempts << ")");
-
-					// Verify real CoralCluster & Cactus pre-clipping attempts on reef & desert chunks
-					size_t coralAttempts = 0, cactusAttempts = 0, reefOut = 0, desOut = 0;
-					struct SingleRec { TextureType lo, hi; size_t *hits; size_t *oob; };
-					auto checkLocalFeature = [&](int seed, BiomeType targetBiome, TextureType lo, TextureType hi,
-												 size_t &hits, size_t &oob) {
-						TerrainGenerator gLoc(seed);
-						const auto pos = locateBiome(gLoc, targetBiome);
-						const int bx = pos.x >> 4;
-						const int bz = pos.y >> 4;
-						SingleRec sr{lo, hi, &hits, &oob};
-						worldgen::VoxelAttemptRecorder lr{
-							&sr,
-							[](const void *c, int px, int py, int pz, TextureType t) {
-								const auto *s = static_cast<const SingleRec *>(c);
-								if (px < -20 || px > 35 || pz < -20 || pz > 35 || py < 0 || py >= CHUNK_HEIGHT)
-									++(*s->oob);
-								if (t >= s->lo && t <= s->hi)
-									++(*s->hits);
-							},
-						};
-						dTarget.attemptRecorder = &lr;
+					for (auto biome : {BIOME_CORAL_REEF, BIOME_DESERT, BIOME_FROZEN_OCEAN, BIOME_ICE_SPIKES})
+					{
+						TerrainGenerator local(1337);
+						const auto pos = locateBiome(local, biome);
 						for (int dz = -2; dz <= 2; ++dz)
 							for (int dx = -2; dx <= 2; ++dx)
-								gLoc.generateChunkInto((bx + dx) * CHUNK_SIZE, (bz + dz) * CHUNK_SIZE, dTarget);
-					};
-					checkLocalFeature(1337, BIOME_CORAL_REEF, TUBE_CORAL_BLOCK, HORN_CORAL_BLOCK, coralAttempts, reefOut);
-					checkLocalFeature(1337, BIOME_DESERT, CACTUS, CACTUS, cactusAttempts, desOut);
-					CHECK(coralAttempts > 0 && reefOut == 0,
-						  "real CoralCluster pre-clipping recorder observed corals within halo (hits=" << coralAttempts << ")");
-					CHECK(cactusAttempts > 0 && desOut == 0,
-						  "real Cactus pre-clipping recorder observed cacti within halo (hits=" << cactusAttempts << ")");
-
-					std::cout << "pass4 occupancy telemetry (seed42 8x8 dense): maxFill="
-							  << denseStats.maxFill << "/" << OccMap::kCapacity
-							  << " (" << (100.0 * static_cast<double>(denseStats.maxFill) / static_cast<double>(OccMap::kCapacity)) << "%)"
-							  << " maxProbes=" << denseStats.maxProbes
-							  << " hashCollisions=" << denseStats.hashCollisions
-							  << " saturations=" << denseStats.saturations
-							  << " insertFailures=" << denseStats.insertFailures << "\n";
+								TerrainVegetationTestAccess::generateWithOccupancyStats(local,
+									((pos.x >> 4)+dx)*16, ((pos.y >> 4)+dz)*16, dTarget, denseStats);
+					}
+					for (auto family : {F::Boulder,F::IceSpike,F::CoralCluster,F::Cactus,F::Bush,F::FallenLog})
+						CHECK(stats.hits[static_cast<size_t>(family)] > 0, "observed " << worldgen::featureFamilyName(family));
+					CHECK(stats.oob == 0, "production attempts within family bounds " << stats.oob);
+					CHECK(denseStats.saturations == 0 && denseStats.insertFailures == 0 &&
+						  denseStats.maxFill > 0 && denseStats.maxFill <= 144, "bounded raw reservations");
+					std::cout << "raw peak=" << denseStats.maxFill << " surfaces=" << denseStats.surfaces
+							  << " water=" << denseStats.water << " ice=" << denseStats.ice
+							  << " cavity=" << denseStats.cavityAir << " mismatches=" << denseStats.mismatches
+							  << " TLS=" << TerrainGenerator::generationScratchBytes() << "\n";
+					CHECK(denseStats.surfaces && denseStats.water && denseStats.ice && denseStats.cavityAir &&
+						  !denseStats.mismatches, "halo matches undecorated surface band");
 				}
 			}
 		}

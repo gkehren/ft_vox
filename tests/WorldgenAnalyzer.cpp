@@ -3397,6 +3397,7 @@ std::string formatPerfJson(const PerfBenchmarkReport &r)
 	   << "    \"drainage_cache_per_worker\": " << r.drainageCacheBytesPerWorker << ",\n"
 	   << "    \"province_cache_per_worker\": " << r.provinceCacheBytesPerWorker << ",\n"
 	   << "    \"geology_cache_per_worker\": " << r.geologyCacheBytesPerWorker << ",\n"
+	   << "    \"generation_scratch_tls_bytes\": " << TerrainGenerator::generationScratchBytes() << ",\n"
 	   << "    \"worldgen_cache_total_per_worker\": " << r.workerCacheBytesPerWorker << ",\n"
 	   << "    \"biome_region_dense_scratch_cap\": " << r.denseScratchCapBytes << ",\n"
 	   << "    \"biome_region_tiled_scratch_cap\": " << r.tiledScratchCapBytes << ",\n"
@@ -3466,6 +3467,7 @@ std::string formatPerfMarkdown(const PerfBenchmarkReport &r)
 	   << r.drainageCacheBytesPerWorker << " bytes)\n"
 	   << "- Province cache per worker: `" << r.provinceCacheBytesPerWorker << " bytes`\n"
 	   << "- Geology cache per worker: `" << r.geologyCacheBytesPerWorker << " bytes`\n"
+	   << "- Generation scratch (TLS, separate from caches): " << TerrainGenerator::generationScratchBytes() << " bytes\n"
 	   << "- Total worker caches per worker: `" << (r.workerCacheBytesPerWorker / 1024) << " KiB` ("
 	   << r.workerCacheBytesPerWorker << " bytes)\n"
 	   << "- Biome region dense scratch cap: `" << (r.denseScratchCapBytes / (1024 * 1024))

@@ -66,7 +66,6 @@ struct ChunkGenerationTarget
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors;
   worldgen::VoxelAttemptRecorder *attemptRecorder{nullptr};
-  worldgen::StructuralReservationSink *structuralSink{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -240,6 +239,7 @@ public:
   static constexpr size_t drainageCacheBytes() { return worldgen::kDrainageCacheBytes; }
   static size_t provinceCacheBytes();
   static constexpr size_t geologyCacheBytes() { return worldgen::geologyCacheBytes(); }
+  static size_t generationScratchBytes();
   static size_t workerCacheBytes() { return drainageCacheBytes() + provinceCacheBytes() + geologyCacheBytes(); }
 
   // Optional early-exit hook polled between region tiles; return true to
@@ -576,6 +576,8 @@ private:
       float humidity, float river, uint32_t hash);
   static SurfaceMaterial surfaceMaterial(int i, int x, int z, int seed);
   struct VegHaloCtx;
+  void placeBoulder(const ChunkGenerationTarget &, int x, int y, int z, TextureType rock,
+                    int radius, const worldgen::SupportGrid5x5 &support);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   int placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,
                          int baseY, worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
@@ -673,22 +675,11 @@ private:
   }
 
   // Spatial chunk+shell clipping helper; delegates replacement filtering to VoxelReplacePolicy.
-  // VoxelAttemptRecorder (pre-clipping test instrumentation) and StructuralReservationSink
-  // (canonically validated structural occupancy) are kept strictly separate (Pass 4 P2-03).
   inline bool setVoxelWithPolicy(const ChunkGenerationTarget &data, int x, int y, int z,
                                  TextureType type, worldgen::VoxelReplacePolicy policy)
   {
-    const bool isDryRun = (data.structuralSink != nullptr && data.structuralSink->dryRun);
-    if (!isDryRun && data.attemptRecorder && data.attemptRecorder->onAttempt)
+    if (data.attemptRecorder && data.attemptRecorder->onAttempt)
       data.attemptRecorder->onAttempt(data.attemptRecorder->ctx, x, y, z, type);
-    if (data.structuralSink && data.structuralSink->record &&
-        policy != worldgen::VoxelReplacePolicy::Leaves && !blockIsLeaves(type))
-    {
-      if (!data.structuralSink->record(data.structuralSink->ctx, x, y, z, type, policy))
-        return false;
-    }
-    if (isDryRun)
-      return true;
     if (x < -1 || x > CHUNK_SIZE || z < -1 || z > CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT)
       return false;
     const auto old = featureVoxel(data, x, y, z);
