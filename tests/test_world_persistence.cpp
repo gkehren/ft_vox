@@ -843,7 +843,7 @@ static void testOpenCreateSemantics()
 	}
 
 	// Intermediate generator versions must also fail closed.
-	for (uint32_t version : {3u, 4u})
+	for (uint32_t version : {3u, 4u, 10u})
 	{
 		const auto name = "legacy" + std::to_string(version);
 		{

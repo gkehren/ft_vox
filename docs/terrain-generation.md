@@ -1,7 +1,7 @@
 # Terrain generation reference
 
-This document is the implementation reference for Worldgen v4, generator version 10.
-See [Phase H landmarks](worldgen-v4-landmarks.md), [Phase G vegetation](worldgen-v4-vegetation.md), [Phase F geology](worldgen-v4-geology.md), [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
+This document is the implementation reference for Worldgen v4, generator version 11.
+See [Phase I underground](worldgen-v4-underground.md), [Phase H landmarks](worldgen-v4-landmarks.md), [Phase G vegetation](worldgen-v4-vegetation.md), [Phase F geology](worldgen-v4-geology.md), [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
@@ -73,7 +73,7 @@ High-level engine ownership remains documented in
 | Forest density | OpenSimplex2 FBm | 3 | 0.004 | 11000 |
 
 The spaghetti and cavern fields use a world-aligned half-resolution grid below
-y=96. The grid includes a two-block halo and is reused by both core and shell
+y=96. Odd coordinates use trilinear reconstruction. The grid includes a two-block halo and is reused by both core and shell
 generation. This reduced the initial dense Phase 4 implementation from roughly
 2.80 ms/chunk to about 1.8â€“1.9 ms/chunk on the Apple M1 Pro reference machine.
 
@@ -180,6 +180,12 @@ Coral Reef are intentionally rare and are measured separately.
 
 ## Underground
 
+- [Phase I](worldgen-v4-underground.md) adds jittered gallery junctions,
+  inclined links, shafts and rooms. Geological traits and moisture modulate
+  their shape and the thresholds of the underlying noise fields.
+- Ore walks start in shifted world cells. Chunks replay intersecting candidates
+  in canonical order and write only the core. Mineral richness and rock affinity
+  vary the count while respecting the original host and depth rules.
 - Medium cheese caves and ravines remain the base system.
 - Two independently seeded ridged fields are ANDed into winding tunnels.
 - Low-frequency rooms occur mainly below y=48.

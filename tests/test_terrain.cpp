@@ -13,6 +13,7 @@
 #include <barrier>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -585,11 +586,65 @@ static bool isLogType(uint8_t raw)
 	}
 }
 
+static void testUndergroundNetwork()
+{
+	TerrainGenerator gen(1337);
+	// Redstone source cell (-6,-5), candidate 6. The fourth move
+	// crosses east at negative X. Check the whole unique walk footprint.
+	const auto east = gen.generateChunk(-80, -64);
+	const auto west = gen.generateChunk(-96, -64);
+	for (auto p : {glm::ivec3(-82,14,-58), glm::ivec3(-81,14,-58),
+				   glm::ivec3(-81,14,-59), glm::ivec3(-81,13,-59),
+				   glm::ivec3(-80,13,-59), glm::ivec3(-80,13,-58)})
+	{
+		const auto &chunk = p.x < -80 ? west : east;
+		const auto t = chunk.voxels[voxelIndex(p.x & 15, p.y, p.z & 15)].type;
+		CHECK(t == REDSTONE_ORE || t == DEEPSLATE_REDSTONE_ORE, "continuous cross-border redstone");
+	}
+
+	// Six-connected two-block clearance, with a closed sentinel rim.
+	// Restrict the search to a 48-wide swath around one gallery edge.
+	constexpr int width = 130, plane = width * 50;
+	auto index = [](int x, int y, int z) { return x + 81 + (z - 31) * width + (y - 23) * plane; };
+	std::vector<uint8_t> open(plane * 33);
+	for (int cz = 32; cz < 80; cz += 16)
+		for (int cx = -80; cx < 48; cx += 16)
+		{
+			const auto chunk = gen.generateChunk(cx, cz);
+			for (int z = 0; z < 16; ++z)
+				for (int x = 0; x < 16; ++x)
+					for (int y = 24; y < 55; ++y)
+						open[index(cx + x, y, cz + z)] =
+							chunk.voxels[voxelIndex(x, y, z)].type == AIR &&
+							chunk.voxels[voxelIndex(x, y + 1, z)].type == AIR;
+		}
+	std::queue<int> work;
+	const int start = index(-71, 37, 49);
+	CHECK(open[start], "western junction is dry");
+	open[start] = 2;
+	work.push(start);
+	int volume = 0;
+	while (!work.empty())
+	{
+		const int i = work.front();
+		work.pop();
+		++volume;
+		for (int d : {-1, 1, -width, width, -plane, plane})
+			if (open[i + d] == 1)
+			{
+				open[i + d] = 2;
+				work.push(i + d);
+			}
+	}
+	CHECK(volume > 20000 && open[index(31, 29, 71)] == 2 && open[index(-71, 53, 49)] == 2,
+		  "gallery links two chambers over 100 blocks and reaches a vertical shaft");
+}
+
 static void testConcurrentAndMultiSeedDeterminism()
 {
 	constexpr int kSeeds[] = {1, 1337, 9001};
 	constexpr int kCoords[][2] = {
-		{0, 0}, {16, 0}, {-16, 32}, {512, -768},
+		{0, 0}, {16, 0}, {-16, 32}, {512, -768}, {-96, -64}, {-80, -64},
 		{-2048, 1024}, {4096, 4096}, {-8192, -256}, {128, 2048},
 	};
 
@@ -5787,6 +5842,49 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
+	// Column records for underground.py in chunk Z/X, local Z/X order.
+	if (argc == 4 && std::strcmp(argv[1], "--underground") == 0)
+	{
+		TerrainGenerator gen(std::stoi(argv[2]));
+		std::ofstream out(argv[3], std::ios::binary);
+		for (int region = -1; region < 5; ++region)
+		{
+			int ox = -96, oz = -96;
+			if (region >= 0)
+			{
+				bool found = false;
+				for (int z = -8192; z <= 8192 && !found; z += 512)
+					for (int x = -8192; x <= 8192; x += 512)
+						if (gen.sampleGeology(x, z).weights[region] > 0.8f)
+						{
+							ox += x;
+							oz += z;
+							found = true;
+							break;
+						}
+				if (!found) return 1;
+			}
+			std::cout << region << " " << ox << " " << oz << '\n';
+			for (int cz = oz; cz < oz + 192; cz += 16)
+				for (int cx = ox; cx < ox + 192; cx += 16)
+				{
+					const auto data = gen.generateChunk(cx, cz);
+					for (int z = 0; z < 16; ++z)
+						for (int x = 0; x < 16; ++x)
+						{
+							out.put(char(data.heightMap[z * 16 + x]));
+							out.put(char(gen.sampleGeology(cx + x, cz + z).dominant));
+							for (int y = 0; y < 256; ++y)
+							{
+								const auto t = TextureType(data.voxels[voxelIndex(x, y, z)].type);
+								out.put(char(t == AIR ? 1 : t == WATER ? 2 : t == LAVA ? 3 :
+											 oreGroup(t) < 0 ? 0 : 4 + oreGroup(t)));
+							}
+						}
+				}
+		}
+		return out.flush() ? 0 : 1;
+	}
     if (argc > 1 && std::strcmp(argv[1], "--atlas") == 0) return exportTerrainAtlas(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--analyze") == 0)
 		return worldgen_analyzer::runAnalyzeCli(argc, argv);
@@ -5810,6 +5908,7 @@ int main(int argc, char **argv)
 	testDeterminismSameSeed();
 	testDifferentSeedsDiffer();
 	testConcurrentAndMultiSeedDeterminism();
+	testUndergroundNetwork();
 	testGenerateChunkIntoTarget();
 	testTerrainProfilingDoesNotChangeOutput();
 	testBorderConsistency();

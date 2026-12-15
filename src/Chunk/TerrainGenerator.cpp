@@ -657,9 +657,69 @@ inline float columnSlopeAt(const int *heights, int size, int idx)
   return s;
 }
 
+// One jittered junction per 96 blocks. Each site owns its east and south
+// edges. Compute in column-relative coordinates to preserve distant detail.
+struct Underground
+{
+  uint64_t openings = 0;
+  float tunnelBias = 0;
+  float chamberBias = 0;
+
+  void span(float center, float radius)
+  {
+    const int low = std::max(12, int(std::ceil(center - radius)));
+    const int high = std::min(62, int(center + radius));
+    if (high >= low)
+      openings |= ((uint64_t{1} << (high - low + 1)) - 1) << low;
+  }
+};
+
+inline Underground undergroundAt(int x, int z, int seed,
+                                 const worldgen::GeologySample &g, float moisture)
+{
+  Underground result;
+  const float solution = g.karstPotential * (1.f + 0.6f * moisture);
+  result.tunnelBias = 0.07f * solution + 0.035f * g.volcanicPotential;
+  result.chamberBias = 0.11f * solution - 0.08f * (g.hardness - 0.5f);
+  constexpr int spacing = 96;
+  const int rx = (x % spacing + spacing) % spacing;
+  const int rz = (z % spacing + spacing) % spacing;
+  struct Site { float x, z, y; uint32_t hash; };
+  const auto site = [&](int i, int j) {
+    const auto h = worldgen::featureHash(x / spacing - int(x % spacing < 0) + i,
+                                         z / spacing - int(z % spacing < 0) + j,
+                                         seed ^ 0x37ad62);
+    return Site{float(i * spacing - rx + 24 + int(h % 49)),
+                float(j * spacing - rz + 24 + int((h >> 8) % 49)),
+                float(19 + (h >> 16) % 24), h};
+  };
+  // Endpoints are inset >=24, larger than every radius. Only the
+  // containing cell and incoming west/north edges can touch this column.
+  const Site a = site(0, 0);
+  const float width = 2.45f + solution + 0.35f * g.mesoPatch;
+  for (const Site b : {site(-1, 0), site(1, 0), site(0, -1), site(0, 1)})
+  {
+    const float dx = b.x - a.x, dz = b.z - a.z;
+    const float t = std::clamp(-(a.x * dx + a.z * dz) / (dx * dx + dz * dz), 0.f, 1.f);
+    const float u = a.x + t * dx, v = a.z + t * dz;
+    const float r2 = width * width - u * u - v * v;
+    if (r2 > 0)
+      result.span(a.y + t * (b.y - a.y), std::sqrt(r2) * (1.f + g.volcanicPotential));
+  }
+  const float radius = ((a.hash >> 24) % 5 == 0 ? 14.f : 4.f) + 4.f * solution + g.mesoPatch;
+  const float d2 = a.x * a.x + a.z * a.z;
+  if (d2 < radius * radius)
+    result.span(a.y, 0.68f * std::sqrt(radius * radius - d2));
+  // Chimneys meet the existing near-surface fissures below their roof.
+  if ((a.hash & 0x80000000u) && d2 < width * width)
+    result.span((a.y + 60.f) * 0.5f, (60.f - a.y) * 0.5f);
+  return result;
+}
+
 inline bool shouldCarveCave(int worldY, int terrainHeight, float cave,
                            float ravine, float spaghettiA, float spaghettiB,
-                           float cavern, bool hasUndergroundNoise)
+                           float cavern, bool hasUndergroundNoise,
+                           const Underground &region = {})
 {
   const float heightRatio =
       std::clamp(static_cast<float>(worldY - TerrainGenerator::SEA_LEVEL) /
@@ -674,11 +734,14 @@ inline bool shouldCarveCave(int worldY, int terrainHeight, float cave,
   if (!hasUndergroundNoise || cover < 7)
     return false;
 
+  if (worldY < 63 && (region.openings & (uint64_t{1} << worldY)))
+    return true;
+
   const float depthFactor =
       1.0f - std::clamp(static_cast<float>(worldY) /
                             static_cast<float>(UNDERGROUND_NOISE_MAX_Y),
                         0.0f, 1.0f);
-  const float spaghettiThreshold = 0.76f - depthFactor * 0.06f;
+  const float spaghettiThreshold = 0.735f - depthFactor * 0.06f - region.tunnelBias;
   if (spaghettiA > spaghettiThreshold && spaghettiB > spaghettiThreshold)
     return true;
 
@@ -688,7 +751,7 @@ inline bool shouldCarveCave(int worldY, int terrainHeight, float cave,
         std::clamp(static_cast<float>(LARGE_CAVERN_MAX_Y - worldY) / 16.0f,
                    0.0f, 1.0f);
     const float cavernThreshold = std::lerp(0.74f, 0.60f, ceilingFade);
-    if (cavern > cavernThreshold)
+    if (cavern > cavernThreshold - region.chamberBias)
       return true;
   }
 
@@ -706,8 +769,18 @@ inline float sampleCoarseUnderground(const float *values, int localX,
   const int z = std::clamp(
       (localZ + UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP, 0,
       UNDERGROUND_COARSE_XZ - 1);
-  return values[z * UNDERGROUND_COARSE_Y * UNDERGROUND_COARSE_XZ +
-                y * UNDERGROUND_COARSE_XZ + x];
+  // Odd coordinates lie halfway between nodes. Even outer halo
+  // samples must never read a successor outside the allocated grid.
+  constexpr int row = UNDERGROUND_COARSE_XZ;
+  constexpr int plane = row * UNDERGROUND_COARSE_Y;
+  const float *p = values + z * plane + y * row + x;
+  const auto alongX = [&](const float *q) {
+    return (localX & 1) ? (q[0] + q[1]) * 0.5f : q[0];
+  };
+  const auto xy = [&](const float *q) {
+    return (worldY & 1) ? (alongX(q) + alongX(q + row)) * 0.5f : alongX(q);
+  };
+  return (localZ & 1) ? (xy(p) + xy(p + plane)) * 0.5f : xy(p);
 }
 
 inline bool isMountainBiome(BiomeType biome)
@@ -1472,6 +1545,8 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
       lake = 0;
       const float moisture = s_genBuffers.aquifer[i];
       if (moisture < -0.25f) continue;
+      const auto region = undergroundAt(chunkX + x, chunkZ + z, m_seed,
+          sampleGeology(chunkX + x, chunkZ + z), moisture);
       for (int layer = 0; layer < 2; ++layer)
       {
         // Unsigned low bits give Euclidean remainders at negative coords.
@@ -1500,7 +1575,7 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
               m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000),
               sampleCoarseUnderground(s_genBuffers.spaghettiA.data(), x, y, z),
               sampleCoarseUnderground(s_genBuffers.spaghettiB.data(), x, y, z),
-              sampleCoarseUnderground(s_genBuffers.cavern.data(), x, y, z), true);
+              sampleCoarseUnderground(s_genBuffers.cavern.data(), x, y, z), true, region);
         };
         if (level + 1 >= bedSeal(i).base || !openAt(level + 1)) continue;
         // Follow a descending floor within this stratum, leaving headroom
@@ -1749,6 +1824,8 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
       float humidity = std::clamp(humidityResults[extIndex], -1.0f, 1.0f);
       const auto geology = sampleGeology(chunkX + localX, chunkZ + localZ);
+      const auto region = undergroundAt(chunkX + localX, chunkZ + localZ, m_seed,
+                                        geology, s_genBuffers.aquifer[extIndex]);
 
       // Max absolute height delta to the 4 neighbors (rock exposure on cliffs)
       const auto material = surfaceMaterial(extIndex, chunkX + localX, chunkZ + localZ, m_seed);
@@ -1812,7 +1889,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         {
           if (column.inLake(y) || shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
                               spaghettiAVal, spaghettiBVal, cavernVal,
-                              hasUndergroundNoise))
+                              hasUndergroundNoise, region))
           {
             type = caveFillAt(y, biome, aquiferResults[extIndex], column, type);
           }
@@ -1843,19 +1920,35 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
     if (minY >= maxY)
       continue;
 
-    const int candidates = ore.clustersPerChunk + ore.badlandsBonusClusters;
-    for (int i = 0; i < candidates; ++i) {
-      uint32_t h1 = treeHash(chunkX, chunkZ, m_seed + ore.seedOffset + i);
-      uint32_t h2 = treeHash(chunkX, chunkZ,
-                             m_seed + ore.seedOffset + 50000 + i * 31);
-      int startX = h1 % CHUNK_SIZE;
-      int startZ = (h1 >> 8) % CHUNK_SIZE;
-      const BiomeType startBiome =
-          chunkData.biomes[getColumnIndex(startX, startZ)];
+    // Shift the source lattice off chunk boundaries. At most 16 moves
+    // from a start, so enumerate the intersecting source cells (up to 4x4).
+    constexpr int shift = 7;
+    const int reach = ore.clusterSize - 1;
+    const auto floorCell = [](int v) { return v / 16 - int(v % 16 < 0); };
+    const int bonus = (ore.clustersPerChunk + 3) / 4;
+    for (int cz = floorCell(chunkZ - reach - shift); cz <= floorCell(chunkZ + 15 + reach - shift); ++cz)
+    for (int cx = floorCell(chunkX - reach - shift); cx <= floorCell(chunkX + 15 + reach - shift); ++cx)
+    for (int i = -bonus; i < ore.clustersPerChunk + ore.badlandsBonusClusters; ++i) {
+      const int salt = int(uint32_t(m_seed) + ore.seedOffset + i);
+      const uint32_t h1 = treeHash(cx, cz, salt);
+      const int startX = cx * 16 + shift + int(h1 & 15u) - chunkX;
+      const int startZ = cz * 16 + shift + int((h1 >> 8) & 15u) - chunkZ;
+      if (std::max({-startX, startX - 15, 0}) + std::max({-startZ, startZ - 15, 0}) > reach)
+        continue;
+      const auto startBiome = extBiomes[(startZ + EXT_CORE_OFFSET) * EXT_SIZE + startX + EXT_CORE_OFFSET];
       if (ore.mountainOnly && !isMountainBiome(startBiome))
         continue;
       if (i >= ore.clustersPerChunk && startBiome != BIOME_BADLANDS)
         continue;
+      const uint32_t h2 = treeHash(cx, cz, salt ^ 0x37ae8);
+      if (i < bonus)
+      {
+        const auto g = sampleGeology(chunkX + startX, chunkZ + startZ);
+        const float affinity = ore.type == COPPER_ORE || ore.type == GOLD_ORE
+            ? g.volcanicPotential : ore.type == COAL_ORE ? 1.f - g.hardness : g.hardness;
+        const float richness = std::clamp(g.mineralRichness + affinity - 0.85f, -1.f, 1.f);
+        if (float(h2 >> 16) / 65536.f >= richness + float(i >= 0)) continue;
+      }
 
       const float u1 = static_cast<float>((h1 >> 16) & 0xffffu) / 65535.0f;
       const float u2 = static_cast<float>(h2 & 0xffffu) / 65535.0f;
@@ -1895,7 +1988,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
           }
         }
         
-        uint32_t stepHash = treeHash(chunkX * CHUNK_SIZE + x, chunkZ * CHUNK_SIZE + z, m_seed + step * 7919 + y * 1337);
+        uint32_t stepHash = treeHash(chunkX + x, chunkZ + z, int(uint32_t(salt) + step * 7919 + y * 1337));
         int dir = stepHash % 6;
         if (dir == 0) x++;
         else if (dir == 1) x--;
@@ -4156,6 +4249,8 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
       float humidity = std::clamp(s_genBuffers.humidity[extIndex], -1.0f, 1.0f);
       const auto geology = sampleGeology(chunkX + lx, chunkZ + lz);
+      const auto region = undergroundAt(chunkX + lx, chunkZ + lz, m_seed,
+                                        geology, s_genBuffers.aquifer[extIndex]);
       const auto material = surfaceMaterial(extIndex, chunkX + lx, chunkZ + lz, m_seed);
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
       const float perturbAmp = perturbation(extIndex);
@@ -4198,7 +4293,7 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
                           ? sampleCoarseUnderground(
                                 s_genBuffers.cavern.data(), lx, y, lz)
                           : 0.0f,
-                      hasUndergroundNoise))
+                      hasUndergroundNoise, region))
               {
                 type = caveFillAt(y, biome, s_genBuffers.aquifer[extIndex], column, type);
               }

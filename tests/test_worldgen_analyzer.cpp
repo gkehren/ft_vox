@@ -289,13 +289,13 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 // builds can differ by 1 ULP in raw float bits; therefore the exact bit-level
 // comparison against the v7 MSVC x64 Release corpus is asserted strictly
 // on MSVC x64 Release without relaxing tolerances, while cache-reset, reverse
-// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==7
+// order, cross-seed interleaving, reserved-zero, and kGeneratorVersion==11
 // invariants are enforced unconditionally on every compiler and architecture.
 // ---------------------------------------------------------------------------
-void testV9NonRegression()
+void testV11NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 10,
-		  "Phase H requires version 10");
+	CHECK(TerrainGenerator::kGeneratorVersion == 11,
+		  "Phase I requires version 11");
 
 	struct ReferenceAnchor
 	{
@@ -308,17 +308,17 @@ void testV9NonRegression()
 		uint64_t expectedGeologyHash;
 	};
 
-	// Captured with Phase G Pass 5 bounded structural reservations (MSVC 14.52 x64 Release).
+	// Captured with Phase I underground networks and veins (MSVC 14.52 x64 Release).
 	// Sample, drainage, geography and geology hashes remain bit-for-bit identical to v8.
 	constexpr ReferenceAnchor kCorpus[] = {
-		{1337, 0, 0, "s1337_origin", 0x19d71c3e2821a6e8ull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull, 0x726e8b3d7ecd9572ull},
-		{1337, 288, -32, "s1337_mountains", 0x78f29e8ccaf4e262ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull, 0xab8b7e48fee2457bull},
-		{1337, 464, -224, "s1337_river_steps", 0x251c2262605bf5caull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull, 0x9ba8d0315ac057c5ull},
-		{1337, -2208, -1600, "s1337_river_mouth", 0xd0c34898a9af245eull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
-		{42, 384, 560, "s42_badlands", 0x7c063539dfbb8566ull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
-		{42, 0, 0, "s42_forest", 0x455cdc0cd5cbdebeull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
-		{863251, -3072, 2048, "s863251_coast_highland", 0x65ae12aa1d85e550ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull, 0x48c2a36a64772d62ull},
-		{-54321, -160, 320, "sneg54321_neg_seed", 0xae6f65f71c1d5966ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
+		{1337, 0, 0, "s1337_origin", 0x8449f090a52e849bull, 0x38e77898be4c4376ull, 0x02653072427928e4ull, 0x3bb83a87eeb4cfe8ull, 0x726e8b3d7ecd9572ull},
+		{1337, 288, -32, "s1337_mountains", 0x27f441b122369653ull, 0x3a385af277d910a5ull, 0xb6503c922d67ce1cull, 0xbc763aef867ac0fcull, 0xab8b7e48fee2457bull},
+		{1337, 464, -224, "s1337_river_steps", 0xaaab3b4caa39e535ull, 0x3d0311b904297a5full, 0x3f0cc6a4d065ff29ull, 0xdd19ff894e71c8fbull, 0x9ba8d0315ac057c5ull},
+		{1337, -2208, -1600, "s1337_river_mouth", 0x4d3ea4a80df08a16ull, 0xc744c9ed5c926365ull, 0xef60fe062636e603ull, 0x92dc190a2a256e12ull, 0x4619425cd88cd404ull},
+		{42, 384, 560, "s42_badlands", 0x686ee4f479d95bfcull, 0x5076a4ff6ca09209ull, 0x1cedb832b4ae2c42ull, 0x7a8f3c495f567434ull, 0x7ff8098c2d8d597cull},
+		{42, 0, 0, "s42_forest", 0x3469d07e4cf52712ull, 0xc72432f1536e2c1bull, 0xa5785c3133263f4full, 0xedf191acad16e384ull, 0x70fa33d0901aeb83ull},
+		{863251, -3072, 2048, "s863251_coast_highland", 0x555e3f93f4b67a83ull, 0xcf15c7427829d150ull, 0xa2f518ed7bcc343cull, 0xaffc05135cbf6c95ull, 0x48c2a36a64772d62ull},
+		{-54321, -160, 320, "sneg54321_neg_seed", 0xc6a8318e40443852ull, 0x3be7eeaa901627a5ull, 0x46795c3bc99eeca1ull, 0xaa95514fae6e7561ull, 0xead55a39a17a7602ull},
 	};
 
 	std::array<AnchorHashes, std::size(kCorpus)> forward{};
@@ -329,7 +329,7 @@ void testV9NonRegression()
 		forward[i] = computeAnchorHashes(gen, a.cx, a.cz);
 #if defined(_MSC_VER) && defined(_M_X64) && defined(NDEBUG)
 		CHECK(forward[i].chunkHash == a.expectedChunkHash,
-			  "chunk fingerprint matches v9 reference: " << a.label << " got 0x" << std::hex << forward[i].chunkHash << "ull" << std::dec);
+			  "chunk fingerprint matches v11 reference: " << a.label << " got 0x" << std::hex << forward[i].chunkHash << "ull" << std::dec);
 		CHECK(forward[i].sampleHash == a.expectedSampleHash,
 			  "TerrainSample fingerprint matches v7 reference: " << a.label);
 		CHECK(forward[i].drainageHash == a.expectedDrainageHash,
@@ -1370,7 +1370,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 10, "report records generator version 10");
+	CHECK(r1.generatorVersion == 11, "report records generator version 11");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
@@ -1450,7 +1450,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 10 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 11 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");
@@ -2120,7 +2120,7 @@ void testRegionalGeologyAndStrata()
 
 int main()
 {
-	testV9NonRegression();
+	testV11NonRegression();
 	testProvinces();
 	testRegionalRelief();
 	testStructuralGrid();
