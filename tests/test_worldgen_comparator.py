@@ -1161,6 +1161,31 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertTrue(any("conflicts with longest_chain.truncated" in m for m in msgs))
 
+    def test_committed_v3_to_v4_partial_comparison_hides_no_population(self) -> None:
+        """§9.2: `--allow-partial` tolerates metric gaps, never a lost population.
+
+        The historical v3 report predates the Phase E water metrics and the Phase J
+        aggregates, so the cross-version run is partial by construction. Window
+        identity, the window set, the perf seeds and the aggregate buckets must all
+        still match, otherwise a partial run could hide a dropped seed or window.
+        """
+        fixtures = Path(__file__).resolve().parent / "fixtures"
+        base = json.loads((fixtures / "worldgen-v3-baseline.json").read_text(encoding="utf-8"))
+        cand = json.loads((fixtures / "worldgen-v4-baseline.json").read_text(encoding="utf-8"))
+        rc, report, msgs = wa.compare_summaries(base, cand, allow_partial=True)
+        self.assertEqual(rc, 0, msgs[:3])
+        self.assertIn("PARTIAL COMPARISON", report)
+        self.assertEqual(set(base["windows"]), set(cand["windows"]))
+        self.assertEqual(set(base["perf"]), set(cand["perf"]))
+        self.assertEqual(set(base["aggregates"]), set(cand["aggregates"]))
+        population = [
+            m
+            for m in msgs
+            if "window" in m or "perf seed" in m or "bucket" in m
+        ]
+        self.assertEqual(population, [], "partial mode must not lose a window, seed or bucket")
+        self.assertTrue(all("missing metric" in m for m in msgs), msgs[:3])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

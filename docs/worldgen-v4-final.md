@@ -185,50 +185,118 @@ every intentionally rare biome stays inside 0.05–1.0 %.
 ## 4. Target-range verdicts
 
 `python tests/worldgen_analyzer.py targets` turns §4 of the Phase A baseline into an
-executable gate. The shipped document contains **37 required targets (73 bucket
-evaluations)** and **10 documented deviations (21 bucket evaluations)**; the
-committed v4 summary passes all of them. The v3 fixture deliberately fails the same
-gate, so the agreement is not vacuous.
+executable gate. The shipped document
+([`tests/fixtures/worldgen-v4-targets.json`](../tests/fixtures/worldgen-v4-targets.json),
+schema 2) now keeps three things apart that earlier drafts conflated:
 
-### 4.1 Met as written
+| Concept | Field | Meaning |
+| --- | --- | --- |
+| Original objective | `original` (on every documented change) | The bar agreed in §4 of the Phase A baseline. Kept verbatim, never rewritten. |
+| Measured at closure | `measured_at_closure` | The value this report quotes, frozen per bucket next to the bar. |
+| Temporary non-regression band | `min` / `max` | What the gate enforces today, so a later candidate cannot drift further. |
+
+A measurement inside `original` passes as `PASS_ORIGINAL_TARGET`, so **moving back
+towards the agreed objective can never fail the gate**. Outside `original` but
+inside the accepted band it passes as `PASS_DOCUMENTED_DEVIATION`. Outside both it
+fails. `PASS_NON_REGRESSION` marks the two metrics whose methodology cannot express the
+objective at all (boundary-censored patch areas): below the original bar only their
+guard band is enforced. They cannot *claim* the objective, but a value that reaches
+it is still a `PASS_ORIGINAL_TARGET` — censoring biases these medians downward, so
+reaching the bar in the censored population implies the uncensored one does too.
+
+Current state of the committed reference summary (generator 11):
+
+- **36 required targets → 71 bucket evaluations, all `PASS_ORIGINAL_TARGET`.**
+- **12 documented changes → 23 evaluations:** 3 `PASS_ORIGINAL_TARGET`,
+  16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`, 0 failed.
+- **10 relaxed thresholds await the maintainer** (listed in 4.2); the gate reports
+  `Closure contract: NOT satisfied` for exactly that reason. The numeric gate
+  passing is **not** an approval of any relaxation.
+- The v3 reference fixture does **not** pass this gate: it predates the Phase E/J
+  aggregates, so the gate refuses it (`exit 2`, incomplete summary) instead of
+  pretending the historical baseline met the v4 agreement.
+
+### 4.1 Met as written (original §4 bar)
 
 | Target | v4 fixed | v4 held-out |
 | --- | ---: | ---: |
-| Macro components ≤ 25/km² (accepted band ≤ 27, see 4.2) | 25.94 | 25.44 |
 | Macro 4-neighbour edge rate ≤ 32 % | 30.9 % | 31.3 % |
 | Regional components ≤ 180/km² | 101.1 | 132.1 |
-| Effective biomes 5–10 per 2 km (land-dominated windows) | 8.53 | 10.30 (documented) |
+| Effective biomes 5–10 per 2 km (regional fixed, land-dominated windows) | 8.53 (2 win) | held-out is a documented change, 4.2 |
 | Land height p50 76–92 | 80 | 80 |
 | Chain p50 ≥ 400 / p90 ≥ 1,200 / max ≥ 2,500 blocks | 698 / 1,436 / 2,988 | 735 / 1,491 / 2,578 |
 | Chains reaching ocean or connected lake ≥ 65 % | 93.6 % | 95.0 % |
 | Active flow-cap saturation ≤ 5 % | 0.13 % | 0.07 % |
 | Canopy coverage 18–32 % | 19.27 % | 19.46 % |
 | Ordinary biomes ≥ 1 % (20 biomes × 2 cohorts) | all pass | all pass |
-| Intentionally rare biomes 0.05–1.0 % (6 biomes × 2) | all pass | all pass |
+| Intentionally rare biomes 0.05–1.0 % (6 biomes × 2 cohorts) | all pass | all pass |
 
-### 4.2 Documented deviations (formally re-scoped at closure)
+### 4.2 Relaxed thresholds — awaiting maintainer approval
 
-Each entry records the original bar, the measured value, the accepted band and why
-it moved. They remain gated, so drift outside the accepted band fails CI.
+`requires_approval: true` in the target document. Each row keeps the original §4
+bar, the value measured at closure and the band the gate enforces until the
+maintainer decides. They are **agent-recorded deviations, not approved derogations**;
+`docs/worldgen-v4-final.md` §10 tracks the follow-up that would close each one.
 
-| Id | Original bar | v4 fixed / held-out | Accepted band | Why |
+| Id | Original bar | At closure (fixed / held-out) | Band | Why it moved |
 | --- | --- | --- | --- | --- |
 | `land_ocean_share` / `ocean_share` | 55–72 % land / 28–45 % ocean | 76.3 / 79.6 % land, 20.8 / 16.9 % ocean | 72–82 % / 14–26 % | v4 consolidated basins (largest sea 12–40 km² vs 3–4 km²) without re-balancing the total; raising the ocean share re-seeds every documented anchor (**WG-J2**) |
-| `macro_single_sample_speck` | ≤ 30 % | 53.0 / 54.1 % | ≤ 56 % | Remaining specks are the dithered edge of continuous biome-affinity fields. Removing them needs label hysteresis, i.e. a voxel-affecting change (**WG-J3**) |
-| `macro_components_per_km2` | ≤ 25 | 25.94 / 25.44 | ≤ 27 | +3.8 % on the fixed cohort (v3 75.70) |
-| `regional_patch_area_p50` | ≥ 1,000 b² | 96 / 128 b² (land-dominated) | 32–160 | Boundary-censored components are excluded, so with 1–3 km fields most field interiors are censored and the median describes inter-field slivers (**WG-J4**) |
-| `regional_patch_area_p90` | ≥ 15,000 b² | 4,032 / 1,792 b² (land-dominated) | 1,000–5,000 | +232 % / +27 % vs v3; largest single fields reach 98k–408k b² |
+| `macro_components_per_km2` | ≤ 25 | 25.94 / 25.44 | ≤ 27 | +3.8 % on the fixed cohort (v3 75.70). Consistently with the review, this is **no longer presented as a required target** |
+| `macro_single_sample_speck` | ≤ 30 % | 53.0 / 54.1 % | ≤ 56 % | Remaining specks are the dithered edge of continuous biome-affinity fields; removing them needs label hysteresis, i.e. a voxel-affecting change (**WG-J3**) |
 | `regional_effective_biomes` (held-out) | 5–10 | 10.30 | 4–12 | 0.30 above the bar, from 16.37 in v3 |
 | `land_height_p95` | 125–150 | 122 / 123 | 115–130 | 2.4 % low; the tail carries the drama (p99 161 / 166, max 200 / 201) |
-| `land_above_160` | 1.5–5.0 % | 1.09 / 1.31 % | 0.8–5.0 | ×3.8 / ×4.1 vs v3; more needs an uplift shift that re-seeds every anchor |
-| `local_slope_p95` | 1.5–3.5 b/b | 1.5 / 1.0 | 1.0–3.5 | Phase C's canonical erosion deliberately smoothed pedestrian relief; escarpments live in the regional windows (1.25 / 1.38) and in the captures |
-| `cave_air_volume` | 12–18 % | 18.29 / 17.58 % | 10–19 | Phase I's galleries raised connected volume on purpose (largest component 198,045 vs 95,451 positions) |
-| `desert_share` | 3–8 % | 3.69 / 2.83 % | 2.5–8.0 | Held-out 0.17 pp low; ×5.9 / ×5.2 vs v3 |
+| `land_above_160` | 1.5–5.0 % | 1.09 / 1.31 % | 0.8–5.0 | ×3.8 / ×4.1 vs v3; reaching 1.5 % needs an uplift/erosion shift that re-seeds every anchor |
+| `local_slope_p95` | 1.5–3.5 b/b | **1.5** / 1.0 | 1.0–3.5 | The fixed cohort is back on the original bar; Phase C's erosion smoothed pedestrian relief, and escarpments live in the regional windows |
+| `cave_air_volume` | 12–18 % | 18.29 / **17.58** % | 10–19 | Phase I's galleries raised connected volume on purpose (largest component 198,045 vs 95,451 positions); the held-out cohort is back on the bar |
+| `desert_share` | 3–8 % | **3.69** / 2.83 % | 2.5–8.0 | Held-out 0.17 pp low; ×5.9 / ×5.2 vs v3 |
 
-Nothing was dropped silently: the original bar, the measurement and the decision
-are all in the committed target document, and the v3 fixture fails the same gate.
+### 4.3 Metric redefinitions (no threshold relaxation requested)
 
-### 4.3 Calibration fixes made in this PR
+Two §4 requirements are counted in a population whose metric cannot express them,
+so the original bar is kept verbatim and only a non-regression guard is enforced
+(`role: regression_guard`). Below the original bar the gate reports
+`PASS_NON_REGRESSION` and never `PASS_ORIGINAL_TARGET`; the requirement itself stays
+`not_measured` in the audit of 4.4 until the uncensored metric of **WG-J4** exists.
+
+| Id | Original bar | At closure | Guard band | What the metric actually measures |
+| --- | --- | --- | --- | --- |
+| `regional_patch_area_p50` | ≥ 1,000 b² | 96 / 128 b² | 32–160 b² | Boundary-censored interior areas: with 1–3 km fields most field interiors are censored, so the median describes the slivers between fields |
+| `regional_patch_area_p90` | ≥ 15,000 b² | 4,032 / 1,792 b² | 1,000–5,000 b² | Same censoring; largest single fields reach 98k–408k b², so this is not a "small regions" statement |
+
+### 4.4 Phase A §4 contract audit
+
+Every numeric requirement of §4 is traced by `contract_audit` to exactly one status,
+and the gate rejects a document that leaves an entry untraced. The committed
+document carries **32 requirements**:
+
+| Status | Count | Meaning |
+| --- | ---: | --- |
+| `required` | 12 | Gated automatically against the original bar |
+| `pending_approval` | 10 | Threshold relaxed at closure (4.2) |
+| `documented_change` | 2 | Methodology redefinition (4.3) |
+| `external_validation` | 1 | Proven by another named test, not by this protocol |
+| `not_measured` | 3 | No measurement exists yet; follow-up recorded |
+| `visual_rubric` | 4 | Qualitative, judged by the Phase A §5.1 rubric |
+
+The two §4 requirements that earlier drafts silently dropped are back:
+
+- **R17 lowland median slope ≤ 0.5 b/b** → `not_measured`, follow-up **WG-J9**: the
+  analyzer only reports an all-land `slope_max_delta` distribution. A "plains"
+  value needs a per-biome slope population (or a lowland selection rule) before it
+  can be quoted; land-dominated windows are **not** a proxy for plains.
+- **R24 100 % rasterized local link connectivity** → `external_validation`, test
+  `TerrainGeneration::testReachConnectivity`. The v4 protocol tests **0** rasterized
+  links in every group (v3 tested 30), so `0 connected / 0 tested` would be a false
+  100 %; the block-level reach trace is what actually proves connectivity. Restoring
+  a rasterized measurement needs river-anchored supplementary windows (**WG-J5**).
+- R3/R4 (basins ≥ 1.5 km, continents ≥ 2 km) → `not_measured`, follow-up **WG-J8**:
+  only component *area* is emitted, not extent.
+
+`Closure contract: NOT satisfied` therefore reflects four independent facts: 10
+relaxations awaiting approval, 3 unmeasured requirements, 1 externally validated
+requirement and 4 requirements reserved to the human visual rubric.
+
+### 4.5 Calibration fixes made in this PR
 
 Phase J intentionally changes **evidence tooling only**; no voxel output moved, so
 `kGeneratorVersion` stays 11.
@@ -255,6 +323,27 @@ Phase J intentionally changes **evidence tooling only**; no voxel output moved, 
    solid voxels). The gallery is re-anchored on coordinates verified on generator 11
    by the phase that owns each landform (`tests/test_visual_regression.cpp`), and the
    two geology cameras were lifted above the final terrain top.
+
+Review hardening applied on top of the first closure pass:
+
+6. **The gate now validates the summary before trusting it.** It reuses
+   `_validate_summary` (structure, completeness, biome sums, aggregate/window
+   agreement), then checks the frozen protocol: all 32 windows present with matching
+   identity, geometry, group and chunk-audit configuration, plus the fixed and
+   held-out seed sets. A dropped window, a moved centre, a changed step or a
+   shortened seed list is `exit 2`, never a silent pass. A future generator with a
+   compatible protocol and extra windows/seeds is still accepted and reported.
+11. **Biome coverage validates every value and keeps a zero.** Non-numeric, boolean,
+   `null`, NaN/Inf, out-of-[0, 100] or sample-inconsistent coverage is a structural
+   error, and a window where the biome is absent contributes `0.0` instead of being
+   dropped from the population. Every targeted biome happens to be present in all 8
+   macro windows today, so no measured value moved — the semantics are what changed.
+10. **Objective, closure value and tolerance are separated** (4.0–4.3), the
+   `macro_components_per_km2` relaxation was reclassified as a documented change, and
+   the §4 audit (4.4) makes every requirement traceable.
+9. **Contact-sheet geometry is a tested function.** `contact_sheet_layout` owns the
+   packing of 1–12 layers, refuses to place the metrics panel over a map and clips
+   the panel text to its own cell. New CTest: `WorldgenContactSheet`.
 
 ---
 
@@ -297,23 +386,77 @@ so the surviving population is dominated by the slivers between fields: `p50` is
 future revision should report an **area-weighted, uncensored** distribution
 (**WG-J4**) — the p50/p90 of a censored population is not an area statement.
 
-### 5.3 Seed-level behaviour is stable
+### 5.3 Cohort medians, not per-seed guarantees
 
-Every fixed and held-out seed sits inside the target bands; no seed was dropped.
-The two "extreme" regimes (fully inland `42`/`9001`/`-54321`, fully oceanic
-`863251`) are both represented in the visual gallery (`s42_*` and `s202607_estuary`,
-`s1337_rocky_coast`).
+The gate's verdicts are **cohort medians over the frozen protocol**, not statements
+about every seed and every window. Concretely: `macro_fixed` is the median of 5
+macro windows, `macro_held_out` of 3, `regional_fixed` of 5 regional windows of
+which only 2 are land-dominated, and `regional_held_out` of 3 land-dominated
+windows. A median can sit inside a band while an individual member does not, and
+this section records that rather than claiming uniform conformance.
+
+Macro geography per seed (every value from the committed reference summary):
+
+| Seed | Cohort | Land % | Ocean % | Components/km² |
+| --- | --- | ---: | ---: | ---: |
+| `1337` | fixed | 78.20 | 17.97 | 25.96 |
+| `42` | fixed | **68.04** | **26.11** | **26.72** |
+| `4217` | fixed | 76.34 | 20.80 | 24.91 |
+| `863251` | fixed | 73.82 | 20.94 | 24.66 |
+| `9001` | fixed | 80.45 | 16.97 | 25.94 |
+| `202607` | held-out | 78.37 | 18.09 | 25.19 |
+| `733199` | held-out | 79.59 | 16.89 | 25.44 |
+| `-54321` | held-out | 80.73 | 15.94 | 25.91 |
+| `1337 @ (-12288, -12288)` | fixed extra | 79.22 | 14.76 | 26.12 |
+
+- **Fixed cohort median:** 76.34 % land (inside the accepted 72–82 % band, outside
+  the original 55–72 % objective).
+- **Held-out cohort median:** 79.59 % land (same verdict).
+- **Seed `42` is the one individual outlier**: 68.04 % land / 26.11 % ocean is below
+  the accepted 72–82 % band and above its 14–26 % ocean counterpart. Note what that
+  means for the objective: `42` is the seed **closest to the original §4 bar**
+  (55–72 % land), because the relaxation moved the band *up*, not down. It also
+  carries the highest macro component count (26.72/km², band ≤ 27). It is not
+  dropped, and it is the seed a WG-J2 ocean re-balance would move most.
+- No other seed leaves the accepted bands.
+
+Effective biome count on land-dominated regional windows:
+
+| Window | Cohort | Land % | Effective biomes |
+| --- | --- | ---: | ---: |
+| `regional_s42_origin` | fixed | 100.0 | 10.07 |
+| `regional_s9001_origin` | fixed | 99.95 | 6.98 |
+| `regional_s-54321_origin` | held-out | 100.0 | 7.70 |
+| `regional_s733199_origin` | held-out | 65.31 | 10.30 |
+| `regional_s202607_origin` | held-out | 92.43 | **13.11** |
+| `regional_s1337_river_mouth` | fixed extra | 93.70 | 12.34 |
+
+- **`regional_fixed` median:** 8.53 (5–10, i.e. `PASS_ORIGINAL_TARGET`).
+- **`regional_held_out` median:** 10.30 (documented change, band 4–12).
+- **`regional_s202607_origin` (13.11) is the one window outside its band** (held-out
+  max 12) and above the original 5–10 ceiling. It is a *diversity* overshoot in an
+  inland window, not a fragmentation regression: its patch p90 is 3,008 b² (guard
+  band 1,000–5,000) and its land share is 92.4 %. It is kept as measured; WG-J4's
+  uncensored area metric is what would say whether 13 biomes in 2 km is good or bad.
+
+Both cohorts are reported separately everywhere in this document, and the gate
+prints the number of windows behind each `window_median` value so a thin population
+(2 windows) is visible instead of implied. Nothing is removed from the protocol to
+make a band fit.
 
 ### 5.4 Rasterized link connectivity is no longer exercised by the protocol
 
 With 320-block drainage cells and a 24-block junction inset, a 256-block local
 window rarely contains both endpoints of a link, so `raster_links_tested` is 0 in
-every group (v3 tested 30 links). Connectivity is instead proven by executed
-checks: `TerrainGeneration` traces every reach of ten source paths across 141²
-neighbourhoods (33 reaches, 5 mouths, 28 unique links, 8 basin arrivals, 100 %
-continuity), and `test_terrain` also asserts vertical-waterfall continuity and
-rejects isolated pockets. Follow-up **WG-J5**: enlarge the protocol's local windows
-(or add a dedicated connectivity window) at the next schema revision.
+every group (v3 tested 30 links). **`0 connected / 0 tested` is not 100 %**, and the
+target document says so: R24 is audited as `external_validation`, not as a measured
+pass. Connectivity is instead proven by executed checks: `TerrainGeneration` traces
+every reach of ten source paths across 141² neighbourhoods (33 reaches, 5 mouths,
+28 unique links, 8 basin arrivals, 100 % continuity), and `test_terrain` also
+asserts vertical-waterfall continuity and rejects isolated pockets. Follow-up
+**WG-J5**: enlarge the protocol's local windows (or add a dedicated, river-anchored
+connectivity window) at the next schema revision, keeping the historical 28 windows
+untouched.
 
 ---
 
@@ -445,7 +588,8 @@ are the isolated comparison.
 ## 9. Executed validation
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
-**80 passed, 2 skipped, 1 failed of 83** (137 s wall).
+**81 passed, 2 skipped, 1 failed of 84** (137 s wall). The one new test is
+`WorldgenContactSheet`, added with the review hardening.
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
@@ -460,7 +604,7 @@ The suites that matter for this phase are:
 
 | Group | Tests |
 | --- | --- |
-| Worldgen & calibration | `TerrainGeneration`, `WorldgenAnalyzer`, `WorldgenComparator`, `WorldgenGeography`, `WorldgenRelief`, `WorldgenTargets`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB`, `BiomeMapGeneration`, `CoreIncludeGuard` |
+| Worldgen & calibration | `TerrainGeneration`, `WorldgenAnalyzer`, `WorldgenComparator`, `WorldgenGeography`, `WorldgenRelief`, `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB`, `BiomeMapGeneration`, `CoreIncludeGuard` |
 | Simulation, players, items | `GameSimulation`, `PlayerSessions`, `ActorInteractions`, `PlayerStreaming`, `Gameplay`, `GameplayItems`, `Mobs`, `ChunkLifecycle`, `VoxelPool`, `BorderPool` |
 | Persistence & compatibility | `WorldPersistence`, `WorldSave`, `WorldCheckpoint`, `WireProtocol`, `ServerMigration`, `ServerRestart` |
 | Headless | `HeadlessSmoke`, `HeadlessRunner`, `HeadlessMultiplayer`, `HeadlessDeps` |
@@ -470,7 +614,15 @@ The suites that matter for this phase are:
 Determinism, negative coordinates, cold/warm caches, cancellation and repeated
 generation are asserted inside `TerrainGeneration` (chunk/core/shell parity,
 reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) and
-`WorldgenAnalyzer` (canonical field fingerprints). Cross-platform: the full matrix
+`WorldgenAnalyzer` (canonical field fingerprints).
+
+The gate itself is exercised by `python tests/worldgen_analyzer.py targets` on the
+committed reference summary (`exit 0`) and on the v3 summary (`exit 2`, incomplete),
+by `python tests/test_worldgen_targets.py` (42 tests: protocol completeness, biome
+coverage validation, objective/band semantics, document validation, exit codes) and
+by `python tests/test_worldgen_contact_sheet.py` (11 tests: 7–12 layer packing). The
+v3→v4 A/B run stays available and partial, and a regression test pins that partial
+mode reports a lost window, perf seed or aggregate bucket instead of hiding it. Cross-platform: the full matrix
 was executed on Windows x64 only for this phase — Linux and macOS were **not** run
 here, and that is recorded as a limitation rather than claimed.
 
@@ -490,16 +642,27 @@ here, and that is recorded as a limitation rather than claimed.
    distribution before using p50/p90 as a quality statement. **WG-J4**.
 6. **Protocol local windows no longer contain drainage links** — connectivity is
    proven by `test_terrain` traces and the Phase E review, not by the analyzer.
-   **WG-J5**.
-7. **Human visual sign-off** — the rubric in §6.2 was scored by the implementing
+   **WG-J5**. The target audit carries this as `external_validation` (R24), never as
+   a measured 100 %.
+7. **Landform extent is not measured** — §4 asks for basins ≥ 1.5 km across and
+   continents ≥ 2 km across; the analyzer emits component *area* only. Needs a
+   largest-component extent metric per landform (cross-window), then R3/R4 can leave
+   `not_measured`. **WG-J8**.
+8. **Lowland slope p50 is not measured** — §4 asks for a 0.5 b/b median on lowlands
+   (walkability); only an all-land slope distribution is emitted, and land-dominated
+   windows are not a plains proxy. Needs a per-biome (or explicitly lowland-selected)
+   slope population. **WG-J9**.
+9. **Human visual sign-off** — the rubric in §6.2 was scored by the implementing
    agent from committed captures; an artist/player pass should confirm the 4.0/3.5.
+   The four `visual_rubric` requirements of §4.4 stay open until then, and so does
+   the §4.4 `Closure contract` line.
    **WG-J7** also owns the 31 stale `VisualRegression` goldens: they must be
    regenerated with `--update-references` in one reviewed commit after that pass,
    together with `docs/images/worldgen-v3-baseline/fixed_camera_views_v3.png`'s v4
    counterpart.
-8. **Cross-platform execution** — Linux/macOS were not built or tested for this
+10. **Cross-platform execution** — Linux/macOS were not built or tested for this
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
-9. **`--benchmark` comparability** — the scripted flight includes eight merged
+11. **`--benchmark` comparability** — the scripted flight includes eight merged
    engine changes since the v3 capture; only §7.1 isolates worldgen cost.
 
 ---
@@ -509,10 +672,11 @@ here, and that is recorded as a limitation rather than claimed.
 | Artifact | Path |
 | --- | --- |
 | v4 reference summary (32 windows, 3 perf seeds) | `tests/fixtures/worldgen-v4-baseline.json` |
-| v4 target agreement (37 targets, 10 documented deviations) | `tests/fixtures/worldgen-v4-targets.json` |
+| v4 target agreement (36 targets / 71 evaluations, 12 documented changes / 23 evaluations, 10 pending approvals, 32 audited §4 requirements) | `tests/fixtures/worldgen-v4-targets.json` |
+| Contact-sheet layout tests (7–12 map layers) | `tests/test_worldgen_contact_sheet.py` |
 | Analyzer CLI (`baseline`, `compare`, `targets`, `pack-sheet`) | `tests/worldgen_analyzer.py` |
 | Target gate tests | `tests/test_worldgen_targets.py` |
 | Re-anchored in-engine gallery | `tests/test_visual_regression.cpp` (`baselineViews`, `geologyViews`) |
-| CI gates | `WorldgenTargets`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB` in `tests/CMakeLists.txt` |
+| CI gates | `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB` in `tests/CMakeLists.txt` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |

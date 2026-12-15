@@ -33,10 +33,27 @@ released generator is 11, every refusal path above was re-executed on it, and th
 frozen references are `tests/fixtures/worldgen-v4-baseline.json` (generator 11) and
 `tests/fixtures/worldgen-v4-targets.json` (the numeric agreement). Measured
 evidence, the target verdicts and the tracked follow-ups are in
-[`docs/worldgen-v4-final.md`](../worldgen-v4-final.md). Re-scoping a target at
-closure is allowed only through the `documented_changes` section of the target
-document, which keeps the original bar, the measured value and the reason next to
-the accepted band — never by deleting a check.
+[`docs/worldgen-v4-final.md`](../worldgen-v4-final.md).
+
+Re-scoping a target at closure is allowed only through the `documented_changes`
+section of the target document, and only in this shape — never by deleting a check:
+
+| Field | Rule |
+| --- | --- |
+| `original` | The §4 bar, verbatim and mandatory. A change that does not keep it is rejected by the gate. |
+| `measured_at_closure` | The value measured when the phase closed, per bucket, finite. |
+| `min` / `max` | The temporary non-regression band the gate enforces. |
+| `reason` | Why it moved, and which follow-up would restore the original bar. |
+| `role` | `target` (compared against `original`) or `regression_guard` (metric cannot express the objective: below it only the guard band is enforced and the verdict is `PASS_NON_REGRESSION`; a value reaching `original` is still a pass). |
+| `requires_approval` | `true` when the band relaxes an agreed threshold. Those entries are audited as `pending_approval`; the gate then reports `Closure contract: NOT satisfied` until the maintainer decides. |
+
+A measurement inside `original` passes as `PASS_ORIGINAL_TARGET` even when it lies
+outside the accepted band, so a fix that moves back towards the agreed objective
+cannot regress CI. Every numeric §4 requirement must be traced by `contract_audit`
+to `required`, `documented_change`, `pending_approval`, `external_validation`,
+`not_measured` (with a follow-up id) or `visual_rubric` (with a §5.1 axis); an
+untraced entry is a gate failure. The agent that implements a phase may record a
+deviation, but it may **not** mark one as approved.
 
 ### 2.2 Save & Checkpoint Refusal Policy (No Silent Reinterpretation)
 

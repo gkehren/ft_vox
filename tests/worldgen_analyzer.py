@@ -419,7 +419,8 @@ def write_rgb_png(path: Path, width: int, height: int, rgb: bytes | bytearray) -
 
 def draw_text(
     rgb: bytearray, width: int, height: int, x0: int, y0: int, text: str,
-    color: tuple[int, int, int] = (238, 242, 248), scale: int = 2
+    color: tuple[int, int, int] = (238, 242, 248), scale: int = 2,
+    clip: tuple[int, int, int, int] | None = None,
 ) -> None:
     x = x0
     for ch in text.upper():
@@ -431,12 +432,78 @@ def draw_text(
                         for sx in range(scale):
                             px = x + gx * scale + sx
                             py = y0 + gy * scale + sy
+                            if clip is not None and not (
+                                clip[0] <= px < clip[0] + clip[2]
+                                and clip[1] <= py < clip[1] + clip[3]
+                            ):
+                                continue
                             if 0 <= px < width and 0 <= py < height:
                                 off = (py * width + px) * 3
                                 rgb[off] = color[0]
                                 rgb[off + 1] = color[1]
                                 rgb[off + 2] = color[2]
         x += 4 * scale
+
+
+CONTACT_SHEET_PAD = 12
+CONTACT_SHEET_LABEL_H = 18
+CONTACT_SHEET_METRIC_LINES = 12
+
+
+def contact_sheet_layout(
+    n_panels: int,
+    tile_w: int,
+    tile_h: int,
+    has_title: bool = False,
+    has_report: bool = False,
+) -> dict[str, Any]:
+    """Pure geometry of a contact sheet, so the packing itself can be tested.
+
+    One cell is always kept free for the metrics panel: the column count rounds
+    up for an odd layer count, which leaves the last cell of the second row
+    unused. The panel needs `CONTACT_SHEET_METRIC_LINES` lines inside a map cell,
+    so a tile too short to hold them is a hard error instead of silent clipping.
+    """
+    if n_panels < 1:
+        raise ValueError("a contact sheet needs at least one map layer")
+    pad = CONTACT_SHEET_PAD
+    label_h = CONTACT_SHEET_LABEL_H
+    header_h = 28 if has_title else 8
+    cols = (n_panels + 2) // 2
+    rows = max(2, (n_panels + cols - 1) // cols)
+    cell_h = tile_h + label_h + pad
+    sheet_w = pad + cols * (tile_w + pad)
+    sheet_h = header_h + rows * cell_h + pad
+    cells = [
+        (pad + (idx % cols) * (tile_w + pad), header_h + (idx // cols) * cell_h)
+        for idx in range(n_panels)
+    ]
+    metrics = None
+    metrics_clip = None
+    if has_report:
+        metrics = (pad + (cols - 1) * (tile_w + pad), header_h + cell_h)
+        metrics_clip = (metrics[0], metrics[1] + label_h, tile_w, tile_h)
+        if metrics in cells:
+            raise ValueError(
+                f"contact sheet with {n_panels} layers would paint the metrics panel over a map"
+            )
+        needed = CONTACT_SHEET_METRIC_LINES * 18 + 6
+        if needed > tile_h:
+            raise ValueError(
+                f"metrics panel needs {needed}px but the map cell is {tile_h}px tall"
+            )
+    return {
+        "sheet_w": sheet_w,
+        "sheet_h": sheet_h,
+        "cols": cols,
+        "rows": rows,
+        "pad": pad,
+        "label_h": label_h,
+        "header_h": header_h,
+        "cells": cells,
+        "metrics": metrics,
+        "metrics_clip": metrics_clip,
+    }
 
 
 def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None) -> None:
@@ -471,36 +538,32 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         tile_w, tile_h = w, h
         loaded.append((label, data))
 
-    # Always leave one free cell for the metrics summary panel, and grow the
-    # row count when the extended layer set no longer fits in two rows.
-    cols = (len(panels) + 2) // 2
-    rows = max(2, (len(panels) + cols - 1) // cols)
-    pad, label_h = 12, 18
-    header_h = 28 if title else 8
-    sheet_w = pad + cols * (tile_w + pad)
-    sheet_h = header_h + rows * (tile_h + label_h + pad) + pad
+    # Always leave one free cell for the metrics summary panel; see
+    # `contact_sheet_layout` for the geometry and its invariants.
+    has_report = (window_dir / "report.json").exists()
+    layout = contact_sheet_layout(
+        len(panels), tile_w, tile_h, has_title=bool(title), has_report=has_report
+    )
+    sheet_w, sheet_h = layout["sheet_w"], layout["sheet_h"]
     canvas = bytearray([22, 26, 32] * (sheet_w * sheet_h))
 
     if title:
-        draw_text(canvas, sheet_w, sheet_h, pad, 8, title, (240, 244, 250), scale=2)
+        draw_text(canvas, sheet_w, sheet_h, layout["pad"], 8, title, (240, 244, 250), scale=2)
 
     for idx, (label, data) in enumerate(loaded):
-        col = idx % cols
-        row = idx // cols
-        ox = pad + col * (tile_w + pad)
-        oy = header_h + row * (tile_h + label_h + pad)
+        ox, oy = layout["cells"][idx]
         draw_text(canvas, sheet_w, sheet_h, ox, oy + 2, label, (195, 206, 220), scale=2)
-        img_y0 = oy + label_h
+        img_y0 = oy + layout["label_h"]
         for y in range(tile_h):
             src_off = y * tile_w * 3
             dst_off = ((img_y0 + y) * sheet_w + ox) * 3
             canvas[dst_off : dst_off + tile_w * 3] = data[src_off : src_off + tile_w * 3]
 
     report_path = window_dir / "report.json"
-    if report_path.exists():
+    if layout["metrics"] is not None:
         rep = json.loads(report_path.read_text(encoding="utf-8"))
-        ox = pad + (cols - 1) * (tile_w + pad)
-        oy = header_h + 1 * (tile_h + label_h + pad)
+        ox, oy = layout["metrics"]
+        clip = layout["metrics_clip"]
         win = rep["window"]
         frag = rep["fragmentation"]
         rel = rep["relief"]
@@ -523,7 +586,10 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         ]
         draw_text(canvas, sheet_w, sheet_h, ox, oy + 2, "METRICS SUMMARY", (225, 200, 130), scale=2)
         for li, line in enumerate(lines):
-            draw_text(canvas, sheet_w, sheet_h, ox + 4, oy + label_h + 6 + li * 18, line, (215, 224, 236), scale=2)
+            draw_text(
+                canvas, sheet_w, sheet_h, ox + 4, oy + layout["label_h"] + 6 + li * 18,
+                line, (215, 224, 236), scale=2, clip=clip,
+            )
 
     write_rgb_png(out_png, sheet_w, sheet_h, canvas)
 
@@ -2305,78 +2371,132 @@ def compare_summaries(
 # ---------------------------------------------------------------------------
 # World Generation v4 target-range gate (Epic #338 Phase J, issue #348)
 #
-# `docs/worldgen-v4-baseline.md` §4 states the agreed v4 target ranges and
-# §5.1 states the qualitative rubric. This gate turns the numeric part of that
-# agreement into an executable check so a final or later candidate cannot
-# drift out of the accepted bands without an explicit, reviewed change.
+# `docs/worldgen-v4-baseline.md` §4 states the numeric agreement for v4 and §5.1
+# the qualitative rubric. This module turns the numeric part into an executable
+# gate and keeps three things apart that must never be conflated:
+#
+#   * the *original objective* of §4 (`original`, mandatory on a documented
+#     change), so a bar relaxed at closure stays visible and an improvement back
+#     to it is accepted instead of being rejected for leaving the band;
+#   * the *value measured at closure* (`measured_at_closure`), frozen next to the
+#     bar it was compared against;
+#   * the *temporary non-regression band* (`min`/`max` of the entry itself).
+#
+# A value inside the original band passes as `PASS_ORIGINAL_TARGET`; outside it
+# but inside the accepted band as `PASS_DOCUMENTED_DEVIATION` (or
+# `PASS_NON_REGRESSION` when the metric's methodology cannot express the
+# objective at all); outside both bands it fails. `contract_audit` traces every
+# numeric requirement of §4 to a required target, a documented deviation, an
+# external test, an unmeasured requirement, or a deviation awaiting the
+# maintainer's approval — nothing may disappear from the report.
 # ---------------------------------------------------------------------------
 
-TARGETS_SCHEMA_VERSION = 1
+TARGETS_SCHEMA_VERSION = 2
+SUPPORTED_TARGET_SCHEMAS = {2}  # Schema 1 predates `original`/`contract_audit`.
 DEFAULT_TARGETS_FILE = Path(__file__).resolve().parent / "fixtures" / "worldgen-v4-targets.json"
 
 VALID_TARGET_KINDS = {"aggregate", "biome_coverage", "window_median"}
-TARGET_VERDICT_PASS = "PASS"
+# `target`: the band is compared against the original objective and can pass it.
+# `regression_guard`: the original objective is kept for the record but the
+# metric cannot express it (methodology limitation), so only the guard band is
+# enforced and the entry can never claim the objective is met.
+VALID_TARGET_ROLES = {"target", "regression_guard"}
+VALID_CONTRACT_STATUSES = {
+    "required",  # gated automatically against the original §4 bar
+    "documented_change",  # metric/methodology redefinition, original bar kept
+    "pending_approval",  # threshold relaxed at closure, awaiting the maintainer
+    "external_validation",  # proven by another named test, not by this protocol
+    "not_measured",  # no measurement exists yet; follow-up recorded
+    "visual_rubric",  # qualitative, judged by the Phase A §5.1 rubric
+}
+
+VERDICT_ORIGINAL = "PASS_ORIGINAL_TARGET"
+VERDICT_DEVIATION = "PASS_DOCUMENTED_DEVIATION"
+VERDICT_NON_REGRESSION = "PASS_NON_REGRESSION"
+VERDICT_BELOW = "BELOW"
+VERDICT_ABOVE = "ABOVE"
+VERDICT_MISSING = "NOT_MEASURED"
+VERDICT_INVALID = "INVALID"
+PASS_VERDICTS = {VERDICT_ORIGINAL, VERDICT_DEVIATION, VERDICT_NON_REGRESSION}
 
 
 class TargetError(Exception):
     """Malformed target document or summary: the gate fails closed."""
 
 
-def _target_aggregate(summary: dict[str, Any], bucket: str, metric: str) -> float | None:
-    aggregates = summary.get("aggregates")
-    if not isinstance(aggregates, dict):
-        raise TargetError("summary: missing 'aggregates' object")
-    agg = aggregates.get(bucket)
-    if not isinstance(agg, dict):
-        raise TargetError(
-            f"summary: aggregate bucket '{bucket}' is missing "
-            f"(present: {', '.join(sorted(aggregates)) or 'none'})"
-        )
-    node: Any = agg
-    for part in metric.split("."):
-        if not isinstance(node, dict) or part not in node:
-            return None
-        node = node[part]
-    value = node
-    if value is None:
+# --- Bands and verdicts ----------------------------------------------------
+
+
+def _finite_bound(obj: dict[str, Any], key: str, label: str) -> float | None:
+    raw = obj.get(key)
+    if raw is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TargetError(f"summary: '{bucket}.{metric}' is not numeric ({value!r})")
-    if not math.isfinite(float(value)):
-        raise TargetError(f"summary: '{bucket}.{metric}' is not finite ({value!r})")
-    return float(value)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+        raise TargetError(f"{label}: '{key}' must be a finite number (got {raw!r})")
+    return float(raw)
 
 
-def _target_biome_coverage(
-    summary: dict[str, Any],
-    bucket: str,
-    biome: str,
-    windows_by_bucket: dict[str, list[dict[str, Any]]],
-) -> tuple[float | None, int]:
-    bucket_windows = windows_by_bucket.get(bucket, [])
-    if not bucket_windows:
-        raise TargetError(f"summary: no windows belong to bucket '{bucket}'")
-    values: list[float] = []
-    for w in bucket_windows:
-        biomes = w.get("biomes")
-        if not isinstance(biomes, dict):
-            raise TargetError(f"window '{w.get('protocol_id')}': missing 'biomes' layer")
-        info = biomes.get(biome)
-        if isinstance(info, dict) and "coverage_pct" in info:
-            values.append(float(info["coverage_pct"]))
-    if not values:
-        return None, 0
-    return round(statistics.median(values), 4), len(values)
+def _read_band(obj: dict[str, Any], label: str) -> tuple[float | None, float | None]:
+    lower = _finite_bound(obj, "min", label)
+    upper = _finite_bound(obj, "max", label)
+    if lower is not None and upper is not None and lower > upper:
+        raise TargetError(f"{label}: 'min' {lower:g} exceeds 'max' {upper:g}")
+    return lower, upper
 
 
-def _target_verdict(value: float | None, lower: float | None, upper: float | None) -> str:
+def _target_bounds(entry: dict[str, Any], label: str) -> tuple[float | None, float | None]:
+    lower, upper = _read_band(entry, label)
+    if lower is None and upper is None:
+        raise TargetError(f"{label}: needs at least one of 'min' or 'max'")
+    return lower, upper
+
+
+def _in_band(value: float, band: tuple[float | None, float | None]) -> bool:
+    lower, upper = band
+    return (lower is None or value >= lower) and (upper is None or value <= upper)
+
+
+def _loosest_band(
+    first: tuple[float | None, float | None], second: tuple[float | None, float | None]
+) -> tuple[float | None, float | None]:
+    """Union of two bands, used only to name the failed direction."""
+    lower = None if first[0] is None or second[0] is None else min(first[0], second[0])
+    upper = None if first[1] is None or second[1] is None else max(first[1], second[1])
+    return lower, upper
+
+
+def _target_verdict(
+    value: float | None,
+    band: tuple[float | None, float | None],
+    original: tuple[float | None, float | None] | None = None,
+    role: str = "target",
+) -> str:
+    """Classify one measurement. A non-finite value can never be a pass."""
     if value is None:
-        return "MISSING"
-    if lower is not None and value < lower:
-        return "BELOW"
-    if upper is not None and value > upper:
-        return "ABOVE"
-    return TARGET_VERDICT_PASS
+        return VERDICT_MISSING
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return VERDICT_INVALID
+    measured = float(value)
+    if role == "regression_guard":
+        # The metric cannot express the objective, so reaching it is the only way
+        # to claim it; below that only the guard band is enforced. Either way the
+        # value that moves towards the objective is a pass, never a failure.
+        if original is not None and _in_band(measured, original):
+            return VERDICT_ORIGINAL
+        if _in_band(measured, band):
+            return VERDICT_NON_REGRESSION
+    elif original is None:
+        if _in_band(measured, band):
+            return VERDICT_ORIGINAL
+    else:
+        if _in_band(measured, original):
+            return VERDICT_ORIGINAL
+        if _in_band(measured, band):
+            return VERDICT_DEVIATION
+    merged = band if original is None else _loosest_band(band, original)
+    if merged[0] is not None and measured < merged[0]:
+        return VERDICT_BELOW
+    return VERDICT_ABOVE
 
 
 def _format_target_range(lower: float | None, upper: float | None, unit: str) -> str:
@@ -2391,30 +2511,117 @@ def _format_target_range(lower: float | None, upper: float | None, unit: str) ->
     return f"{text} {unit}".strip()
 
 
-def _target_bounds(entry: dict[str, Any], label: str) -> tuple[float | None, float | None]:
-    bounds: list[float | None] = []
-    for key in ("min", "max"):
-        raw = entry.get(key)
-        if raw is None:
-            bounds.append(None)
+# --- Metric readers -------------------------------------------------------
+
+
+def _target_aggregate(summary: dict[str, Any], bucket: str, metric: str) -> float:
+    aggregates = summary.get("aggregates")
+    if not isinstance(aggregates, dict):
+        raise TargetError("summary: missing 'aggregates' object")
+    agg = aggregates.get(bucket)
+    if not isinstance(agg, dict):
+        raise TargetError(
+            f"summary: aggregate bucket '{bucket}' is missing "
+            f"(present: {', '.join(sorted(aggregates)) or 'none'})"
+        )
+    node: Any = agg
+    for part in metric.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise TargetError(
+                f"summary: aggregate '{bucket}.{metric}' is absent, so the target that "
+                "needs it cannot be evaluated (an incomplete summary is not a pass)"
+            )
+        node = node[part]
+    value = node
+    if value is None:
+        raise TargetError(f"summary: aggregate '{bucket}.{metric}' is null (not measured)")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TargetError(f"summary: '{bucket}.{metric}' is not numeric ({value!r})")
+    if not math.isfinite(float(value)):
+        raise TargetError(f"summary: '{bucket}.{metric}' is not finite ({value!r})")
+    return float(value)
+
+
+def _target_biome_coverage(
+    summary: dict[str, Any],
+    bucket: str,
+    biome: str,
+    windows_by_bucket: dict[str, list[dict[str, Any]]],
+) -> tuple[float, int, int]:
+    """Median coverage of ``biome`` over *every* window of the bucket.
+
+    A window whose (exhaustive) distribution does not contain the biome has
+    ``0.0`` coverage and stays in the population, so a biome that disappears
+    from part of the protocol moves the median instead of being skipped. Only a
+    malformed entry is an error; ``_validate_summary`` has already proven that
+    each distribution sums to the window's sample count.
+    """
+    bucket_windows = windows_by_bucket.get(bucket, [])
+    if not bucket_windows:
+        raise TargetError(f"summary: no windows belong to bucket '{bucket}'")
+    values: list[float] = []
+    present = 0
+    for w in bucket_windows:
+        wid = w.get("protocol_id", "?")
+        biomes = w.get("biomes")
+        if not isinstance(biomes, dict) or not biomes:
+            raise TargetError(f"window '{wid}': missing or empty 'biomes' layer")
+        info = biomes.get(biome)
+        if info is None:
+            values.append(0.0)
             continue
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
-            raise TargetError(f"{label}: '{key}' must be a finite number")
-        bounds.append(float(raw))
-    lower, upper = bounds
-    if lower is not None and upper is not None and lower > upper:
-        raise TargetError(f"{label}: 'min' {lower} exceeds 'max' {upper}")
-    if lower is None and upper is None:
-        raise TargetError(f"{label}: needs at least one of 'min' or 'max'")
-    return lower, upper
+        if not isinstance(info, dict):
+            raise TargetError(f"window '{wid}': biomes['{biome}'] must be an object")
+        if "coverage_pct" not in info:
+            raise TargetError(f"window '{wid}': biomes['{biome}'] has no 'coverage_pct'")
+        cov = info["coverage_pct"]
+        if isinstance(cov, bool) or not isinstance(cov, (int, float)):
+            raise TargetError(
+                f"window '{wid}': biomes['{biome}'].coverage_pct must be a number (got {cov!r})"
+            )
+        if not math.isfinite(float(cov)):
+            raise TargetError(
+                f"window '{wid}': biomes['{biome}'].coverage_pct is not finite (got {cov!r})"
+            )
+        if not 0.0 <= float(cov) <= 100.0:
+            raise TargetError(
+                f"window '{wid}': biomes['{biome}'].coverage_pct={cov} is outside [0, 100]"
+            )
+        samples = info.get("samples")
+        if samples is not None:
+            if not _is_int(samples) or samples < 0:
+                raise TargetError(
+                    f"window '{wid}': biomes['{biome}'].samples must be a non-negative integer "
+                    f"(got {samples!r})"
+                )
+            win = w.get("window")
+            total = win["width"] * win["height"] if isinstance(win, dict) else None
+            if isinstance(total, int) and total > 0:
+                if samples > total:
+                    raise TargetError(
+                        f"window '{wid}': biomes['{biome}'].samples={samples} exceeds the "
+                        f"window's {total} samples"
+                    )
+                expected = 100.0 * samples / total
+                if abs(float(cov) - expected) > 1e-4:
+                    raise TargetError(
+                        f"window '{wid}': biomes['{biome}'].coverage_pct={cov} is inconsistent "
+                        f"with samples={samples}/{total} ({expected:.4f}%)"
+                    )
+        if float(cov) > 0.0:
+            present += 1
+        values.append(float(cov))
+    return round(statistics.median(values), 4), len(values), present
 
 
-def _target_path_value(obj: Any, path: str, ctx: str) -> Any:
+def _target_path_value(obj: Any, path: str, ctx: str) -> float:
     cur = obj
     for part in path.split("."):
         if not isinstance(cur, dict) or part not in cur:
             raise TargetError(f"{ctx}: '{path}' is not present in the window report")
         cur = cur[part]
+    if cur is None:
+        raise TargetError(f"{ctx}: '{path}' is null (not measured for this window)")
     if isinstance(cur, bool) or not isinstance(cur, (int, float)):
         raise TargetError(f"{ctx}: '{path}' is not numeric ({cur!r})")
     if not math.isfinite(float(cur)):
@@ -2426,41 +2633,406 @@ def _target_window_median(
     entry: dict[str, Any],
     bucket: str,
     windows_by_bucket: dict[str, list[dict[str, Any]]],
-) -> tuple[float | None, int]:
-    """Median of a per-window statistic over the windows that contain the landform.
+) -> tuple[float, int, int]:
+    """Median of a per-window statistic over the windows selected by ``where``.
 
-    Land-form metrics (patch area, effective biome count, 1-block slope) are only
+    Land-form metrics (patch area, effective biome count, slope) are only
     meaningful where the window actually contains the landform. With v4's larger
     continents a fixed 2 km window can sit entirely inside an ocean basin, so the
-    ``where`` predicate selects the windows whose regime the metric describes.
+    ``where`` predicate selects the windows whose regime the metric describes;
+    its sample count is printed next to the value so a thin population is
+    visible instead of implied.
     """
-    metric = entry.get("metric")
+    metric = entry["metric"]
     where = entry.get("where")
-    if not isinstance(metric, str) or not metric:
-        raise TargetError(f"target '{entry.get('id')}': 'metric' is required for kind 'window_median'")
-    if where is not None:
-        if not isinstance(where, dict) or not isinstance(where.get("metric"), str):
-            raise TargetError(f"target '{entry.get('id')}': 'where' must be an object with a 'metric' path")
-        for bound in ("min", "max"):
-            raw = where.get(bound)
-            if raw is not None and (isinstance(raw, bool) or not isinstance(raw, (int, float))):
-                raise TargetError(f"target '{entry.get('id')}': 'where.{bound}' must be a number")
     bucket_windows = windows_by_bucket.get(bucket, [])
     if not bucket_windows:
         raise TargetError(f"summary: no windows belong to bucket '{bucket}'")
+    where_min = where_max = None
+    if isinstance(where, dict):
+        where_min = _finite_bound(where, "min", f"target '{entry['id']}' where")
+        where_max = _finite_bound(where, "max", f"target '{entry['id']}' where")
     values: list[float] = []
     for w in bucket_windows:
         wid = w.get("protocol_id", "?")
-        if where is not None:
+        if isinstance(where, dict):
             gate = _target_path_value(w, where["metric"], f"window '{wid}'")
-            if isinstance(where.get("min"), (int, float)) and gate < float(where["min"]):
+            if where_min is not None and gate < where_min:
                 continue
-            if isinstance(where.get("max"), (int, float)) and gate > float(where["max"]):
+            if where_max is not None and gate > where_max:
                 continue
         values.append(_target_path_value(w, metric, f"window '{wid}'"))
     if not values:
-        return None, 0
-    return round(statistics.median(values), 4), len(values)
+        raise TargetError(
+            f"target '{entry['id']}' on bucket '{bucket}': the 'where' filter selected no "
+            "window, so the metric is not measured (this is never a pass)"
+        )
+    return round(statistics.median(values), 4), len(values), len(values)
+
+
+# --- Document validation --------------------------------------------------
+
+
+def _validate_where(entry: dict[str, Any], ctx: str, errs: list[str]) -> None:
+    if "where" not in entry:
+        return
+    where = entry["where"]
+    if where is None:
+        # Explicitly documented as "no regime filter"; only `window_median`
+        # reads it, so `null` and an absent key mean the same thing.
+        return
+    if entry.get("kind") != "window_median":
+        errs.append(f"{ctx}: 'where' is only meaningful for kind 'window_median'")
+        return
+    if not isinstance(where, dict):
+        errs.append(f"{ctx}: 'where' must be an object or null (got {type(where).__name__})")
+        return
+    unknown = sorted(set(where) - {"metric", "min", "max"})
+    if unknown:
+        errs.append(f"{ctx}: 'where' has unknown key(s) {unknown}")
+        return
+    metric = where.get("metric")
+    if not isinstance(metric, str) or not metric.strip():
+        errs.append(f"{ctx}: 'where.metric' must be a non-empty path")
+    try:
+        lower, upper = _read_band(where, f"{ctx}: 'where'")
+    except TargetError as exc:
+        errs.append(str(exc))
+        return
+    if lower is None and upper is None:
+        errs.append(f"{ctx}: 'where' needs at least one of 'min' or 'max'")
+
+
+def _validate_target_entry(
+    entry: Any, ctx: str, documented: bool, errs: list[str]
+) -> str | None:
+    if not isinstance(entry, dict):
+        errs.append(f"{ctx}: must be an object")
+        return None
+    tid = entry.get("id")
+    if not isinstance(tid, str) or not tid.strip():
+        errs.append(f"{ctx}: 'id' must be a non-empty string (got {tid!r})")
+        return None
+    ctx = f"target '{tid}'" if not documented else f"documented change '{tid}'"
+    label = entry.get("label")
+    if not isinstance(label, str) or not label.strip():
+        errs.append(f"{ctx}: 'label' must be a non-empty string")
+    kind = entry.get("kind", "aggregate")
+    if kind not in VALID_TARGET_KINDS:
+        errs.append(f"{ctx}: unknown kind {kind!r} (expected one of {sorted(VALID_TARGET_KINDS)})")
+    role = entry.get("role", "target")
+    if role not in VALID_TARGET_ROLES:
+        errs.append(f"{ctx}: unknown role {role!r} (expected one of {sorted(VALID_TARGET_ROLES)})")
+    if not isinstance(entry.get("unit", ""), str):
+        errs.append(f"{ctx}: 'unit' must be a string")
+    if kind == "biome_coverage":
+        biome = entry.get("biome")
+        if not isinstance(biome, str) or not biome.strip():
+            errs.append(f"{ctx}: 'biome' must be a non-empty biome name")
+    else:
+        metric = entry.get("metric")
+        if not isinstance(metric, str) or not metric.strip():
+            errs.append(f"{ctx}: 'metric' must be a non-empty path")
+        elif any(not part.strip() for part in metric.split(".")):
+            errs.append(f"{ctx}: 'metric' path {metric!r} has an empty segment")
+    buckets = entry.get("buckets")
+    if not isinstance(buckets, list) or not buckets or not all(
+        isinstance(b, str) and b.strip() for b in buckets
+    ):
+        errs.append(f"{ctx}: 'buckets' must be a non-empty list of aggregate bucket names")
+    elif len(set(buckets)) != len(buckets):
+        errs.append(f"{ctx}: 'buckets' has duplicates ({buckets})")
+    try:
+        _target_bounds(entry, ctx)
+    except TargetError as exc:
+        errs.append(str(exc))
+    _validate_where(entry, ctx, errs)
+
+    if documented:
+        original = entry.get("original")
+        if not isinstance(original, dict):
+            errs.append(f"{ctx}: 'original' must record the Phase A §4 objective")
+        else:
+            try:
+                _target_bounds(original, f"{ctx}: 'original'")
+            except TargetError as exc:
+                errs.append(str(exc))
+        reason = entry.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            errs.append(f"{ctx}: 'reason' must explain why the bar moved")
+        closure = entry.get("measured_at_closure")
+        if not isinstance(closure, dict) or not closure:
+            errs.append(
+                f"{ctx}: 'measured_at_closure' must map each bucket to the value measured at "
+                "closure"
+            )
+        else:
+            if isinstance(buckets, list) and all(isinstance(b, str) for b in buckets):
+                missing = [b for b in buckets if b not in closure]
+                extra = [b for b in closure if b not in buckets]
+                if missing:
+                    errs.append(f"{ctx}: 'measured_at_closure' is missing bucket(s) {missing}")
+                if extra:
+                    errs.append(f"{ctx}: 'measured_at_closure' has unknown bucket(s) {extra}")
+            for bkey, bval in closure.items():
+                if isinstance(bval, bool) or not isinstance(bval, (int, float)):
+                    errs.append(f"{ctx}: 'measured_at_closure.{bkey}' must be a number")
+                elif not math.isfinite(float(bval)):
+                    errs.append(f"{ctx}: 'measured_at_closure.{bkey}' must be finite")
+        approval = entry.get("requires_approval")
+        if not isinstance(approval, bool):
+            errs.append(f"{ctx}: 'requires_approval' must be true or false")
+    else:
+        for key in ("original", "measured_at_closure", "requires_approval"):
+            if key in entry:
+                errs.append(
+                    f"{ctx}: a required target must not carry '{key}'; record a relaxation in "
+                    "'documented_changes' instead"
+                )
+    return tid
+
+
+def _validate_target_document(doc: Any) -> None:
+    """Fail closed on any malformed target document (P3-01).
+
+    Raises :class:`TargetError` with every problem it found, so an editor fixes
+    the document in one pass instead of chasing one message per run.
+    """
+    if not isinstance(doc, dict):
+        raise TargetError("targets: root JSON value must be an object")
+    sv = doc.get("schema_version")
+    if not _is_int(sv) or sv not in SUPPORTED_TARGET_SCHEMAS:
+        raise TargetError(
+            f"targets: unsupported schema_version={sv!r} (supported: "
+            f"{sorted(SUPPORTED_TARGET_SCHEMAS)})"
+        )
+    min_gen = doc.get("min_generator_version")
+    if min_gen is not None and (not _is_int(min_gen) or min_gen < 1):
+        raise TargetError(
+            f"targets: 'min_generator_version' must be a positive integer (got {min_gen!r})"
+        )
+
+    errs: list[str] = []
+    source = doc.get("source")
+    if not isinstance(source, str) or not source.strip():
+        errs.append("targets: 'source' must name the document the ranges come from")
+    targets = doc.get("targets")
+    if not isinstance(targets, list) or not targets:
+        errs.append("targets: 'targets' must be a non-empty list")
+        targets = []
+    documented = doc.get("documented_changes", [])
+    if not isinstance(documented, list):
+        errs.append("targets: 'documented_changes' must be a list")
+        documented = []
+    audit = doc.get("contract_audit")
+    if not isinstance(audit, list) or not audit:
+        errs.append(
+            "targets: 'contract_audit' must be a non-empty list tracing every numeric "
+            "requirement of docs/worldgen-v4-baseline.md §4"
+        )
+        audit = []
+
+    owners: dict[str, bool] = {}
+    for entries, is_change in ((targets, False), (documented, True)):
+        for idx, entry in enumerate(entries):
+            section = "documented change" if is_change else "target"
+            tid = _validate_target_entry(entry, f"{section} #{idx}", is_change, errs)
+            if tid is None:
+                continue
+            if tid in owners:
+                errs.append(f"targets: duplicate id '{tid}' (used by both sections or twice)")
+            else:
+                owners[tid] = is_change
+
+    audited: dict[str, str] = {}
+    seen_audit_ids: set[str] = set()
+    for idx, entry in enumerate(audit):
+        ctx = f"contract_audit #{idx}"
+        if not isinstance(entry, dict):
+            errs.append(f"{ctx}: must be an object")
+            continue
+        aid = entry.get("id")
+        if not isinstance(aid, str) or not aid.strip():
+            errs.append(f"{ctx}: 'id' must be a non-empty string")
+            aid = ctx
+        else:
+            if aid in seen_audit_ids:
+                errs.append(f"{ctx}: duplicate 'id' '{aid}'")
+            seen_audit_ids.add(aid)
+        requirement = entry.get("requirement")
+        if not isinstance(requirement, str) or not requirement.strip():
+            errs.append(f"{ctx}: 'requirement' must quote the §4 requirement")
+        status = entry.get("status")
+        if status not in VALID_CONTRACT_STATUSES:
+            errs.append(
+                f"{ctx}: unknown status {status!r} (expected one of "
+                f"{sorted(VALID_CONTRACT_STATUSES)})"
+            )
+            continue
+        refs = entry.get("entries", [])
+        if refs is None:
+            refs = []
+        if not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
+            errs.append(f"{ctx}: 'entries' must be a list of target/document id strings")
+            refs = []
+        if status in {"required", "documented_change", "pending_approval"} and not refs:
+            errs.append(f"{ctx}: status '{status}' must reference at least one entry id")
+        for ref in refs:
+            if ref not in owners:
+                errs.append(f"{ctx}: unknown entry id '{ref}'")
+                continue
+            if ref in audited:
+                errs.append(f"{ctx}: entry '{ref}' is already audited by '{audited[ref]}'")
+            else:
+                audited[ref] = aid
+            is_change = owners[ref]
+            if status == "required" and is_change:
+                errs.append(f"{ctx}: status 'required' cannot point at documented change '{ref}'")
+            if status in {"documented_change", "pending_approval"} and not is_change:
+                errs.append(f"{ctx}: status '{status}' cannot point at required target '{ref}'")
+            if status == "pending_approval":
+                change = next((e for e in documented if isinstance(e, dict) and e.get("id") == ref), None)
+                if isinstance(change, dict) and change.get("requires_approval") is not True:
+                    errs.append(
+                        f"{ctx}: '{ref}' is audited as pending approval but does not set "
+                        "'requires_approval': true"
+                    )
+        if status == "external_validation":
+            test = entry.get("test")
+            if not isinstance(test, str) or not test.strip():
+                errs.append(f"{ctx}: 'external_validation' needs a 'test' naming the check")
+        if status == "not_measured":
+            for key in ("follow_up", "missing_measurement"):
+                raw = entry.get(key)
+                if not isinstance(raw, str) or not raw.strip():
+                    errs.append(f"{ctx}: 'not_measured' needs '{key}'")
+        if status == "visual_rubric":
+            axis = entry.get("rubric_axis")
+            if not _is_int(axis) or not 1 <= axis <= 6:
+                errs.append(
+                    f"{ctx}: 'visual_rubric' needs a 'rubric_axis' between 1 and 6 "
+                    "(docs/worldgen-v4-baseline.md §5.1)"
+                )
+        if status == "documented_change":
+            for ref in refs:
+                change = next(
+                    (e for e in documented if isinstance(e, dict) and e.get("id") == ref), None
+                )
+                if isinstance(change, dict) and change.get("requires_approval") is True:
+                    errs.append(
+                        f"{ctx}: '{ref}' relaxes an agreed threshold, so it must be audited as "
+                        "'pending_approval', not 'documented_change'"
+                    )
+    for tid in owners:
+        if tid not in audited:
+            errs.append(f"targets: entry '{tid}' is not traced by any contract_audit requirement")
+    if errs:
+        shown = errs[:12]
+        more = "" if len(errs) <= 12 else f" (+{len(errs) - 12} more)"
+        raise TargetError("target document is invalid: " + "; ".join(shown) + more)
+
+
+# --- Summary / protocol validation ---------------------------------------
+
+
+def _reference_protocol_windows() -> dict[str, dict[str, Any]]:
+    """Reference window records, in the shape `_check_window_compat` reads.
+
+    Built from :data:`PROTOCOL_WINDOWS`, so the gate has one source of truth for
+    window identity, geometry, group and chunk-audit configuration.
+    """
+    records: dict[str, dict[str, Any]] = {}
+    for spec in PROTOCOL_WINDOWS:
+        size = int(spec["size"])
+        step = int(spec["step"])
+        half = size // 2
+        cx, cz = spec["center"]
+        records[spec["id"]] = {
+            "protocol_group": spec["group"],
+            "window": {
+                "preset": spec["preset"],
+                "seed": spec["seed"],
+                "center_x": cx,
+                "center_z": cz,
+                "width": size,
+                "height": size,
+                "step_blocks": step,
+                "world_min_x": cx - half * step,
+                "world_max_x": cx + (size - half - 1) * step,
+                "world_min_z": cz - half * step,
+                "world_max_z": cz + (size - half - 1) * step,
+            },
+            "voxel_audit_exact": {
+                "enabled": int(spec["chunks"]) > 0,
+                "chunk_grid": int(spec["chunks"]),
+                "chunk_stride": int(spec["chunk_stride"]),
+            },
+        }
+    return records
+
+
+def _validate_target_summary(summary: Any, min_generator_version: int | None) -> list[str]:
+    """Reuse the strict summary validator and add protocol completeness (P2-01).
+
+    Returns informational notes (extra windows/seeds beyond the reference
+    protocol). Any structural problem, any completeness issue and any deviation
+    from the frozen window/seed population raises :class:`TargetError`.
+    """
+    if not isinstance(summary, dict):
+        raise TargetError("summary: root JSON value must be an object")
+    errs, completeness = _validate_summary(summary, "summary")
+    if errs:
+        shown = errs[:8]
+        more = "" if len(errs) <= 8 else f" (+{len(errs) - 8} more)"
+        raise TargetError("summary is structurally invalid: " + "; ".join(shown) + more)
+    if completeness:
+        shown = completeness[:8]
+        more = "" if len(completeness) <= 8 else f" (+{len(completeness) - 8} more)"
+        raise TargetError("summary is incomplete: " + "; ".join(shown) + more)
+    gen_v = summary.get("generator_version")
+    if not _is_int(gen_v) or gen_v < 1:
+        raise TargetError(f"summary: invalid generator_version={gen_v!r}")
+    if min_generator_version is not None and gen_v < min_generator_version:
+        raise TargetError(
+            f"summary: generator_version={gen_v} predates the target document's "
+            f"min_generator_version={min_generator_version}"
+        )
+
+    reference = _reference_protocol_windows()
+    windows = summary["windows"]
+    missing = [wid for wid in reference if wid not in windows]
+    if missing:
+        raise TargetError(
+            f"summary: {len(missing)} protocol window(s) missing — "
+            f"{', '.join(missing[:6])}{'' if len(missing) <= 6 else ' …'}"
+        )
+    mismatches: list[str] = []
+    for wid, reference_record in reference.items():
+        mismatches.extend(_check_window_compat(wid, reference_record, windows[wid]))
+    if mismatches:
+        shown = mismatches[:8]
+        more = "" if len(mismatches) <= 8 else f" (+{len(mismatches) - 8} more)"
+        raise TargetError("summary: incompatible protocol: " + "; ".join(shown) + more)
+
+    notes: list[str] = []
+    for field, expected in (("fixed_seeds", FIXED_SEEDS), ("held_out_seeds", HELD_OUT_SEEDS)):
+        declared = summary.get(field) or []
+        missing_seeds = [s for s in expected if s not in declared]
+        if missing_seeds:
+            raise TargetError(f"summary: '{field}' is missing required seed(s) {missing_seeds}")
+        extra_seeds = [s for s in declared if s not in expected]
+        if extra_seeds:
+            notes.append(f"'{field}' extends the reference population with {extra_seeds}")
+    extra_windows = [wid for wid in windows if wid not in reference]
+    if extra_windows:
+        notes.append(
+            f"{len(extra_windows)} window(s) beyond the reference protocol: "
+            f"{', '.join(extra_windows[:6])}{'' if len(extra_windows) <= 6 else ' …'}"
+        )
+    return notes
+
+
+# --- Evaluation and report ------------------------------------------------
 
 
 def _evaluate_target_entries(
@@ -2468,87 +3040,101 @@ def _evaluate_target_entries(
     entries: list[dict[str, Any]],
     section: str,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    if not isinstance(entries, list):
-        raise TargetError(f"targets: '{section}' must be a list")
-    windows_by_bucket = _group_windows_by_bucket(summary["windows"]) if isinstance(summary.get("windows"), dict) else {}
+    windows_by_bucket = _group_windows_by_bucket(summary["windows"])
+    documented = section == "documented change"
     failures: list[str] = []
     rows: list[dict[str, Any]] = []
     for entry in entries:
-        if not isinstance(entry, dict):
-            raise TargetError(f"targets: '{section}' entries must be objects")
-        tid = entry.get("id")
-        if not isinstance(tid, str) or not tid:
-            raise TargetError(f"targets: '{section}' entry without a string 'id'")
+        tid = entry["id"]
         label = entry.get("label", tid)
         kind = entry.get("kind", "aggregate")
-        if kind not in VALID_TARGET_KINDS:
-            raise TargetError(f"target '{tid}': unknown kind {kind!r} (expected {sorted(VALID_TARGET_KINDS)})")
+        role = entry.get("role", "target")
         unit = entry.get("unit", "")
-        if not isinstance(unit, str):
-            raise TargetError(f"target '{tid}': 'unit' must be a string")
         lower, upper = _target_bounds(entry, f"target '{tid}'")
-        buckets = entry.get("buckets")
-        if not isinstance(buckets, list) or not buckets or not all(isinstance(b, str) for b in buckets):
-            raise TargetError(f"target '{tid}': 'buckets' must be a non-empty list of aggregate bucket names")
-        if kind == "aggregate" and not isinstance(entry.get("metric"), str):
-            raise TargetError(f"target '{tid}': 'metric' is required for kind 'aggregate'")
-        if kind == "biome_coverage" and not isinstance(entry.get("biome"), str):
-            raise TargetError(f"target '{tid}': 'biome' is required for kind 'biome_coverage'")
-
-        for bucket in buckets:
+        original_band = None
+        if documented:
+            original = entry["original"]
+            original_band = _target_bounds(original, f"documented change '{tid}': 'original'")
+        where_metric = ""
+        if kind == "window_median" and isinstance(entry.get("where"), dict):
+            where_metric = entry["where"].get("metric", "")
+        for bucket in entry["buckets"]:
             if kind == "aggregate":
                 value = _target_aggregate(summary, bucket, entry["metric"])
-                samples = 1
+                samples = present = 1
             elif kind == "biome_coverage":
-                value, samples = _target_biome_coverage(summary, bucket, entry["biome"], windows_by_bucket)
+                value, samples, present = _target_biome_coverage(
+                    summary, bucket, entry["biome"], windows_by_bucket
+                )
             else:
-                value, samples = _target_window_median(entry, bucket, windows_by_bucket)
-            verdict = _target_verdict(value, lower, upper)
-            rows.append(
-                {
-                    "id": tid,
-                    "label": label,
-                    "bucket": bucket,
-                    "value": value,
-                    "samples": samples,
-                    "range": _format_target_range(lower, upper, unit),
-                    "verdict": verdict,
-                    "phase": entry.get("phase", ""),
-                    "reason": entry.get("reason", ""),
-                    "where": entry.get("where", {}).get("metric", "") if kind == "window_median" else "",
-                    "section": section,
-                }
-            )
-            if verdict != TARGET_VERDICT_PASS:
-                detail = "metric absent from the summary" if verdict == "MISSING" else f"measured {value:g} outside {rows[-1]['range']}"
+                value, samples, present = _target_window_median(entry, bucket, windows_by_bucket)
+            verdict = _target_verdict(value, (lower, upper), original_band, role)
+            if verdict in (VERDICT_MISSING, VERDICT_INVALID):
+                raise TargetError(
+                    f"target '{tid}' on '{bucket}': measured value {value!r} is not usable "
+                    f"({verdict}); an unmeasured metric is never a pass"
+                )
+            row = {
+                "id": tid,
+                "label": label,
+                "bucket": bucket,
+                "value": value,
+                "samples": samples,
+                "present": present,
+                "band": _format_target_range(lower, upper, unit),
+                "original": (
+                    _format_target_range(original_band[0], original_band[1], unit)
+                    if original_band is not None
+                    else _format_target_range(lower, upper, unit)
+                ),
+                "verdict": verdict,
+                "role": role,
+                "phase": entry.get("phase", ""),
+                "reason": entry.get("reason", ""),
+                "approval": (
+                    "pending" if documented and entry.get("requires_approval") else "n/a"
+                ),
+                "closure": (entry.get("measured_at_closure", {}) or {}).get(bucket),
+                "where": where_metric,
+                "section": section,
+            }
+            rows.append(row)
+            if verdict not in PASS_VERDICTS:
+                detail = f"measured {value:g} outside {row['band']}"
+                if original_band is not None:
+                    detail += f" and outside the original bar {row['original']}"
                 failures.append(f"{section} '{tid}' ({label}) on {bucket}: {verdict} ({detail})")
     return failures, rows
 
 
+def _audit_evidence(entry: dict[str, Any]) -> str:
+    status = entry.get("status")
+    if status == "external_validation":
+        evidence = f"`{entry.get('test')}`"
+    elif status == "not_measured":
+        evidence = f"{entry.get('missing_measurement')} (follow-up {entry.get('follow_up')})"
+    elif status == "visual_rubric":
+        evidence = f"§5.1 rubric axis {entry.get('rubric_axis')} (human review)"
+    else:
+        evidence = ", ".join(f"`{r}`" for r in entry.get("entries") or []) or "—"
+    note = entry.get("note")
+    if isinstance(note, str) and note:
+        evidence = f"{evidence} — {note}"
+    return evidence
+
+
 def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str]]:
-    """Check a baseline summary against the agreed v4 target ranges.
+    """Check a baseline summary against the agreed v4 numeric contract.
 
     Returns ``(exit_code, markdown_report, failures)``. Malformed input raises
-    :class:`TargetError`; the CLI turns that into exit code 2 so a typo can
-    never be mistaken for a pass.
+    :class:`TargetError`; the CLI turns that into exit code 2 so a typo, a
+    truncated summary or a missing protocol window can never be mistaken for a
+    pass. Exit code 1 means the summary is complete but has drifted.
     """
-    if not isinstance(targets_doc, dict):
-        raise TargetError("targets: root JSON value must be an object")
-    sv = targets_doc.get("schema_version")
-    if not _is_int(sv) or sv != TARGETS_SCHEMA_VERSION:
-        raise TargetError(
-            f"targets: unsupported schema_version={sv!r} (supported: {TARGETS_SCHEMA_VERSION})"
-        )
-    if not isinstance(summary, dict):
-        raise TargetError("summary: root JSON value must be an object")
-    if not isinstance(summary.get("windows"), dict) or not summary["windows"]:
-        raise TargetError("summary: missing or empty 'windows' map")
-    if not isinstance(summary.get("generator_version"), int):
-        raise TargetError("summary: missing 'generator_version'")
+    _validate_target_document(targets_doc)
+    min_gen = targets_doc.get("min_generator_version")
+    notes = _validate_target_summary(summary, min_gen)
 
-    if not isinstance(targets_doc.get("targets"), list) or not targets_doc["targets"]:
-        # A document without required targets would pass vacuously.
-        raise TargetError("targets: 'targets' must be a non-empty list")
     failures: list[str] = []
     req_fail, req_rows = _evaluate_target_entries(summary, targets_doc["targets"], "target")
     doc_fail, doc_rows = _evaluate_target_entries(
@@ -2558,65 +3144,146 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
     failures.extend(doc_fail)
 
     gen_v = summary["generator_version"]
+    audit = targets_doc["contract_audit"]
     lines = [
-        f"# World Generation v4 target-range gate (generator {gen_v}, schema v{summary.get('schema_version')})",
+        f"# World Generation v4 target-range gate (generator {gen_v}, "
+        f"schema v{summary.get('schema_version')})",
         "",
         f"Source of the ranges: `{targets_doc.get('source', 'docs/worldgen-v4-baseline.md')}`.",
         "",
-        "## Required targets",
-        "",
+        f"Protocol: {len(PROTOCOL_WINDOWS)} reference windows "
+        f"({len(FIXED_SEEDS)} fixed + {len(HELD_OUT_SEEDS)} held-out seeds) verified for "
+        f"identity, geometry, group and chunk-audit configuration; "
+        f"{len(summary['windows'])} window(s) and {len(summary.get('perf') or {})} perf "
+        "seed(s) present.",
     ]
-    if req_rows:
-        lines.extend(
-            [
-                "| Target | Bucket | Measured | Target | Verdict | Phase |",
-                "| --- | --- | ---: | --- | --- | --- |",
-            ]
-        )
-        for row in req_rows:
-            measured = "n/a" if row["value"] is None else f"{row['value']:.4g}"
-            if row["where"]:
-                measured += f" ({row['samples']} win, `{row['where']}` filter)"
-            lines.append(
-                f"| {row['label']} | `{row['bucket']}` | {measured} | {row['range']} | "
-                f"{row['verdict']} | {row['phase']} |"
-            )
-    else:
-        lines.append("_No required targets defined._")
-    lines.extend(["", "## Documented intentional changes", ""])
-    if doc_rows:
-        lines.extend(
-            [
-                "| Change | Bucket | Measured | Accepted band | Verdict | Why |",
-                "| --- | --- | ---: | --- | --- | --- |",
-            ]
-        )
-        for row in doc_rows:
-            measured = "n/a" if row["value"] is None else f"{row['value']:.4g}"
-            if row["where"]:
-                measured += f" ({row['samples']} win)"
-            lines.append(
-                f"| {row['label']} | `{row['bucket']}` | {measured} | {row['range']} | "
-                f"{row['verdict']} | {row['reason']} |"
-            )
-    else:
-        lines.append("_No documented deviations recorded._")
-    req_pass = sum(1 for r in req_rows if r["verdict"] == TARGET_VERDICT_PASS)
-    doc_pass = sum(1 for r in doc_rows if r["verdict"] == TARGET_VERDICT_PASS)
+    for note in notes:
+        lines.append(f"Note: {note}.")
     lines.extend(
         [
             "",
-            f"**Verdict:** {req_pass}/{len(req_rows)} required targets pass, "
-            f"{doc_pass}/{len(doc_rows)} documented changes stay inside their accepted band.",
+            "## Required targets",
+            "",
+            "| Target | Bucket | Measured | Original bar | Verdict | Phase |",
+            "| --- | --- | ---: | --- | --- | --- |",
+        ]
+    )
+    if req_rows:
+        for row in req_rows:
+            measured = f"{row['value']:.4g}"
+            if row["where"] and row["samples"] > 1:
+                measured += f" ({row['samples']} win, `{row['where']}` filter)"
+            elif row["where"]:
+                measured += f" ({row['samples']} win)"
+            lines.append(
+                f"| {row['label']} | `{row['bucket']}` | {measured} | {row['original']} | "
+                f"{row['verdict']} | {row['phase']} |"
+            )
+    else:
+        lines.append("| _none_ | — | — | — | — | — |")
+    lines.extend(
+        [
+            "",
+            "## Documented deviations",
+            "",
+            "Each row keeps the Phase A §4 objective, the value measured at closure and the "
+            "temporary non-regression band. A value that returns inside the original bar "
+            "passes as `PASS_ORIGINAL_TARGET`; `PASS_NON_REGRESSION` means the metric cannot "
+            "express the objective at all and only the guard band is enforced.",
+            "",
+            "| Change | Bucket | Measured | At closure | Original bar | Accepted band | "
+            "Verdict | Approval | Why |",
+            "| --- | --- | ---: | ---: | --- | --- | --- | --- | --- |",
+        ]
+    )
+    if doc_rows:
+        for row in doc_rows:
+            measured = f"{row['value']:.4g}"
+            if row["where"]:
+                measured += f" ({row['samples']} win)"
+            closure = "—" if row["closure"] is None else f"{row['closure']:.4g}"
+            approval = "pending" if row["approval"] == "pending" else "n/a"
+            lines.append(
+                f"| {row['label']} | `{row['bucket']}` | {measured} | {closure} | "
+                f"{row['original']} | {row['band']} | {row['verdict']} | {approval} | "
+                f"{row['reason']} |"
+            )
+    else:
+        lines.append("| _none_ | — | — | — | — | — | — | — | — |")
+
+    lines.extend(
+        [
+            "",
+            "## Phase A §4 contract audit",
+            "",
+            "Every numeric requirement of the Phase A baseline is traced to exactly one of: "
+            "an automatically gated target, a documented deviation, an external test, a "
+            "measurement that does not exist yet, or a deviation awaiting the maintainer.",
+            "",
+            "| §4 requirement | Status | Evidence |",
+            "| --- | --- | --- |",
+        ]
+    )
+    status_counts: dict[str, int] = {s: 0 for s in sorted(VALID_CONTRACT_STATUSES)}
+    for entry in audit:
+        status = entry["status"]
+        status_counts[status] = status_counts.get(status, 0) + 1
+        lines.append(
+            f"| {entry.get('requirement', entry.get('id'))} | `{status}` | "
+            f"{_audit_evidence(entry)} |"
+        )
+
+    req_original = sum(1 for r in req_rows if r["verdict"] == VERDICT_ORIGINAL)
+    req_below = sum(1 for r in req_rows if r["verdict"] == VERDICT_BELOW)
+    req_above = sum(1 for r in req_rows if r["verdict"] == VERDICT_ABOVE)
+    doc_original = sum(1 for r in doc_rows if r["verdict"] == VERDICT_ORIGINAL)
+    doc_deviation = sum(1 for r in doc_rows if r["verdict"] == VERDICT_DEVIATION)
+    doc_guard = sum(1 for r in doc_rows if r["verdict"] == VERDICT_NON_REGRESSION)
+    doc_failed = sum(1 for r in doc_rows if r["verdict"] not in PASS_VERDICTS)
+    pending_ids = sorted(
+        {
+            e["id"]
+            for e in targets_doc.get("documented_changes", [])
+            if e.get("requires_approval")
+        }
+    )
+    gate_ok = not failures
+    contract_complete = (
+        gate_ok
+        and not pending_ids
+        and status_counts["not_measured"] == 0
+        and status_counts["external_validation"] == 0
+        and status_counts["visual_rubric"] == 0
+    )
+    lines.extend(
+        [
+            "",
+            f"**Numeric gate:** {'PASS' if gate_ok else 'FAIL'} — "
+            f"{req_original}/{len(req_rows)} required bucket evaluations meet the §4 bar "
+            f"({req_below} below, {req_above} above); "
+            f"{doc_deviation + doc_guard + doc_original}/{len(doc_rows)} documented entries "
+            f"are inside their accepted band "
+            f"({doc_original} back on the original bar, {doc_deviation} documented "
+            f"deviations, {doc_guard} non-regression guards, {doc_failed} failed).",
+            "",
+            f"**Closure contract:** {'satisfied' if contract_complete else 'NOT satisfied'} — "
+            f"{len(pending_ids)} relaxed threshold(s) await maintainer approval; outside this "
+            f"gate, {status_counts['not_measured']} §4 requirement(s) have no measurement in "
+            f"the current protocol, {status_counts['external_validation']} rest on an external "
+            f"test and {status_counts['visual_rubric']} on the §5.1 visual rubric. The numeric "
+            "gate alone does not close Epic #338.",
             "",
         ]
     )
+    if pending_ids:
+        lines.append(f"Awaiting approval: {', '.join(f'`{i}`' for i in pending_ids)}.")
+        lines.append("")
     if failures:
         lines.append("Misread or drifted entries:")
         lines.append("")
         lines.extend(f"- {f}" for f in failures)
         lines.append("")
-    return (0 if not failures else 1), "\n".join(lines), failures
+    return (1 if failures else 0), "\n".join(lines), failures
 
 
 def targets_cli(args: argparse.Namespace) -> int:

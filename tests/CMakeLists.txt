@@ -514,6 +514,11 @@ add_test(NAME WorldgenRelief
 # stay sub-second and never require a GPU.
 add_test(NAME WorldgenTargets
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_targets.py)
+# The contact-sheet packer must keep 7-12 map layers readable (Phase J review):
+# no map painted under the metrics panel and the historical 7-layer geometry
+# unchanged. Synthesises its own PNGs, so it needs no analyzer run.
+add_test(NAME WorldgenContactSheet
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_contact_sheet.py)
 add_test(NAME WorldgenV4TargetReport
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/worldgen_analyzer.py targets
             ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v4-baseline.json
