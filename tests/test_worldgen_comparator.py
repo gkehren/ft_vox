@@ -925,8 +925,9 @@ class WorldgenComparatorTests(unittest.TestCase):
         self.assertEqual(rc, 0, f"expected partial pass, got {msgs}")
         self.assertIn("PARTIAL COMPARISON", rep)
 
-        # 4. Historical pre-geology versions keep the two-component composition.
-        for gen_v in (5, 6, 7):
+        # 4. Every generator of the ladder keeps its own composition: v3 has no
+        #    province/geology caches at all, 4-7 have two components, 8+ have three.
+        for gen_v in (3, 4, 5, 6, 7, 8, 9, 10, 11):
             with self.subTest(gen_v=gen_v):
                 hist = make_summary(gen_v)
                 rc, _, msgs = wa.compare_summaries(hist, copy.deepcopy(hist), allow_partial=False)
