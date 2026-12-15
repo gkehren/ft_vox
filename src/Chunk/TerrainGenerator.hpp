@@ -67,6 +67,11 @@ struct ChunkGenerationTarget
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors;
   worldgen::VoxelAttemptRecorder *attemptRecorder{nullptr};
+  // Substrate = solid top after density and caves, before regional rock.
+  // Optional caller-owned diagnostic snapshots. Never retained by the generator.
+  std::array<int, CHUNK_SIZE * CHUNK_SIZE> *substrateHeights{nullptr};
+  std::array<Voxel, CHUNK_VOLUME> *beforeLandmark{nullptr};
+  std::array<Voxel, CHUNK_VOLUME> *afterLandmark{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -367,6 +372,8 @@ public:
     Family family;
     int x, y, z;
     uint32_t key;
+    static int cellAt(int i) { return i / cell - (i % cell < 0); }
+    int halfDepth() const { return family == Family::Arch ? 10 : 16; }
     bool swapped() const { return (key & 1u) != 0; }
     bool reserves(int wx, int wz, int reach) const;
   };
@@ -593,9 +600,11 @@ private:
   struct VegHaloCtx;
   void placeBoulder(const ChunkGenerationTarget &, int x, int y, int z, TextureType rock,
                     int radius, const worldgen::SupportGrid5x5 &support);
+  std::optional<Landmark> resolveLandmark(int cx, int cz, bool &structuralReject, Landmark *candidate = nullptr) const;
+  bool validateArch(const Landmark &p) const;
   std::optional<Landmark> nearbyLandmark(int chunkX, int chunkZ) const;
   void generateLandmark(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
-                        const Landmark &plan);
+                        const Landmark &plan, const VegHaloCtx &background);
   void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ,
                           const Landmark *plan);
   int placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,

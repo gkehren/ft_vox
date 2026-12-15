@@ -1282,6 +1282,65 @@ void testConnectedComponentsBoundaryCensoring()
 	CHECK(summary.allMaxArea == 64, "largest component overall = 64");
 }
 
+void testLandmarkDiagnostics()
+{
+	using namespace worldgen_analyzer;
+	for (const auto &site : std::array<std::array<int, 3>, 3>{{
+		{1337, -391, 1045}, {-54321, 1016, 715}, {202607, -493, -434}}})
+	{
+		AnalyzerConfig cfg{};
+		cfg.seed = site[0];
+		cfg.centerX = site[1];
+		cfg.centerZ = site[2];
+		cfg.width = cfg.height = 128;
+		cfg.step = 1;
+		cfg.chunkGrid = 1;
+		AnalyzerReport dense, spaced;
+		std::string err;
+		CHECK(runAnalysis(cfg, dense, err), "landmark analysis " << err);
+		cfg.step = 16;
+		cfg.width = cfg.height = 8;
+		cfg.chunkGrid = 0;
+		CHECK(runAnalysis(cfg, spaced, err), "sparse regional analysis " << err);
+		CHECK(dense.landmarksComplete && dense.landmarks.size() == 1 &&
+			  dense.landmarks == spaced.landmarks, "regional catalog independent of pixel cadence");
+		if (dense.landmarks.empty()) continue;
+		const auto &p = dense.landmarks.front();
+		CHECK(p.x == site[1] && p.z == site[2] && p.minX == p.x - 24 &&
+			  p.maxZ == p.z + (p.family == "arch" ? 10 : 16), "inclusive footprint");
+		CHECK(formatReportJson(dense).find("\"family\":\"" + p.family + "\"") != std::string::npos,
+			  "regional family serialized");
+
+		// Independent v9 reference from the actual pre-composition voxel bytes.
+		TerrainGenerator gen(cfg.seed);
+		ChunkData chunk;
+		chunk.voxels.resize(CHUNK_VOLUME);
+		ChunkNeighborBorders shell;
+		std::array<Voxel, CHUNK_VOLUME> before{};
+		std::array<int, 256> substrate{};
+		ChunkGenerationTarget target{std::span<Voxel, CHUNK_VOLUME>(chunk.voxels), &shell,
+			chunk.biomes, chunk.heightMap, chunk.grassColors, chunk.foliageColors};
+		target.beforeLandmark = &before;
+		target.substrateHeights = &substrate;
+		gen.generateChunkInto(p.x & ~15, p.z & ~15, target);
+		uint64_t candidates = 0, air = 0, inflated = 0;
+		for (int i = 0; i < 256; ++i)
+		{
+			for (int y = TerrainGenerator::BEDROCK_LEVEL + 1; y <= std::min(95, substrate[i] - 8); ++y)
+			{
+				++candidates;
+				if (before[256 * y + i].type == AIR) ++air;
+			}
+			inflated += std::min(95, chunk.heightMap[i] - 8) - std::min(95, substrate[i] - 8);
+		}
+		CHECK(chunk.heightMap != substrate && (cfg.seed == 202607 || inflated > 0),
+			  "landmark changes physical top, with a binding 95 cap at high altitude");
+		CHECK(dense.voxelAudit.caveCandidateVoxels == candidates &&
+			  std::abs(dense.voxelAudit.caveAirPct - 100.0 * double(air) / double(candidates)) < 1e-10,
+			  "underground counts and air are independent of exposed rock and arch window");
+	}
+}
+
 void testAnalyzerEndToEndDeterminismAndOutputs()
 {
 	namespace fs = std::filesystem;
@@ -2078,6 +2137,7 @@ int main()
 	testSyntheticRasterConnectivity();
 	testConfigBoundsAndMinimalGrid();
 	testConnectedComponentsBoundaryCensoring();
+	testLandmarkDiagnostics();
 	testAnalyzerEndToEndDeterminismAndOutputs();
 	testLakeMeasurementSeparation();
 

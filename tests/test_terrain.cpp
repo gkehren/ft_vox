@@ -3695,6 +3695,11 @@ static void testRegionalGeologyVoxelContinuity()
 // Friend bridge for testing individual feature placers & declared FeatureBounds (Phase G / #345).
 struct TerrainVegetationTestAccess
 {
+	static auto resolve(TerrainGenerator &gen, int x, int z, bool &late, TerrainGenerator::Landmark *candidate = nullptr)
+	{
+		return gen.resolveLandmark(x, z, late, candidate);
+	}
+
 	static int placeFeature(TerrainGenerator &gen, const ChunkGenerationTarget &target,
 							int localX, int localZ, int baseY,
 							worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
@@ -5373,30 +5378,198 @@ void testForestCompositionAndVegetationContract()
 
 // ---------------------------------------------------------------------------
 
+using RegionalPlan = TerrainGenerator::Landmark;
+
+// Independent six-neighbor flood fill on the actual added voxels, including
+// the two pier contacts. A vertical cut must invalidate a spanning component.
+struct RockVolume
+{
+	static constexpr int side = 51, plane = side * side;
+	std::vector<uint8_t> voxels = std::vector<uint8_t>(plane * CHUNK_HEIGHT);
+	static int index(int u, int y, int v) { return y * plane + (u + 25) * side + v + 25; }
+
+	bool supported(bool arch) const
+	{
+		auto remaining = voxels;
+		bool span = false;
+		std::vector<int> queue;
+		for (int i = 0; i < int(remaining.size()); ++i)
+		{
+			if (!remaining[i]) continue;
+			queue.assign(1, i);
+			remaining[i] = 0;
+			bool rooted = false, left = false, right = false;
+			for (size_t j = 0; j < queue.size(); ++j)
+			{
+				const int k = queue[j], u = (k % plane) / side - 25;
+				if (voxels[k] == 2)
+				{
+					rooted = true;
+					left |= u == -16;
+					right |= u == 16;
+				}
+				for (int n : {k - plane, k + plane, k - side, k + side, k - 1, k + 1})
+					if (n >= 0 && n < int(remaining.size()) && remaining[n])
+					{
+						queue.push_back(n);
+						remaining[n] = 0;
+					}
+			}
+			if (!rooted) return false;
+			span |= left && right;
+		}
+		return !arch || span;
+	}
+};
+
+static bool validAddition(uint8_t before, uint8_t after, int y, int substrate)
+{
+	return before == after || (before == AIR && y > substrate &&
+		(after == SANDSTONE || after == RED_SANDSTONE || after == BASALT || after == GRANITE || after == SNOW));
+}
+
+static int auditFormation(TerrainGenerator &gen, const RegionalPlan &p, bool detailed)
+{
+	const bool arch = p.family == RegionalPlan::Family::Arch;
+	RockVolume volume;
+	TargetBuffers chunk;
+	auto target = chunk.target();
+	std::array<Voxel, CHUNK_VOLUME> before{}, after{};
+	std::array<int, 256> substrate{};
+	target.beforeLandmark = &before;
+	target.afterLandmark = &after;
+	target.substrateHeights = &substrate;
+	int added = 0, elevated = 0;
+	std::array<int, 21> path{};
+	worldgen::StructuralOccupancyStats stats{};
+	const int rx = p.swapped() ? p.halfDepth() : p.radius;
+	const int rz = p.swapped() ? p.radius : p.halfDepth();
+	for (int x = (p.x - rx) & ~15; x <= p.x + rx; x += 16)
+		for (int z = (p.z - rz) & ~15; z <= p.z + rz; z += 16)
+		{
+			if (detailed)
+				TerrainVegetationTestAccess::generateWithOccupancyStats(gen, x, z, target, stats);
+			else
+				gen.generateChunkInto(x, z, target);
+			for (int i = 0; i < 256; ++i)
+			{
+				const int wx = x + i % 16, wz = z + i / 16;
+				int u = wx - p.x, v = wz - p.z;
+				if (p.swapped()) std::swap(u, v);
+				const bool inside = p.reserves(wx, wz, 0);
+				int top = substrate[i];
+				for (int y = 0; y < CHUNK_HEIGHT; ++y)
+				{
+					const int k = 256 * y + i;
+					const auto old = before[k].type, rock = after[k].type;
+					if (inside) CHECK(chunk.voxels[k].type == rock, "vegetation entered reserved column");
+					if (old == rock) continue;
+					CHECK(inside && validAddition(old, rock, y, substrate[i]), "air-only above substrate");
+					if (!inside || y == 0) continue;
+					if (y >= p.y + 8 && rock != SNOW) ++elevated;
+					CHECK(y <= p.y + 39, "bounded rock height");
+					const auto below = before[k - 256].type;
+					CHECK(below != WATER && below != LAVA, "dry support");
+					volume.voxels[RockVolume::index(u, y, v)] = below == AIR ? 1 : 2;
+					top = y;
+					++added;
+				}
+				CHECK(top == chunk.heightMap[i], "physical top includes exactly the added rock");
+				if (arch && u == 0 && inside)
+				{
+					path[v + 10] = substrate[i];
+					for (int dy = 1; dy <= 3; ++dy)
+						CHECK(chunk.voxels[256 * (substrate[i] + dy) + i].type == AIR,
+							  "clear through route for the 0.6 x 1.8 player");
+				}
+			}
+		}
+	if (detailed)
+	{
+		CHECK(elevated > 500, "substantial newly added rock above the surface");
+		CHECK(stats.surfaces && !stats.mismatches, "occupancy checked on the actual pre-rock substrate");
+	}
+	CHECK(added > 500 && volume.supported(arch), "rooted components and both arch piers");
+	if (arch)
+	{
+		for (size_t i = 1; i < path.size(); ++i)
+			CHECK(std::abs(path[i] - path[i - 1]) <= 1, "traversable step");
+		if (detailed)
+		{
+			for (int y = 0; y < CHUNK_HEIGHT; ++y)
+				for (int v = -10; v <= 10; ++v)
+					volume.voxels[RockVolume::index(0, y, v)] = 0;
+			CHECK(!volume.supported(true), "artificial crown cut detected");
+		}
+	}
+	return added;
+}
+
+
 static void testRegionalLandmarks()
 {
+	CHECK(!validAddition(WATER, BASALT, 90, 80) && !validAddition(STONE, GRANITE, 80, 80) &&
+		  !validAddition(AIR, SANDSTONE, 69, 80), "fluid, solid and cave mutation controls");
+	for (int cell = -3; cell <= 3; ++cell)
+	{
+		const int edge = cell * RegionalPlan::cell;
+		CHECK(RegionalPlan::cellAt(edge - 1) == cell - 1 && RegionalPlan::cellAt(edge) == cell &&
+			  RegionalPlan::cellAt(edge + 1) == cell, "signed half-open regional ownership");
+	}
+	for (const auto &bad : std::array<std::array<int, 3>, 3>{{
+		{42, -1355, 2202}, {202607, 3247, 3647}, {1337, -3819, -4483}}})
+	{
+		TerrainGenerator gen(bad[0]);
+		bool late = false;
+		const auto plan = TerrainVegetationTestAccess::resolve(gen, RegionalPlan::cellAt(bad[1]),
+			RegionalPlan::cellAt(bad[2]), late);
+		CHECK(!plan && late, "old detached or structurally incompatible arch rejected");
+	}
+	// This basalt toe intersects an elevated river with an ice cap.
+	// Observe the wet column before and after the rock pass, independently
+	// of any subsequent aquatic vegetation.
+	{
+		TerrainGenerator gen(202607);
+		const auto wet = gen.landmarkAtCell(0, 15);
+		CHECK(wet && wet->family == RegionalPlan::Family::Basalt && wet->reserves(143, 4478, 0),
+			  "known wet margin inside an accepted basalt footprint");
+		TargetBuffers chunk;
+		auto target = chunk.target();
+		std::array<Voxel, CHUNK_VOLUME> before{}, after{};
+		target.beforeLandmark = &before;
+		target.afterLandmark = &after;
+		gen.generateChunkInto(128, 4464, target);
+		for (int y = 0; y < CHUNK_HEIGHT; ++y)
+		{
+			const int k = voxelIndex(15, y, 14);
+			if (y == 68) CHECK(before[k].type == WATER, "wet fixture contains water");
+			if (y == 69) CHECK(before[k].type == ICE, "frozen river cap");
+			CHECK(before[k].type == after[k].type, "wet bed, water and air remain intact");
+		}
+	}
 	using Plan = TerrainGenerator::Landmark;
 	struct Site { int seed, cx, cz, x, z; Plan::Family family; };
 	for (const Site site : {
 		Site{1337, -2, 3, -391, 1045, Plan::Family::Arch},
 		Site{-54321, 3, 2, 1016, 715, Plan::Family::Basalt},
 		Site{202607, -2, -2, -493, -434, Plan::Family::Tor},
-		Site{1337, -14, -16, -3819, -4483, Plan::Family::Arch}})
+		Site{1337, -12, -16, -3295, -4526, Plan::Family::Arch}})
 	{
 		TerrainGenerator gen(site.seed);
 		const auto p = gen.landmarkAtCell(site.cx, site.cz);
 		CHECK(p && p->family == site.family && p->x == site.x && p->z == site.z, "landmark catalog");
 		if (!p) continue;
+		auditFormation(gen, *p, true);
 		using Grid = std::map<std::pair<int, int>, ChunkData>;
 		const auto origin = [](int v) { return v - (v % 16 + 16) % 16; };
 		auto generate = [=](bool reverse) {
 			TerrainGenerator worker(site.seed);
 			Grid grid;
-			for (int k = 0; k < 25; ++k)
+			for (int k = 0; k < 81; ++k)
 			{
-				const int n = reverse ? 24 - k : k;
-				const int x = origin(site.x) + 16 * (n % 5 - 2);
-				const int z = origin(site.z) + 16 * (n / 5 - 2);
+				const int n = reverse ? 80 - k : k;
+				const int x = origin(site.x) + 16 * (n % 9 - 4);
+				const int z = origin(site.z) + 16 * (n / 9 - 4);
 				grid.emplace(std::make_pair(x, z), worker.generateChunk(x, z));
 			}
 			return grid;
@@ -5404,7 +5577,16 @@ static void testRegionalLandmarks()
 		auto concurrent = std::async(std::launch::async, generate, true);
 		const Grid chunks = generate(false);
 		const Grid other = concurrent.get();
-		int rock = 0;
+		std::vector<worldgen::AcceptedTreeAnchor> anchors;
+		TargetBuffers replay;
+		std::map<std::pair<int, int>, std::array<int, 256>> floors;
+		for (const auto &[coord, chunk] : chunks)
+		{
+			auto target = replay.target();
+			target.substrateHeights = &floors[coord];
+			gen.generateChunkIntoWithAnchors(coord.first, coord.second, target, anchors);
+			CHECK(chunkDataMatchesTarget(chunk, replay), "anchor capture preserves core and shell");
+		}
 		for (const auto &[coord, chunk] : chunks)
 		{
 			const auto &copy = other.at(coord);
@@ -5415,19 +5597,26 @@ static void testRegionalLandmarks()
 				for (int z = -1; z <= 16; ++z)
 				{
 					const int wx = coord.first + x, wz = coord.second + z;
-					if (!p->reserves(wx, wz, 0)) continue;
+					if (!p->reserves(wx, wz, 23)) continue;
 					const int ox = origin(wx), oz = origin(wz);
 					const auto &owner = chunks.at({ox, oz});
 					const bool shell = x < 0 || z < 0 || x == 16 || z == 16;
-					for (int y = p->y + 8; y < CHUNK_HEIGHT; ++y)
+					const int floor = floors.at({ox, oz})[(wz - oz) * 16 + wx - ox];
+					const int first = std::min(p->y + 8, floor);
+					for (int y = std::max(0, first); y < CHUNK_HEIGHT; ++y)
 					{
 						const auto type = owner.voxels[voxelIndex(wx - ox, y, wz - oz)].type;
 						if (shell)
-							CHECK(chunk.borderVoxels[borderIndex(x, y, z)] == type, "landmark shell including corners");
-						else if (type == BASALT || type == GRANITE || type == SANDSTONE || type == RED_SANDSTONE)
 						{
-							++rock;
-							CHECK(y <= p->y + 39 && y <= chunk.heightMap[z * 16 + x], "bounded rock height");
+							// The v9 ore walk only runs in the core. Never allow
+							// an ore-host exception above the original surface.
+							const auto neighbor = chunk.borderVoxels[borderIndex(x, y, z)];
+							const bool ore = (type >= COAL_ORE && type <= REDSTONE_ORE) ||
+								(type >= DEEPSLATE_COAL_ORE && type <= DEEPSLATE_REDSTONE_ORE);
+							CHECK(neighbor == type || (y <= floor && ore && blockIsOreHost(TextureType(neighbor))),
+								  "landmark shell including corners " << site.seed << " " << wx << "," << y << "," << wz
+								  << " core=" << int(type) << " shell=" << int(chunk.borderVoxels[borderIndex(x, y, z)])
+								  << " substrate=" << floor);
 						}
 						if (wx == p->x && wz == p->z && site.family == Plan::Family::Arch)
 						{
@@ -5437,37 +5626,94 @@ static void testRegionalLandmarks()
 					}
 				}
 		}
-		CHECK(rock > 500, "substantial rock volume above the surface");
+		for (const auto &anchor : anchors)
+			CHECK(!p->reserves(anchor.worldX, anchor.worldZ, worldgen::maxFeatureRadius),
+				  "Matérn winners respect the exclusion even in peripheral chunks");
 	}
 }
 
 
-int main(int argc, char **argv)
+static int landmarkSurvey(bool audit)
 {
-	if (argc > 1 && std::strcmp(argv[1], "--landmark-perf") == 0)
+	using Clock = std::chrono::steady_clock;
+	std::map<std::string, std::vector<double>> samples;
+	TargetBuffers chunk;
+	int sites = 0, added = 0;
+	for (int seed : {1337, 42, -54321, 202607})
 	{
-		std::vector<double> times;
-		for (int seed : {1337, 42, -54321, 202607})
+		TerrainGenerator gen(seed);
+		auto measure = [&](const std::string &name, int x, int z) {
+			const auto start = Clock::now();
+			gen.generateChunkInto(x, z, chunk.target());
+			const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start);
+			samples[name].push_back(elapsed.count());
+		};
+		int traversals = 0;
+		for (int z = -16; z < 16; ++z)
+			for (int x = -16; x < 16; ++x)
+			{
+				bool late = false;
+				RegionalPlan proposal{};
+				const auto p = TerrainVegetationTestAccess::resolve(gen, x, z, late, &proposal);
+				if (!p && !late) continue;
+				if (audit)
+				{
+					if (!p) continue;
+					++sites;
+					added += auditFormation(gen, *p, false);
+					continue;
+				}
+				const int cx = proposal.x & ~15, cz = proposal.z & ~15;
+				TerrainGenerator::resetDiagnosticCaches();
+				measure(late ? "late-cold" : "center-cold", cx, cz);
+				measure(late ? "late-warm" : "center-warm", cx, cz);
+				if (!p) continue;
+				const int edge = (proposal.x + 40) & ~15;
+				TerrainGenerator::resetDiagnosticCaches();
+				measure("periphery-cold", edge, cz);
+				measure("periphery-warm", edge, cz);
+				if (traversals++ < 12)
+				{
+					TerrainGenerator::resetDiagnosticCaches();
+					for (int dz = -2; dz <= 2; ++dz)
+						for (int dx = -2; dx <= 2; ++dx)
+							measure("concentrated", cx + 16 * dx, cz + 16 * dz);
+				}
+			}
+		if (!audit)
 		{
-			TerrainGenerator gen(seed);
-			for (int z = -16; z < 16; ++z)
-				for (int x = -16; x < 16; ++x)
-					if (auto p = gen.landmarkAtCell(x, z))
-					{
-						const auto start = std::chrono::steady_clock::now();
-						gen.generateChunk(p->x - (p->x % 16 + 16) % 16, p->z - (p->z % 16 + 16) % 16);
-						times.push_back(std::chrono::duration<double, std::milli>(
-							std::chrono::steady_clock::now() - start).count());
-					}
+			TerrainGenerator::resetDiagnosticCaches();
+			for (int z = -8; z < 8; ++z)
+				for (int x = -8; x < 8; ++x)
+					measure("ordinary", x * 496, z * 496);
 		}
-		if (times.empty()) return 1;
+	}
+	if (audit)
+	{
+		std::cout << sites << " accepted sites, " << added << " added voxels\n";
+		CHECK(sites > 300, "multi-seed geometry sample");
+		return testmain::exitCode();
+	}
+	for (auto &[name, times] : samples)
+	{
 		std::sort(times.begin(), times.end());
-		std::cout << times.size() << " landmark centers";
+		std::cout << name << " n=" << times.size();
 		for (size_t q : {50, 95, 99})
 			std::cout << " p" << q << "=" << times[(q * times.size() + 99) / 100 - 1] << "ms";
-		std::cout << " scratch=" << TerrainGenerator::generationScratchBytes() << "\n";
-		return 0;
+		std::cout << "\n";
 	}
+	return samples.size() == 8 ? 0 : 1;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc > 1 && std::strcmp(argv[1], "--landmark-check") == 0)
+	{
+		testRegionalLandmarks();
+		return testmain::exitCode();
+	}
+	if (argc > 1 && std::strcmp(argv[1], "--landmark-audit") == 0) return landmarkSurvey(true);
+	if (argc > 1 && std::strcmp(argv[1], "--landmark-perf") == 0) return landmarkSurvey(false);
 	if (argc > 1 && std::strcmp(argv[1], "--landmarks") == 0)
 	{
 		for (int seed : {1337, 42, -54321, 202607})

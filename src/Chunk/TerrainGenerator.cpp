@@ -934,9 +934,11 @@ void TerrainGenerator::generateChunkInto(int chunkX, int chunkZ,
   const auto vegetationStart = m_activeProfile ? Clock::now() : Clock::time_point{};
   if (m_activeProfile)
     m_activeProfile->borderMs += std::chrono::duration<double, std::milli>(vegetationStart - borderStart).count();
+  if (target.substrateHeights)
+    std::copy(target.heightMap.begin(), target.heightMap.end(), target.substrateHeights->begin());
+  if (target.beforeLandmark)
+    std::copy(target.voxels.begin(), target.voxels.end(), target.beforeLandmark->begin());
   const auto plan = nearbyLandmark(chunkX, chunkZ);
-  if (plan)
-    generateLandmark(target, chunkX, chunkZ, *plan);
   generateVegetation(target, chunkX, chunkZ, plan ? &*plan : nullptr);
   if (m_activeProfile)
   {
@@ -2903,17 +2905,116 @@ std::optional<Formation> proposal(int cx, int cz, int seed)
   if (std::abs(x) > limit || std::abs(z) > limit) return {};
   return Formation{Formation::Family::Arch, int(x), 0, int(z), key};
 }
+struct ArchColumn
+{
+  int bottom, top;
+  bool overlaps(ArchColumn other) const
+  {
+    return std::max(bottom, other.bottom) <= std::min(top, other.top);
+  }
+};
+
+constexpr int pier = 16;
+
+// Only the span between the piers may overhang. Outlying talus and the
+// two end sections always grow directly from a dry, solid base.
+ArchColumn archColumn(const Formation &p, int u, int v, int floor, int chip)
+{
+  const int lift = int((p.key >> 26) & 7u);
+  const int depth = std::abs(v - (u * u / 96 - 2));
+  const int edge = std::max(0, std::abs(u - 1) - 13);
+  const int crown = p.y + 23 + lift - edge * edge / 3 - depth * depth / 2;
+  const int shoulder = std::max(0, std::abs(u) - 7);
+  const int top = crown + chip + u / 6 + shoulder / 3 - std::abs(u + 6) / 8;
+  const int window = p.y + 16 + lift - (u + 1) * (u + 1) / 7 + depth;
+  return {std::abs(u) >= pier ? floor + 1 : std::max(floor + 1, window), top};
+}
+}
+
+bool TerrainGenerator::validateArch(const Landmark &p) const
+{
+  // Resolve the structural rectangle once in world space. Odd grid sizes
+  // need a half-block offset. The query owns scratch separate from the
+  // in-flight chunk and never recurses into voxel generation.
+  constexpr int width = 2 * pier + 1, depth = 21;
+  const int sx = p.swapped() ? depth : width, sz = p.swapped() ? width : depth;
+  const BiomeRegionGrid grid{{float(p.x) + 0.5f, float(p.z) + 0.5f}, 1.f, sx, sz};
+  std::vector<SurfaceContext> surface;
+  if (!getSurfaceContextRegion(grid, surface)) return false;
+
+  // A column is one contiguous interval. Face connectivity is equivalent
+  // to overlap of adjacent intervals, so no 3D voxel buffer is needed.
+  std::array<ArchColumn, width * depth> columns{};
+  int previous = 0;
+  for (int u = -pier; u <= pier; ++u)
+    for (int v = -10; v <= 10; ++v)
+    {
+      const int along = (p.key & 2) ? -u : u;
+      const int dx = p.swapped() ? v : along, dz = p.swapped() ? along : v;
+      const auto &s = surface[(dz + sz / 2) * sx + dx + sx / 2];
+      const int h = s.postErosionHeight;
+      const int chip = int(treeHash(p.x + dx, p.z + dz, m_seed) % 3) - 1;
+      const auto span = archColumn(p, u, v, h, chip);
+      columns[(u + pier) * depth + v + 10] = span;
+
+      // A one-block wide through route with jump clearance over steps.
+      if (u == 0)
+      {
+        if (span.bottom - h < 4 || (v != -10 && std::abs(h - previous) > 1)) return false;
+        previous = h;
+      }
+      if (v == 0 && span.top < span.bottom) return false;
+      if (s.hasSurfacePerturbation) return false;
+      if (span.top < span.bottom && u != 0) continue;
+      if (h <= s.effectiveWaterLevel || std::abs(h - p.y) > 12)
+        return false;
+      if (blockIsIce(sampleSurfaceBlock(p.x + dx, p.z + dz, s))) return false;
+      // With zero cover only the cheese/ravine branch can remove support.
+      const float wx = float(p.x + dx) + NOISE_OFFSET, wz = float(p.z + dz) + NOISE_OFFSET;
+      if (shouldCarveCave(h, h, m_caveNoise->GenSingle3D(wx, float(h), wz, m_seed + 4000),
+                          m_ravineNoise->GenSingle3D(wx, float(h), wz, m_seed + 5000),
+                          0.f, 0.f, 0.f, false)) return false;
+    }
+
+  std::array<bool, width * depth> seen{};
+  std::array<int, width * depth> queue{};
+  queue[0] = 10;
+  seen[10] = true;
+  int tail = 1;
+  for (int head = 0; head < tail; ++head)
+  {
+    const int i = queue[head];
+    for (int j : {i - depth, i + depth, i - 1, i + 1})
+    {
+      if (j < 0 || j >= width * depth || seen[j]) continue;
+      if (std::abs(i - j) == 1 && i / depth != j / depth) continue;
+      if (!columns[i].overlaps(columns[j])) continue;
+      seen[j] = true;
+      queue[tail++] = j;
+    }
+  }
+  for (int i = 0; i < width * depth; ++i)
+    if (!seen[i] && columns[i].bottom <= columns[i].top) return false;
+  return true;
 }
 
 bool TerrainGenerator::Landmark::reserves(int wx, int wz, int reach) const
 {
   int u = std::abs(wx - x), v = std::abs(wz - z);
   if (swapped()) std::swap(u, v);
-  return u <= radius + reach && v <= (family == Family::Arch ? 10 : 16) + reach;
+  return u <= radius + reach && v <= halfDepth() + reach;
 }
 
 std::optional<TerrainGenerator::Landmark> TerrainGenerator::landmarkAtCell(int cx, int cz) const
 {
+  bool rejected = false;
+  return resolveLandmark(cx, cz, rejected);
+}
+
+std::optional<TerrainGenerator::Landmark> TerrainGenerator::resolveLandmark(
+    int cx, int cz, bool &structuralReject, Landmark *candidate) const
+{
+  structuralReject = false;
   auto p = proposal(cx, cz, m_seed);
   if (!p) return {};
   const auto center = sampleSurfaceContext(p->x, p->z);
@@ -2945,6 +3046,12 @@ std::optional<TerrainGenerator::Landmark> TerrainGenerator::landmarkAtCell(int c
       if (s.postErosionHeight <= s.effectiveWaterLevel + 1 || s.sediment ||
           std::abs(s.postErosionHeight - p->y) > 7) return {};
     }
+  if (candidate) *candidate = *p;
+  if (p->family == Landmark::Family::Arch && !validateArch(*p))
+  {
+    structuralReject = true;
+    return {};
+  }
   return p;
 }
 
@@ -2954,8 +3061,7 @@ std::optional<TerrainGenerator::Landmark> TerrainGenerator::nearbyLandmark(int x
   // reach a plan across the inset. Only the origin cell can contribute.
   constexpr int halo = 1 + 2 * worldgen::maxFeatureRadius + worldgen::kMaxCompetitionRadius - 1;
   static_assert(Landmark::inset > Landmark::radius + halo + CHUNK_SIZE - 1);
-  const auto cell = [](int i) { return i / Landmark::cell - (i % Landmark::cell < 0); };
-  const int cx = cell(x), cz = cell(z);
+  const int cx = Landmark::cellAt(x), cz = Landmark::cellAt(z);
   auto p = proposal(cx, cz, m_seed);
   constexpr int reach = Landmark::radius + halo;
   if (!p || p->x < x - reach || p->z < z - reach ||
@@ -2964,7 +3070,7 @@ std::optional<TerrainGenerator::Landmark> TerrainGenerator::nearbyLandmark(int x
 }
 
 void TerrainGenerator::generateLandmark(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
-                                         const Landmark &p)
+                                         const Landmark &p, const VegHaloCtx &background)
 {
   using Family = Landmark::Family;
   const int lift = int((p.key >> 26) & 7u);
@@ -2985,18 +3091,26 @@ void TerrainGenerator::generateLandmark(const ChunkGenerationTarget &data, int c
       int floor = ground + 12;
       while (floor >= ground - 8 && featureVoxel(data, x, floor, z) == AIR) --floor;
       if (floor < ground - 8 || floor <= surfaceWaterLevel(i)) continue;
+      const auto base = featureVoxel(data, x, floor, z);
+      if (base == WATER || base == LAVA || blockIsIce(base)) continue;
+      // Density before carving distinguishes an eroded surface from a
+      // cave mouth even in a perturbed column. Don't cap the latter.
+      bool carved = false;
+      for (int y = floor + 1; y <= ground + 7 && (y <= ground || perturbation(i) > 0.f); ++y)
+        if (background.densityAt(x, y, z, i) >= 0.f)
+        {
+          carved = true;
+          break;
+        }
+      if (carved) continue;
       int bottom = floor + 1, top = floor;
-      const bool snowy = featureVoxel(data, x, floor, z) == SNOW;
+      const bool snowy = base == SNOW;
       const int chip = int(treeHash(wx, wz, m_seed) % 3) - 1;
       if (p.family == Family::Arch)
       {
-        // Bow the spine in plan and cut a parabolic window under the cap.
-        const int depth = std::abs(v - (u * u / 96 - 2));
-        const int edge = std::max(0, std::abs(u - 1) - 13);
-        const int crown = p.y + 23 + lift - edge * edge / 3 - depth * depth / 2;
-        const int shoulder = std::max(0, std::abs(u) - 7);
-        top = crown + chip + u / 6 + shoulder / 3 - std::abs(u + 6) / 8;
-        bottom = std::max(bottom, p.y + 16 + lift - (u + 1) * (u + 1) / 7 + depth);
+        const auto span = archColumn(p, u, v, floor, chip);
+        bottom = span.bottom;
+        top = span.top;
       }
       else if (p.family == Family::Basalt)
       {
@@ -3031,7 +3145,7 @@ void TerrainGenerator::generateLandmark(const ChunkGenerationTarget &data, int c
           rock = ((y + u / 9) % 11 < 3) ? RED_SANDSTONE : SANDSTONE;
         if (p.family == Family::Basalt) rock = BASALT;
         if (snowy && y == top) rock = SNOW;
-        setVoxelSafe(data, x, y, z, rock);
+        if (featureVoxel(data, x, y, z) != AIR || !setVoxelSafe(data, x, y, z, rock)) break;
         if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE)
           data.heightMap[getColumnIndex(x, z)] = y;
       }
@@ -3130,6 +3244,13 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
           if (actual != haloCtx.lookupBackgroundAt(x, y, z)) ++stats->mismatches;
         }
       }
+
+  // Halo parity is a substrate diagnostic. Composition starts only after
+  // every checked column, including reserved ones, has been compared.
+  if (plan)
+    generateLandmark(data, chunkX, chunkZ, *plan, haloCtx);
+  if (data.afterLandmark)
+    std::copy(data.voxels.begin(), data.voxels.end(), data.afterLandmark->begin());
 
   struct Candidate
   {

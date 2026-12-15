@@ -14,15 +14,15 @@ Each seed covers 9,216 × 9,216 blocks. The catalog counts accepted plans.
 
 | Seed | Sandstone arches | Basalt ridges | Granite tors |
 |---:|---:|---:|---:|
-| 1337 | 34 | 19 | 58 |
-| 42 | 31 | 17 | 50 |
-| −54321 | 40 | 48 | 40 |
-| 202607 | 53 | 51 | 53 |
-| Total | 158 | 135 | 201 |
+| 1337 | 18 | 19 | 58 |
+| 42 | 20 | 17 | 50 |
+| −54321 | 22 | 48 | 40 |
+| 202607 | 25 | 51 | 53 |
+| Total | 85 | 135 | 201 |
 
-494 of 4,096 regions qualify (12.06%), about one site per 688,000
+421 of 4,096 regions qualify (10.28%), about one site per 807,000
 square blocks. Even counting every cell in each reserved footprint,
-the sample covers less than 0.21% of the land and water area combined.
+the sample covers less than 0.19% of the land and water area combined.
 
 ## Shape and placement
 
@@ -43,14 +43,54 @@ A formation can intersect at most 5 × 4 chunk cores. The maximum added
 height is 39 above center ground. Centers must have 40 blocks of headroom,
 four blocks of dry clearance and slope ≤ 3. Eight flank and pier samples
 must be dry, free of sediment, and within seven blocks of center height.
-The canonical surface sampler supplies these tests. Biome, relief and
-surface material queries still describe the substrate. Use
-`landmarkAtCell` for ownership and generated voxels for collision.
+These nine samples are a cheap screen. For arches, a second test validates
+the whole load-bearing rectangle before any chunk writes. A 33 × 21
+canonical grid follows the selected axis, with the half-block offset
+needed for odd grids. Perturbed terrain in this rectangle rejects the
+plan. Each prospective rock column and the through route must have dry
+support within the height tolerance. The surface cave and ravine noises
+are evaluated at zero cover, where deep cave fields cannot contribute.
+Conservative rejection can also exclude a viable sealed site.
+
+The same function computes the inclusive rock interval for validation and
+placement. Two neighboring intervals share a face if they overlap in Y.
+A bounded flood fill from the first pier must visit every nonempty
+structural interval, including the opposite pier. The center line of the
+span cannot have gaps. Both end sections at ±16 and all outer columns grow
+from the substrate. Across the opening a one-block-wide, 21-block-long
+route has at least three clear voxels per column and at most one block
+of rise or fall per step. This allows room for the 0.6 × 1.8 player to
+jump. This is a geometric test, not a pathfinding guarantee beyond the
+reserved area.
+
+### Diagnostics and height semantics
+
+| Value | Meaning | Consumers |
+|---|---|---|
+| `postErosionHeight` | Rounded 2D terrain after erosion and channels | Geography, canonical material query, landmark center |
+| `substrateHeights` | Physical v9 column top after density and caves, before regional rock | Analyzer cave ceiling and dry clearing eligibility |
+| `heightMap` | Physical terrain top including regional rock, before plants | Generated chunk storage and physical vs 2D height delta |
+
+The Analyzer retains the v9 envelope `BEDROCK_LEVEL < y <= min(95, substrate − 8)`.
+The 256 heights are copied only for callers requesting them. The generator's
+ore and cave-decoration passes already read heights before rock placement.
+`WorldChunk` stores and resets the final map. Its layout and the format of
+saved worlds do not change. The Phase G occupancy check runs immediately
+before composition, including the reserved cells. The optional before/after
+voxel arrays belong to test callers.
+
+Use `test_terrain --analyze --seed 1337 --center -391 1045 --size 64 --step 1 --chunks 1 --out-dir build/arch-report`.
+The JSON `landmarks` layer uses `landmarkAtCell` for each intersecting owner
+and reports family, center and inclusive reservation bounds. It counts
+intersections even when the center falls outside the window. Above 4096
+cells the layer is unavailable and `landmarks_complete` is false. See the
+[regional query decision](adr/worldgen-v4-compatibility.md). The point
+mask stays zero and no plan evaluation runs per biome-map pixel.
 
 The volume pass runs after caves, ores, decoration and shell generation.
 It skips wet columns and ground deviations above 12 blocks, scans down
 from above the perturbation band and adds rock only in the air above
-the existing surface. Missing support skips the column. No bed, cave,
+the existing surface. A missing support or exposed cave mouth skips a grounded column. No bed, cave,
 fluid or ore is carved or replaced. Snow-covered ground produces a snow cap.
 The same world-space equations write the core and its one-cell shell.
 The core height map follows the new highest solid. Trees are excluded
@@ -62,8 +102,11 @@ Only one region can influence a chunk. The farthest relevant center is
 blocks from the core. Even adding the 15-block origin offset fits inside
 the inset. A compile-time assertion protects this bound. A distant proposal
 costs one hash and a bounds test. Nearby proposals require at most nine
-7 × 7 surface queries, one at a time. No retained plan cache, neighbor
-fetch, or increase to the 56 × 56 vegetation window is needed.
+7 × 7 screening queries, one at a time. Only surviving arch candidates
+add one dense query of 693 contexts with a three-column erosion/slope halo
+and three fixed arrays of 693 entries (intervals, visited flags and queue).
+Scratch is local to the call. There is no retained plan cache, neighbor
+fetch or increase to the 56 × 56 vegetation window.
 
 ## In-engine review
 
@@ -82,62 +125,175 @@ are captured from the harness. These are unedited generated scenes.
 |---|---|
 | ![Basalt ridge](images/worldgen-v4-landmarks/basalt_ridge.png) | ![Snow on granite](images/worldgen-v4-landmarks/granite_tor.png) |
 
-## Verification
+## Review evidence against c167e2e
 
-`TerrainGeneration` compares 25 chunks per site across independent workers
-in opposite orders, including a rotated negative-coordinate arch. It checks
-core bytes, height maps, complete shell replay, elevated edge and corner
-parity, the open window and solid crown. Existing sealed-bed and cave-lake
-checks remain enabled. `ChunkLifecycle` compares full-range and
-occupancy-bounded greedy and LOD outputs at each family. The existing
-far LOD emits top faces only. The opening is visible in the full mesh.
-The v9 analyzer anchors remain unchanged outside the sampled formations.
+The original four-seed voxel scan found three unrooted components on
+two arches. Seed 42 at (−1355, 2202) had two detached columns. Seed
+202607 at (3247, 3647) had an isolated voxel at Y=111. Both owners now
+reject the proposal. Structural checks rejected 73 of 158 original arches,
+including the old rotated test site (−3819, −4483). It remains a rejection
+test. The rotated positive case now uses (−3295, −4526), also seed 1337.
+All 135 basalt and 201 granite sites remain in the catalog.
 
-## Windows Release measurements
+* `test_terrain --landmark-audit` compares voxel bytes immediately before
+  and after placement for every accepted site. The 421 sites added 3,915,680
+  voxels. Independent 3D six-neighbor searches found no unrooted component
+  or disconnected pair of piers. The audit checks the through route, height
+  map, materials and exclusion of vegetation from the reservation.
+* `TerrainGeneration` also exercises an artificial crown cut, prohibited
+  changes to water, cave air and solids, and a real elevated frozen river
+  at (143, 4478) on the margin of the seed 202607 basalt site (127, 4472).
+  It compares concurrent reverse-order 9 × 9 chunk grids at four sites,
+  including shell corners from substrate through the sky and the extra
+  23-block vegetation/competition margin. The historical ore exception
+  applies only to a core ore over a shell ore host at or below substrate.
+  It never masks a change to added rock.
+* `ChunkLifecycle` compares occupancy-bounded greedy and LOD output with
+  full-range scans at the three families, both piers, the outer competition
+  ring and the rotated span. Far LOD continues to emit top faces only.
+* `WorldgenAnalyzer` independently counts cave candidates and air from
+  pre-composition data, checks the regional layer at two sampling steps
+  and preserves all unaffected v9 fingerprints.
 
-MSVC, seed 1337, `test_terrain --analyze-perf`, default sample sizes.
-Nearest-rank quantiles are in milliseconds except for point queries (µs).
-Map p99 has only 20 samples. See the [v3 budgets](benchmarks/issue-339-worldgen-v3-baseline.md).
+For one central chunk per family, separate v9 and v10 Analyzer binaries
+reported identical cave counts and percentages. The corresponding water,
+lava and decoration counts matched too.
 
-| Case | N | p50 | p95 | p99 |
-|---|---:|---:|---:|---:|
-| Chunk cold | 100 | 1.741 | 2.373 | 2.983 |
-| Chunk warm | 100 | 1.679 | 2.399 | 2.911 |
-| Adjacent empty | 256 | 1.514 | 1.665 | 2.174 |
-| Adjacent reused | 256 | 1.521 | 1.757 | 2.680 |
-| Dispersed empty | 256 | 1.874 | 2.379 | 2.866 |
-| Dispersed reused | 256 | 1.834 | 2.402 | 2.724 |
-| Biome point cold | 500 | 32.7 | 52.5 | 75.0 |
-| Biome point warm | 500 | 4.6 | 5.9 | 6.7 |
-| Biome map 256² dense cold | 20 | 9.962 | 10.200 | 10.218 |
-| Biome map 256² dense warm | 20 | 10.038 | 10.585 | 12.962 |
-| Biome map 256² zoom 0.1 cold | 20 | 846.414 | 895.560 | 939.052 |
-| Biome map 256² zoom 0.1 warm | 20 | 854.118 | 905.845 | 971.663 |
-| Accepted centers only | 494 | 1.965 | 2.696 | 3.368 |
+| Site | Candidate voxels in both builds | Cave air |
+|---|---:|---:|
+| Arch (−391, 1045) | 17,933 | 7.1600% |
+| Basalt (1016, 715) | 17,980 | 12.3749% |
+| Tor (−493, −434) | 23,040 | 11.3976% |
 
-The last row comes from `test_terrain --landmark-perf`. It times the owning
-chunk allocation and generation after catalog lookup across all four seeds.
-It intentionally stresses the maximum one-plan density. Catalog lookup may
-warm regional caches. Its p95/p99 exceed the ordinary dispersed soft
-targets of 2.50/3.00 ms. Both representative dispersed traversals remain
-below them. The distance rejection keeps the nine support queries off
-the common path. Generation scratch is 1,157,624 bytes per worker and
-retained worker caches total 78,604 bytes. The analyzer measured 16.69 MiB
-peak working set. Dense and tiled scratch caps remain 10,650,240 and
-696,960 bytes respectively.
+All four original cameras passed again. Against the [reviewed valley
+capture](https://github.com/gkehren/ft_vox/blob/c167e2e/docs/images/worldgen-v4-landmarks/arch_valley.png)
+the grounded end sections change five RGB pixels in the distance view.
+The window, ridge and tor match pixel for pixel. Only the changed evidence
+image and measured manifest were refreshed. No regression goldens changed.
 
-### Streaming flights
+## Windows Release performance
 
-Release on RTX 4070 Ti, 1920 × 1080, 512-block view distance, VSync off,
-2 s warmup and 15 s measured per seed. Times in milliseconds.
+### Paired CPU comparison
 
-| Seed | Frame p95 / p99 | GPU mean / p95 | Terrain / mesh worker means | Arena peak bytes | Frames >33.3 ms |
-|---:|---:|---:|---:|---:|---:|
-| 1337 | 2.499 / 3.003 | 0.902 / 1.225 | 1.410 / 1.571 | 140,180,320 | 2 |
-| 42 | 3.657 / 4.015 | 1.369 / 1.656 | 2.770 / 2.531 | 231,614,960 | 0 |
-| 863251 | 2.450 / 2.763 | 0.811 / 1.074 | 1.500 / 1.870 | 100,272,552 | 0 |
+The v9 generator and test sources came from `99a2d2a` and were built
+separately with the same MSVC Release flags and FastNoise library.
+Both binaries ran `test_terrain --analyze-perf` with defaults, seed 1337.
+Values are nearest-rank p50 / p95 / p99, in ms except for point queries
+(µs). Only 20 iterations contribute to each map p99.
 
-All flights recorded zero staging failures and zero pool rejections.
-These are ordinary streaming routes. The separate center-only CPU sample
-and fixed views exercise known landmarks. First playable frame latency
-was not instrumented for this run.
+| Scenario | N | v9 | v10 |
+|---|---:|---:|---:|
+| Cold chunk | 100 | 1.656 / 2.251 / 2.497 | 1.725 / 2.326 / 2.659 |
+| Warm chunk | 100 | 1.643 / 2.198 / 2.439 | 1.675 / 2.192 / 2.425 |
+| Adjacent, empty | 256 | 1.511 / 1.613 / 1.703 | 1.514 / 1.629 / 1.694 |
+| Adjacent, reused | 256 | 1.510 / 1.603 / 1.635 | 1.523 / 2.236 / 2.306 |
+| Dispersed, empty | 256 | 1.826 / 2.308 / 2.655 | 1.864 / 2.665 / 3.350 |
+| Dispersed, reused | 256 | 1.850 / 2.329 / 2.851 | 1.812 / 2.365 / 2.619 |
+| Biome point, cold | 500 | 30.700 / 47.500 / 67.500 | 30.700 / 47.400 / 63.600 |
+| Biome point, warm | 500 | 4.400 / 5.100 / 5.600 | 4.400 / 5.100 / 5.700 |
+| Dense map, cold | 20 | 9.925 / 10.077 / 10.249 | 9.963 / 10.474 / 13.368 |
+| Dense map, warm | 20 | 9.903 / 10.007 / 10.045 | 9.908 / 12.922 / 13.264 |
+| Tiled zoom 0.1, cold | 20 | 826.338 / 879.762 / 1005.115 | 818.964 / 873.091 / 885.761 |
+| Tiled zoom 0.1, warm | 20 | 819.117 / 872.870 / 901.393 | 816.156 / 855.089 / 855.349 |
+
+The first empty-cache dispersed run exceeded the Phase A soft p95/p99
+targets (2.50/3.00 ms) and stayed below the hard caps (3.10/3.75 ms).
+The reused pass met both targets. The cold median moved by 0.038 ms.
+A single run cannot isolate the cause of the higher tail. Repeated
+resolution near proposals adds work, particularly for structurally rejected
+arches, while the point and interactive map paths bypass the new code.
+
+To examine the tail, five additional pairs alternated v9-first and
+v10-first, keeping chunk settings constant with `--map-size 16 --map-iters 1`
+to shorten the unrelated map phase. Median of the five per-run p50 / p95 /
+p99 values, in ms per chunk.
+
+| Case | v9 | v10 |
+|---|---:|---:|
+| Adjacent, empty | 1.527 / 1.699 / 1.871 | 1.516 / 1.624 / 1.705 |
+| Adjacent, reused | 1.522 / 1.786 / 2.174 | 1.522 / 1.788 / 2.020 |
+| Dispersed, empty | 1.854 / 2.413 / 2.707 | 1.839 / 2.353 / 2.686 |
+| Dispersed, reused | 1.875 / 2.675 / 3.181 | 1.833 / 2.366 / 2.634 |
+
+The analyzer reports unchanged worker caches (78,604 bytes), TLS scratch
+(1,157,624 bytes) and reusable chunk buffers (87,040 bytes). Peak process
+working set was 16.71 MiB for v9 and 16.68 MiB for v10. This process
+measurement is not an allocation trace of individual validations.
+
+### Targeted stress cases
+
+`test_terrain --landmark-perf` runs the four catalog seeds using reusable
+targets. It resets diagnostic caches after discovery and before each cold
+sample. A warm sample immediately repeats the same chunk. The peripheral
+chunk contains X + 40, outside the rock but within the exclusion lookup.
+Late samples passed all nine screens and failed structural validation.
+Concentrated traversal visits 5 × 5 chunks around the first twelve sites
+per seed after one reset per site. Ordinary traversal uses 16 × 16 chunks
+with a stride of 496 blocks per seed.
+
+Two runs, nearest-rank p50 / p95 / p99 in ms per chunk.
+
+| Scenario | N per run | First | Repeat |
+|---|---:|---:|---:|
+| center-cold | 421 | 2.083 / 2.822 / 3.331 | 2.086 / 2.644 / 3.091 |
+| center-warm | 421 | 2.035 / 2.808 / 3.297 | 2.027 / 2.610 / 3.286 |
+| concentrated | 1200 | 2.051 / 2.915 / 3.559 | 2.070 / 2.635 / 2.861 |
+| late-cold | 73 | 2.163 / 2.928 / 3.781 | 2.161 / 2.619 / 3.291 |
+| late-warm | 73 | 2.135 / 3.460 / 3.937 | 2.104 / 2.498 / 2.638 |
+| ordinary | 1024 | 1.866 / 2.625 / 3.162 | 1.885 / 2.588 / 3.161 |
+| periphery-cold | 421 | 2.136 / 2.935 / 3.492 | 2.137 / 2.762 / 3.150 |
+| periphery-warm | 421 | 2.067 / 2.915 / 3.321 | 2.089 / 2.695 / 3.143 |
+
+The five-pair v10 medians meet both dispersed targets. The separate
+four-seed ordinary traversal exceeds the soft targets on both runs but
+stays within the hard caps. It includes more varied terrain and does not
+isolate landmark cost. The paired measurements show no sustained slowdown
+on the matched seed 1337 route. The first late-rejection stress run
+exceeded the ordinary hard-cap reference at p99. Its repeat fell below
+that reference. The strict dispersed limits do not apply to a sequence
+made exclusively of late rejections.
+
+The dispersed targets apply to ordinary streaming. The concentrated,
+center, margin and late samples deliberately force expensive lookups.
+Each intersecting chunk revalidates the same plan without a retained
+cache. This explains why warming the noise caches cannot remove the
+structural work. With 73 late rejections, nearest-rank p99 is the maximum.
+The original PR measured only 494 prequeried centers including allocation
+(1.965 / 2.696 / 3.368 ms). That workload and the new catalog differ.
+
+### Rendering, streaming and startup
+
+Three `ft_vox --seed <seed> --benchmark 15` flights on RTX 4070 Ti,
+1920 × 1080, 512-block distance, immediate presentation, 2 s warmup.
+Times in milliseconds. Each flight had zero staging failures, pool
+rejections and frames over 33.3 ms.
+
+| Seed | Frame p95 / p99 | GPU mean / p95 | Terrain / mesh means | Arena peak bytes |
+|---:|---:|---:|---:|---:|
+| 1337 | 2.685 / 3.059 | 0.929 / 1.237 | 1.589 / 1.845 | 128,464,176 |
+| 42 | 3.278 / 3.793 | 1.295 / 1.562 | 2.133 / 1.841 | 251,938,896 |
+| 863251 | 2.433 / 2.717 | 0.808 / 1.064 | 1.496 / 1.833 | 100,399,000 |
+
+All three stayed below the [Phase A graphical budgets](benchmarks/issue-339-worldgen-v3-baseline.md).
+Compared with the original PR flights, worst frame p95/p99 went from
+3.657/4.015 to 3.278/3.793 ms, worst GPU mean/p95 from 1.369/1.656 to
+1.295/1.562 ms and largest arena from 231.6 to 251.9 MB. These are
+independent flights and do not establish a causal speedup.
+
+A local instrumented executable linked the final Release generator.
+A steady clock started on entry to main and stopped after a successful
+unpaused solo presentation with nonzero indirect command count. The
+probe exited after this frame. Three fresh launches per seed used no
+benchmark warmup and no OS or driver cache flush. Other tests ran on
+the machine. The measurement includes initialization and submission,
+excludes scanout, and has no Phase A numerical threshold.
+
+| Seed | First playable ms, all launches | Median | Indirect commands |
+|---:|---|---:|---:|
+| 1337 | 1616.270, 723.854, 731.231 | 731.231 | 376 |
+| 42 | 767.976, 697.974, 747.515 | 747.515 | 525 |
+| 863251 | 667.709, 662.414, 735.272 | 667.709 | 183 |
+
+The reviewed PR had no startup measurement. There is no comparable v9
+startup or GPU run here. The temporary launch probe is excluded from
+the product.

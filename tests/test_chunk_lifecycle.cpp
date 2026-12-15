@@ -2408,7 +2408,10 @@ int main(int argc, char **argv)
 	// both the greedy mesher and the LOD mesher.
 	// Exercise the arch opening, basalt crest and granite crown as well.
 	for (const glm::ivec3 site : {glm::ivec3(4242, 0, 0), glm::ivec3(1337, -400, 1040),
-								  glm::ivec3(-54321, 1008, 704), glm::ivec3(202607, -496, -448)})
+								  glm::ivec3(-54321, 1008, 704), glm::ivec3(202607, -496, -448),
+								  // Both piers, the outer competition ring and a rotated span.
+								  glm::ivec3(1337, -416, 1040), glm::ivec3(1337, -384, 1040),
+								  glm::ivec3(1337, -352, 1040), glm::ivec3(1337, -3296, -4528)})
 	{
 		MeshResultPool pool;
 		TerrainGenerator bgen(site.x);
