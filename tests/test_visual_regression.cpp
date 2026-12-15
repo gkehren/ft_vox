@@ -3514,7 +3514,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks, bool underground)
+							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks, bool underground, bool exploration)
 {
 	struct BaselineView
 	{
@@ -3596,8 +3596,37 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"transition", 42, {715.5f, 31.5f, -1691.5f}, 0.f, -6.f, 0.37f, 5, "bedding_transition"},
 		{"gallery", 1337, {-70.5f, 37.5f, 49.5f}, 12.f, -4.f, 0.37f, 5, "gallery_junction"},
 	};
+	// P2-03 (PR #373): ordinary-landscape / exploration transect. Every position
+	// is derived from the seed alone, before any observation: the same four-point
+	// transect on four Epic #338 seeds that the phase galleries never used
+	// (4217, 863251 fixed and 9001, 733199 held-out) -
+	//   W0 (0,0) origin, yaw 0     W1 (+512,0) east, yaw 90
+	//   W2 (0,+1024) north, yaw 180   W3 (-1088,-1088) south-west, yaw 0
+	// Each view requests y = 0 so the adaptive camera lifts it to the harness's
+	// standing eye line (sampled surface + 8) with a -8 deg pitch: an ordinary
+	// eye-level landscape, not a hand-picked vista. Capture with
+	// `--camera-mode adaptive` (fixed mode would put the camera underground).
+	const BaselineView explorationViews[] = {
+		{"s4217_spawn_origin", 4217, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_east512", 4217, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_north1024", 4217, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_sw1536", 4217, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_spawn_origin", 863251, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_east512", 863251, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_north1024", 863251, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_sw1536", 863251, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_spawn_origin", 9001, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_east512", 9001, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_north1024", 9001, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_sw1536", 9001, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_spawn_origin", 733199, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_east512", 733199, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_north1024", 733199, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_sw1536", 733199, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+	};
 	const std::span<const BaselineView> kViews = underground
-		? std::span<const BaselineView>(undergroundViews) : landmarks
+		? std::span<const BaselineView>(undergroundViews) : exploration
+		? std::span<const BaselineView>(explorationViews) : landmarks
 		? std::span<const BaselineView>(landmarkViews) : vegetation
 		? std::span<const BaselineView>(vegetationViews) : geology
 		? std::span<const BaselineView>(geologyViews) : hydrology
@@ -3825,7 +3854,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
-	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false, underground = false;
+	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false, underground = false, exploration = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3854,6 +3883,8 @@ int main(int argc, char **argv)
 			hydrology = true;
 		else if (arg == "--worldgen-ecology")
 			ecology = true;
+		else if (arg == "--worldgen-exploration")
+			exploration = true;
 		else if (arg == "--worldgen-baseline")
 			worldgenBaseline = true;
 		else if (arg == "--camera-mode" && i + 1 < argc)
@@ -3952,9 +3983,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground) {
+	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground, exploration); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

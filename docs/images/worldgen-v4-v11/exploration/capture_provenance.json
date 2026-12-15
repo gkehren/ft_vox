@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "generator_version": 11,
+  "validated_revision": "a0872488c4988b50d6ebf32ec5da704bd874b9e6",
+  "captured_from_worktree_sha": "a01b0513710272429bcc35f4be18dd2e40bf2a4b",
+  "tree_sha": "6194a4aa8ee775a1eae64b0590ef3056c90d437b",
+  "build": "Release (MSVC 19.52.37029.0, Visual Studio 18 2026)",
+  "os": "Windows 11 Pro 10.0.26300",
+  "cpu": "AMD Ryzen 7 9800X3D (8C/16T)",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti, driver 621.47 (Vulkan 1.4.357)",
+  "captured_at_utc": "2026-12-15T23:39:33Z",
+  "series": "exploration",
+  "selection_rule": "four waypoints per seed, derived from the seed alone before any capture: W0 (0,0) yaw 0; W1 (+512,0) yaw 90; W2 (0,+1024) yaw 180; W3 (-1088,-1088) yaw 0. Camera requested at y=0 in adaptive mode, which lifts it to the sampled surface + 8 blocks (standing eye line), pitch -8.",
+  "seeds": {
+    "fixed": [
+      4217,
+      863251
+    ],
+    "held_out": [
+      9001,
+      733199
+    ]
+  },
+  "capture_command": "build/tests/Release/ft_vox_visual_tests.exe --worldgen-exploration --camera-mode adaptive --out <dir>",
+  "views_total": 16,
+  "views_captured": 15,
+  "views_failed": 1,
+  "failures": [
+    {
+      "name": "s863251_transect_sw1536",
+      "seed": 863251,
+      "status": "failed",
+      "error": "camera is inside a solid voxel at (-1088,78,-1088) (mode=adaptive)",
+      "camera_voxel": [
+        -1088,
+        78,
+        -1088
+      ],
+      "inside_solid_voxel": true
+    }
+  ],
+  "review_sheet": "exploration_sheet.png",
+  "manifest_sha256": "4609a32126cd965efd92589caa6ea37728284e8029634929972f3fc326c3e4a8"
+}
