@@ -16,6 +16,40 @@ Related: [Phase A baseline & rubric](worldgen-v4-baseline.md) · [performance bu
 
 ---
 
+## 0. Validated revision and evidence status
+
+**Validated revision:** `a087248` on `main` (tree `a380c4e`), the squash-merge of
+PR #368. Generator `11`, save/wire formats and ordinals unchanged. This report was
+assembled across Phases B–J, so every claim below is tagged with the state of its
+evidence instead of being presented as equally fresh:
+
+| State | Meaning |
+| --- | --- |
+| **Measured on the validated revision** | Produced from `a087248` (tree `a380c4e`): the analyzer fixtures, the gate verdicts, §6.1 recapture, §7 benchmarks, §9 suites. |
+| **Historical capture** | Committed evidence produced by an earlier generator build (v3–v10) and kept unchanged for the record. It supports the phase narrative; it is **not** evidence about version 11. |
+| **Not measured** | The protocol has no measurement; a follow-up id is attached (§10.2). |
+| **Awaiting a maintainer decision** | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the GPU tradeoff (§7.2.1), the visual sign-off (§6.2) and the deferrals (§10.2). |
+
+Environment for every number measured on this revision:
+
+| Item | Value |
+| --- | --- |
+| Revision | `a087248` (`main`), tree `a380c4e` — the evidence worktree carried the identical tree |
+| Generator | `TerrainGenerator::kGeneratorVersion = 11` (`src/Chunk/TerrainGenerator.hpp`) |
+| Build | Release, Visual Studio 18 2026, MSVC 19.52.37029.0, 16-worker ThreadPool |
+| OS | Windows 11 Pro 10.0.26300 |
+| CPU | AMD Ryzen 7 9800X3D (8 cores / 16 threads) |
+| GPU / driver | NVIDIA GeForce RTX 4070 Ti, driver 621.47, Vulkan 1.4.357 |
+| Capture settings | `ft_vox_visual_tests --worldgen-<series> --camera-mode fixed`, 640×360, fixed cameras |
+| Benchmark settings | `ft_vox --seed <s> --benchmark 15`: 1920×1080, view 512, front bias 0.3, VSync off, IMMEDIATE, 2 s warmup |
+
+If generation **or** rendering changes after `a087248`, every row tagged "measured on
+the validated revision" must be replayed: the fixtures, the v11 captures and the
+benchmark reports are all stamped with that revision. A doc-only or test-only change
+does not invalidate them.
+
+---
+
 ## 1. What v4 is
 
 v4 replaces v3's independent height/climate/biome noise fields with a layered
@@ -520,26 +554,65 @@ untouched.
 
 ## 6. Visual review
 
-### 6.1 Evidence captured on generator 11
+### 6.1 Evidence provenance
 
-| Gallery | Views | Command | Result |
-| --- | ---: | --- | --- |
-| Final baseline (this PR) | 8 | `ft_vox_visual_tests --worldgen-baseline --camera-mode fixed` | 8/8 success, 0 in solid voxels |
-| Hydrology (Phase E) | 12 | `--worldgen-hydrology` | 12/12 success |
-| Vegetation (Phase G) | 6 | `--worldgen-vegetation` | 6/6 success |
-| Ecology (Phase D) | 5 | `--worldgen-ecology` | 5/5 success |
-| Geology (Phase F) | 4 | `--worldgen-geology` | 4/4 success (2 cameras lifted, §4.3) |
-| Landmarks (Phase H) | 4 | `--worldgen-landmarks` | 4/4 success |
-| Underground (Phase I) | 6 | `--worldgen-underground` | 6/6 success, all below terrain |
+The galleries were captured while five generation versions landed, so this section
+separates **what was recaptured on version 11** from **historical captures kept for
+the record**. The provenance audit found that of the 45 views the earlier draft of
+this section counted, only 14 had a version-11 artifact behind them (`baseline` 8,
+`underground` 6): `vegetation` carried a manifest stamped **9** and `landmarks` one
+stamped **10**, and `hydrology`, `ecology` and `geology` had no manifest at all. The
+whole set was therefore recaptured on the validated revision, one process per series,
+each manifest written by the capture binary itself.
 
-Total **45 in-engine views**, all at 640×360, fixed cameras, occupancy-verified
-(`voxel_ok=true`, `solid=false`), zero capture failures, RTX 4070 Ti. Aggregated: [baseline gallery](images/worldgen-v4-final/baseline_gallery_v4.png),
-[manifest](images/worldgen-v4-final/baseline_views_manifest.json); CPU atlas:
-[macro 268 km²](images/worldgen-v4-final/macro_s1337_origin.png),
-[regional coast](images/worldgen-v4-final/regional_s1337_coast.png). Phase-specific
-galleries are linked from their phase documents.
+**Recaptured on generator 11** — [directory](images/worldgen-v4-v11/):
+
+| Series | Views | Manifest `generator_version` | Failures | In solid voxel | Occupancy verified |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| baseline | 8 | 11 | 0 | 0 | 8/8 |
+| hydrology | 12 | 11 | 0 | 0 | 12/12 |
+| vegetation | 6 | 11 | 0 | 0 | 6/6 |
+| ecology | 5 | 11 | 0 | 0 | 5/5 |
+| geology | 4 | 11 | 0 | 0 | 4/4 |
+| landmarks | 4 | 11 | 0 | 0 | 4/4 |
+| underground | 6 | 11 | 0 | 0 | 6/6 (all below terrain) |
+| **Total** | **45** | — | **0** | **0** | **45/45** |
+
+Each `views_manifest.json` records, per view, the seed, the requested and actual eye,
+the camera voxel, the occupancy check, the medium, yaw/pitch, day time, radius, the
+surface biome and the GPU frame time;
+[`capture_provenance.json`](images/worldgen-v4-v11/capture_provenance.json) adds the
+revision SHA, the tree SHA, the build, OS, CPU, GPU and driver, and the SHA-256 of
+every manifest. Review sheet:
+[v11 recapture sheet](images/worldgen-v4-v11/v11_recapture_sheet.png) (45 tiles).
+
+**Historical captures, unchanged** — they support the phase narratives and are not
+evidence about version 11:
+
+| Gallery | Views | Version at capture | Note |
+| --- | ---: | ---: | --- |
+| [hydrology](images/worldgen-v4-hydrology/) | 12 (+ review pairs) | 6–7 | no manifest |
+| [vegetation](images/worldgen-v4-vegetation/) | 6 | **9** | manifest says 9 |
+| [ecology](images/worldgen-v4-ecology/) | 5 (+10 variants) | 6 | no manifest |
+| [geology](images/worldgen-v4-geology/) | 4 (+4 `_v7` twins, 4 atlases) | 7–8 | no manifest |
+| [landmarks](images/worldgen-v4-landmarks/) | 4 | **10** | manifest says 10 |
+| [baseline sheet](images/worldgen-v4-final/baseline_gallery_v4.png) | 8 | 11 | sheet only, no per-view PNG |
+| [underground](images/worldgen-v4-underground/) | 6 | 11 | manifest says 11 |
+
+The v3 → v4 comparison galleries stay labelled by landscape type, not presented as
+pixel-to-pixel diffs: several cameras moved between versions (§4.5), and the terrain
+these cameras look at changed with the generator.
+
+CPU atlases for the record: [macro 268 km²](images/worldgen-v4-final/macro_s1337_origin.png),
+[regional coast](images/worldgen-v4-final/regional_s1337_coast.png).
 
 ### 6.2 Rubric (Phase A §5.1, 1–5)
+
+> **Status: agent self-assessment, not a human verdict.** The scores below were
+> produced by the implementing agent from the committed captures. The Phase A
+> closure bar requires a human reviewer; until that review happens the six-axis
+> score is a *proposal*, the four `visual_rubric` requirements of §4.4 stay open and
+> the closure contract stays unsatisfied. **Blocking for closure (WG-J7).**
 
 | Axis | Score | Evidence for the score |
 | --- | ---: | --- |
@@ -550,12 +623,14 @@ galleries are linked from their phase documents.
 | 5 · Flora, geology & surface | **3.5** | Composed stands with clearings, age/species variation and mangroves; coherent terracotta strata and five rock provinces. Penalised by **uniformly scattered rock/soil props** on snow and sand (they read as sprinkles) and by sharp snow↔volcanic/desert boundaries. |
 | 6 · Exploration & wonder | **4** | Arches with continuous strata (`landmarks/arch_window`), basalt ridges, granite tors, giant lava chambers, cave lakes and ore veins; rare by construction (10.28 % of 4,096 regions carry a landmark). Not 5: the arch's banding reads slightly constructed and the underground evidence rests on six anchors. |
 
-**Mean 4.0, minimum 3.5** — the Phase A closure bar (mean ≥ 4.0, no axis < 3.5) is
-met on the measured evidence, at the edge rather than comfortably. The reviewer is
-the implementing agent, working from the committed captures and CPU atlas; a human
-artist/player pass is recommended before calling the *aesthetic* goal complete (see
-§10). No red-flag disqualifier was observed: no chunk/region seams, no visible grid
-pattern, no generation-induced water leak, no cliff-locked spawn.
+**Mean 4.0, minimum 3.5 on the agent's reading** — at the edge, not comfortably.
+It is not a human verdict (§6.2 banner) and it does not close the aesthetic goal.
+On the regenerated v11 evidence no red-flag disqualifier is visible in the captures:
+no chunk/region seams, no grid pattern, no generation-induced water leak, no
+cliff-locked spawn (every camera is occupancy-verified outside solid voxels). The
+three artefacts to watch — contour terracing, prop speckle, snow ↔ volcanic/desert
+transitions (§6.3) — remain, and the reviewer decides whether they are disqualifying
+or a v4.x polish item.
 
 ### 6.3 Artifacts worth fixing in a v4.x polish pass
 
@@ -612,15 +687,56 @@ carried since Phase E and are accepted tradeoffs: both stay inside the hard caps
 | Staging failures / pool rejections | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 | pass |
 | Score | 9,758 (S) | 9,928 | 9,857 | 9,917 | 9,917 | — | grade S |
 
-**One budget breach needs explicit acceptance.** Seed `42` — the fully inland,
-mountain-and-forest flight — measures GPU avg **1.92 ms** (repeat 1.84) and p95
-**2.86 ms** against a hard cap of 1.85 / 2.75 ms. Frame pacing is unaffected
-(p95 5.48 ms, p99 6.63 ms, worst frame 22.7 ms; one 77 ms hitch in the repeat, which
-is a streaming transition, not sustained cost). The world simply submits more
-vegetated geometry per frame on that seed (`indirect.commands.peak` 10,268 vs the
-v3 median 10,212, arena 254 MB vs 201 MB). Options: accept the +0.7 ms on the
-densest seed, or land a forest-instance/LOD budget in the renderer (WG-J6). It is
-recorded here as **not resolved**, with all three seeds measured.
+**Seed 42 was the one budget question.** The table above is the historical
+campaign (same machine, same GPU): seed `42` — the fully inland, mountain-and-forest
+flight — measured GPU avg **1.92 ms** (repeat 1.84) and p95 **2.86 ms** against a
+hard cap of 1.85 / 2.75 ms, i.e. **+0.07 ms on the average and +0.11 ms on p95**, not
++0.7 ms as an earlier draft of this paragraph said. Frame pacing was unaffected
+(p95 5.48 ms, p99 6.63 ms, worst frame 22.7 ms; one 77 ms hitch in the repeat, treated
+as a streaming transition and never attributed). §7.2.1 replays the measurement on
+the validated revision.
+
+#### 7.2.1 Seed-42 repetitions on the validated revision (WG-J6)
+
+Six passes, `ft_vox --seed <s> --benchmark 15`, identical settings, one process after
+another on revision `a087248`; reports kept verbatim under
+[`docs/benchmarks/worldgen-v4-wg-j6/`](benchmarks/worldgen-v4-wg-j6/).
+
+| Pass | Seed | GPU avg / p95 | Frame avg | p95 / p99 | Worst frame | >33.3 ms | TerrainGen | MeshBuild | Chunks | `indirect.peak` | Arena peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 · first process | 42 | **1.499 / 1.821** | 1.838 | 3.734 / 4.093 | 4.63 | 0 | 1.95 | 1.96 | 2,561 | 11,900 | 318 MB |
+| 2 · warm | 42 | **1.468 / 1.825** | 1.831 | 3.744 / 4.221 | 25.28 | 0 | 2.01 | 2.06 | 2,566 | 11,992 | 321 MB |
+| 3 · warm | 42 | **1.459 / 1.807** | 1.787 | 3.631 / 3.961 | 5.07 | 0 | 1.92 | 1.93 | 2,614 | 11,976 | 324 MB |
+| 4 · view switch → 1024 | 42 | **2.135 / 3.217** | 2.617 | 6.563 / 7.602 | 9.36 | 0 | 1.96 | 1.94 | 9,575 | 40,338 | 1,166 MB |
+| 5 · control | 1337 | 0.932 / 1.223 | 1.223 | 2.426 / 2.695 | 4.57 | 0 | 1.17 | 1.34 | 3,445 | 9,269 | 191 MB |
+| 6 · control | 863251 | 0.793 / 0.994 | 1.082 | 2.127 / 2.391 | 2.79 | 0 | 1.11 | 1.35 | 3,766 | 7,644 | 156 MB |
+
+What this says, and what it does not:
+
+- **The cap is not breached at the benchmark's own settings.** Three repetitions of
+  the seed-42 flight measure GPU **1.459–1.499 ms** average and **1.807–1.825 ms**
+  p95, all under 1.85 / 2.75. The phase-J 1.92 / 2.86 did **not** reproduce. The
+  difference between the two campaigns is **not explained** by anything recorded
+  here — same GPU, same settings per the report header — so the historical figures
+  stay historical and are not rewritten.
+- **One scenario does exceed it:** the one-shot view-distance switch to 1024 at 25 %
+  of the measurement (pass 4) reaches 2.135 / 3.217 with 9,575 chunks, 40,338
+  indirect commands and a 1.17 GB arena. That is a different, deliberately harsh
+  scenario, not the default benchmark; it stays a renderer follow-up rather than a
+  v4 blocker.
+- **Frame pacing is unchanged in every pass** (0 frames > 33.3 ms). The 77 ms hitch
+  from phase J did not reproduce; the worst frame observed is a single 25.28 ms
+  event in pass 2, with no phase attribution, so no cause is claimed.
+- **Dense-forest meshing cost** (a Phase G deferral, §10.3): MeshBuild averages
+  1.93–2.06 ms/job on seed 42 versus 1.34–1.35 ms on the 1337/863251 controls, and
+  the emitted opaque geometry peaks at **72–73 M vertices** on seed 42 against 25 M
+  on 1337 — the vegetated world really does submit ~3× the geometry, which is what
+  the historical GPU reading reacted to.
+- **Proposed decision:** no derogation is requested at the benchmark's settings; the
+  cap stays as written, and the 1024-switch scenario is tracked as a renderer item.
+  The maintainer can instead accept the historical +0.07 / +0.11 ms as a stable
+  tradeoff for seed 42. Either way this needs an explicit line in the closure
+  comment (§10.4).
 
 `--benchmark` flies a scripted path, so cross-version deltas also include eight
 merged engine changes since the v3 capture; the CPU-side worldgen numbers in §7.1
@@ -674,10 +790,31 @@ generation are asserted inside `TerrainGeneration` (chunk/core/shell parity,
 reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) and
 `WorldgenAnalyzer` (canonical field fingerprints).
 
+### 9.1 Re-executed on the validated revision (`a087248`)
+
+| Command | Result |
+| --- | --- |
+| `python tests/test_worldgen_targets.py` | 65/65 OK |
+| `python tests/test_worldgen_contact_sheet.py` | 11/11 OK |
+| `python tests/test_worldgen_comparator.py` | 26/26 OK |
+| `python tests/test_worldgen_geography.py` | 3/3 OK |
+| `python tests/test_worldgen_relief.py` | 6/6 OK |
+| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
+| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
+| `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
+| `ctest --test-dir build -C Release -R Worldgen` | 8/8 passed |
+| `ctest --test-dir build -C Release -R "Worldgen|TerrainGeneration|CoreIncludeGuard"` | 10/10 passed |
+| `ctest --test-dir build -C Release -j 4` | 81 passed, 2 skipped, 1 failed of 84 — the failure is `VisualRegression` (31/35 scenes, stale goldens, §10.2) |
+
+Linux and macOS were **not** exercised for this revision.
+
+### 9.2 The gate itself
+
 The gate itself is exercised by `python tests/worldgen_analyzer.py targets` on the
 committed reference summary (`exit 0`) and on the v3 summary (`exit 2`, incomplete),
-by `python tests/test_worldgen_targets.py` (43 tests: protocol completeness, biome
-coverage validation, objective/band semantics, document validation, exit codes) and
+by `python tests/test_worldgen_targets.py` (65 tests: protocol completeness, biome
+coverage validation, objective/band semantics, guard/audit mapping, document
+validation, exit codes) and
 by `python tests/test_worldgen_contact_sheet.py` (11 tests: 7–12 layer packing). The
 v3→v4 A/B run stays available and partial, and a regression test pins that partial
 mode reports a lost window, perf seed or aggregate bucket instead of hiding it. Cross-platform: the full matrix
@@ -688,8 +825,10 @@ here, and that is recorded as a limitation rather than claimed.
 
 ## 10. Limitations and tracked follow-ups
 
-1. **GPU hard cap on the densest seed** (§7.2) — needs either explicit acceptance
-   or a renderer-side geometry budget. **WG-J6**.
+1. **GPU on the densest seed** (§7.2.1) — the historical +0.07 / +0.11 ms over the
+   cap did **not** reproduce in three repetitions on the validated revision; the
+   view-distance-switch scenario does exceed it. Decision requested: accept the
+   historical tradeoff, or track the switch scenario as a renderer item. **WG-J6**.
 2. **Terracing and prop speckle** (§6.3) — the two visual artifacts behind the 3.5
    scores; a v4.x tuning pass. **WG-J1**.
 3. **Ocean share unchanged** (§4.2) — the world is still ~76–80 % land at macro
@@ -710,18 +849,79 @@ here, and that is recorded as a limitation rather than claimed.
    (walkability); only an all-land slope distribution is emitted, and land-dominated
    windows are not a plains proxy. Needs a per-biome (or explicitly lowland-selected)
    slope population. **WG-J9**.
-9. **Human visual sign-off** — the rubric in §6.2 was scored by the implementing
-   agent from committed captures; an artist/player pass should confirm the 4.0/3.5.
-   The four `visual_rubric` requirements of §4.4 stay open until then, and so does
-   the §4.4 `Closure contract` line.
-   **WG-J7** also owns the 31 stale `VisualRegression` goldens: they must be
-   regenerated with `--update-references` in one reviewed commit after that pass,
-   together with `docs/images/worldgen-v3-baseline/fixed_camera_views_v3.png`'s v4
-   counterpart.
+9. **Human visual sign-off (WG-J7)** — the rubric in §6.2 is an agent
+   self-assessment, not a human verdict. All 45 views have now been recaptured on
+   version 11 (§6.1) with machine-written manifests, so the reviewer has version-11
+   evidence to score. The four `visual_rubric` requirements of §4.4 stay open until
+   that review, and so does the `Closure contract` line. **WG-J7** also owns the 31
+   stale `VisualRegression` goldens: they are not regenerated here, and they must be
+   regenerated with `--update-references` in one reviewed commit **after** the human
+   pass approves the images.
 10. **Cross-platform execution** — Linux/macOS were not built or tested for this
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
-   engine changes since the v3 capture; only §7.1 isolates worldgen cost.
+    engine changes since the v3 capture; only §7.1 isolates worldgen cost.
+
+### 10.1 The ten relaxed thresholds — decision sheet
+
+Each row quotes the Phase A §4 bar, the value measured at closure (fixed / held-out
+where both exist) and the band the gate enforces today. **None of them is approved**;
+the numeric gate passing is not an approval. Proposed wording, to be settled by the
+maintainer:
+
+| Entry | Original bar | Measured (fixed / ho) | Enforced band | Gap | Proposed |
+| --- | --- | --- | --- | --- | --- |
+| `land_ocean_share` | 55–72 % | 76.34 / 79.59 % | 72–82 % | +4.3 / +7.6 pp | **identity decision (WG-J2)** |
+| `ocean_share` | 28–45 % | 20.80 / 16.89 % | 14–28 % | −7.2 / −11.1 pp | **identity decision (WG-J2)** |
+| `macro_components_per_km2` | ≤ 25 | 25.94 / 25.44 | ≤ 27 | +0.94 / +0.44 | accept (inland fragmentation) |
+| `macro_single_sample_speck` | ≤ 30 % | 52.99 / 54.10 % | ≤ 56 % | +23 / +24 pp | accept, WG-J3 to fix labels |
+| `regional_effective_biomes_held_out` | 5–10 | 10.30 | 4–12 | +0.30 | accept (diversity overshoot) |
+| `land_height_p95` | 125–150 Y | 122 / 123 Y | 115–130 Y | −3 / −2 Y | accept (tail carries the drama) |
+| `land_above_160` | 1.5–5.0 % | 1.09 / 1.31 % | 0.8–5.0 | −0.41 / −0.19 pp | accept, revisit with WG-J2 |
+| `local_slope_p95` | 1.5–3.5 b/b | **1.50** / 1.00 | 1.0–3.5 | 0 / −0.5 | accept (fixed back on the bar) |
+| `cave_air_volume` | 12–18 % | 18.29 / **17.58** % | 10–19 | +0.29 / 0 | accept (connected galleries) |
+| `desert_share` | 3–8 % | **3.69** / 2.83 % | 2.5–8.0 | 0 / −0.17 pp | accept (ho slightly low) |
+
+The two land/ocean rows are the ones that change the identity of the world rather
+than tune a metric: they are marked as decisions, not as small gaps. Every other row
+is a metric-level tradeoff whose follow-up would restore the original bar.
+
+### 10.2 Four statuses for the §4 requirements
+
+| Status | Requirements |
+| --- | --- |
+| **Demonstrated** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
+| **Deviation to accept or reject** | the 10 rows of §10.1 |
+| **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) |
+| **Blocking** | the human six-axis visual verdict (§6.2, **WG-J7**), and the `VisualRegression` goldens until that verdict approves them |
+
+The gate and this table must agree: `Numeric gate: PASS` with
+`Closure contract: NOT satisfied` is the expected state until the deviations and the
+deferrals are decided and the human verdict exists. Nothing in this report upgrades a
+deferral to a demonstration.
+
+### 10.3 Phase G measurements deferred to Phase J
+
+Issue #348 recorded three Phase G deferrals. Their status on the validated revision:
+
+| Deferral | Status | Evidence / gap |
+| --- | --- | --- |
+| Standalone v8 vs v9 mesh throughput and vertex/index buffers on dense forest windows | **partially covered** | No v8/v9 binary exists in the tree any more; the *absolute* v11 cost is measured instead: MeshBuild 1.93–2.06 ms/job and 72–73 M opaque vertices on seed 42 vs 1.34–1.35 ms and 25 M on 1337 (§7.2.1). A true v8-vs-v9 replay needs rebuilding both historical commits and is **not reproducible from the current tree** — recorded, not inferred. |
+| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **covered** | Pass 4 of §7.2.1: same seed, view distance switched to 1024 at 25 % — 9,575 chunks, 4,506 draws, 40,338 indirect commands, 2.135 / 3.217 ms GPU, 1.17 GB arena. |
+| Full cross-version comparative visual calibration across the integrated biome suites | **partially covered** | The v11 recapture (§6.1) gives the integrated suites on the final generator; the cross-version comparison exists only as the historical galleries, labelled by landscape type, and needs the human pass (§6.2) to be scored. |
+
+### 10.4 Decision requested from the maintainer
+
+One block, in this order: (1) accept or reject the ten thresholds of §10.1, naming
+the two identity rows separately; (2) approve or reject the four deferrals of §10.2,
+now tracked as #369 (WG-J4), #370 (WG-J5), #371 (WG-J8) and #372 (WG-J9) with their
+expected outcomes and acceptance criteria; (3) rule on the GPU item of
+§7.2.1 (no derogation requested at the benchmark's settings — confirm, or accept the
+historical +0.07 / +0.11 ms); (4) score the six axes of §6.2 on the v11 captures and
+decide whether the 31 stale `VisualRegression` goldens may be regenerated, in which
+case that regeneration lands as its own commit after the approval; (5) confirm the
+validated SHA `a087248` is the one to close on. Until (1)–(4) are answered, #348
+stays open and this report intentionally does not say the contract is satisfied.
 
 ---
 
@@ -736,5 +936,7 @@ here, and that is recorded as a limitation rather than claimed.
 | Target gate tests | `tests/test_worldgen_targets.py` |
 | Re-anchored in-engine gallery | `tests/test_visual_regression.cpp` (`baselineViews`, `geologyViews`) |
 | CI gates | `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB` in `tests/CMakeLists.txt` |
+| v11 recapture (45 views, 7 manifests, provenance) | `docs/images/worldgen-v4-v11/` |
+| WG-J6 seed-42 repetitions (6 reports) | `docs/benchmarks/worldgen-v4-wg-j6/` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |
