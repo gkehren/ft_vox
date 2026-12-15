@@ -263,6 +263,19 @@ public:
   static constexpr size_t kMaxTileDensePoints = 132 * 132;
   static constexpr size_t kBiomeRegionScratchFields = 10;
 
+  // Arch structural screen of validateArch() (Phase H): 2 * pier + 1 by 21
+  // canonical columns, sampled through getSurfaceContextRegion(), whose dense
+  // domain adds kSurfaceContextHalo on every side. Pinned against pier and
+  // depth in TerrainGenerator.cpp.
+  static constexpr int kArchScreenWidth = 33;
+  static constexpr int kArchScreenDepth = 21;
+  static constexpr int kSurfaceContextHalo = 3;
+  static constexpr size_t kArchScreenPoints =
+      static_cast<size_t>(kArchScreenWidth) * static_cast<size_t>(kArchScreenDepth);
+  static constexpr size_t kArchScreenDensePoints =
+      static_cast<size_t>(kArchScreenWidth + 2 * kSurfaceContextHalo) *
+      static_cast<size_t>(kArchScreenDepth + 2 * kSurfaceContextHalo);
+
   // Scratch working set for one getBiomeRegion() call. Owned by the caller
   // so heavy capacity is not retained indefinitely inside TerrainGenerator's
   // shared thread-local chunk buffers. Reuse one scratch per producer job
@@ -303,6 +316,27 @@ public:
     // scratch outside getBiomeRegion().
     void trimOversizedCapacity();
   };
+
+  // Phase H (#346) landmark memory accounting. These describe the arch
+  // structural screen without changing it, and stay separate from
+  // generationScratchBytes() so historical TLS figures remain comparable:
+  //
+  //   fixed      sizeof(GenBuffers), the per-thread block chunk generation
+  //              always holds (reported by generationScratchBytes()).
+  //   retained   capacity a region scratch keeps between calls, bounded per
+  //              field by min(retainedPointsCap, kMaxDenseDomainPoints).
+  //   transient  one arch screen's one-call temporaries, released on return.
+  //
+  // The arch screen contributes landmarkRegionDenseBytes() to the internal
+  // thread-local scratch (retained, still inside the retention bound) and
+  // landmarkTransientBytes() per call (never retained).
+  static size_t regionScratchBytes(const BiomeRegionScratch &scratch);
+  static size_t threadRegionScratchBytes();
+  static size_t landmarkTransientBytes();
+  static constexpr size_t landmarkRegionDenseBytes()
+  {
+    return kArchScreenDensePoints * kBiomeRegionScratchFields * sizeof(float);
+  }
 
   // Counters describing how a getBiomeRegion() call was executed.
   struct BiomeRegionStats

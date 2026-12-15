@@ -5633,6 +5633,66 @@ static void testRegionalLandmarks()
 }
 
 
+static void testLandmarkScratchAccounting()
+{
+	// P3-01 (#346): the arch structural screen reports its retained growth and
+	// its one-call temporaries apart from the fixed TLS block, so the per-worker
+	// balance is additive while generationScratchBytes() stays comparable.
+	CHECK(TerrainGenerator::kArchScreenWidth == 33 &&
+			  TerrainGenerator::kArchScreenDepth == 21 &&
+			  TerrainGenerator::kArchScreenPoints == 33 * 21,
+		  "arch screen stays 33 x 21 canonical columns");
+	CHECK(TerrainGenerator::kArchScreenDensePoints == 39 * 27,
+		  "arch screen dense domain adds the 3-block surface-context halo");
+	CHECK(TerrainGenerator::landmarkRegionDenseBytes() == 42120,
+		  "retained growth per arch screen is 42,120 B");
+	CHECK(TerrainGenerator::landmarkRegionDenseBytes() <=
+			  TerrainGenerator::kMaxTileDensePoints *
+				  TerrainGenerator::kBiomeRegionScratchFields * sizeof(float),
+		  "retained growth stays inside the generic retention bound");
+
+	// Transient side: the SurfaceContext vector plus the three connectivity
+	// arrays, all sized to the same column count and all released on return.
+	const size_t perColumn = sizeof(TerrainGenerator::SurfaceContext) +
+							 2 * sizeof(int) + sizeof(bool) + sizeof(int);
+	CHECK(TerrainGenerator::landmarkTransientBytes() ==
+			  TerrainGenerator::kArchScreenPoints * perColumn,
+		  "transient accounting covers contexts and connectivity arrays");
+	CHECK(TerrainGenerator::landmarkTransientBytes() == 83853,
+		  "transient footprint per arch screen is 83,853 B");
+	std::cout << "landmark scratch: transient=" << TerrainGenerator::landmarkTransientBytes()
+			  << " B (" << sizeof(TerrainGenerator::SurfaceContext) << " B/context), retained="
+			  << TerrainGenerator::landmarkRegionDenseBytes() << " B, fixed TLS="
+			  << TerrainGenerator::generationScratchBytes() << " B\n";
+
+	// A fresh worker thread starts with no retained region scratch. Resolving
+	// the known seed 1337 arch runs one structural screen, which grows the
+	// internal scratch by at least the dense arch fields and must leave it
+	// inside the retention bound: the scratch is reused, never re-allocated
+	// per call, and the transients above are not part of it.
+	std::atomic<bool> emptyStart{false}, grew{false}, bounded{false}, reused{false};
+	std::thread worker([&] {
+		emptyStart = TerrainGenerator::threadRegionScratchBytes() == 0;
+		TerrainGenerator gen(1337);
+		bool late = false;
+		const auto plan = TerrainVegetationTestAccess::resolve(gen, -2, 3, late);
+		CHECK(plan && plan->family == TerrainGenerator::Landmark::Family::Arch && !late,
+			  "known seed 1337 arch survives the structural screen");
+		const size_t after = TerrainGenerator::threadRegionScratchBytes();
+		grew = after >= TerrainGenerator::landmarkRegionDenseBytes();
+		bounded = after <= TerrainGenerator::kMaxTileDensePoints *
+							   TerrainGenerator::kBiomeRegionScratchFields * sizeof(float);
+		bool again = false;
+		TerrainVegetationTestAccess::resolve(gen, -2, 3, again);
+		reused = TerrainGenerator::threadRegionScratchBytes() == after;
+	});
+	worker.join();
+	CHECK(emptyStart.load(), "a fresh worker holds no retained region scratch");
+	CHECK(grew.load(), "the arch screen grows the thread-local region scratch");
+	CHECK(bounded.load(), "the retained growth stays inside the retention bound");
+	CHECK(reused.load(), "a second screen reuses the retained capacity");
+}
+
 static int landmarkSurvey(bool audit)
 {
 	using Clock = std::chrono::steady_clock;
@@ -5767,6 +5827,7 @@ int main(int argc, char **argv)
 	testBiomeRegionDeterminism();
 	testBiomeRegionDenseTiledEquivalence();
 	testBiomeRegionScratchRetention();
+	testLandmarkScratchAccounting();
 	testBiomeRegionExtremeGridGuard();
 	testBiomeMapGridMatchesPointQueries();
 	testBiomeRegionMultiStepAndZoomConsistency();

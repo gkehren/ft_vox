@@ -2540,7 +2540,7 @@ bool TerrainGenerator::getSurfaceContextRegionTile(const BiomeRegionGrid &grid,
                                                    const BiomeCancelCheck &shouldCancel,
                                                    BiomeRegionStats *outStats) const
 {
-  return sampleRegionTileImpl<3>(
+  return sampleRegionTileImpl<kSurfaceContextHalo>(
       grid, tile, outContexts, scratch, shouldCancel, outStats,
       [this](const TerrainColumnBuffers &buffers, int idx, int stride, int x, int z) {
         return evaluateSurfaceContextAt(buffers, idx, stride, x, z);
@@ -2807,6 +2807,24 @@ inline TextureType logTypeForBiome(BiomeType biome, uint32_t h)
 
 size_t TerrainGenerator::generationScratchBytes() { return sizeof(GenBuffers); }
 
+size_t TerrainGenerator::regionScratchBytes(const BiomeRegionScratch &scratch)
+{
+  // Capacity, not size: the retained side is what stays mapped between calls.
+  size_t points = 0;
+  for (const std::vector<float> *field :
+       {&scratch.temperature, &scratch.humidity, &scratch.weirdness,
+        &scratch.river, &scratch.continental, &scratch.erosion,
+        &scratch.peaksValleys, &scratch.ridge, &scratch.height,
+        &scratch.erosionTemp})
+    points += field->capacity();
+  return points * sizeof(float);
+}
+
+size_t TerrainGenerator::threadRegionScratchBytes()
+{
+  return regionScratchBytes(s_biomeRegionScratch);
+}
+
 // No readback of decorated voxels for cross-column decisions.
 struct TerrainGenerator::VegHaloCtx
 {
@@ -2915,6 +2933,18 @@ struct ArchColumn
 };
 
 constexpr int pier = 16;
+static_assert(2 * pier + 1 == TerrainGenerator::kArchScreenWidth,
+              "arch screen width must match the pier span");
+static_assert(TerrainGenerator::kArchScreenDepth == 21,
+              "arch screen depth must match the +-10 column window");
+// The arch screen always takes the dense path: no tiling, no point fallback.
+static_assert(TerrainGenerator::kArchScreenDensePoints <=
+                  TerrainGenerator::kMaxDenseDomainPoints,
+              "arch screen dense domain must stay inside the single-pass bound");
+// 1,053 points x 10 float fields: the retained growth one arch screen asks
+// the thread-local region scratch for (quoted in docs/worldgen-v4-landmarks.md).
+static_assert(TerrainGenerator::landmarkRegionDenseBytes() == 42120,
+              "arch screen retained growth must stay pinned");
 
 // Only the span between the piers may overhang. Outlying talus and the
 // two end sections always grow directly from a dry, solid base.
@@ -2936,7 +2966,7 @@ bool TerrainGenerator::validateArch(const Landmark &p) const
   // Resolve the structural rectangle once in world space. Odd grid sizes
   // need a half-block offset. The query owns scratch separate from the
   // in-flight chunk and never recurses into voxel generation.
-  constexpr int width = 2 * pier + 1, depth = 21;
+  constexpr int width = kArchScreenWidth, depth = kArchScreenDepth;
   const int sx = p.swapped() ? depth : width, sz = p.swapped() ? width : depth;
   const BiomeRegionGrid grid{{float(p.x) + 0.5f, float(p.z) + 0.5f}, 1.f, sx, sz};
   std::vector<SurfaceContext> surface;
@@ -2996,6 +3026,19 @@ bool TerrainGenerator::validateArch(const Landmark &p) const
   for (int i = 0; i < width * depth; ++i)
     if (!seen[i] && columns[i].bottom <= columns[i].top) return false;
   return true;
+}
+
+size_t TerrainGenerator::landmarkTransientBytes()
+{
+  // One arch screen, all released on return: the SurfaceContext vector of the
+  // canonical grid, its interval array, and the flood-fill visited/queue
+  // arrays. The dense float fields the query asks the region scratch for are
+  // the retained side - landmarkRegionDenseBytes() and
+  // threadRegionScratchBytes() report those. Vector capacity may exceed the
+  // element count on a recycled vector; validateArch() builds a fresh one.
+  return kArchScreenPoints *
+         (sizeof(SurfaceContext) + sizeof(ArchColumn) + sizeof(bool) +
+          sizeof(int));
 }
 
 bool TerrainGenerator::Landmark::reserves(int wx, int wz, int reach) const

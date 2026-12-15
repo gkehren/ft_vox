@@ -105,8 +105,12 @@ costs one hash and a bounds test. Nearby proposals require at most nine
 7 × 7 screening queries, one at a time. Only surviving arch candidates
 add one dense query of 693 contexts with a three-column erosion/slope halo
 and three fixed arrays of 693 entries (intervals, visited flags and queue).
-Scratch is local to the call. There is no retained plan cache, neighbor
-fetch or increase to the 56 × 56 vegetation window.
+The 693 contexts and the three arrays are transient: they are released when
+the screen returns. The ten dense float fields behind the query are not.
+They come from the internal thread-local region scratch, which is reused
+across calls and bounded by the retention contract above.
+There is no retained plan cache, neighbor fetch or increase to the
+56 × 56 vegetation window.
 
 ## In-engine review
 
@@ -215,10 +219,43 @@ p99 values, in ms per chunk.
 | Dispersed, empty | 1.854 / 2.413 / 2.707 | 1.839 / 2.353 / 2.686 |
 | Dispersed, reused | 1.875 / 2.675 / 3.181 | 1.833 / 2.366 / 2.634 |
 
-The analyzer reports unchanged worker caches (78,604 bytes), TLS scratch
-(1,157,624 bytes) and reusable chunk buffers (87,040 bytes). Peak process
-working set was 16.71 MiB for v9 and 16.68 MiB for v10. This process
+The analyzer reports unchanged worker caches (78,604 bytes), fixed TLS
+scratch (1,157,624 bytes) and reusable chunk buffers (87,040 bytes). Peak
+process working set was 16.71 MiB for v9 and 16.68 MiB for v10. This process
 measurement is not an allocation trace of individual validations.
+
+### Per-worker memory of the arch screen
+
+`generationScratchBytes()` deliberately keeps reporting `sizeof(GenBuffers)`
+alone, so the figures above stay comparable across phases. It does not cover
+the dynamic region scratch the structural screen grows, so the worker balance
+is reported in three separate classes:
+
+| Class | Reported by | Lifetime | One arch screen |
+|---|---|---|---:|
+| Fixed TLS | `generationScratchBytes()` | thread lifetime | 1,157,624 B (unchanged) |
+| Retained | `threadRegionScratchBytes()` | reused across calls, bounded | +42,120 B |
+| Transient | `landmarkTransientBytes()` | released on return | 83,853 B |
+| Plan cache | — | none | 0 B |
+
+The retained growth is the dense side of the query: 39 × 27 = 1,053 points
+on the ten float fields, i.e. the 33 × 21 grid plus the 3-block
+surface-context halo, at 1,053 × 10 × 4 = 42,120 B. The scratch keeps that
+capacity instead of returning it to the allocator, so a worker thread that
+ran no other region query holds 1,157,624 + 42,120 = 1,199,744 B of scratch
+after validating an arch. The retention contract still caps that scratch at
+132² points per field, i.e. 132² × 10 × 4 = 696,960 B in total, the tiled
+bound of the [Phase A budget](benchmarks/issue-339-worldgen-v3-baseline.md).
+The worst case is therefore 1,157,624 + 696,960 = 1,854,584 B plus the
+transient peak, and the Epic #338 budgets are unchanged.
+
+The transient side is per call and never retained: 693 `SurfaceContext`
+entries at 108 B (74,844 B), 693 intervals at 8 B (5,544 B), 693 visited
+flags (693 B) and the 693-entry flood-fill queue at 4 B (2,772 B), for
+83,853 B. Vector capacity can exceed the element count on a recycled vector;
+`validateArch()` builds a fresh one per call, so the figure is exact there.
+Neither class is a lookaside cache: nothing is keyed and no plan survives
+the call.
 
 ### Targeted stress cases
 
