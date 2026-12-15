@@ -509,6 +509,32 @@ add_test(NAME WorldgenGeography
 add_test(NAME WorldgenRelief
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_relief.py)
 
+# Phase J (#348): the Epic #338 v4 target-range gate and the committed v4
+# reference summary. Both run off committed JSON only (no generation), so they
+# stay sub-second and never require a GPU.
+add_test(NAME WorldgenTargets
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_targets.py)
+# The contact-sheet packer must keep 7-12 map layers readable (Phase J review):
+# no map painted under the metrics panel and the historical 7-layer geometry
+# unchanged. Synthesises its own PNGs, so it needs no analyzer run.
+add_test(NAME WorldgenContactSheet
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_contact_sheet.py)
+add_test(NAME WorldgenV4TargetReport
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/worldgen_analyzer.py targets
+            ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v4-baseline.json
+            --targets ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v4-targets.json)
+# The v3 report predates the Phase E water metrics and the Phase J aggregates, so
+# the cross-version run is explicitly partial: it validates window identity
+# (center/size/step/seeds/groups) and produces the diff artifact. Strict
+# structural validation of the v4 summary itself is covered by
+# `test_committed_v4_fixture_is_structurally_valid` and `WorldgenV4TargetReport`.
+add_test(NAME WorldgenV3ToV4AB
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/worldgen_analyzer.py compare
+            ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v3-baseline.json
+            ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v4-baseline.json
+            --allow-partial
+            --out ${CMAKE_CURRENT_BINARY_DIR}/worldgen-v3-to-v4-ab.md)
+
 # ---------------------------------------------------------------------------
 # Biome map generation: lifetime safety, cancellation, stale result rejection
 # ---------------------------------------------------------------------------
