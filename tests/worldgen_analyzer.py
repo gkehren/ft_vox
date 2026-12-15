@@ -2756,6 +2756,12 @@ def _validate_target_entry(
             f"{ctx}: unknown role {_short_repr(role)} "
             f"(expected one of {sorted(VALID_TARGET_ROLES)})"
         )
+    elif role == "regression_guard" and not documented:
+        errs.append(
+            f"{ctx}: 'role': 'regression_guard' is only valid in 'documented_changes'; a guard "
+            "cannot demonstrate a Phase A §4 objective, so it must never be gated as a required "
+            "target"
+        )
     if not isinstance(entry.get("unit", ""), str):
         errs.append(f"{ctx}: 'unit' must be a string")
     if kind == "biome_coverage":
@@ -2881,6 +2887,7 @@ def _validate_target_document(doc: Any) -> None:
         audit = []
 
     owners: dict[str, bool] = {}
+    entry_by_id: dict[str, dict[str, Any]] = {}
     for entries, is_change in ((targets, False), (documented, True)):
         for idx, entry in enumerate(entries):
             section = "documented change" if is_change else "target"
@@ -2891,6 +2898,8 @@ def _validate_target_document(doc: Any) -> None:
                 errs.append(f"targets: duplicate id '{tid}' (used by both sections or twice)")
             else:
                 owners[tid] = is_change
+                if isinstance(entry, dict):
+                    entry_by_id[tid] = entry
 
     audited: dict[str, str] = {}
     seen_audit_ids: set[str] = set()
@@ -2959,6 +2968,11 @@ def _validate_target_document(doc: Any) -> None:
                 raw = entry.get(key)
                 if not isinstance(raw, str) or not raw.strip():
                     errs.append(f"{ctx}: 'methodology_unresolved' needs '{key}'")
+            if not refs:
+                errs.append(
+                    f"{ctx}: 'methodology_unresolved' must reference the regression guard(s) "
+                    "whose objective it cannot demonstrate"
+                )
         if status == "visual_rubric":
             axis = entry.get("rubric_axis")
             if not _is_int(axis) or not 1 <= axis <= 6:
@@ -2966,29 +2980,28 @@ def _validate_target_document(doc: Any) -> None:
                     f"{ctx}: 'visual_rubric' needs a 'rubric_axis' between 1 and 6 "
                     "(docs/worldgen-v4-baseline.md §5.1)"
                 )
-        if status in {"documented_change", "pending_approval", "methodology_unresolved"}:
-            for ref in refs:
-                change = next(
-                    (e for e in documented if isinstance(e, dict) and e.get("id") == ref), None
+        for ref in refs:
+            ref_entry = entry_by_id.get(ref)
+            if not isinstance(ref_entry, dict):
+                continue
+            is_guard = ref_entry.get("role", "target") == "regression_guard"
+            # P3-01: the mapping is bidirectional and section agnostic, so a guard
+            # cannot be smuggled in under another audit status (required included).
+            if is_guard and status != "methodology_unresolved":
+                errs.append(
+                    f"{ctx}: '{ref}' is a regression guard, so the requirement it serves "
+                    f"must be audited as 'methodology_unresolved' (got '{status}')"
                 )
-                if not isinstance(change, dict):
-                    continue
-                is_guard = change.get("role", "target") == "regression_guard"
-                if status == "documented_change" and change.get("requires_approval") is True:
-                    errs.append(
-                        f"{ctx}: '{ref}' relaxes an agreed threshold, so it must be audited as "
-                        "'pending_approval', not 'documented_change'"
-                    )
-                if status == "methodology_unresolved" and not is_guard:
-                    errs.append(
-                        f"{ctx}: '{ref}' is audited as methodology_unresolved but its role is "
-                        "not 'regression_guard'"
-                    )
-                if is_guard and status != "methodology_unresolved":
-                    errs.append(
-                        f"{ctx}: '{ref}' is a regression guard, so the requirement it serves "
-                        "must be audited as 'methodology_unresolved'"
-                    )
+            if status == "methodology_unresolved" and not is_guard:
+                errs.append(
+                    f"{ctx}: '{ref}' is audited as methodology_unresolved but its role is "
+                    f"{_short_repr(ref_entry.get('role', 'target'))}, not 'regression_guard'"
+                )
+            if status == "documented_change" and ref_entry.get("requires_approval") is True:
+                errs.append(
+                    f"{ctx}: '{ref}' relaxes an agreed threshold, so it must be audited as "
+                    "'pending_approval', not 'documented_change'"
+                )
     for tid in owners:
         if tid not in audited:
             errs.append(f"targets: entry '{tid}' is not traced by any contract_audit requirement")
@@ -3199,12 +3212,24 @@ def _evaluate_target_entries(
     return failures, rows
 
 
+def _missing_measurement_evidence(entry: dict[str, Any]) -> str:
+    """Shared `what is missing (follow-up ID)` wording for the two unmeasured statuses."""
+    return f"{entry.get('missing_measurement')} (follow-up {entry.get('follow_up')})"
+
+
 def _audit_evidence(entry: dict[str, Any]) -> str:
     status = entry.get("status")
     if status == "external_validation":
         evidence = f"`{entry.get('test')}`"
     elif status == "not_measured":
-        evidence = f"{entry.get('missing_measurement')} (follow-up {entry.get('follow_up')})"
+        evidence = _missing_measurement_evidence(entry)
+    elif status == "methodology_unresolved":
+        # P3-02: name the guards that carry the requirement, then the gap itself,
+        # so the row says what is missing instead of only which entries it covers.
+        guards = ", ".join(f"`{r}`" for r in entry.get("entries") or [])
+        evidence = _missing_measurement_evidence(entry)
+        if guards:
+            evidence = f"{guards} — {evidence}"
     elif status == "visual_rubric":
         evidence = f"§5.1 rubric axis {entry.get('rubric_axis')} (human review)"
     else:
@@ -3314,7 +3339,9 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             "",
             "Every numeric requirement of the Phase A baseline is traced to exactly one of: "
             "an automatically gated target, a documented deviation, an external test, a "
-            "measurement that does not exist yet, or a deviation awaiting the maintainer.",
+            "measurement that does not exist yet, a requirement whose objective cannot be "
+            "demonstrated by the metric that guards it (`methodology_unresolved`, with the "
+            "missing measurement and its follow-up), or a deviation awaiting the maintainer.",
             "",
             "| §4 requirement | Status | Evidence |",
             "| --- | --- | --- |",

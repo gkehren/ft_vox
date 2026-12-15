@@ -14,7 +14,10 @@ pin the review-hardened contract:
   rejected;
 * the target document itself is validated (duplicate ids, malformed `where`,
   non-finite bounds, a documented change without its original bar, ...);
-* every numeric requirement of §4 is traced by `contract_audit`.
+* every numeric requirement of §4 is traced by `contract_audit`;
+* a regression guard lives in `documented_changes`, is audited as
+  `methodology_unresolved` and never as a required target, and the report names
+  both the guard and the measurement it cannot provide.
 """
 
 from __future__ import annotations
@@ -632,6 +635,122 @@ class WorldgenTargetGateTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("Closure contract:** NOT satisfied", report)
         self.assertIn("Awaiting approval", report)
+
+    # --- P3-01 guard / contract-audit mapping ---------------------------
+
+    def test_regression_guard_in_required_targets_is_rejected(self) -> None:
+        """A guard is not a target: it can never be gated as a required objective."""
+        doc = make_targets(
+            targets=[
+                {
+                    "id": "patch_area_guard",
+                    "label": "Patch area (guard band)",
+                    "metric": "terrestrial_patch_area_p50",
+                    "buckets": ["macro_fixed"],
+                    "min": 32.0,
+                    "role": "regression_guard",
+                }
+            ],
+            audit=[
+                {
+                    "id": "R9_PATCH_AREA_P50",
+                    "requirement": "Regional interior patch area p50",
+                    "status": "required",
+                    "entries": ["patch_area_guard"],
+                }
+            ],
+        )
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, doc)
+        message = str(ctx.exception)
+        self.assertIn("patch_area_guard", message)
+        self.assertIn("'role': 'regression_guard' is only valid in 'documented_changes'", message)
+
+    def test_methodology_unresolved_without_guard_is_rejected(self) -> None:
+        """The status is defined by a guard it covers, so it needs one."""
+        doc = self.guard_doc(min=32.0)
+        doc["contract_audit"][1]["entries"] = []
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, doc)
+        self.assertIn("must reference the regression guard", str(ctx.exception))
+
+    def test_methodology_unresolved_referencing_required_target_is_rejected(self) -> None:
+        """A plain target cannot borrow the unresolved status."""
+        doc = self.guard_doc(min=32.0)
+        doc["contract_audit"] = [
+            {
+                "id": "R9_PATCH_AREA",
+                "requirement": "Patch area",
+                "status": "methodology_unresolved",
+                "entries": ["land_share", "land_share_rescope"],
+                "follow_up": "WG-J4",
+                "missing_measurement": "uncensored patch areas",
+            }
+        ]
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, doc)
+        message = str(ctx.exception)
+        self.assertIn("'land_share'", message)
+        self.assertIn("not 'regression_guard'", message)
+
+    def test_regression_guard_with_incompatible_audit_status_is_rejected(self) -> None:
+        """No audit status except methodology_unresolved may carry a guard."""
+        extras = {
+            "external_validation": {"test": "TerrainGeneration::testReachConnectivity"},
+            "visual_rubric": {"rubric_axis": 1},
+        }
+        for status in (
+            "required",
+            "documented_change",
+            "pending_approval",
+            "external_validation",
+            "visual_rubric",
+        ):
+            with self.subTest(status=status):
+                doc = self.guard_doc(min=32.0)
+                entry = doc["contract_audit"][1]
+                entry["status"] = status
+                for key in ("follow_up", "missing_measurement"):
+                    entry.pop(key, None)
+                entry.update(extras.get(status, {}))
+                with self.assertRaises(wa.TargetError) as ctx:
+                    wa.evaluate_targets(self.summary, doc)
+                self.assertIn(
+                    "must be audited as 'methodology_unresolved'", str(ctx.exception)
+                )
+
+    # --- P3-02 methodology_unresolved reporting -------------------------
+
+    def test_methodology_unresolved_report_names_the_guard_and_the_gap(self) -> None:
+        doc = self.guard_doc(min=32.0)
+        entry = doc["contract_audit"][1]
+        entry["missing_measurement"] = "uncensored, area-weighted patch areas"
+        entry["follow_up"] = "WG-J4"
+        entry["note"] = "censored below 1-3 km fields"
+        rc, report, failures = wa.evaluate_targets(self.summary, doc)
+        self.assertEqual(rc, 0, failures)
+        row = next(
+            line for line in report.splitlines() if "`land_share_rescope`" in line
+        )
+        self.assertIn("`methodology_unresolved`", row)
+        self.assertIn("uncensored, area-weighted patch areas", row)
+        self.assertIn("follow-up WG-J4", row)
+        self.assertIn("censored below 1-3 km fields", row)
+
+    def test_not_measured_evidence_is_unchanged(self) -> None:
+        doc = documented_doc()
+        doc["contract_audit"][1] = {
+            "id": "R2_LAND_SHARE_RESCOPE",
+            "requirement": "Land share (re-scoped band)",
+            "status": "not_measured",
+            "follow_up": "WG-J9",
+            "missing_measurement": "per-biome slope population",
+        }
+        self.assertEqual(
+            wa._audit_evidence(doc["contract_audit"][1]),
+            "per-biome slope population (follow-up WG-J9)",
+        )
+
 
     # --- P2-02 biome coverage -------------------------------------------
 
@@ -1298,6 +1417,28 @@ class ShippedTargetDocumentTests(unittest.TestCase):
         self.assertEqual(rc, 0, "\n".join(failures))
         self.assertIn("Numeric gate:** PASS", report)
         self.assertIn("Closure contract:** NOT satisfied", report)
+
+    def test_committed_fixture_reports_every_methodology_gap(self) -> None:
+        """R9/R10 must say which guard carries them and what is still missing."""
+        _, report, _ = wa.evaluate_targets(self.summary, self.doc)
+        gaps = [
+            entry
+            for entry in self.doc["contract_audit"]
+            if entry["status"] == "methodology_unresolved"
+        ]
+        self.assertEqual(len(gaps), 2)
+        for entry in gaps:
+            with self.subTest(entry=entry["id"]):
+                row = next(
+                    line
+                    for line in report.splitlines()
+                    if "`methodology_unresolved`" in line
+                    and f"`{entry['entries'][0]}`" in line
+                )
+                for ref in entry["entries"]:
+                    self.assertIn(f"`{ref}`", row)
+                self.assertIn(entry["missing_measurement"], row)
+                self.assertIn(f"follow-up {entry['follow_up']}", row)
 
     def test_gate_counters(self) -> None:
         _, report, _ = wa.evaluate_targets(self.summary, self.doc)
