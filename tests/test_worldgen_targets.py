@@ -268,11 +268,26 @@ def make_change(**overrides) -> dict:
     return change
 
 
-def documented_doc(change: dict | None = None, **overrides) -> dict:
+def documented_doc(change: dict | None = None, audit_status: str | None = None, **overrides) -> dict:
     change = change or make_change()
     doc = make_targets(
         documented=[change], targets=[dict(make_targets()["targets"][0])], **overrides
     )
+    if audit_status is None:
+        audit_status = (
+            "methodology_unresolved"
+            if change.get("role") == "regression_guard"
+            else "pending_approval"
+        )
+    second = {
+        "id": "R2_LAND_SHARE_RESCOPE",
+        "requirement": "Land share (re-scoped band)",
+        "status": audit_status,
+        "entries": [change["id"]],
+    }
+    if audit_status == "methodology_unresolved":
+        second["follow_up"] = "WG-J4"
+        second["missing_measurement"] = "boundary-censored interiors cannot demonstrate the bar"
     doc["contract_audit"] = [
         {
             "id": "R1_LAND_SHARE",
@@ -280,14 +295,81 @@ def documented_doc(change: dict | None = None, **overrides) -> dict:
             "status": "required",
             "entries": ["land_share"],
         },
-        {
-            "id": "R2_LAND_SHARE_RESCOPE",
-            "requirement": "Land share (re-scoped band)",
-            "status": "pending_approval",
-            "entries": [change["id"]],
-        },
+        second,
     ]
     return doc
+
+
+def add_extra_window(summary: dict, wid: str, preset: str = "macro") -> dict:
+    """Append a structurally valid window outside the reference protocol."""
+    spec = {
+        "id": wid,
+        "group": "fixed",
+        "preset": preset,
+        "seed": wa.PROTOCOL_WINDOWS[0]["seed"],
+        "center": [4096, 4096],
+        "size": 256,
+        "step": 64 if preset == "macro" else 8,
+        "chunks": 0,
+        "chunk_stride": 1,
+    }
+    window = make_protocol_window(spec)
+    summary["windows"][wid] = window
+    rebuild_aggregates(summary)
+    return window
+
+
+def set_window_path(windows, path: tuple[str, ...], value: object) -> None:
+    """Write one field in a subset of windows (no aggregate rebuild)."""
+    for window in windows:
+        node = window
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = value
+
+
+def bucket_windows(summary: dict, bucket: str, exclude_extra: bool = False) -> list[dict]:
+    reference = {spec["id"] for spec in wa.PROTOCOL_WINDOWS}
+    subset = [
+        window
+        for wid, window in summary["windows"].items()
+        if f"{window['window']['preset']}_{window['protocol_group']}" == bucket
+        and (wid in reference or not exclude_extra)
+    ]
+    return subset
+
+
+def set_window_biome(windows, biome: str, pct: float | None) -> None:
+    """Set one biome's coverage on a subset of windows, keeping the sums valid.
+
+    Samples stay the source of truth (see `set_biome_coverage`); the caller
+    rebuilds the aggregates.
+    """
+    for window in windows:
+        total = window["window"]["width"] * window["window"]["height"]
+        biomes = window["biomes"]
+        if pct is None:
+            biomes.pop(biome, None)
+        else:
+            biomes[biome] = {
+                "id": 99,
+                "samples": max(0, min(total, int(round(pct / 100.0 * total)))),
+            }
+        others = sorted(
+            (name for name in biomes if name != biome),
+            key=lambda name: biomes[name]["samples"],
+            reverse=True,
+        )
+        budget = total - (biomes[biome]["samples"] if pct is not None else 0)
+        existing = sum(biomes[name]["samples"] for name in others) or 1
+        assigned = 0
+        for name in others[1:]:
+            count = max(0, int(round(biomes[name]["samples"] / existing * budget)))
+            biomes[name]["samples"] = count
+            assigned += count
+        biomes[others[0]]["samples"] = budget - assigned
+        for info in biomes.values():
+            info["coverage_pct"] = round(100.0 * info["samples"] / total, 4)
 
 
 class WorldgenTargetGateTests(unittest.TestCase):
@@ -321,12 +403,19 @@ class WorldgenTargetGateTests(unittest.TestCase):
         self.assertTrue(any("ABOVE" in f for f in failures), failures)
 
     def test_missing_aggregate_metric_fails_closed(self) -> None:
-        summary = copy.deepcopy(self.summary)
-        for agg in summary["aggregates"].values():
-            agg.pop("land_pct_median", None)
+        """A target whose aggregate does not exist is never a pass (the gate recomputes it)."""
+        target = {
+            "id": "chain_ocean_or_lake",
+            "label": "Chains reaching the ocean or a connected lake",
+            "metric": "chain_ocean_or_lake_pct_median",
+            "buckets": ["macro_fixed"],
+            "min": 65.0,
+        }
+        doc = make_targets(targets=[target])
+        doc["contract_audit"][0]["entries"] = ["chain_ocean_or_lake"]
         with self.assertRaises(wa.TargetError) as ctx:
-            wa.evaluate_targets(summary, make_targets())
-        self.assertIn("land_pct_median", str(ctx.exception))
+            wa.evaluate_targets(self.summary, doc)
+        self.assertIn("chain_ocean_or_lake_pct_median", str(ctx.exception))
 
     # --- P2-01 protocol completeness and summary validation --------------
 
@@ -460,47 +549,76 @@ class WorldgenTargetGateTests(unittest.TestCase):
         self.assertEqual(rc, 0, failures)
         self.assertIn("PASS_DOCUMENTED_DEVIATION", report)
 
-    def test_regression_guard_never_claims_the_original_bar(self) -> None:
+    def guard_doc(self, **overrides) -> dict:
         change = make_change(
             role="regression_guard",
-            original={"min": 1000.0},
-            min=32.0,
-            max=160.0,
-            requires_approval=False,
-            measured_at_closure={"macro_fixed": 96.0},
-        )
-        doc = documented_doc(change)
-        doc["contract_audit"][1]["status"] = "documented_change"
-        summary = copy.deepcopy(self.summary)
-        set_all_windows(summary, ("fragmentation", "terrestrial_components_per_km2"), 96.0)
-        # The guard reads a plain aggregate here; what matters is the label.
-        doc["documented_changes"][0]["metric"] = "terrestrial_components_per_km2_median"
-        rc, report, failures = wa.evaluate_targets(summary, doc)
-        self.assertEqual(rc, 0, failures)
-        guard_rows = [line for line in report.splitlines() if "Land share (re-scoped)" in line]
-        self.assertEqual(len(guard_rows), 1, report)
-        self.assertIn("PASS_NON_REGRESSION", guard_rows[0])
-        self.assertNotIn("PASS_ORIGINAL_TARGET", guard_rows[0])
-
-    def test_regression_guard_accepts_a_value_that_reaches_the_original_bar(self) -> None:
-        """A censored metric that finally reaches §4 must pass, not "fail high"."""
-        change = make_change(
-            role="regression_guard",
-            original={"min": 1000.0},
-            min=32.0,
-            max=160.0,
-            requires_approval=False,
-            measured_at_closure={"macro_fixed": 96.0},
             metric="terrestrial_components_per_km2_median",
+            original={"min": 1000.0},
+            requires_approval=False,
+            measured_at_closure={"macro_fixed": 96.0},
+            **overrides,
         )
-        doc = documented_doc(change)
+        # A guard is one-sided: no temporary upper bound (see the shipped fixture).
+        change.pop("max", None)
+        return documented_doc(change)
+
+    def test_regression_guard_never_claims_the_original_bar(self) -> None:
+        """A guard is a one-sided protection, not a demonstration of the objective."""
+        doc = self.guard_doc(min=32.0)
+        cases = {
+            20.0: "BELOW",
+            32.0: wa.VERDICT_NON_REGRESSION,
+            96.0: wa.VERDICT_NON_REGRESSION,
+            160.0: wa.VERDICT_NON_REGRESSION,
+            500.0: wa.VERDICT_NON_REGRESSION,
+            1000.0: wa.VERDICT_NON_REGRESSION,
+            1500.0: wa.VERDICT_NON_REGRESSION,
+        }
+        for measured, expected in cases.items():
+            with self.subTest(measured=measured):
+                summary = copy.deepcopy(self.summary)
+                set_all_windows(summary, ("fragmentation", "terrestrial_components_per_km2"), measured)
+                rc, report, failures = wa.evaluate_targets(summary, doc)
+                rows = [
+                    line
+                    for line in report.splitlines()
+                    if line.startswith("| Land share (re-scoped) |")
+                ]
+                self.assertEqual(len(rows), 1, report)
+                self.assertIn(expected, rows[0])
+                self.assertNotIn(wa.VERDICT_ORIGINAL, rows[0])
+                self.assertEqual(rc, 0 if expected != "BELOW" else 1, failures)
+
+    def test_regression_guard_verdict_matrix(self) -> None:
+        """The classification itself, without going through a summary."""
+        band = (32.0, None)
+        original = (1000.0, None)
+        self.assertEqual(wa._target_verdict(20.0, band, original, "regression_guard"), "BELOW")
+        for value in (32.0, 96.0, 160.0, 500.0, 1000.0, 1500.0):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    wa._target_verdict(value, band, original, "regression_guard"),
+                    wa.VERDICT_NON_REGRESSION,
+                )
+
+    def test_target_role_keeps_the_original_bar_semantics(self) -> None:
+        """The two roles stay strictly separate."""
+        band = (72.0, 82.0)
+        original = (55.0, 72.0)
+        self.assertEqual(wa._target_verdict(65.0, band, original, "target"), wa.VERDICT_ORIGINAL)
+        self.assertEqual(wa._target_verdict(78.0, band, original, "target"), wa.VERDICT_DEVIATION)
+        self.assertEqual(wa._target_verdict(90.0, band, original, "target"), "ABOVE")
+
+    def test_regression_guard_audit_status_must_match_its_role(self) -> None:
+        doc = self.guard_doc(min=32.0)
         doc["contract_audit"][1]["status"] = "documented_change"
-        summary = copy.deepcopy(self.summary)
-        set_all_windows(summary, ("fragmentation", "terrestrial_components_per_km2"), 1500.0)
-        rc, report, failures = wa.evaluate_targets(summary, doc)
-        self.assertEqual(rc, 0, failures)
-        rows = [line for line in report.splitlines() if "Land share (re-scoped)" in line]
-        self.assertIn("PASS_ORIGINAL_TARGET", rows[0])
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, doc)
+        self.assertIn("methodology_unresolved", str(ctx.exception))
+        resolved = documented_doc(make_change(), audit_status="methodology_unresolved")
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, resolved)
+        self.assertIn("regression_guard", str(ctx.exception))
 
     def test_relaxed_target_may_not_be_audited_as_a_plain_change(self) -> None:
         doc = documented_doc()
@@ -763,6 +881,41 @@ class WorldgenTargetGateTests(unittest.TestCase):
             "audit_rubric_axis": make_targets(
                 audit=[{"id": "R", "requirement": "r", "status": "visual_rubric", "rubric_axis": 9}]
             ),
+            # Unhashable values must be type-checked before any set membership.
+            "kind_list": make_targets(
+                targets=[{"id": "x", "label": "X", "kind": [], "metric": "land_pct_median", "buckets": ["macro_fixed"], "min": 0.0}]
+            ),
+            "kind_dict": make_targets(
+                targets=[{"id": "x", "label": "X", "kind": {}, "metric": "land_pct_median", "buckets": ["macro_fixed"], "min": 0.0}]
+            ),
+            "role_list": make_targets(
+                targets=[{"id": "x", "label": "X", "role": [], "metric": "land_pct_median", "buckets": ["macro_fixed"], "min": 0.0}]
+            ),
+            "role_dict": make_targets(
+                targets=[{"id": "x", "label": "X", "role": {}, "metric": "land_pct_median", "buckets": ["macro_fixed"], "min": 0.0}]
+            ),
+            "audit_status_list": make_targets(
+                audit=[{"id": "R", "requirement": "r", "status": [], "entries": ["land_share"]}]
+            ),
+            "audit_status_dict": make_targets(
+                audit=[{"id": "R", "requirement": "r", "status": {}, "entries": ["land_share"]}]
+            ),
+            # Python ints are unbounded; float() raises OverflowError, which must
+            # surface as a TargetError, not a traceback.
+            "huge_min": make_targets(
+                targets=[{"id": "x", "label": "X", "metric": "land_pct_median", "buckets": ["macro_fixed"], "min": 10**400}]
+            ),
+            "huge_max": make_targets(
+                targets=[{"id": "x", "label": "X", "metric": "land_pct_median", "buckets": ["macro_fixed"], "max": -(10**400)}]
+            ),
+            "huge_closure": make_targets(
+                documented=[make_change(measured_at_closure={"macro_fixed": 10**400})],
+                targets=[],
+                audit=[{"id": "R", "requirement": "r", "status": "pending_approval", "entries": ["land_share_rescope"]}],
+            ),
+            "huge_where": make_targets(
+                targets=[{"id": "x", "label": "X", "kind": "window_median", "metric": "fragmentation.effective_biome_count", "where": {"metric": "hydrology.rasterized_water.land_pct", "min": 10**400}, "buckets": ["macro_fixed"], "min": 0.0}]
+            ),
         }
         for name, doc in cases.items():
             with self.subTest(case=name):
@@ -805,6 +958,198 @@ class WorldgenTargetGateTests(unittest.TestCase):
         message = str(ctx.exception)
         self.assertIn("broken_target", message)
         self.assertIn("min", message)
+
+    # --- P2-01 reference population isolation ---------------------------
+
+    def test_extra_windows_cannot_mask_a_reference_regression(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        reference = bucket_windows(summary, "macro_fixed")
+        set_window_path(reference, ("hydrology", "rasterized_water", "land_pct"), 10.0)
+        rebuild_aggregates(summary)
+        rc, _, failures = wa.evaluate_targets(summary, make_targets())
+        self.assertEqual(rc, 1, failures)
+
+        extras = [add_extra_window(summary, f"macro_s1337_favourable{i}") for i in range(6)]
+        set_window_path(extras, ("hydrology", "rasterized_water", "land_pct"), 75.0)
+        rebuild_aggregates(summary)
+        # Without isolation the bucket median would be 75 and the regression hidden.
+        self.assertEqual(summary["aggregates"]["macro_fixed"]["land_pct_median"], 75.0)
+
+        rc, report, failures = wa.evaluate_targets(summary, make_targets())
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("BELOW" in f for f in failures), failures)
+        self.assertIn("excluded from the gate population", report)
+
+    def test_unfavourable_extra_windows_cannot_fail_the_reference_population(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        extras = [add_extra_window(summary, f"macro_s1337_adverse{i}") for i in range(6)]
+        set_window_path(extras, ("hydrology", "rasterized_water", "land_pct"), 0.0)
+        rebuild_aggregates(summary)
+        self.assertEqual(summary["aggregates"]["macro_fixed"]["land_pct_median"], 0.0)
+
+        rc, _, failures = wa.evaluate_targets(summary, make_targets())
+        self.assertEqual(rc, 0, failures)
+
+    def test_extra_windows_do_not_enter_biome_coverage(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        reference = bucket_windows(summary, "macro_fixed")
+        set_window_biome(reference, "Desert", None)
+        rebuild_aggregates(summary)
+        doc = self.biome_doc()
+        rc, _, failures = wa.evaluate_targets(summary, doc)
+        self.assertEqual(rc, 1, "the reference population has no Desert at all")
+        self.assertTrue(any("BELOW" in f for f in failures), failures)
+
+        extras = [add_extra_window(summary, f"macro_s1337_desert{i}") for i in range(6)]
+        set_window_biome(extras, "Desert", 5.0)
+        rebuild_aggregates(summary)
+        rc, _, failures = wa.evaluate_targets(summary, doc)
+        self.assertEqual(rc, 1, "favourable extensions must not raise the reference median")
+
+        # And the mirror case: a healthy reference population stays healthy.
+        healthy = copy.deepcopy(self.summary)
+        ref = bucket_windows(healthy, "macro_fixed")
+        set_window_biome(ref, "Desert", 3.0)
+        bad_extras = [add_extra_window(healthy, f"macro_s1337_nod{i}") for i in range(6)]
+        set_window_biome(bad_extras, "Desert", None)
+        rebuild_aggregates(healthy)
+        rc, _, failures = wa.evaluate_targets(healthy, doc)
+        self.assertEqual(rc, 0, failures)
+
+    def test_extra_windows_do_not_enter_window_median(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        reference = bucket_windows(summary, "regional_fixed")
+        set_window_path(reference, ("fragmentation", "effective_biome_count"), 2.0)
+        set_window_path(reference, ("hydrology", "rasterized_water", "land_pct"), 100.0)
+        rebuild_aggregates(summary)
+        doc = self.window_median_doc()
+        rc, _, failures = wa.evaluate_targets(summary, doc)
+        self.assertEqual(rc, 1, failures)
+
+        extras = [
+            add_extra_window(summary, f"regional_s1337_rich{i}", "regional") for i in range(4)
+        ]
+        set_window_path(extras, ("fragmentation", "effective_biome_count"), 9.0)
+        set_window_path(extras, ("hydrology", "rasterized_water", "land_pct"), 100.0)
+        rebuild_aggregates(summary)
+        rc, report, failures = wa.evaluate_targets(summary, doc)
+        self.assertEqual(rc, 1, "a dense extension must not rescue the reference windows")
+        self.assertIn("(5 win", report)
+
+    def test_extra_windows_are_still_structurally_validated(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        extra = add_extra_window(summary, "macro_s1337_broken")
+        extra["biomes"].pop("Forest")
+        with self.assertRaises(wa.TargetError):
+            wa.evaluate_targets(summary, make_targets())
+
+    def test_evaluate_targets_does_not_modify_the_summary(self) -> None:
+        summary = copy.deepcopy(self.summary)
+        add_extra_window(summary, "macro_s1337_extension")
+        before = json.dumps(summary, sort_keys=True)
+        wa.evaluate_targets(summary, make_targets())
+        self.assertEqual(json.dumps(summary, sort_keys=True), before)
+
+    # --- P2-03 band continuity -------------------------------------------
+
+    def ocean_doc(self, **overrides) -> dict:
+        fields = {
+            "label": "Ocean share",
+            "metric": "ocean_pct_median",
+            "original": {"min": 28.0, "max": 45.0},
+            "min": 14.0,
+            "max": 28.0,
+            "measured_at_closure": {"macro_fixed": 20.8},
+        }
+        fields.update(overrides)
+        return documented_doc(make_change(**fields))
+
+    def test_ocean_share_progresses_continuously_towards_the_objective(self) -> None:
+        doc = self.ocean_doc()
+        cases = {
+            10.0: (wa.VERDICT_BELOW, 1),
+            14.0: (wa.VERDICT_DEVIATION, 0),
+            20.0: (wa.VERDICT_DEVIATION, 0),
+            26.0: (wa.VERDICT_DEVIATION, 0),
+            27.0: (wa.VERDICT_DEVIATION, 0),
+            27.99: (wa.VERDICT_DEVIATION, 0),
+            28.0: (wa.VERDICT_ORIGINAL, 0),
+            35.0: (wa.VERDICT_ORIGINAL, 0),
+            45.0: (wa.VERDICT_ORIGINAL, 0),
+            46.0: (wa.VERDICT_ABOVE, 1),
+        }
+        for value, (expected, expected_rc) in cases.items():
+            with self.subTest(ocean=value):
+                summary = copy.deepcopy(self.summary)
+                set_all_windows(summary, ("hydrology", "rasterized_water", "ocean_pct"), value)
+                rc, report, failures = wa.evaluate_targets(summary, doc)
+                rows = [
+                    line
+                    for line in report.splitlines()
+                    if line.startswith("| Ocean share |")
+                ]
+                self.assertEqual(len(rows), 1, report)
+                self.assertIn(expected, rows[0])
+                self.assertEqual(rc, expected_rc, failures)
+
+    def test_disjoint_accepted_band_is_a_configuration_error(self) -> None:
+        doc = self.ocean_doc(max=26.0)
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa.evaluate_targets(self.summary, doc)
+        self.assertIn("does not touch", str(ctx.exception))
+        self.assertIn("land_share_rescope", str(ctx.exception))
+
+    def test_regression_guard_is_exempt_from_band_continuity(self) -> None:
+        change = make_change(
+            role="regression_guard",
+            metric="terrestrial_components_per_km2_median",
+            original={"min": 1000.0},
+            min=32.0,
+            max=160.0,
+            requires_approval=False,
+            measured_at_closure={"macro_fixed": 96.0},
+        )
+        doc = documented_doc(change)
+        rc, _, failures = wa.evaluate_targets(self.summary, doc)
+        self.assertEqual(rc, 0, failures)
+
+    def test_shipped_bands_are_continuous_with_their_objectives(self) -> None:
+        doc = json.loads((FIXTURES / "worldgen-v4-targets.json").read_text(encoding="utf-8"))
+        for entry in doc["documented_changes"]:
+            if entry.get("role", "target") != "target":
+                continue
+            with self.subTest(entry=entry["id"]):
+                band = (entry.get("min"), entry.get("max"))
+                original = (entry["original"].get("min"), entry["original"].get("max"))
+                self.assertTrue(wa._bands_connect(band, original), (entry["id"], band, original))
+
+    # --- P3-02 closure accounting ----------------------------------------
+
+    def test_closure_is_satisfied_when_nothing_is_outstanding(self) -> None:
+        rc, report, failures = wa.evaluate_targets(self.summary, make_targets())
+        self.assertEqual(rc, 0, failures)
+        self.assertIn("Closure contract:** satisfied", report)
+        self.assertNotIn("Methodology unresolved", report)
+
+    def test_satisfied_guard_never_satisfies_the_closure_contract(self) -> None:
+        """A passing guard is a protection, not a demonstration of the objective."""
+        doc = self.guard_doc(min=32.0)
+        self.assertEqual(doc["documented_changes"][0]["requires_approval"], False)
+        rc, report, failures = wa.evaluate_targets(self.summary, doc)
+        self.assertEqual(rc, 0, failures)
+        self.assertIn("Numeric gate:** PASS", report)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("cannot be demonstrated by the metric", report)
+        self.assertIn("Methodology unresolved", report)
+
+    def test_methodology_unresolved_needs_a_follow_up_and_a_reason(self) -> None:
+        for key in ("follow_up", "missing_measurement"):
+            with self.subTest(key=key):
+                doc = self.guard_doc(min=32.0)
+                doc["contract_audit"][1].pop(key)
+                with self.assertRaises(wa.TargetError) as ctx:
+                    wa.evaluate_targets(self.summary, doc)
+                self.assertIn(key, str(ctx.exception))
 
     # --- CLI -------------------------------------------------------------
 
@@ -858,6 +1203,32 @@ class WorldgenTargetGateTests(unittest.TestCase):
                 )
             )
             self.assertEqual(rc, 2)
+
+            # P3-01: an out-of-range JSON integer is a document error, not a crash.
+            huge = make_targets(
+                targets=[
+                    {
+                        "id": "x",
+                        "label": "X",
+                        "metric": "land_pct_median",
+                        "buckets": ["macro_fixed"],
+                        "min": 10**400,
+                    }
+                ]
+            )
+            huge["contract_audit"][0]["entries"] = ["x"]
+            targets_path.write_text(json.dumps(huge), encoding="utf-8")
+            summary_path.write_text(json.dumps(make_protocol_summary()), encoding="utf-8")
+            quiet = io.StringIO()
+            with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+                rc = wa.targets_cli(
+                    argparse.Namespace(
+                        summary=str(summary_path), targets=str(targets_path), out=""
+                    )
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("finite", quiet.getvalue())
+            self.assertNotIn("Traceback", quiet.getvalue())
 
 
 class ShippedTargetDocumentTests(unittest.TestCase):

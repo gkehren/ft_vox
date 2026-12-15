@@ -195,14 +195,32 @@ schema 2) now keeps three things apart that earlier drafts conflated:
 | Measured at closure | `measured_at_closure` | The value this report quotes, frozen per bucket next to the bar. |
 | Temporary non-regression band | `min` / `max` | What the gate enforces today, so a later candidate cannot drift further. |
 
-A measurement inside `original` passes as `PASS_ORIGINAL_TARGET`, so **moving back
-towards the agreed objective can never fail the gate**. Outside `original` but
-inside the accepted band it passes as `PASS_DOCUMENTED_DEVIATION`. Outside both it
-fails. `PASS_NON_REGRESSION` marks the two metrics whose methodology cannot express the
-objective at all (boundary-censored patch areas): below the original bar only their
-guard band is enforced. They cannot *claim* the objective, but a value that reaches
-it is still a `PASS_ORIGINAL_TARGET` — censoring biases these medians downward, so
-reaching the bar in the censored population implies the uncensored one does too.
+The two roles of the document do not share a verdict rule:
+
+- **`role: target`** (10 of the 12 documented changes). A measurement inside
+  `original` passes as `PASS_ORIGINAL_TARGET`, so **moving back towards the agreed
+  objective can never fail the gate**. Outside `original` but inside the accepted
+  band it passes as `PASS_DOCUMENTED_DEVIATION`. Outside both it fails. The band
+  must also *touch* `original` (closed intervals): a band with a gap in between
+  would reject the intermediate improvement that closes it, so the gate reports
+  that as a document error instead of silently widening the band. `ocean_share`
+  was the one case with such a gap (14–26 % against a 28–45 % objective); it is
+  now 14–28 %.
+- **`role: regression_guard`** (2 boundary-censored regional patch-area metrics ×
+  2 cohorts). These metrics cannot express the §4 objective at all, so they never
+  return `PASS_ORIGINAL_TARGET`, not even when the number happens to reach the bar:
+  the gate reports `PASS_NON_REGRESSION` against their one-sided guard (`≥ 32 b²`,
+  `≥ 1,000 b²`) or a failure below it. The original bar stays in the document for
+  the record, and the requirement itself stays open in the closure audit (4.4)
+  until the uncensored metric of **WG-J4** exists.
+
+The gate evaluates the **reference population only**: the 32 windows of
+`PROTOCOL_WINDOWS` (5 fixed + 3 held-out seeds), with every aggregate recomputed
+from those windows rather than read from the submitted summary. Extra windows are
+still accepted and still structurally validated, but they are counted on their own
+line of the report and never enter a verdict — a favourable extra window cannot
+mask a regression of the historical ones, and an unfavourable one cannot fake a
+failure.
 
 Current state of the committed reference summary (generator 11):
 
@@ -240,7 +258,7 @@ maintainer decides. They are **agent-recorded deviations, not approved derogatio
 
 | Id | Original bar | At closure (fixed / held-out) | Band | Why it moved |
 | --- | --- | --- | --- | --- |
-| `land_ocean_share` / `ocean_share` | 55–72 % land / 28–45 % ocean | 76.3 / 79.6 % land, 20.8 / 16.9 % ocean | 72–82 % / 14–26 % | v4 consolidated basins (largest sea 12–40 km² vs 3–4 km²) without re-balancing the total; raising the ocean share re-seeds every documented anchor (**WG-J2**) |
+| `land_ocean_share` / `ocean_share` | 55–72 % land / 28–45 % ocean | 76.3 / 79.6 % land, 20.8 / 16.9 % ocean | 72–82 % / 14–28 % | v4 consolidated basins (largest sea 12–40 km² vs 3–4 km²) without re-balancing the total; raising the ocean share re-seeds every documented anchor (**WG-J2**). The band touches the 28 % objective, so an intermediate improvement is not rejected |
 | `macro_components_per_km2` | ≤ 25 | 25.94 / 25.44 | ≤ 27 | +3.8 % on the fixed cohort (v3 75.70). Consistently with the review, this is **no longer presented as a required target** |
 | `macro_single_sample_speck` | ≤ 30 % | 53.0 / 54.1 % | ≤ 56 % | Remaining specks are the dithered edge of continuous biome-affinity fields; removing them needs label hysteresis, i.e. a voxel-affecting change (**WG-J3**) |
 | `regional_effective_biomes` (held-out) | 5–10 | 10.30 | 4–12 | 0.30 above the bar, from 16.37 in v3 |
@@ -254,14 +272,18 @@ maintainer decides. They are **agent-recorded deviations, not approved derogatio
 
 Two §4 requirements are counted in a population whose metric cannot express them,
 so the original bar is kept verbatim and only a non-regression guard is enforced
-(`role: regression_guard`). Below the original bar the gate reports
-`PASS_NON_REGRESSION` and never `PASS_ORIGINAL_TARGET`; the requirement itself stays
-`not_measured` in the audit of 4.4 until the uncensored metric of **WG-J4** exists.
+(`role: regression_guard`). Those entries report `PASS_NON_REGRESSION` or a failure
+— never `PASS_ORIGINAL_TARGET`, because a censored value that reaches the bar is not
+evidence about the uncensored population. The guards are one-sided on purpose: they
+reject a *shrinkage* of the censored medians and no longer reject an improvement for
+leaving a band built around today's numbers. The audit of 4.4 counts them
+`methodology_unresolved`, and the closure contract stays unsatisfied until the
+uncensored metric of **WG-J4** exists.
 
 | Id | Original bar | At closure | Guard band | What the metric actually measures |
 | --- | --- | --- | --- | --- |
-| `regional_patch_area_p50` | ≥ 1,000 b² | 96 / 128 b² | 32–160 b² | Boundary-censored interior areas: with 1–3 km fields most field interiors are censored, so the median describes the slivers between fields |
-| `regional_patch_area_p90` | ≥ 15,000 b² | 4,032 / 1,792 b² | 1,000–5,000 b² | Same censoring; largest single fields reach 98k–408k b², so this is not a "small regions" statement |
+| `regional_patch_area_p50` | ≥ 1,000 b² | 96 / 128 b² | ≥ 32 b² | Boundary-censored interior areas: with 1–3 km fields most field interiors are censored, so the median describes the slivers between fields |
+| `regional_patch_area_p90` | ≥ 15,000 b² | 4,032 / 1,792 b² | ≥ 1,000 b² | Same censoring; largest single fields reach 98k–408k b², so this is not a "small regions" statement |
 
 ### 4.4 Phase A §4 contract audit
 
@@ -273,7 +295,7 @@ document carries **32 requirements**:
 | --- | ---: | --- |
 | `required` | 12 | Gated automatically against the original bar |
 | `pending_approval` | 10 | Threshold relaxed at closure (4.2) |
-| `documented_change` | 2 | Methodology redefinition (4.3) |
+| `methodology_unresolved` | 2 | Objective documented, **not demonstrable** with the current metric (4.3, **WG-J4**) |
 | `external_validation` | 1 | Proven by another named test, not by this protocol |
 | `not_measured` | 3 | No measurement exists yet; follow-up recorded |
 | `visual_rubric` | 4 | Qualitative, judged by the Phase A §5.1 rubric |
@@ -292,9 +314,13 @@ The two §4 requirements that earlier drafts silently dropped are back:
 - R3/R4 (basins ≥ 1.5 km, continents ≥ 2 km) → `not_measured`, follow-up **WG-J8**:
   only component *area* is emitted, not extent.
 
-`Closure contract: NOT satisfied` therefore reflects four independent facts: 10
-relaxations awaiting approval, 3 unmeasured requirements, 1 externally validated
-requirement and 4 requirements reserved to the human visual rubric.
+`Closure contract: NOT satisfied` therefore reflects five independent facts: 10
+relaxations awaiting approval, 2 requirements whose objective cannot be demonstrated
+by the metric that guards them (a passing guard is not a proof — **WG-J4**), 3
+unmeasured requirements, 1 externally validated requirement and 4 requirements
+reserved to the human visual rubric. The gate prints the unresolved ids beside that
+verdict (`R9_PATCH_AREA_P50`, `R10_PATCH_AREA_P90`), so a passing numeric gate can
+never be read as closure.
 
 ### 4.5 Calibration fixes made in this PR
 
@@ -340,10 +366,43 @@ Review hardening applied on top of the first closure pass:
    macro windows today, so no measured value moved — the semantics are what changed.
 10. **Objective, closure value and tolerance are separated** (4.0–4.3), the
    `macro_components_per_km2` relaxation was reclassified as a documented change, and
-   the §4 audit (4.4) makes every requirement traceable.
+   the §4 audit (4.4) makes every requirement traceable. The two patch-area
+   requirements are audited `methodology_unresolved`, so a satisfied guard never
+   reads as a demonstrated objective.
 9. **Contact-sheet geometry is a tested function.** `contact_sheet_layout` owns the
    packing of 1–12 layers, refuses to place the metrics panel over a map and clips
    the panel text to its own cell. New CTest: `WorldgenContactSheet`.
+
+Second review hardening pass on the `targets` gate (same PR, tooling only):
+
+12. **The gate population is the historical protocol.** §4 verdicts are computed on
+    the 32 `PROTOCOL_WINDOWS` windows only, with the aggregates recomputed from
+    those windows instead of read from the submitted summary. Extra windows stay
+    legal and stay structurally validated, but the report counts them on their own
+    line (`32 submitted, 32 in the gate population`), so neither a favourable nor
+    an unfavourable extension can move a verdict. The caller's summary is never
+    mutated.
+13. **A `regression_guard` can no longer claim the objective** (4.3). It returns
+    `PASS_NON_REGRESSION` or a failure, never `PASS_ORIGINAL_TARGET`, and its band is
+    one-sided (`≥ 32 b²`, `≥ 1,000 b²`) instead of the old 32–160 / 1,000–5,000 window
+    that rejected intermediate improvements.
+14. **A documented band must touch `original`.** For `role: target` entries the gate
+    rejects a band that leaves a gap between itself and the objective (the shape
+    `ocean_share` had: 14–26 % against 28–45 %), so an improvement cannot be
+    rejected for stepping into the hole. Guards are exempt; the whole
+    `documented_changes` section was audited and `ocean_share` was the only case.
+15. **Malformed JSON is a diagnosis, not a traceback.** `kind`/`role`/`status` are
+    type-checked before set membership, every numeric conversion goes through
+    `_is_finite_num` (bools and overflowing integers included) and echoed values are
+    truncated, so a `10**400` bound prints a bounded message instead of 400 digits.
+16. **A satisfied guard cannot close a requirement.** The audit of 4.4 gained the
+    `methodology_unresolved` status (follow-up id + missing measurement mandatory);
+    it makes `Closure contract` unsatisfied while leaving the numeric gate
+    independent. The two patch-area requirements are the only users.
+
+None of this moved a measured value: the gate still reports 71/71 required and
+23/23 documented evaluations, the three §4.2 values that sit back on the original bar
+still report `PASS_ORIGINAL_TARGET`, and no threshold was silently widened.
 
 ---
 
@@ -413,7 +472,7 @@ Macro geography per seed (every value from the committed reference summary):
   the original 55–72 % objective).
 - **Held-out cohort median:** 79.59 % land (same verdict).
 - **Seed `42` is the one individual outlier**: 68.04 % land / 26.11 % ocean is below
-  the accepted 72–82 % band and above its 14–26 % ocean counterpart. Note what that
+  the accepted 72–82 % band and above its 14–28 % ocean counterpart. Note what that
   means for the objective: `42` is the seed **closest to the original §4 bar**
   (55–72 % land), because the relaxation moved the band *up*, not down. It also
   carries the highest macro component count (26.72/km², band ≤ 27). It is not
@@ -435,8 +494,7 @@ Effective biome count on land-dominated regional windows:
 - **`regional_held_out` median:** 10.30 (documented change, band 4–12).
 - **`regional_s202607_origin` (13.11) is the one window outside its band** (held-out
   max 12) and above the original 5–10 ceiling. It is a *diversity* overshoot in an
-  inland window, not a fragmentation regression: its patch p90 is 3,008 b² (guard
-  band 1,000–5,000) and its land share is 92.4 %. It is kept as measured; WG-J4's
+  inland window, not a fragmentation regression: its patch p90 is 3,008 b² (guard ≥ 1,000 b²) and its land share is 92.4 %. It is kept as measured; WG-J4's
   uncensored area metric is what would say whether 13 biomes in 2 km is good or bad.
 
 Both cohorts are reported separately everywhere in this document, and the gate
@@ -672,7 +730,7 @@ here, and that is recorded as a limitation rather than claimed.
 | Artifact | Path |
 | --- | --- |
 | v4 reference summary (32 windows, 3 perf seeds) | `tests/fixtures/worldgen-v4-baseline.json` |
-| v4 target agreement (36 targets / 71 evaluations, 12 documented changes / 23 evaluations, 10 pending approvals, 32 audited §4 requirements) | `tests/fixtures/worldgen-v4-targets.json` |
+| v4 target agreement (36 targets / 71 evaluations, 12 documented changes / 23 evaluations, 10 pending approvals, 2 methodology-unresolved, 2 regression guards, 32 audited §4 requirements) | `tests/fixtures/worldgen-v4-targets.json` |
 | Contact-sheet layout tests (7–12 map layers) | `tests/test_worldgen_contact_sheet.py` |
 | Analyzer CLI (`baseline`, `compare`, `targets`, `pack-sheet`) | `tests/worldgen_analyzer.py` |
 | Target gate tests | `tests/test_worldgen_targets.py` |

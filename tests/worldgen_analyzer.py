@@ -945,6 +945,13 @@ def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _short_repr(v: Any, limit: int = 40) -> str:
+    """Bounded repr for diagnostics: a 400-digit integer must not flood the log."""
+    text = repr(v)
+    # ASCII marker: diagnostics land on stderr, whose console encoding is not ours.
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 def _is_finite_num(v: Any) -> bool:
     if not isinstance(v, (int, float)) or isinstance(v, bool):
         return False
@@ -2408,6 +2415,10 @@ VALID_CONTRACT_STATUSES = {
     "external_validation",  # proven by another named test, not by this protocol
     "not_measured",  # no measurement exists yet; follow-up recorded
     "visual_rubric",  # qualitative, judged by the Phase A §5.1 rubric
+    # A guard band is satisfied, but the metric cannot demonstrate the objective
+    # (e.g. boundary-censored patch areas). The requirement stays open until the
+    # metric is replaced; a passing guard is never proof of the objective.
+    "methodology_unresolved",
 }
 
 VERDICT_ORIGINAL = "PASS_ORIGINAL_TARGET"
@@ -2428,11 +2439,12 @@ class TargetError(Exception):
 
 
 def _finite_bound(obj: dict[str, Any], key: str, label: str) -> float | None:
+    """Read one bound. `_is_finite_num` rejects bools and huge-int overflow."""
     raw = obj.get(key)
     if raw is None:
         return None
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
-        raise TargetError(f"{label}: '{key}' must be a finite number (got {raw!r})")
+    if not _is_finite_num(raw):
+        raise TargetError(f"{label}: '{key}' must be a finite number (got {_short_repr(raw)})")
     return float(raw)
 
 
@@ -2465,24 +2477,44 @@ def _loosest_band(
     return lower, upper
 
 
+def _bands_connect(
+    first: tuple[float | None, float | None], second: tuple[float | None, float | None]
+) -> bool:
+    """True when two bands touch or overlap (so progress between them is continuous).
+
+    A documented change whose accepted band is separated from the original
+    objective by a gap would fail the values that improve towards the objective
+    (an ocean share of 27 % between a 14-26 band and a 28-45 objective), which is
+    exactly the pathology the two-band design exists to avoid.
+    """
+    first_lower = -math.inf if first[0] is None else first[0]
+    first_upper = math.inf if first[1] is None else first[1]
+    second_lower = -math.inf if second[0] is None else second[0]
+    second_upper = math.inf if second[1] is None else second[1]
+    return max(first_lower, second_lower) <= min(first_upper, second_upper)
+
+
 def _target_verdict(
     value: float | None,
     band: tuple[float | None, float | None],
     original: tuple[float | None, float | None] | None = None,
     role: str = "target",
 ) -> str:
-    """Classify one measurement. A non-finite value can never be a pass."""
+    """Classify one measurement. A non-finite value can never be a pass.
+
+    `role: target` compares the value against the original objective and then
+    against the accepted band, so an improvement back to the objective passes as
+    `PASS_ORIGINAL_TARGET`. `role: regression_guard` never claims the objective:
+    the metric cannot demonstrate it, so a satisfied guard is only ever
+    `PASS_NON_REGRESSION` and the original bar stays documentary (the requirement
+    remains `methodology_unresolved` until the metric is replaced).
+    """
     if value is None:
         return VERDICT_MISSING
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+    if not _is_finite_num(value):
         return VERDICT_INVALID
     measured = float(value)
     if role == "regression_guard":
-        # The metric cannot express the objective, so reaching it is the only way
-        # to claim it; below that only the guard band is enforced. Either way the
-        # value that moves towards the objective is a pass, never a failure.
-        if original is not None and _in_band(measured, original):
-            return VERDICT_ORIGINAL
         if _in_band(measured, band):
             return VERDICT_NON_REGRESSION
     elif original is None:
@@ -2535,10 +2567,10 @@ def _target_aggregate(summary: dict[str, Any], bucket: str, metric: str) -> floa
     value = node
     if value is None:
         raise TargetError(f"summary: aggregate '{bucket}.{metric}' is null (not measured)")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TargetError(f"summary: '{bucket}.{metric}' is not numeric ({value!r})")
-    if not math.isfinite(float(value)):
-        raise TargetError(f"summary: '{bucket}.{metric}' is not finite ({value!r})")
+    if not _is_finite_num(value):
+        raise TargetError(
+            f"summary: '{bucket}.{metric}' is not a finite number ({_short_repr(value)})"
+        )
     return float(value)
 
 
@@ -2575,13 +2607,10 @@ def _target_biome_coverage(
         if "coverage_pct" not in info:
             raise TargetError(f"window '{wid}': biomes['{biome}'] has no 'coverage_pct'")
         cov = info["coverage_pct"]
-        if isinstance(cov, bool) or not isinstance(cov, (int, float)):
+        if not _is_finite_num(cov):
             raise TargetError(
-                f"window '{wid}': biomes['{biome}'].coverage_pct must be a number (got {cov!r})"
-            )
-        if not math.isfinite(float(cov)):
-            raise TargetError(
-                f"window '{wid}': biomes['{biome}'].coverage_pct is not finite (got {cov!r})"
+                f"window '{wid}': biomes['{biome}'].coverage_pct must be a finite number "
+                f"(got {_short_repr(cov)})"
             )
         if not 0.0 <= float(cov) <= 100.0:
             raise TargetError(
@@ -2622,10 +2651,8 @@ def _target_path_value(obj: Any, path: str, ctx: str) -> float:
         cur = cur[part]
     if cur is None:
         raise TargetError(f"{ctx}: '{path}' is null (not measured for this window)")
-    if isinstance(cur, bool) or not isinstance(cur, (int, float)):
-        raise TargetError(f"{ctx}: '{path}' is not numeric ({cur!r})")
-    if not math.isfinite(float(cur)):
-        raise TargetError(f"{ctx}: '{path}' is not finite ({cur!r})")
+    if not _is_finite_num(cur):
+        raise TargetError(f"{ctx}: '{path}' is not a finite number ({_short_repr(cur)})")
     return float(cur)
 
 
@@ -2718,11 +2745,17 @@ def _validate_target_entry(
     if not isinstance(label, str) or not label.strip():
         errs.append(f"{ctx}: 'label' must be a non-empty string")
     kind = entry.get("kind", "aggregate")
-    if kind not in VALID_TARGET_KINDS:
-        errs.append(f"{ctx}: unknown kind {kind!r} (expected one of {sorted(VALID_TARGET_KINDS)})")
+    if not isinstance(kind, str) or kind not in VALID_TARGET_KINDS:
+        errs.append(
+            f"{ctx}: unknown kind {_short_repr(kind)} "
+            f"(expected one of {sorted(VALID_TARGET_KINDS)})"
+        )
     role = entry.get("role", "target")
-    if role not in VALID_TARGET_ROLES:
-        errs.append(f"{ctx}: unknown role {role!r} (expected one of {sorted(VALID_TARGET_ROLES)})")
+    if not isinstance(role, str) or role not in VALID_TARGET_ROLES:
+        errs.append(
+            f"{ctx}: unknown role {_short_repr(role)} "
+            f"(expected one of {sorted(VALID_TARGET_ROLES)})"
+        )
     if not isinstance(entry.get("unit", ""), str):
         errs.append(f"{ctx}: 'unit' must be a string")
     if kind == "biome_coverage":
@@ -2742,21 +2775,35 @@ def _validate_target_entry(
         errs.append(f"{ctx}: 'buckets' must be a non-empty list of aggregate bucket names")
     elif len(set(buckets)) != len(buckets):
         errs.append(f"{ctx}: 'buckets' has duplicates ({buckets})")
+    band: tuple[float | None, float | None] | None = None
     try:
-        _target_bounds(entry, ctx)
+        band = _target_bounds(entry, ctx)
     except TargetError as exc:
         errs.append(str(exc))
     _validate_where(entry, ctx, errs)
 
     if documented:
         original = entry.get("original")
+        original_band: tuple[float | None, float | None] | None = None
         if not isinstance(original, dict):
             errs.append(f"{ctx}: 'original' must record the Phase A §4 objective")
         else:
             try:
-                _target_bounds(original, f"{ctx}: 'original'")
+                original_band = _target_bounds(original, f"{ctx}: 'original'")
             except TargetError as exc:
                 errs.append(str(exc))
+        # P2-03: the accepted band must touch the objective, otherwise a value
+        # improving towards the objective would fall in the gap and fail. Real
+        # degradations are still rejected by the outer bounds; `regression_guard`
+        # is exempt because its band is a one-sided protection, not a target.
+        if band is not None and original_band is not None and role == "target":
+            if not _bands_connect(band, original_band):
+                errs.append(
+                    f"{ctx}: accepted band "
+                    f"{_format_target_range(band[0], band[1], '')} does not touch the original "
+                    f"objective {_format_target_range(original_band[0], original_band[1], '')}; "
+                    "a measurement improving towards the objective would fail the gate"
+                )
         reason = entry.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             errs.append(f"{ctx}: 'reason' must explain why the bar moved")
@@ -2775,10 +2822,11 @@ def _validate_target_entry(
                 if extra:
                     errs.append(f"{ctx}: 'measured_at_closure' has unknown bucket(s) {extra}")
             for bkey, bval in closure.items():
-                if isinstance(bval, bool) or not isinstance(bval, (int, float)):
-                    errs.append(f"{ctx}: 'measured_at_closure.{bkey}' must be a number")
-                elif not math.isfinite(float(bval)):
-                    errs.append(f"{ctx}: 'measured_at_closure.{bkey}' must be finite")
+                if not _is_finite_num(bval):
+                    errs.append(
+                        f"{ctx}: 'measured_at_closure.{bkey}' must be a finite number "
+                        f"(got {_short_repr(bval)})"
+                    )
         approval = entry.get("requires_approval")
         if not isinstance(approval, bool):
             errs.append(f"{ctx}: 'requires_approval' must be true or false")
@@ -2863,9 +2911,9 @@ def _validate_target_document(doc: Any) -> None:
         if not isinstance(requirement, str) or not requirement.strip():
             errs.append(f"{ctx}: 'requirement' must quote the §4 requirement")
         status = entry.get("status")
-        if status not in VALID_CONTRACT_STATUSES:
+        if not isinstance(status, str) or status not in VALID_CONTRACT_STATUSES:
             errs.append(
-                f"{ctx}: unknown status {status!r} (expected one of "
+                f"{ctx}: unknown status {_short_repr(status)} (expected one of "
                 f"{sorted(VALID_CONTRACT_STATUSES)})"
             )
             continue
@@ -2906,6 +2954,11 @@ def _validate_target_document(doc: Any) -> None:
                 raw = entry.get(key)
                 if not isinstance(raw, str) or not raw.strip():
                     errs.append(f"{ctx}: 'not_measured' needs '{key}'")
+        if status == "methodology_unresolved":
+            for key in ("follow_up", "missing_measurement"):
+                raw = entry.get(key)
+                if not isinstance(raw, str) or not raw.strip():
+                    errs.append(f"{ctx}: 'methodology_unresolved' needs '{key}'")
         if status == "visual_rubric":
             axis = entry.get("rubric_axis")
             if not _is_int(axis) or not 1 <= axis <= 6:
@@ -2913,15 +2966,28 @@ def _validate_target_document(doc: Any) -> None:
                     f"{ctx}: 'visual_rubric' needs a 'rubric_axis' between 1 and 6 "
                     "(docs/worldgen-v4-baseline.md §5.1)"
                 )
-        if status == "documented_change":
+        if status in {"documented_change", "pending_approval", "methodology_unresolved"}:
             for ref in refs:
                 change = next(
                     (e for e in documented if isinstance(e, dict) and e.get("id") == ref), None
                 )
-                if isinstance(change, dict) and change.get("requires_approval") is True:
+                if not isinstance(change, dict):
+                    continue
+                is_guard = change.get("role", "target") == "regression_guard"
+                if status == "documented_change" and change.get("requires_approval") is True:
                     errs.append(
                         f"{ctx}: '{ref}' relaxes an agreed threshold, so it must be audited as "
                         "'pending_approval', not 'documented_change'"
+                    )
+                if status == "methodology_unresolved" and not is_guard:
+                    errs.append(
+                        f"{ctx}: '{ref}' is audited as methodology_unresolved but its role is "
+                        "not 'regression_guard'"
+                    )
+                if is_guard and status != "methodology_unresolved":
+                    errs.append(
+                        f"{ctx}: '{ref}' is a regression guard, so the requirement it serves "
+                        "must be audited as 'methodology_unresolved'"
                     )
     for tid in owners:
         if tid not in audited:
@@ -2969,6 +3035,31 @@ def _reference_protocol_windows() -> dict[str, dict[str, Any]]:
             },
         }
     return records
+
+
+def _reference_summary_view(summary: dict[str, Any]) -> dict[str, Any]:
+    """Derived summary holding only the frozen protocol windows.
+
+    Protocol extensions are legitimate, but they must not move the numbers the
+    historical verdict is based on: adding favourable windows to a bucket could
+    otherwise hide a regression of the reference population (and an unfavourable
+    extension could fail a healthy one). The aggregates are recomputed from the
+    retained windows rather than copied, so the view is self-consistent, and the
+    caller's document is never modified.
+    """
+    reference = _reference_protocol_windows()
+    windows = {wid: window for wid, window in summary["windows"].items() if wid in reference}
+    buckets = _group_windows_by_bucket(windows)
+    return {
+        "schema_version": summary.get("schema_version"),
+        "quantile_method": summary.get("quantile_method"),
+        "generator_version": summary.get("generator_version"),
+        "fixed_seeds": list(summary.get("fixed_seeds") or []),
+        "held_out_seeds": list(summary.get("held_out_seeds") or []),
+        "windows": windows,
+        "aggregates": {name: aggregate_group(subset) for name, subset in buckets.items()},
+        "perf": {},
+    }
 
 
 def _validate_target_summary(summary: Any, min_generator_version: int | None) -> list[str]:
@@ -3027,7 +3118,8 @@ def _validate_target_summary(summary: Any, min_generator_version: int | None) ->
     if extra_windows:
         notes.append(
             f"{len(extra_windows)} window(s) beyond the reference protocol: "
-            f"{', '.join(extra_windows[:6])}{'' if len(extra_windows) <= 6 else ' …'}"
+            f"{', '.join(extra_windows[:6])}{'' if len(extra_windows) <= 6 else ' …'} — "
+            "structurally validated but excluded from the gate population"
         )
     return notes
 
@@ -3134,11 +3226,14 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
     _validate_target_document(targets_doc)
     min_gen = targets_doc.get("min_generator_version")
     notes = _validate_target_summary(summary, min_gen)
+    # P2-01: the verdict is computed on the frozen protocol population only, so a
+    # protocol extension can neither mask a regression nor invent a failure.
+    population = _reference_summary_view(summary)
 
     failures: list[str] = []
-    req_fail, req_rows = _evaluate_target_entries(summary, targets_doc["targets"], "target")
+    req_fail, req_rows = _evaluate_target_entries(population, targets_doc["targets"], "target")
     doc_fail, doc_rows = _evaluate_target_entries(
-        summary, targets_doc.get("documented_changes", []), "documented change"
+        population, targets_doc.get("documented_changes", []), "documented change"
     )
     failures.extend(req_fail)
     failures.extend(doc_fail)
@@ -3154,8 +3249,9 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         f"Protocol: {len(PROTOCOL_WINDOWS)} reference windows "
         f"({len(FIXED_SEEDS)} fixed + {len(HELD_OUT_SEEDS)} held-out seeds) verified for "
         f"identity, geometry, group and chunk-audit configuration; "
-        f"{len(summary['windows'])} window(s) and {len(summary.get('perf') or {})} perf "
-        "seed(s) present.",
+        f"{len(summary['windows'])} window(s) submitted, "
+        f"{len(population['windows'])} in the gate population "
+        f"({len(summary.get('perf') or {})} perf seed(s) present).",
     ]
     for note in notes:
         lines.append(f"Note: {note}.")
@@ -3248,9 +3344,15 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         }
     )
     gate_ok = not failures
+    unresolved_ids = sorted(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") == "methodology_unresolved"
+    )
     contract_complete = (
         gate_ok
         and not pending_ids
+        and not unresolved_ids
         and status_counts["not_measured"] == 0
         and status_counts["external_validation"] == 0
         and status_counts["visual_rubric"] == 0
@@ -3267,16 +3369,24 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             f"deviations, {doc_guard} non-regression guards, {doc_failed} failed).",
             "",
             f"**Closure contract:** {'satisfied' if contract_complete else 'NOT satisfied'} — "
-            f"{len(pending_ids)} relaxed threshold(s) await maintainer approval; outside this "
-            f"gate, {status_counts['not_measured']} §4 requirement(s) have no measurement in "
-            f"the current protocol, {status_counts['external_validation']} rest on an external "
-            f"test and {status_counts['visual_rubric']} on the §5.1 visual rubric. The numeric "
-            "gate alone does not close Epic #338.",
+            f"{len(pending_ids)} relaxed threshold(s) await maintainer approval, "
+            f"{len(unresolved_ids)} §4 requirement(s) cannot be demonstrated by the metric that "
+            f"guards them (a passing guard is not a proof), "
+            f"{status_counts['not_measured']} have no measurement in the current protocol, "
+            f"{status_counts['external_validation']} rest on an external test and "
+            f"{status_counts['visual_rubric']} on the §5.1 visual rubric. The numeric gate alone "
+            "does not close Epic #338.",
             "",
         ]
     )
     if pending_ids:
         lines.append(f"Awaiting approval: {', '.join(f'`{i}`' for i in pending_ids)}.")
+        lines.append("")
+    if unresolved_ids:
+        lines.append(
+            "Methodology unresolved (objective documented, not demonstrable with the current "
+            f"metric): {', '.join(f'`{i}`' for i in unresolved_ids)}."
+        )
         lines.append("")
     if failures:
         lines.append("Misread or drifted entries:")
