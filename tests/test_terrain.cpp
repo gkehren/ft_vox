@@ -5373,8 +5373,114 @@ void testForestCompositionAndVegetationContract()
 
 // ---------------------------------------------------------------------------
 
+static void testRegionalLandmarks()
+{
+	using Plan = TerrainGenerator::Landmark;
+	struct Site { int seed, cx, cz, x, z; Plan::Family family; };
+	for (const Site site : {
+		Site{1337, -2, 3, -391, 1045, Plan::Family::Arch},
+		Site{-54321, 3, 2, 1016, 715, Plan::Family::Basalt},
+		Site{202607, -2, -2, -493, -434, Plan::Family::Tor},
+		Site{1337, -14, -16, -3819, -4483, Plan::Family::Arch}})
+	{
+		TerrainGenerator gen(site.seed);
+		const auto p = gen.landmarkAtCell(site.cx, site.cz);
+		CHECK(p && p->family == site.family && p->x == site.x && p->z == site.z, "landmark catalog");
+		if (!p) continue;
+		using Grid = std::map<std::pair<int, int>, ChunkData>;
+		const auto origin = [](int v) { return v - (v % 16 + 16) % 16; };
+		auto generate = [=](bool reverse) {
+			TerrainGenerator worker(site.seed);
+			Grid grid;
+			for (int k = 0; k < 25; ++k)
+			{
+				const int n = reverse ? 24 - k : k;
+				const int x = origin(site.x) + 16 * (n % 5 - 2);
+				const int z = origin(site.z) + 16 * (n / 5 - 2);
+				grid.emplace(std::make_pair(x, z), worker.generateChunk(x, z));
+			}
+			return grid;
+		};
+		auto concurrent = std::async(std::launch::async, generate, true);
+		const Grid chunks = generate(false);
+		const Grid other = concurrent.get();
+		int rock = 0;
+		for (const auto &[coord, chunk] : chunks)
+		{
+			const auto &copy = other.at(coord);
+			CHECK(chunk.borderVoxels == copy.borderVoxels && chunk.heightMap == copy.heightMap &&
+				  !std::memcmp(chunk.voxels.data(), copy.voxels.data(), CHUNK_VOLUME * sizeof(Voxel)),
+				  "regional generation independent of order and worker");
+			for (int x = -1; x <= 16; ++x)
+				for (int z = -1; z <= 16; ++z)
+				{
+					const int wx = coord.first + x, wz = coord.second + z;
+					if (!p->reserves(wx, wz, 0)) continue;
+					const int ox = origin(wx), oz = origin(wz);
+					const auto &owner = chunks.at({ox, oz});
+					const bool shell = x < 0 || z < 0 || x == 16 || z == 16;
+					for (int y = p->y + 8; y < CHUNK_HEIGHT; ++y)
+					{
+						const auto type = owner.voxels[voxelIndex(wx - ox, y, wz - oz)].type;
+						if (shell)
+							CHECK(chunk.borderVoxels[borderIndex(x, y, z)] == type, "landmark shell including corners");
+						else if (type == BASALT || type == GRANITE || type == SANDSTONE || type == RED_SANDSTONE)
+						{
+							++rock;
+							CHECK(y <= p->y + 39 && y <= chunk.heightMap[z * 16 + x], "bounded rock height");
+						}
+						if (wx == p->x && wz == p->z && site.family == Plan::Family::Arch)
+						{
+							if (y == p->y + 8) CHECK(type == AIR, "open arch window");
+							if (y == p->y + 19 + int((p->key >> 26) & 7u)) CHECK(type == SANDSTONE || type == RED_SANDSTONE, "solid arch crown");
+						}
+					}
+				}
+		}
+		CHECK(rock > 500, "substantial rock volume above the surface");
+	}
+}
+
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::strcmp(argv[1], "--landmark-perf") == 0)
+	{
+		std::vector<double> times;
+		for (int seed : {1337, 42, -54321, 202607})
+		{
+			TerrainGenerator gen(seed);
+			for (int z = -16; z < 16; ++z)
+				for (int x = -16; x < 16; ++x)
+					if (auto p = gen.landmarkAtCell(x, z))
+					{
+						const auto start = std::chrono::steady_clock::now();
+						gen.generateChunk(p->x - (p->x % 16 + 16) % 16, p->z - (p->z % 16 + 16) % 16);
+						times.push_back(std::chrono::duration<double, std::milli>(
+							std::chrono::steady_clock::now() - start).count());
+					}
+		}
+		if (times.empty()) return 1;
+		std::sort(times.begin(), times.end());
+		std::cout << times.size() << " landmark centers";
+		for (size_t q : {50, 95, 99})
+			std::cout << " p" << q << "=" << times[(q * times.size() + 99) / 100 - 1] << "ms";
+		std::cout << " scratch=" << TerrainGenerator::generationScratchBytes() << "\n";
+		return 0;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "--landmarks") == 0)
+	{
+		for (int seed : {1337, 42, -54321, 202607})
+		{
+			TerrainGenerator gen(seed);
+			for (int z = -16; z < 16; ++z)
+				for (int x = -16; x < 16; ++x)
+					if (auto p = gen.landmarkAtCell(x, z))
+						std::cout << seed << " " << int(p->family) << " " << p->x << " "
+								<< p->y << " " << p->z << " " << p->swapped() << "\n";
+		}
+		return 0;
+	}
     if (argc > 1 && std::strcmp(argv[1], "--atlas") == 0) return exportTerrainAtlas(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--analyze") == 0)
 		return worldgen_analyzer::runAnalyzeCli(argc, argv);
@@ -5394,6 +5500,7 @@ int main(int argc, char **argv)
 	// Issue #81: must stay the first test — it exercises the concurrent
 	// FIRST access to getBiomeConfig() before any TerrainGenerator exists.
 	testBiomeConfigConcurrentInit();
+	testRegionalLandmarks();
 	testDeterminismSameSeed();
 	testDifferentSeedsDiffer();
 	testConcurrentAndMultiSeedDeterminism();

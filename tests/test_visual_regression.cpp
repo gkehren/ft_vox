@@ -3514,7 +3514,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation)
+							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks)
 {
 	struct BaselineView
 	{
@@ -3574,7 +3574,14 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"riparian_wetland", 202607, {400.f, 110.f, 348.f}, 90.f, -32.f, 0.37f, 9, "riparian_wetland_heldout"},
 		{"mangrove_roots", 1337, {122.f, 70.f, 1016.f}, 58.f, -14.f, 0.37f, 9, "submerged_mangrove_roots"},
 	};
-	const std::span<const BaselineView> kViews = vegetation
+	const BaselineView landmarkViews[] = {
+		{"arch_valley", 1337, {-430.f, 119.f, 962.f}, 65.f, -16.f, 0.37f, 9, "sedimentary_arch"},
+		{"arch_window", 1337, {-388.f, 91.f, 1014.f}, 96.f, 5.f, 0.37f, 7, "span_detail"},
+		{"basalt_ridge", -54321, {1060.f, 119.f, 655.f}, 126.f, -18.f, 0.37f, 9, "volcanic_joints"},
+		{"granite_tor", 202607, {-538.f, 148.f, -491.f}, 52.f, -18.f, 0.37f, 9, "upland_granite"},
+	};
+	const std::span<const BaselineView> kViews = landmarks
+		? std::span<const BaselineView>(landmarkViews) : vegetation
 		? std::span<const BaselineView>(vegetationViews) : geology
 		? std::span<const BaselineView>(geologyViews) : hydrology
 		? std::span<const BaselineView>(waterViews) : ecology
@@ -3798,7 +3805,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
-	bool ecology = false, hydrology = false, geology = false, vegetation = false;
+	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3815,6 +3822,8 @@ int main(int argc, char **argv)
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
+		else if (arg == "--worldgen-landmarks")
+			landmarks = true;
 		else if (arg == "--worldgen-vegetation")
 			vegetation = true;
 		else if (arg == "--worldgen-geology")
@@ -3921,9 +3930,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation) {
+	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

@@ -2,6 +2,7 @@
 
 #include <FastNoise/FastNoise.h>
 #include <array>
+#include <optional>
 #include <functional>
 #include <glm/glm.hpp>
 #include <span>
@@ -116,7 +117,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 9;
+  static constexpr uint32_t kGeneratorVersion = 10;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -357,6 +358,20 @@ public:
     worldgen::GeologySample geology{};
   };
 
+  // Phase H. One inset owner per region. The point query returns the
+  // accepted plan, independent of residency and of the observing chunk.
+  struct Landmark
+  {
+    enum class Family { Arch, Basalt, Tor };
+    static constexpr int cell = 288, inset = 64, radius = 24;
+    Family family;
+    int x, y, z;
+    uint32_t key;
+    bool swapped() const { return (key & 1u) != 0; }
+    bool reserves(int wx, int wz, int reach) const;
+  };
+  std::optional<Landmark> landmarkAtCell(int cx, int cz) const;
+
   SurfaceContext sampleSurfaceContext(int worldX, int worldZ) const;
   bool getSurfaceContextRegionTile(const BiomeRegionGrid &grid, const BiomeRegionTile &tile,
                                    std::vector<SurfaceContext> &outContexts,
@@ -578,7 +593,11 @@ private:
   struct VegHaloCtx;
   void placeBoulder(const ChunkGenerationTarget &, int x, int y, int z, TextureType rock,
                     int radius, const worldgen::SupportGrid5x5 &support);
-  void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
+  std::optional<Landmark> nearbyLandmark(int chunkX, int chunkZ) const;
+  void generateLandmark(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
+                        const Landmark &plan);
+  void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ,
+                          const Landmark *plan);
   int placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,
                          int baseY, worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
                          int worldX, int worldZ, uint32_t hash,

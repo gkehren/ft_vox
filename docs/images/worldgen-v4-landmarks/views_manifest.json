@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "generator_version": 10,
+  "camera_mode": "fixed",
+  "width": 640,
+  "height": 360,
+  "views_total": 4,
+  "views_failed": 0,
+  "views": [
+    {"name":"arch_valley","category":"sedimentary_arch","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[-430,119,962],"actual_eye":[-430,119,962],"camera_voxel":[-430,119,962],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":65,"pitch":-16,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":87,"anchor_biome":"Badlands","gpu_frame_ms":0.401696},
+    {"name":"arch_window","category":"span_detail","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[-388,91,1014],"actual_eye":[-388,91,1014],"camera_voxel":[-388,91,1014],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":96,"pitch":5,"day_time":0.37,"radius_chunks":7,"anchor_ground_y":86,"anchor_biome":"Badlands","gpu_frame_ms":0.585216},
+    {"name":"basalt_ridge","category":"volcanic_joints","status":"success","error":null,"seed":-54321,"camera_mode":"fixed","requested_eye":[1060,119,655],"actual_eye":[1060,119,655],"camera_voxel":[1060,119,655],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":126,"pitch":-18,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":86,"anchor_biome":"Desert","gpu_frame_ms":3.72605},
+    {"name":"granite_tor","category":"upland_granite","status":"success","error":null,"seed":202607,"camera_mode":"fixed","requested_eye":[-538,148,-491],"actual_eye":[-538,148,-491],"camera_voxel":[-538,148,-491],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":52,"pitch":-18,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":112,"anchor_biome":"Snowy Tundra","gpu_frame_ms":3.64621}
+  ]
+}

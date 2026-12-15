@@ -934,7 +934,10 @@ void TerrainGenerator::generateChunkInto(int chunkX, int chunkZ,
   const auto vegetationStart = m_activeProfile ? Clock::now() : Clock::time_point{};
   if (m_activeProfile)
     m_activeProfile->borderMs += std::chrono::duration<double, std::milli>(vegetationStart - borderStart).count();
-  generateVegetation(target, chunkX, chunkZ);
+  const auto plan = nearbyLandmark(chunkX, chunkZ);
+  if (plan)
+    generateLandmark(target, chunkX, chunkZ, *plan);
+  generateVegetation(target, chunkX, chunkZ, plan ? &*plan : nullptr);
   if (m_activeProfile)
   {
     m_activeProfile->vegetationMs +=
@@ -2881,7 +2884,162 @@ struct TerrainGenerator::VegHaloCtx
   }
 };
 
-void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int chunkX, int chunkZ)
+namespace
+{
+using Formation = TerrainGenerator::Landmark;
+
+// Reject by hash and distance before entering the canonical terrain sampler.
+std::optional<Formation> proposal(int cx, int cz, int seed)
+{
+  const auto key = worldgen::featureHash(cx, cz, seed ^ 0x461ab93);
+  if ((key >> 30) == 0) return {};
+  constexpr int span = Formation::cell - 2 * Formation::inset;
+  const auto coordinate = [](int cell, uint32_t bits) {
+    return int64_t(cell) * Formation::cell + Formation::inset + int(bits % span);
+  };
+  const auto x = coordinate(cx, (key >> 2) & 4095u);
+  const auto z = coordinate(cz, (key >> 14) & 4095u);
+  constexpr int limit = TerrainGenerator::kReliefColumnLimit - Formation::radius;
+  if (std::abs(x) > limit || std::abs(z) > limit) return {};
+  return Formation{Formation::Family::Arch, int(x), 0, int(z), key};
+}
+}
+
+bool TerrainGenerator::Landmark::reserves(int wx, int wz, int reach) const
+{
+  int u = std::abs(wx - x), v = std::abs(wz - z);
+  if (swapped()) std::swap(u, v);
+  return u <= radius + reach && v <= (family == Family::Arch ? 10 : 16) + reach;
+}
+
+std::optional<TerrainGenerator::Landmark> TerrainGenerator::landmarkAtCell(int cx, int cz) const
+{
+  auto p = proposal(cx, cz, m_seed);
+  if (!p) return {};
+  const auto center = sampleSurfaceContext(p->x, p->z);
+  p->y = center.postErosionHeight;
+  if (p->y < center.effectiveWaterLevel + 4 || p->y + 40 >= CHUNK_HEIGHT ||
+      center.sediment || center.slope > 3) return {};
+
+  using Province = worldgen::GeologyProvince;
+  switch (center.geology.dominant)
+  {
+    case Province::Sedimentary:
+      if (center.humidity > 0.1f || center.hasSurfacePerturbation) return {};
+      break;
+    case Province::Volcanic: p->family = Landmark::Family::Basalt; break;
+    case Province::Granitic:
+      if (p->y < SEA_LEVEL + 16) return {};
+      p->family = Landmark::Family::Tor;
+      break;
+    default: return {};
+  }
+
+  // Verify both piers and flanks. Never route a span across a wet valley.
+  for (int u : {-15, 0, 15})
+    for (int v : {-7, 0, 7})
+    {
+      if (!u && !v) continue;
+      const auto s = sampleSurfaceContext(p->x + (p->swapped() ? v : u),
+                                          p->z + (p->swapped() ? u : v));
+      if (s.postErosionHeight <= s.effectiveWaterLevel + 1 || s.sediment ||
+          std::abs(s.postErosionHeight - p->y) > 7) return {};
+    }
+  return p;
+}
+
+std::optional<TerrainGenerator::Landmark> TerrainGenerator::nearbyLandmark(int x, int z) const
+{
+  // Even the outermost competitor of a canopy touching the shell cannot
+  // reach a plan across the inset. Only the origin cell can contribute.
+  constexpr int halo = 1 + 2 * worldgen::maxFeatureRadius + worldgen::kMaxCompetitionRadius - 1;
+  static_assert(Landmark::inset > Landmark::radius + halo + CHUNK_SIZE - 1);
+  const auto cell = [](int i) { return i / Landmark::cell - (i % Landmark::cell < 0); };
+  const int cx = cell(x), cz = cell(z);
+  auto p = proposal(cx, cz, m_seed);
+  constexpr int reach = Landmark::radius + halo;
+  if (!p || p->x < x - reach || p->z < z - reach ||
+      p->x >= x + CHUNK_SIZE + reach || p->z >= z + CHUNK_SIZE + reach) return {};
+  return landmarkAtCell(cx, cz);
+}
+
+void TerrainGenerator::generateLandmark(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
+                                         const Landmark &p)
+{
+  using Family = Landmark::Family;
+  const int lift = int((p.key >> 26) & 7u);
+  for (int z = -1; z <= CHUNK_SIZE; ++z)
+    for (int x = -1; x <= CHUNK_SIZE; ++x)
+    {
+      const int wx = chunkX + x, wz = chunkZ + z;
+      if (!p.reserves(wx, wz, 0)) continue;
+      int u = wx - p.x, v = wz - p.z;
+      if (p.swapped()) std::swap(u, v);
+      if (p.key & 2) u = -u;
+      const int i = (z + EXT_CORE_OFFSET) * EXT_SIZE + x + EXT_CORE_OFFSET;
+      const int ground = s_genBuffers.extHeights[i];
+      if (ground <= surfaceWaterLevel(i) || std::abs(ground - p.y) > 12) continue;
+
+      // Start above the highest existing solid. Never tunnel, drain water
+      // or backfill cave air, including on the one-column shell.
+      int floor = ground + 12;
+      while (floor >= ground - 8 && featureVoxel(data, x, floor, z) == AIR) --floor;
+      if (floor < ground - 8 || floor <= surfaceWaterLevel(i)) continue;
+      int bottom = floor + 1, top = floor;
+      const bool snowy = featureVoxel(data, x, floor, z) == SNOW;
+      const int chip = int(treeHash(wx, wz, m_seed) % 3) - 1;
+      if (p.family == Family::Arch)
+      {
+        // Bow the spine in plan and cut a parabolic window under the cap.
+        const int depth = std::abs(v - (u * u / 96 - 2));
+        const int edge = std::max(0, std::abs(u - 1) - 13);
+        const int crown = p.y + 23 + lift - edge * edge / 3 - depth * depth / 2;
+        const int shoulder = std::max(0, std::abs(u) - 7);
+        top = crown + chip + u / 6 + shoulder / 3 - std::abs(u + 6) / 8;
+        bottom = std::max(bottom, p.y + 16 + lift - (u + 1) * (u + 1) / 7 + depth);
+      }
+      else if (p.family == Family::Basalt)
+      {
+        // Stagger joint rows and fracture the crest into organ pipes.
+        const int row = (v + 18) / 3;
+        const int col = (u + 26 + row % 2) / 3;
+        const int du = col * 3 - 25 - row % 2, dv = row * 3 - 17;
+        const int joint = int(treeHash(col, row, int(p.key & 0x7fffffffu)) % 10);
+        const int crest = p.y + 23 + lift - du * du / 18 - std::abs(dv - du / 4) * 2;
+        const int margin = std::min(24 - std::abs(u), 16 - std::abs(v));
+        top = std::min(crest + joint - 6, floor + margin * 2 + chip);
+      }
+      else
+      {
+        // Differential weathering leaves three interlocking granite domes.
+        for (int n : {-1, 0, 1})
+        {
+          const int a = u - n * 12, b = v - n * n * 5 + 2;
+          const int r2 = 105 - a * a - b * b;
+          if (r2 > 0)
+          {
+            const float scale = 2.5f - n * n + n * 0.4f;
+            const int dome = int(std::sqrt(float(r2)) * scale) + lift * r2 / 105;
+            top = std::max(top, p.y + dome + chip);
+          }
+        }
+      }
+      for (int y = bottom; y <= top && y < CHUNK_HEIGHT; ++y)
+      {
+        TextureType rock = GRANITE;
+        if (p.family == Family::Arch)
+          rock = ((y + u / 9) % 11 < 3) ? RED_SANDSTONE : SANDSTONE;
+        if (p.family == Family::Basalt) rock = BASALT;
+        if (snowy && y == top) rock = SNOW;
+        setVoxelSafe(data, x, y, z, rock);
+        if (x >= 0 && x < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE)
+          data.heightMap[getColumnIndex(x, z)] = y;
+      }
+    }
+}
+
+void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
+                                           const Landmark *plan)
 {
   const auto extIndex = [](int x, int z) { return (z + EXT_CORE_OFFSET) * EXT_SIZE + x + EXT_CORE_OFFSET; };
   auto &b = s_genBuffers;
@@ -2999,6 +3157,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const uint32_t hash = treeHash(cx, cz, m_seed + 31000);
       const int worldX = cx * cell + static_cast<int>((hash >> 16) % cell);
       const int worldZ = cz * cell + static_cast<int>((hash >> 20) % cell);
+      if (plan && plan->reserves(worldX, worldZ, worldgen::maxFeatureRadius)) continue;
       const int x = worldX - chunkX;
       const int z = worldZ - chunkZ;
       if (x < -1 - evalRadius || x > CHUNK_SIZE + evalRadius ||
@@ -3229,6 +3388,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     for (int x = -4; x <= CHUNK_SIZE + 3; ++x)
     {
       const int i = extIndex(x, z);
+      if (plan && plan->reserves(chunkX + x, chunkZ + z, 3)) continue;
       const int worldX = chunkX + x;
       const int worldZ = chunkZ + z;
       const uint32_t hash = treeHash(worldX, worldZ, m_seed + 32000);
@@ -3310,6 +3470,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const int i = extIndex(x, z);
       const auto biome = b.extBiomes[i];
       const auto &config = getBiomeConfig(biome);
+      if (plan && plan->reserves(chunkX + x, chunkZ + z, 3)) continue;
       const int worldX = chunkX + x;
       const int worldZ = chunkZ + z;
       const uint32_t hash = treeHash(worldX, worldZ, m_seed + 32000);
@@ -3403,6 +3564,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto &aquatic = getBiomeConfig(owner);
       const int y = support(x, z);
       if (y < 0) continue;
+      if (plan && plan->reserves(chunkX + x, chunkZ + z, 0)) continue;
       const int worldX = chunkX + x;
       const int worldZ = chunkZ + z;
       const uint32_t hash = treeHash(worldX, worldZ, m_seed + 33000);

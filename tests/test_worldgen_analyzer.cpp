@@ -294,8 +294,8 @@ bool sameTerrainSample(const TerrainGenerator::TerrainSample &a,
 // ---------------------------------------------------------------------------
 void testV9NonRegression()
 {
-	CHECK(TerrainGenerator::kGeneratorVersion == 9,
-		  "Phase G requires version 9");
+	CHECK(TerrainGenerator::kGeneratorVersion == 10,
+		  "Phase H requires version 10");
 
 	struct ReferenceAnchor
 	{
@@ -1311,7 +1311,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	cfg.outDir = (tmpDir / "run2").string();
 	CHECK(worldgen_analyzer::runAnalysis(cfg, r2, err), "second analyzer run succeeds: " << err);
 
-	CHECK(r1.generatorVersion == 9, "report records generator version 9");
+	CHECK(r1.generatorVersion == 10, "report records generator version 10");
 	CHECK(r1.worldMinX == r2.worldMinX && r1.worldMaxX == r2.worldMaxX &&
 			  r1.worldMinZ == r2.worldMinZ && r1.worldMaxZ == r2.worldMaxZ,
 		  "report world bounds are deterministic");
@@ -1391,7 +1391,7 @@ void testAnalyzerEndToEndDeterminismAndOutputs()
 	pcfg.mapIterations = 2;
 	pcfg.mapSize = 64;
 	const auto perf = worldgen_analyzer::runPerfBenchmark(pcfg);
-	CHECK(perf.ok && perf.generatorVersion == 9 && !perf.cases.empty(),
+	CHECK(perf.ok && perf.generatorVersion == 10 && !perf.cases.empty(),
 		  "fast perf benchmark succeeds and records cases");
 	CHECK(perf.drainageCacheBytesPerWorker == TerrainGenerator::drainageCacheBytes(),
 		  "perf benchmark reports drainage cache footprint");

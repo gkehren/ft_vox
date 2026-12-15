@@ -2406,10 +2406,14 @@ int main(int argc, char **argv)
 	// building through the public path (section-derived, refined bounds)
 	// must produce byte-identical output to a forced full-volume range, for
 	// both the greedy mesher and the LOD mesher.
+	// Exercise the arch opening, basalt crest and granite crown as well.
+	for (const glm::ivec3 site : {glm::ivec3(4242, 0, 0), glm::ivec3(1337, -400, 1040),
+								  glm::ivec3(-54321, 1008, 704), glm::ivec3(202607, -496, -448)})
 	{
 		MeshResultPool pool;
-		TerrainGenerator bgen(4242);
-		const glm::ivec2 inland = locateInlandChunkOrigin(bgen);
+		TerrainGenerator bgen(site.x);
+		const glm::ivec2 inland = site.x == 4242 ? locateInlandChunkOrigin(bgen)
+												 : glm::ivec2(site.y, site.z);
 		Chunk chunk(glm::vec3(float(inland.x), 0.0f, float(inland.y)), ChunkState::UNLOADED,
 					nullptr, nullptr, &pool);
 		CHECK(chunk.prepareVoxelStorageForGeneration(), "bounds-equivalence prepare");
