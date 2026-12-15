@@ -1190,6 +1190,12 @@ static void testTrilinearReconstruction()
 	}
 }
 
+static bool blockIsAnyOre(TextureType type)
+{
+	return (type >= COAL_ORE && type <= REDSTONE_ORE) ||
+		   (type >= DEEPSLATE_COAL_ORE && type <= DEEPSLATE_REDSTONE_ORE);
+}
+
 static void testMultiChunkOreVeins()
 {
 	TerrainGenerator gen(1337);
@@ -1234,11 +1240,17 @@ static void testMultiChunkOreVeins()
 	struct LocatedWalk
 	{
 		size_t oreIdx;
-		int cx, cz, candIdx;
+		int cellX, cellZ, candIdx;
 		TerrainUndergroundTestAccess::OreWalkTrace trace;
 	};
+	// One candidate claiming a voxel, with the step index that reaches it.
+	struct OwnerRef
+	{
+		size_t id;
+		int step;
+	};
 	std::vector<LocatedWalk> accepted;
-	std::map<VoxelKey, std::vector<size_t>> voxelOwners;
+	std::map<VoxelKey, std::vector<OwnerRef>> voxelOwners;
 
 	bool foundPosX = false, foundZ = false, foundDiag = false, foundNegZero = false, foundNearMax = false;
 	TerrainUndergroundTestAccess::OreWalkTrace posXTrace{}, zTrace{}, diagTrace{}, negZeroTrace{}, nearMaxTrace{};
@@ -1258,8 +1270,11 @@ static void testMultiChunkOreVeins()
 						continue;
 					const size_t idx = accepted.size();
 					accepted.push_back({oreIdx, cx, cz, i, tr});
-					for (const auto &p : tr.steps)
-						voxelOwners[{p.x, p.y, p.z}].push_back(idx);
+					for (int step = 0; step < static_cast<int>(tr.steps.size()); ++step)
+					{
+						const glm::ivec3 &p = tr.steps[static_cast<size_t>(step)];
+						voxelOwners[{p.x, p.y, p.z}].push_back({idx, step});
+					}
 
 					const int scx = chunkOrigin(tr.startX);
 					const int scz = chunkOrigin(tr.startZ);
@@ -1311,6 +1326,67 @@ static void testMultiChunkOreVeins()
 			}
 		}
 	}
+
+	// Canonical priority: ore catalog order, then source Z, source X and the
+	// candidate index, which is the generator's own loop nesting. Owner lists are
+	// deduplicated per candidate so a random walk revisiting a voxel can never
+	// look like a second candidate competing for it.
+	auto canonicalLess = [&accepted](size_t lhs, size_t rhs) {
+		const LocatedWalk &a = accepted[lhs];
+		const LocatedWalk &b = accepted[rhs];
+		if (a.oreIdx != b.oreIdx)
+			return a.oreIdx < b.oreIdx;
+		if (a.cellZ != b.cellZ)
+			return a.cellZ < b.cellZ;
+		if (a.cellX != b.cellX)
+			return a.cellX < b.cellX;
+		return a.candIdx < b.candIdx;
+	};
+	auto sameCandidate = [&accepted](size_t lhs, size_t rhs) {
+		const LocatedWalk &a = accepted[lhs];
+		const LocatedWalk &b = accepted[rhs];
+		return a.oreIdx == b.oreIdx && a.cellX == b.cellX && a.cellZ == b.cellZ &&
+			   a.candIdx == b.candIdx;
+	};
+	for (auto &[vk, owners] : voxelOwners)
+	{
+		std::sort(owners.begin(), owners.end(), [&](const OwnerRef &lhs, const OwnerRef &rhs) {
+			if (lhs.id != rhs.id)
+				return canonicalLess(lhs.id, rhs.id);
+			return lhs.step < rhs.step;
+		});
+		owners.erase(std::unique(owners.begin(), owners.end(),
+								 [](const OwnerRef &lhs, const OwnerRef &rhs) { return lhs.id == rhs.id; }),
+					 owners.end());
+	}
+
+	// Steps the generator really executes in one chunk: the walk stops as soon as
+	// the remaining moves cannot reach [0, CHUNK_SIZE - 1]^2. Placement is always
+	// evaluated on that prefix, so a truncated walk is never mistaken for a loss.
+	auto writePrefix = [](const TerrainUndergroundTestAccess::OreWalkTrace &tr, int chunkX, int chunkZ) {
+		const int reach = tr.clusterSize - 1;
+		const int steps = static_cast<int>(tr.steps.size());
+		for (int step = 0; step + 1 < steps; ++step)
+		{
+			const glm::ivec3 &p = tr.steps[static_cast<size_t>(step)];
+			const int lx = p.x - chunkX;
+			const int lz = p.z - chunkZ;
+			const int distToCore = std::max({-lx, lx - (CHUNK_SIZE - 1), 0}) +
+								   std::max({-lz, lz - (CHUNK_SIZE - 1), 0});
+			if (distToCore > reach - step)
+				return step + 1;
+		}
+		return steps;
+	};
+	// Owners are already in canonical order, so the first one that reaches the
+	// chunk in that walk is the candidate allowed to write the voxel.
+	auto canonicalWriter = [&](const std::vector<OwnerRef> &owners, int chunkX,
+							   int chunkZ) -> const OwnerRef * {
+		for (const auto &owner : owners)
+			if (owner.step < writePrefix(accepted[owner.id].trace, chunkX, chunkZ))
+				return &owner;
+		return nullptr;
+	};
 
 	// If the 10x10 window didn't happen to roll a walk at reach - 1 .. reach,
 	// pre-filter pure integer walks across [-25..25] before touching terrain.
@@ -1385,41 +1461,103 @@ static void testMultiChunkOreVeins()
 	CHECK(foundNegZero, "located deterministic negative/zero-crossing ore walk");
 	CHECK(foundNearMax, "located deterministic near-max-reach (manhattan >= reach - 1) ore walk");
 
+	// Exact replay over the structurally complete region. Every source cell that
+	// can reach these 96x96 columns is enumerated above (max reach 18 blocks is
+	// less than three source cells), so the placed material follows from the
+	// canonical order alone and nothing is skipped because a chunk already
+	// agrees: an ore host proves the winning candidate never wrote, and an ore
+	// that is not the winner's proves a later candidate overwrote it.
+	constexpr int kReplayMinCell = -2, kReplayMaxCell = 3;
+	const int replayMin = kReplayMinCell * CHUNK_SIZE;
+	const int replayMax = (kReplayMaxCell + 1) * CHUNK_SIZE;
+	int replayedVoxels = 0;
+	for (const auto &[vk, owners] : voxelOwners)
+	{
+		if (vk.x < replayMin || vk.x >= replayMax || vk.z < replayMin || vk.z >= replayMax)
+			continue;
+		const OwnerRef *writer = canonicalWriter(owners, chunkOrigin(vk.x), chunkOrigin(vk.z));
+		if (writer == nullptr)
+			continue;
+		const auto &winner = accepted[writer->id];
+		if (winner.trace.mountainOnly)
+			continue; // EMERALD_ORE is gated on the column biome, which this replay does not mirror.
+		const TextureType actual = voxelAt(gen, glm::ivec3(vk.x, vk.y, vk.z));
+		++replayedVoxels;
+		CHECK(!blockIsOreHost(actual),
+			  "canonical ore writer replaced every eligible host at ("
+				  << vk.x << "," << vk.y << "," << vk.z << "), found " << textureTypeString[static_cast<size_t>(actual)]);
+		CHECK(!blockIsAnyOre(actual) || matchesTraceOre(winner.trace, actual),
+			  "only the canonical first candidate may own (" << vk.x << "," << vk.y << "," << vk.z
+															 << "), found " << textureTypeString[static_cast<size_t>(actual)]
+															 << " for " << textureTypeString[static_cast<size_t>(winner.trace.type)]);
+	}
+	CHECK(replayedVoxels > 1000, "exact ore replay covered the structurally complete region ("
+									 << replayedVoxels << " claimed voxels)");
+
+	// Overlap fixtures are chosen from walk geometry plus one neutral question:
+	// did any candidate actually write this voxel? Which candidate won is never
+	// part of the selection, so a regression cannot hide behind a voxel that was
+	// claimed but never placed (a cave crossed by both walks).
 	bool foundSameOverlap = false, foundCrossOverlap = false;
-	LocatedWalk sameA{}, sameB{}, crossWinner{}, crossLoser{};
-	glm::ivec3 crossShared{}, crossOtherStep{};
+	size_t sameA = 0, sameB = 0, crossWinner = 0, crossLoser = 0;
+	glm::ivec3 sameShared{}, crossShared{}, crossOtherStep{};
 	for (const auto &[vk, owners] : voxelOwners)
 	{
 		if (owners.size() < 2)
 			continue;
+		if (vk.x < replayMin || vk.x >= replayMax || vk.z < replayMin || vk.z >= replayMax)
+			continue; // outside the region where every candidate is enumerated
 		const glm::ivec3 p(vk.x, vk.y, vk.z);
-		const TextureType actual = voxelAt(gen, p);
-		const size_t firstIdx = owners.front();
-		const auto &first = accepted[firstIdx];
-		if (!matchesTraceOre(first.trace, actual))
+		if (!blockIsAnyOre(voxelAt(gen, p)))
 			continue;
-		for (size_t k = 1; k < owners.size(); ++k)
+		const int pcx = chunkOrigin(vk.x);
+		const int pcz = chunkOrigin(vk.z);
+		for (size_t k = 1; k < owners.size() && (!foundSameOverlap || !foundCrossOverlap); ++k)
 		{
-			const auto &other = accepted[owners[k]];
-			if (!foundSameOverlap && other.oreIdx == first.oreIdx)
+			CHECK(!sameCandidate(owners.front().id, owners[k].id),
+				  "overlap owners are distinct candidates, never one walk recorded twice");
+			if (owners.front().step >= writePrefix(accepted[owners.front().id].trace, pcx, pcz) ||
+				owners[k].step >= writePrefix(accepted[owners[k].id].trace, pcx, pcz))
+				continue; // one of the two never reaches this chunk in that walk
+			const LocatedWalk &first = accepted[owners.front().id];
+			const LocatedWalk &other = accepted[owners[k].id];
+			if (!foundSameOverlap && first.oreIdx == other.oreIdx)
 			{
 				foundSameOverlap = true;
-				sameA = first;
-				sameB = other;
+				sameA = owners.front().id;
+				sameB = owners[k].id;
+				sameShared = p;
 			}
-			if (!foundCrossOverlap && other.oreIdx != first.oreIdx)
+			if (!foundCrossOverlap && first.oreIdx != other.oreIdx && !first.trace.mountainOnly)
 			{
+				// A step of the loser that no earlier candidate claims proves the
+				// loser still writes its own tail after losing the shared voxel.
+				bool haveOtherStep = false;
 				for (const auto &q : other.trace.steps)
 				{
-					if (q != p && matchesTraceOre(other.trace, voxelAt(gen, q)))
+					if (q == p)
+						continue;
+					if (q.x < replayMin || q.x >= replayMax || q.z < replayMin || q.z >= replayMax)
+						continue;
+					const auto it = voxelOwners.find(VoxelKey{q.x, q.y, q.z});
+					if (it == voxelOwners.end())
+						continue;
+					const OwnerRef *qWriter =
+						canonicalWriter(it->second, chunkOrigin(q.x), chunkOrigin(q.z));
+					if (qWriter != nullptr && qWriter->id == owners[k].id &&
+						blockIsAnyOre(voxelAt(gen, q)))
 					{
-						foundCrossOverlap = true;
-						crossWinner = first;
-						crossLoser = other;
-						crossShared = p;
 						crossOtherStep = q;
+						haveOtherStep = true;
 						break;
 					}
+				}
+				if (haveOtherStep)
+				{
+					foundCrossOverlap = true;
+					crossWinner = owners.front().id;
+					crossLoser = owners[k].id;
+					crossShared = p;
 				}
 			}
 		}
@@ -1435,9 +1573,21 @@ static void testMultiChunkOreVeins()
 		for (const auto &p : tr.steps)
 			touchedChunks.insert({chunkOrigin(p.x), chunkOrigin(p.z)});
 	};
-	for (const auto *tr : {&posXTrace, &zTrace, &diagTrace, &negZeroTrace, &nearMaxTrace,
-						   &sameA.trace, &sameB.trace, &crossWinner.trace, &crossLoser.trace})
+	for (const auto *tr : {&posXTrace, &zTrace, &diagTrace, &negZeroTrace, &nearMaxTrace})
 		recordWalkChunks(*tr);
+	if (foundSameOverlap)
+	{
+		recordWalkChunks(accepted[sameA].trace);
+		recordWalkChunks(accepted[sameB].trace);
+	}
+	if (foundCrossOverlap)
+	{
+		recordWalkChunks(accepted[crossWinner].trace);
+		recordWalkChunks(accepted[crossLoser].trace);
+	}
+	for (int cz = kReplayMinCell; cz <= kReplayMaxCell; ++cz)
+		for (int cx = kReplayMinCell; cx <= kReplayMaxCell; ++cx)
+			touchedChunks.insert({cx * CHUNK_SIZE, cz * CHUNK_SIZE});
 
 	std::vector<PairKey> order(touchedChunks.begin(), touchedChunks.end());
 	TerrainGenerator::resetDiagnosticCaches();
@@ -1469,11 +1619,32 @@ static void testMultiChunkOreVeins()
 	verifyWalkFootprint(diagTrace, "diagonal walk");
 	verifyWalkFootprint(negZeroTrace, "neg/zero-crossing walk");
 	verifyWalkFootprint(nearMaxTrace, "near-max-reach walk");
-	CHECK(matchesTraceOre(crossWinner.trace, voxelAt(gen, crossShared)),
-		  "cross-ore overlap preserves earlier canonical ore");
-	CHECK(!matchesTraceOre(crossLoser.trace, voxelAt(gen, crossShared)) &&
-			  matchesTraceOre(crossLoser.trace, voxelAt(gen, crossOtherStep)),
-		  "cross-ore overlap loser yields shared voxel but places non-overlapping steps");
+	if (foundSameOverlap)
+	{
+		CHECK(!sameCandidate(sameA, sameB), "same-ore overlap joins two distinct candidates");
+		CHECK(accepted[sameA].oreIdx == accepted[sameB].oreIdx, "same-ore overlap uses one ore type");
+		const TextureType shared = voxelAt(gen, sameShared);
+		CHECK(matchesTraceOre(accepted[sameA].trace, shared) && matchesTraceOre(accepted[sameB].trace, shared),
+			  "same-ore overlap fills the shared voxel with that ore");
+		CHECK(!blockIsOreHost(shared), "same-ore overlap replaces the host rock of the shared voxel");
+	}
+	if (foundCrossOverlap)
+	{
+		// The two ore types are distinct, so the observed material names the winner
+		// unambiguously. An inverted catalog priority writes the loser's ore into the
+		// shared voxel and fails the first check below.
+		CHECK(accepted[crossWinner].trace.type != accepted[crossLoser].trace.type &&
+				  accepted[crossWinner].trace.deepType != accepted[crossLoser].trace.type,
+			  "cross-ore overlap pits two distinguishable ore types");
+		const TextureType shared = voxelAt(gen, crossShared);
+		CHECK(matchesTraceOre(accepted[crossWinner].trace, shared),
+			  "cross-ore overlap keeps the shared voxel on the earlier canonical ore");
+		CHECK(!matchesTraceOre(accepted[crossLoser].trace, shared),
+			  "cross-ore overlap: the later ore never rewrites the shared voxel");
+		const TextureType other = voxelAt(gen, crossOtherStep);
+		CHECK(matchesTraceOre(accepted[crossLoser].trace, other) && !blockIsOreHost(other),
+			  "cross-ore overlap loser still places the steps no earlier candidate claims");
+	}
 }
 
 static void testGalleryCellBoundaries()

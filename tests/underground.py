@@ -12,7 +12,7 @@ def read(path):
     return records.transpose(0, 1, 3, 2, 4, 5).reshape(6, 192, 192, 258)
 
 
-def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
+def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=None, column_mask=None):
     """Simplified player traversal model aligned with ft_vox PlayerController:
     - Player body 0.6 x 1.8 x 0.6 => requires 2 blocks dry air clearance (y, y+1).
     - Solid floor support required directly underneath (y - 1 != AIR/WATER/LAVA).
@@ -21,14 +21,35 @@ def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
       y+2 air headroom when stepping up 1 block (jumpSpeed=8.5, g=24 => 1.505m apex).
     - Directed descent graph (entrances -> deep Y<=24): allows dy in [-3, +1]
       with vertical air clearance along safe drops up to 3 blocks.
+
+    `column_mask` (Z, X) restricts every metric to the selected columns: excluded
+    columns become walls, so spatial/walkable components, denominators and the
+    entrance graph can never route a path through them. Boundaries turn rooms
+    that straddle the mask edge into separate components; that side effect is
+    intended for regional (single-province) metrics. `None` keeps the historical
+    whole-window behaviour.
+
+    `entrance_y_max=None` derives the top of the accessibility graph from the
+    exported volume: the highest occupied sample plus two rows, clamped to the
+    volume bounds. Natural entrances above Y96 are therefore included, while
+    empty sky is still never scanned. Pass an explicit value for diagnostics
+    that must reproduce a fixed band.
     """
     Z, X, H = voxels.shape
     is_air = voxels == 1
     is_solid = (voxels != 1) & (voxels != 2) & (voxels != 3)
+    if column_mask is None:
+        domain = np.ones((Z, X), dtype=bool)
+    else:
+        domain = np.asarray(column_mask, dtype=bool)
+        if domain.shape != (Z, X):
+            raise ValueError(f"column_mask shape {domain.shape} does not match {(Z, X)}")
+        domain = domain.copy()
+    dome = domain[:, :, None]
 
     # Spatial 6-connected 2-high clearance over [y_min, y_max)
     air_band = is_air[:, :, y_min : y_max + 1]
-    clear2 = air_band[:, :, :-1] & air_band[:, :, 1:]
+    clear2 = air_band[:, :, :-1] & air_band[:, :, 1:] & dome
     sp_labels, sp_n = nd.label(clear2)
     sp_sizes = np.bincount(sp_labels.ravel())[1:]
     sp_largest = int(sp_sizes.max(initial=0))
@@ -39,6 +60,7 @@ def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
         is_solid[:, :, y_min - 1 : y_max - 1]
         & is_air[:, :, y_min:y_max]
         & is_air[:, :, y_min + 1 : y_max + 1]
+        & dome
     )
     n_walk = int(walk.sum())
     if n_walk == 0:
@@ -120,7 +142,14 @@ def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
     walk_labels[walk] = w_comp + 1
 
     # Entrance-to-deep reachability across [y_min, ey_max)
-    ey_max = min(H - 2, entrance_y_max)
+    if entrance_y_max is None:
+        # Highest occupied sample plus two rows: enough for a stance on the
+        # terrain top with dry headroom, and no sky scan above it.
+        occupied = np.flatnonzero(np.any(voxels != 1, axis=(0, 1)))
+        ey_top = int(occupied[-1]) + 2 if occupied.size else y_min + 1
+        ey_max = min(H - 2, ey_top)
+    else:
+        ey_max = min(H - 2, entrance_y_max)
     deep_walkable = int(walk[:, :, : max(0, 25 - y_min)].sum())
     deep_dir = 0
     deep_rt = 0
@@ -129,6 +158,7 @@ def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
             is_solid[:, :, y_min - 1 : ey_max - 1]
             & is_air[:, :, y_min:ey_max]
             & is_air[:, :, y_min + 1 : ey_max + 1]
+            & dome
         )
         n_wf = int(walk_full.sum())
         if n_wf > 0:
@@ -233,6 +263,16 @@ def analyze_walkability(voxels, y_min=12, y_max=47, entrance_y_max=96):
     }
 
 
+def staircase(z, x0, y_top, steps, shape):
+    """Solid 3-high corridor: 2-block stance clearance plus one headroom block,
+    stepping down one block per column along X."""
+    vol = np.zeros(shape, dtype=np.uint8)
+    for i in range(steps):
+        floor_y = y_top - i
+        vol[z, x0 + i, floor_y + 1 : floor_y + 4] = 1
+    return vol
+
+
 def self_test_walkability():
     def blank():
         return np.zeros((5, 16, 64), dtype=np.uint8)
@@ -282,7 +322,139 @@ def self_test_walkability():
     r = analyze_walkability(v, y_min=12, y_max=47)
     assert r["spatial_components"] == 2 and r["walkable_components"] == 2
 
-    print("PASS: underground.py synthetic walkability fixtures (6/6)")
+    # 7. Natural entrance above Y96 with a descending staircase: the
+    #    accessibility band follows the exported volume instead of Y96.
+    v = np.zeros((5, 126, 160), dtype=np.uint8)
+    v[2, 1, 139:160] = 1                      # sky-open shaft above the entrance
+    for i in range(120):
+        floor_y = 138 - i
+        v[2, 1 + i, floor_y + 1 : floor_y + 4] = 1
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] > 0, r
+    assert r["deep_reachable_directed"] == r["deep_walkable"], r
+    assert r["deep_reachable_roundtrip"] == r["deep_walkable"], r
+    # An explicit limit keeps a fixed band and therefore misses the entrance.
+    r_limited = analyze_walkability(v, y_min=12, y_max=47, entrance_y_max=96)
+    assert r_limited["deep_reachable_directed"] == 0, r_limited
+    assert r_limited["deep_reachable_roundtrip"] == 0, r_limited
+
+    # 8. Three-block drop without a way back: downhill only.
+    v = np.zeros((5, 126, 160), dtype=np.uint8)
+    v[2, 1, 139:160] = 1                      # entrance stance at Y=139
+    v[2, 2, 136:141] = 1                      # clear shaft for the 3-block drop
+    for i in range(2, 121):
+        floor_y = 136 - i
+        v[2, 1 + i, floor_y + 1 : floor_y + 4] = 1
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] > 0, r
+    assert r["deep_reachable_directed"] == r["deep_walkable"], r
+    assert r["deep_reachable_roundtrip"] == 0, r
+
+    # 9. Continuous one-block staircase below Y96: reachable both ways.
+    v = staircase(2, 1, 59, 40, (5, 50, 80))
+    v[2, 1, 60:80] = 1                        # sky-open entrance shaft
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] > 0, r
+    assert r["deep_reachable_directed"] == r["deep_walkable"], r
+    assert r["deep_reachable_roundtrip"] == r["deep_walkable"], r
+
+    # 10. Vertical well 40 blocks deep: no ledge, so no route in either graph.
+    v = np.zeros((5, 6, 80), dtype=np.uint8)
+    v[2, 1, 60:80] = 1                        # entrance stance at Y=60
+    v[2, 2, 20:61] = 1                        # open well down to a deep landing
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] == 1, r
+    assert r["deep_reachable_directed"] == 0, r
+    assert r["deep_reachable_roundtrip"] == 0, r
+
+    # 11. Descent interrupted by a solid wall; the far side is 31 blocks lower.
+    v = staircase(2, 1, 59, 10, (5, 16, 80))
+    v[2, 1, 60:80] = 1
+    v[2, 12, 20:23] = 1                       # isolated deep landing
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] == 1, r
+    assert r["deep_reachable_directed"] == 0, r
+    assert r["deep_reachable_roundtrip"] == 0, r
+
+    # 12. Lava floods the only step down to the landing: no dry deep route.
+    v = staircase(2, 1, 59, 10, (5, 16, 80))
+    v[2, 1, 60:80] = 1
+    v[2, 11, 20:52] = 3                       # lava column between both sides
+    v[2, 12, 20:22] = 1                       # deep landing at Y=20
+    r = analyze_walkability(v, y_min=12, y_max=47)
+    assert r["deep_walkable"] == 1, r
+    assert r["deep_reachable_directed"] == 0, r
+
+    print("PASS: underground.py synthetic walkability fixtures (12/12)")
+
+
+def self_test_regional_mask():
+    """Regional domain fixtures: the mask is part of every metric it touches."""
+    air = 1
+    water = 2
+    lava = 3
+
+    def blank(z=5, x=16, h=64):
+        return np.zeros((z, x, h), dtype=np.uint8)
+
+    # 1. Two cavities joined only through an excluded column are two components.
+    v = blank()
+    v[2, 1:5, 20:22] = air
+    v[2, 5, 20:22] = air                     # single-column connector
+    v[2, 6:14, 20:22] = air
+    mask = np.ones((5, 16), dtype=bool)
+    mask[2, 5] = False
+    whole = analyze_walkability(v)
+    assert whole["spatial_components"] == 1 and whole["walkable_components"] == 1, whole
+    split = analyze_walkability(v, column_mask=mask)
+    assert split["spatial_components"] == 2, split
+    assert split["walkable_components"] == 2, split
+    assert split["walkable_largest"] < whole["walkable_largest"], (split, whole)
+
+    # 2. Positions outside the mask are excluded and every denominator follows
+    #    the selected columns.
+    v = blank()
+    v[2, 1:8, 20:22] = air
+    v[2, 9:15, 20:22] = air                  # fully excluded gallery
+    mask = np.ones((5, 16), dtype=bool)
+    mask[2, 9:15] = False
+    inside = analyze_walkability(v, column_mask=mask)
+    is_air = v == air
+    is_solid = (v != air) & (v != water) & (v != lava)
+    band = is_air[:, :, 12:48]
+    expected_clear2 = int((band[:, :, :-1] & band[:, :, 1:] & mask[:, :, None]).sum())
+    expected_walk = int((is_solid[:, :, 11:46] & is_air[:, :, 12:47] &
+                         is_air[:, :, 13:48] & mask[:, :, None]).sum())
+    assert inside["spatial_positions"] == expected_clear2, inside
+    assert inside["walkable_positions"] == expected_walk == 7, inside
+    assert inside["walkable_share"] == inside["walkable_largest"] / inside["walkable_positions"]
+    assert inside["spatial_share"] == inside["spatial_largest"] / inside["spatial_positions"]
+    unmasked = analyze_walkability(v)
+    assert unmasked["walkable_positions"] > inside["walkable_positions"], unmasked
+
+    # 3. Chamber cores are counted only inside the domain.
+    band = np.zeros((20, 20, 36), dtype=bool)
+    band[1:11, 1:11, 10:26] = True           # room A: keeps a 9-core
+    band[12:19, 12:19, 10:26] = True         # room B: 7 wide, no 9-core
+    core_mask = np.ones((20, 20), dtype=bool)
+    core_mask[:, 11:] = False
+    whole9, whole7 = chamber_cores(band)
+    masked9, masked7 = chamber_cores(band, core_mask)
+    assert (whole9, whole7) == (1, 2), (whole9, whole7)
+    assert (masked9, masked7) == (1, 1), (masked9, masked7)
+
+    # 4. A full mask is exactly the historical whole-window analysis.
+    v = staircase(2, 1, 59, 40, (5, 50, 80))
+    v[2, 1, 60:80] = air
+    reference = analyze_walkability(v)
+    full = analyze_walkability(v, column_mask=np.ones(v.shape[:2], dtype=bool))
+    for key, value in reference.items():
+        if key.endswith("labels"):
+            assert np.array_equal(value, full[key]), key
+        else:
+            assert value == full[key], (key, value, full[key])
+
+    print("PASS: underground.py regional mask fixtures (4/4)")
 
 
 def report(paths):
@@ -356,6 +528,10 @@ def report(paths):
 
 
 PROVINCE_NAMES = ["Sedimentary", "Granitic", "Metamorphic", "Volcanic", "Karst"]
+
+# Minimum regional columns per window. A window below this is excluded from the
+# aggregates; the geological filter is never relaxed to reach the count.
+MIN_REGION_COLUMNS = 500
 
 
 def read_large(path):
@@ -508,25 +684,50 @@ def large_report(paths, out_prefix):
             print("  saved large atlas:", dest)
 
 
+def chamber_cores(air_band, column_mask=None):
+    """9^3 and 7^3 clearance cores, optionally restricted to selected columns.
+
+    Excluded columns are turned into walls before the erosion, so a room that
+    straddles the mask edge yields one core per retained side.
+    """
+    air = air_band if column_mask is None else air_band & column_mask[:, :, None]
+    air_u8 = air.astype(np.uint8)
+    _, m9 = nd.label(nd.minimum_filter(air_u8, 9, mode="constant"))
+    _, m7 = nd.label(nd.minimum_filter(air_u8, 7, mode="constant"))
+    return int(m9), int(m7)
+
+
 def provinces_report(path):
-    """Analyze 15 cover-controlled windows (3 seeds x 5 provinces) from --underground-provinces."""
+    """Analyze 15 cover-controlled windows (3 seeds x 5 provinces) from --underground-provinces.
+
+    Every metric is evaluated on the same domain: columns whose dominant
+    geology is the province under test AND whose surface height reaches 66
+    blocks (>= 19 blocks of cover over Y = 12..47). A window that yields fewer
+    than MIN_REGION_COLUMNS such columns is reported as insufficient and left
+    out of the aggregates instead of silently relaxing the geological filter.
+    """
     raw = np.fromfile(path, np.uint8).reshape(3, 5, 12, 12, 16, 16, 258)
     windows = raw.transpose(0, 1, 2, 4, 3, 5, 6).reshape(3, 5, 192, 192, 258)
     print(f"=== Cover-controlled Regional Province Metrics ({path}, 3 seeds x 5 provinces = 2,160 chunks) ===")
+    print(f"    Regional domain: dominant rock == province and surface height >= 66 "
+          f"(>= {MIN_REGION_COLUMNS} columns per window, else the window is excluded)")
     header = (
-        f"{'Province':12s} | {'Cols':>6s} | {'Void%':>5s} | {'W_p50/p90':>9s} | "
+        f"{'Province':12s} | {'Win':>5s} | {'Cols':>6s} | {'Void%':>5s} | {'W_p50/p90':>9s} | "
         f"{'H_p50/p90/max':>13s} | {'Chamb9/7':>8s} | {'SpShare':>7s} | "
         f"{'WalkPos':>7s} | {'W_Comp':>6s} | {'W_Larg':>6s} | {'W_Share':>7s} | {'Span':>5s} | "
         f"{'Lake/256':>8s} | {'Shaft%':>6s} | {'Drop>=4%':>8s}"
     )
     print(header)
+    cross_walk = []
     for pid, pname in enumerate(PROVINCE_NAMES):
         void_pcts, wp50s, wp90s = [], [], []
         hp50s, hp90s, hmaxs = [], [], []
         ch9s, ch7s, sp_shares = [], [], []
         w_poss, w_comps, w_largs, w_shares, w_spans = [], [], [], [], []
         lakes_256, shaft_pcts, drop_pcts = [], [], []
+        x_poss, x_comps, x_largs, x_shares, x_spans = [], [], [], [], []
         total_cols = 0
+        kept = 0
 
         for s_idx in range(3):
             data = windows[s_idx, pid]
@@ -534,9 +735,12 @@ def provinces_report(path):
             rock = data[:, :, 1]
             voxels = data[:, :, 2:]
             dry_mask = (heights >= 66) & (rock == pid)
-            if int(dry_mask.sum()) < 500:
-                dry_mask = heights >= 64
             ncols = int(dry_mask.sum())
+            if ncols < MIN_REGION_COLUMNS:
+                print(f"    {pname}: seed slot {s_idx} excluded, only {ncols} regional "
+                      f"columns (< {MIN_REGION_COLUMNS}); geological filter kept")
+                continue
+            kept += 1
             total_cols += ncols
 
             air_band = voxels[:, :, 12:48] == 1
@@ -569,12 +773,14 @@ def provinces_report(path):
                 hmaxs.append(int(ch_arr.max()))
             shaft_pcts.append(100.0 * float(np.sum(max_col_clear[dry_mask] >= 10)) / max(1, ncols))
 
-            _, m9 = nd.label(nd.minimum_filter(air_band.astype(np.uint8), 9, mode="constant"))
-            _, m7 = nd.label(nd.minimum_filter(air_band.astype(np.uint8), 7, mode="constant"))
+            m9, m7 = chamber_cores(air_band, dry_mask)
             ch9s.append(m9)
             ch7s.append(m7)
 
-            w = analyze_walkability(voxels)
+            # Regional topology: the mask is part of the domain, so components,
+            # shares and denominators never cross a neighbouring province or an
+            # under-covered column.
+            w = analyze_walkability(voxels, column_mask=dry_mask)
             sp_shares.append(w["spatial_share"])
             w_poss.append(w["walkable_positions"])
             w_comps.append(w["walkable_components"])
@@ -582,21 +788,27 @@ def provinces_report(path):
             w_shares.append(w["walkable_share"])
             w_spans.append(w["walkable_horiz_span"])
 
+            # Window-wide (cross-province) connectivity, reported separately so
+            # the two domains are never averaged together.
+            w_cross = analyze_walkability(voxels)
+            x_poss.append(w_cross["walkable_positions"])
+            x_comps.append(w_cross["walkable_components"])
+            x_largs.append(w_cross["walkable_largest"])
+            x_shares.append(w_cross["walkable_share"])
+            x_spans.append(w_cross["walkable_horiz_span"])
+
             # Underground lakes (Y=12..36 water strictly inside dry-cover columns)
             lake_water = (voxels[:, :, 12:37] == 2)[dry_mask].sum()
             lakes_256.append(float(lake_water) * 256.0 / max(1, ncols))
 
-            # Steep drops >= 4 blocks between adjacent walkable floors
-            walk_y = np.where(w["walk_labels"] > 0)
-            floor_map = np.full((192, 192), -1, dtype=np.int32)
-            # Highest walkable floor per column in band to sample edge drops
-            walk_mask = w["walk_labels"] > 0
-            n_walk = int(walk_mask.sum())
+            # Steep drops >= 4 blocks between adjacent walkable floors. Both the
+            # walkable cell and the dropped-into column must be in the domain.
+            n_walk = w["walkable_positions"]
             if n_walk > 0:
-                # Count walkable cells that have an adjacent column drop >= 4
                 is_air = voxels == 1
                 is_solid = (voxels != 1) & (voxels != 2) & (voxels != 3)
-                walk3d = (is_solid[:, :, 11:46] & is_air[:, :, 12:47] & is_air[:, :, 13:48])
+                walk3d = ((is_solid[:, :, 11:46] & is_air[:, :, 12:47] & is_air[:, :, 13:48])
+                          & dry_mask[:, :, None])
                 # A steep drop edge exists where walkable (z,x,y) steps onto non-walkable air/drop >= 4
                 has_drop = np.zeros_like(walk3d)
                 for dz, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
@@ -610,12 +822,16 @@ def provinces_report(path):
                         & is_air[nz0:nz1, nx0:nx1, 11:46]
                         & is_air[nz0:nz1, nx0:nx1, 10:45]
                         & is_air[nz0:nz1, nx0:nx1, 9:44]
-                    )
+                    ) & dry_mask[nz0:nz1, nx0:nx1, None]
                     has_drop[z0:z1, x0:x1, :] |= walk3d[z0:z1, x0:x1, :] & deep_air
                 drop_pcts.append(100.0 * float(has_drop.sum()) / n_walk)
 
+        if kept == 0:
+            print(f"{pname:12s} | insufficient regional sample, province excluded")
+            continue
+
         print(
-            f"{pname:12s} | {total_cols:6d} | {np.mean(void_pcts):5.2f} | "
+            f"{pname:12s} | {kept:>3d}/3 | {total_cols:6d} | {np.mean(void_pcts):5.2f} | "
             f"{np.mean(wp50s):4.2f}/{np.mean(wp90s):4.2f} | "
             f"{np.mean(hp50s):4.1f}/{np.mean(hp90s):4.1f}/{max(hmaxs, default=0):3d} | "
             f"{np.mean(ch9s):4.1f}/{np.mean(ch7s):3.1f} | {np.mean(sp_shares):7.3f} | "
@@ -623,6 +839,19 @@ def provinces_report(path):
             f"{np.mean(w_shares):7.3f} | {np.mean(w_spans):5.1f} | "
             f"{np.mean(lakes_256):8.1f} | {np.mean(shaft_pcts):6.2f} | {np.mean(drop_pcts):8.2f}"
         )
+        cross_walk.append((pname, kept, x_poss, x_comps, x_largs, x_shares, x_spans))
+
+    if cross_walk:
+        print()
+        print("Cross-province connectivity (same windows, no column mask: includes")
+        print("neighbouring provinces and under-covered columns; NOT a regional metric)")
+        print(f"{'Province':12s} | {'Win':>5s} | {'WalkPos':>7s} | {'W_Comp':>6s} | "
+              f"{'W_Larg':>6s} | {'W_Share':>7s} | {'Span':>5s}")
+        for pname, kept, x_poss, x_comps, x_largs, x_shares, x_spans in cross_walk:
+            print(f"{pname:12s} | {kept:>3d}/3 | {np.mean(x_poss):7.0f} | "
+                  f"{np.mean(x_comps):6.0f} | {np.mean(x_largs):6.0f} | "
+                  f"{np.mean(x_shares):7.3f} | {np.mean(x_spans):5.1f}")
+
 
 
 def atlas(before, after, dest):
@@ -654,6 +883,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.self_test:
         self_test_walkability()
+        self_test_regional_mask()
     if args.before:
         report(args.before)
     if args.after:

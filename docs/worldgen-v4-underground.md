@@ -122,14 +122,20 @@ derived from `physics::Body` (`0.6 × 1.8 × 0.6`) and `PlayerController`
 * **Walkable stance:** dry `AIR` at `(y, y + 1)` above solid non-fluid support at `y - 1` (`WATER`/`LAVA` excluded for dry routes).
 * **Round-trip graph:** 4-neighbor cardinal horizontal moves with `|dy| <= 1` and dry `AIR` headroom at `y + 2` for 1-block climb-ups.
 * **Directed descent graph (entrances -> deep `Y <= 24`):** starts from dry sky-open walkable positions at `Y >= 46` and allows `dy in [-3, +1]` with clear air along 1–3 block drops.
+* **Vertical reach (P3-01):** the accessibility band is no longer capped at `Y = 96`. `entrance_y_max=None` derives it from the exported volume (highest occupied sample plus two rows, clamped to the volume), so natural openings above `Y96` count while empty sky is still never scanned. An explicit value remains available for fixed-band diagnostics.
 * **Model approximations:** operates on integer voxel centers (no sub-block AABB edge-standing or diagonal corner-cutting), omits sprint-jumping horizontal gaps, and excludes digging/block placement.
 
-All six synthetic fixtures (flat gallery, 1-block stepped gallery, vertical shaft,
-1-block crawlspace, lava-interrupted passage, solid-wall separation) pass in
-both C++ (`testWalkabilityFixtures`) and Python (`tests/underground.py --self-test`).
-On seed 1337, `testUndergroundNetwork` also verifies a continuous round-trip
-walkable corridor spanning >100 blocks across 28 chunks (`cx in [-96..-32)`,
-`cz in [-80..32)`) while confirming mid-air shaft voxels are non-walkable.
+Twelve synthetic fixtures pass in Python (`tests/underground.py --self-test`):
+flat gallery, 1-block stepped gallery, vertical shaft, 1-block crawlspace,
+lava-interrupted passage, solid-wall separation, entrance above `Y96` with a
+descending staircase (and the same volume rejected under an explicit `Y96`
+band), 3-block drop that is downhill-only, continuous 1-block staircase below
+`Y96`, 40-block well without ledges, descent interrupted by a wall, and a lava
+column cutting the only step down. The first six are also pinned in C++
+(`testWalkabilityFixtures`, 6/6). On seed 1337, `testUndergroundNetwork` also
+verifies a continuous round-trip walkable corridor spanning >100 blocks across
+28 chunks (`cx in [-96..-32)`, `cz in [-80..32)`) while confirming mid-air shaft
+voxels are non-walkable.
 
 | Median across 18 windows (`Y = 12..46`) | v10 | v11 |
 |---|---:|---:|
@@ -138,34 +144,63 @@ walkable corridor spanning >100 blocks across 28 chunks (`cx in [-96..-32)`,
 | Largest walkable component | 1,028.5 | **2,209** |
 | Share of walkable positions in largest | 6.4% | **14.1%** |
 | Largest walkable horizontal span (blocks) | 69.1 | **149.4** (max **228.9**) |
-| Deep walkable (`Y <= 24`) reachable from entrances (`dy in [-3, +1]`) | 0 (max 1,162) | **21.5** (9/18 windows, max **6,582**) |
-| Deep walkable reachable round-trip (`\|dy\| <= 1`) | 0 | **0** |
+| Deep walkable (`Y <= 24`) reachable from entrances (`dy in [-3, +1]`) | 0 (8/18 windows, max 1,162) | **617.5** (10/18 windows, max **6,582**) |
+| Deep walkable reachable round-trip (`\|dy\| <= 1`) | 0 (max 401) | **0** (max **779**) |
 | Spatial vs walkable share gap (`spatial - walkable`) | 47.5 pp | **73.3 pp** |
+
+The two deep rows were recomputed after P3-01: the previous table used a fixed
+`entrance_y_max = 96`, which discarded every natural opening above `Y96`. Void,
+stance, component, largest-share and span medians are unchanged, and so are the
+`593 -> 614` sky-column counts reported above. Only the entrance-driven rows
+move, for v10 and v11 alike, so the comparison stays like-for-like.
 
 ## Large-scale structure and regional diversity (P2-03)
 
 To evaluate periodicity beyond two 96-block periods, `--underground-large`
 streams 1024×1024 windows (~10.7 periods of the 96-block grid) at `Y = 20, 28, 36, 48`
 plus a `Z = 0` vertical cross-section (`Y = 0..79`), and `--underground-provinces`
-captures 15 cover-controlled dry-land 192×192 windows (`height >= 64..66`,
-3 seeds × 5 provinces = 2,160 chunks).
+captures 15 cover-controlled dry-land 192×192 windows (centered on a >80 %
+province-weight site whose four corners clear `minH` for the first `minH` in
+`66/62/56`, 3 seeds × 5 provinces = 2,160 chunks).
+
+Every regional metric shares one domain: `height >= 66` **and** dominant rock
+equal to the province under test, so no value can borrow a neighbouring
+province's columns or an under-covered column. A window needs at least `500`
+such columns; below that it is reported as insufficient and left out of the
+aggregates instead of relaxing the geological filter. All 15 windows qualify
+(34,367–36,864 columns each, 543,494 in total). Masked columns act as walls
+for the topology metrics, so a room straddling a province boundary yields one
+core and one component per side, and `Drops >= 4 %` also requires the
+dropped-into column to stay in the domain.
 
 | Seed 1337 (1024×1024, coastal) | Seed 42 (1024×1024, continental) |
 |---|---|
 | ![Large atlas 1337](images/worldgen-v4-underground/atlas-large_0.png) | ![Large atlas 42](images/worldgen-v4-underground/atlas-large_1.png) |
 
 * **Periodicity and isotropy (1024×1024, `height >= 66`):** `void_band` 2D autocorrelation at lag `96` is `-0.0275` (X) / `-0.0023` (Z) on seed `1337` and `-0.0141` (X) / `+0.0562` (Z) on seed `42`; `Y = 28` dry-air adjacency isotropy `Diag / (H + V)` is `0.961` (`1337`) and `0.960` (`42`).
-* **Cover-controlled regional metrics (`height >= 66`, 2,160 dry-land chunks across seeds `1337`, `42`, `863251`):**
+* **Regional metrics (regional domain, 2,160 dry-land chunks across seeds `1337`, `42`, `863251`; `Win` = windows kept of 3):**
 
-| Province | Dry cols | Void % | Width p50 / p90 | Clear H p50 / p90 / max | Chambers 9³ / 7³ | Spatial share | Walkable pos / comps / largest | Walk share / span | Lakes / 256 cols | Shafts >= 10 % | Drops >= 4 % |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Sedimentary | 107,859 | 22.46% | 5.09 / 28.82 | 4.0 / 14.3 / 49 | 10.0 / 46.7 | 0.949 | 24,771 / 2,108 / 4,890 | 0.195 / 219.8 | 59.1 | 20.72% | 12.68% |
-| Granitic | 109,991 | 18.95% | 4.55 / 18.28 | 4.0 / 12.7 / 49 | 16.0 / 32.7 | 0.917 | 22,561 / 2,163 / 2,798 | 0.119 / 138.0 | 56.6 | 15.27% | 12.82% |
-| Metamorphic | 110,414 | 21.14% | 4.67 / 18.12 | 4.0 / 13.3 / 49 | 17.0 / 45.7 | 0.952 | 24,882 / 2,018 / 2,677 | 0.107 / 162.6 | 64.5 | 19.08% | 12.29% |
-| Volcanic | 108,019 | 19.61% | 3.61 / 14.49 | 4.3 / 13.3 / 49 | 13.3 / 49.7 | 0.939 | 25,848 / 2,259 / 3,429 | 0.128 / 155.3 | 55.1 | 19.78% | 13.80% |
-| Karst | 107,211 | 26.96% | 5.57 / 24.47 | 4.7 / 16.0 / 49 | 11.0 / 46.0 | 0.976 | 26,656 / 2,224 / 6,164 | 0.233 / 192.1 | 76.3 | 23.46% | 13.70% |
+| Province | Win | Cols | Void % | Width p50 / p90 | Clear H p50 / p90 / max | Chambers 9³ / 7³ | Spatial share | Walkable pos / comps / largest | Walk share / span | Lakes / 256 cols | Shafts >= 10 % | Drops >= 4 % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sedimentary | 3/3 | 107,859 | 22.46% | 5.09 / 28.82 | 4.0 / 14.3 / 49 | 11.3 / 44.7 | 0.871 | 24,076 / 2,071 / 4,003 | 0.165 / 207.5 | 59.1 | 20.72% | 12.58% |
+| Granitic | 3/3 | 109,991 | 18.95% | 4.55 / 18.28 | 4.0 / 12.7 / 49 | 16.0 / 33.0 | 0.916 | 22,470 / 2,159 / 2,773 | 0.118 / 136.8 | 56.6 | 15.27% | 12.79% |
+| Metamorphic | 3/3 | 110,414 | 21.14% | 4.67 / 18.12 | 4.0 / 13.3 / 49 | 16.7 / 46.0 | 0.952 | 24,835 / 2,021 / 2,644 | 0.106 / 158.8 | 64.5 | 19.08% | 12.31% |
+| Volcanic | 3/3 | 108,019 | 19.61% | 3.61 / 14.49 | 4.3 / 13.3 / 49 | 11.0 / 44.3 | 0.921 | 25,233 / 2,214 / 3,397 | 0.130 / 154.7 | 55.1 | 19.78% | 13.54% |
+| Karst | 3/3 | 107,211 | 26.96% | 5.57 / 24.47 | 4.7 / 16.0 / 49 | 12.0 / 42.0 | 0.972 | 25,794 / 2,193 / 5,657 | 0.220 / 185.9 | 76.3 | 23.46% | 13.60% |
 
-* **Topological evaluation:** All five provinces exhibit clear morphological differentiation when controlling for surface elevation/cover (Karst has the highest void, widest median passages, deepest clearance, and highest lake/shaft density; Granitic has the lowest void and smallest walkable span; Volcanic forms the narrowest median rifts `3.61` blocks with high drop rates). Because lag-96 periodicity is low (`<= 0.056`) and orientation isotropy is `0.960`, no algorithmic rewrite is applied in v11, preserving the verified views and fingerprints. A subtle visual residual—rectilinear gallery spokes and 4-way junction nodes visible in the 1024×1024 void-density heatmap (`atlas-large_1.png`)—remains documented as a candidate for Phase J (#348) calibration if stronger meandering or edge-pruning is desired.
+* **Window-wide connectivity, kept separate (no column mask, so paths may cross neighbouring provinces or under-covered columns; not a regional metric):**
+
+| Province | Win | Walkable pos | Comps | Largest | Walk share | Span |
+|---|---:|---:|---:|---:|---:|---:|
+| Sedimentary | 3/3 | 24,771 | 2,108 | 4,890 | 0.195 | 219.8 |
+| Granitic | 3/3 | 22,561 | 2,163 | 2,798 | 0.119 | 138.0 |
+| Metamorphic | 3/3 | 24,882 | 2,018 | 2,677 | 0.107 | 162.6 |
+| Volcanic | 3/3 | 25,848 | 2,259 | 3,429 | 0.128 | 155.3 |
+| Karst | 3/3 | 26,656 | 2,224 | 6,164 | 0.233 | 192.1 |
+
+* **Topological evaluation (regional domain):** the differentiation survives the corrected domain. Karst keeps the highest void (`26.96 %`), the widest passages (`5.57 / 24.47`), the deepest clearance (`16.0` p90), the highest lake density (`76.3` per 256 columns), the largest shaft share (`23.46 %`) and the largest regional spatial share (`0.972`). Granitic keeps the lowest void (`18.95 %`), the smallest walkable span (`136.8`) and the fewest `7³` cores (`33.0`). Volcanic keeps the narrowest median rifts (`3.61`) with the highest drop rate (`13.54 %`) and, once neighbouring columns are excluded, the fewest `9³` cores (`11.0`). Metamorphic leads both core counts (`16.7` / `46.0`).
+* **What the domain correction changed:** every non-topological column (void, width, clearance, lakes, shafts) is unchanged, because those metrics were already masked; the window-wide table reproduces the previous walk columns exactly, which isolates the mask as the only difference. On the regional domain each province loses walkable positions and largest-component size (Sedimentary `4,890 → 4,003`, Karst `6,164 → 5,657`), components move by a handful of units in either direction (a seam splits a component, while components living entirely outside the domain disappear), and the largest share drops wherever the province is narrowest in the sample (Sedimentary `0.195 → 0.165` walk and `0.949 → 0.871` spatial). Volcanic is the single share that rises (`0.128 → 0.130`) because its masked denominator shrinks slightly faster than its largest component. Chamber cores shift for the expected masking reason (a province boundary becomes a wall): Sedimentary `10.0 → 11.3` (`9³`), Volcanic `13.3 → 11.0`, Karst `11.0 → 12.0`, Metamorphic `17.0 → 16.7`; the `7³` counts move by at most `4.7` (Karst `46.0 → 42.0`).
+* **Periodicity:** because lag-96 periodicity is low (`<= 0.056`) and orientation isotropy is `0.960`, no algorithmic rewrite is applied in v11, preserving the verified views and fingerprints. A subtle visual residual—rectilinear gallery spokes and 4-way junction nodes visible in the 1024×1024 void-density heatmap (`atlas-large_1.png`)—remains documented as a candidate for Phase J (#348) calibration if stronger meandering or edge-pruning is desired.
 
 ## Reproduction
 
@@ -196,6 +231,52 @@ trilinear, 96-cell boundary, and walkability fixture tests), `WorldgenAnalyzer`,
 Release chunk fingerprints and all six Vulkan underground renders (`0` max pixel
 difference) remained unchanged after P2-01 optimizations; sample, drainage,
 geography and geology pins stayed fixed.
+
+### Diagnostics-only pass (P3-01, P2-01, P3-02)
+
+This pass touched `tests/underground.py`, `tests/test_terrain.cpp` and this file
+only: no generator, engine, material, save or wire code changed, so
+`kGeneratorVersion` stays `11` and the performance results below still apply.
+MSVC x64 Release, run on the same machine and exports as the table above:
+
+* `TerrainGeneration` (full `tests/test_terrain.exe`) passed, `2m29s`, i.e. within
+  `0.5 s` of the previous binary. `ctest -C Release -j4` also passed
+  `WorldgenAnalyzer`, `WorldgenComparator`, `WorldgenGeography`,
+  `WorldgenRelief`, `CoreIncludeGuard`, `WorldPersistence` and
+  `BiomeMapGeneration` (`7/7`). `WorldgenAnalyzer` is the test that pins all
+  eight v11 chunk fingerprints plus the `TerrainSample`, drainage, geography and
+  geology pins, so the unchanged fingerprints are verified, not assumed.
+* `python tests/underground.py --self-test` passed `12/12` walkability fixtures and
+  `4/4` regional-mask fixtures.
+* `python tests/underground.py --provinces build/provinces_dry.bin` regenerated the
+  regional table from the existing binary export (`10 s`);
+  `--before/--after` regenerated the global table from `build/a*.bin` and
+  `build/b*.bin`.
+
+### Ore vein overlap diagnostics (P3-02)
+
+`testMultiChunkOreVeins` no longer selects an overlap because the generated
+material already matches the expected ore. Owner lists are deduplicated per
+candidate (a random walk revisiting a voxel used to look like a second claimant),
+placement is evaluated on the walk prefix the generator really executes in each
+chunk, and the canonical order is ore catalog order then source `Z`, source `X`
+and candidate index. Two checks now run on that basis:
+
+* An exact replay over a structurally complete `96×96` region (every source cell
+  that can reach it lies inside the enumerated `10×10` cell window): `17,574`
+  claimed voxels must not keep their ore host, and may only hold the winning
+  candidate's ore. Nothing is skipped because the chunk already agrees, so a
+  missing write or a lower-priority winner fails.
+* Two located fixtures (same ore and cross ore) chosen from geometry plus the
+  neutral question "did any candidate write here", never from which candidate
+  won. They assert distinct candidates, the shared voxel staying on the earlier
+  catalog ore, the loser never rewriting it, and the loser still placing the
+  steps no earlier candidate claims. The fixture ore types are asserted to be
+  distinguishable so the material names the winner unambiguously.
+
+Temporarily reversing the canonical ore order in the expectation turned the run
+red with `20` failed checks (for example `found Coal Ore for Iron Ore` at a shared
+voxel), which is the regression this finding asked to catch.
 
 ### CPU optimization before/after (P2-01)
 
