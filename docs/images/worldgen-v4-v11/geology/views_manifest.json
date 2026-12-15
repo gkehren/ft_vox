@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "generator_version": 11,
+  "camera_mode": "fixed",
+  "width": 640,
+  "height": 360,
+  "views_total": 4,
+  "views_failed": 0,
+  "views": [
+    {"name":"badlands_cliff","category":"sedimentary_badlands_cliff","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[800,124,-1756],"actual_eye":[800,124,-1756],"camera_voxel":[800,124,-1756],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-45,"pitch":-24,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":86,"anchor_biome":"Badlands","gpu_frame_ms":0.539168},
+    {"name":"mountain_rock_face","category":"mountain_rock_face","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[868,214,-1112],"actual_eye":[868,214,-1112],"camera_voxel":[868,214,-1112],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-45,"pitch":-22,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":195,"anchor_biome":"Mountains","gpu_frame_ms":6.57088},
+    {"name":"volcanic_region","category":"volcanic_region","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[806,196,-1458],"actual_eye":[806,196,-1458],"camera_voxel":[806,196,-1458],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-45,"pitch":-26,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":179,"anchor_biome":"Volcanic","gpu_frame_ms":16.463},
+    {"name":"province_transition","category":"sedimentary_granitic_transition","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[692,174,-1700],"actual_eye":[692,174,-1700],"camera_voxel":[692,174,-1700],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":0,"pitch":-24,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":149,"anchor_biome":"Mountains","gpu_frame_ms":18.5927}
+  ]
+}

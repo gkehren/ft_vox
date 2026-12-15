@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "generator_version": 11,
+  "camera_mode": "fixed",
+  "width": 640,
+  "height": 360,
+  "views_total": 8,
+  "views_failed": 0,
+  "views": [
+    {"name":"s1337_glacier_torrent","category":"mountain_range","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[6960,221,-5240],"actual_eye":[6960,221,-5240],"camera_voxel":[6960,221,-5240],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-135,"pitch":-31,"day_time":0.38,"radius_chunks":9,"anchor_ground_y":162,"anchor_biome":"Glacier","gpu_frame_ms":0.644416},
+    {"name":"s1337_river_junction","category":"river_hierarchy","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[3019,211,3304],"actual_eye":[3019,211,3304],"camera_voxel":[3019,211,3304],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-73,"day_time":0.38,"radius_chunks":12,"anchor_ground_y":72,"anchor_biome":"Frozen River","gpu_frame_ms":18.5149},
+    {"name":"s42_regional_lake","category":"inland_lake","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[797,164,-610],"actual_eye":[797,164,-610],"camera_voxel":[797,164,-610],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-43,"day_time":0.38,"radius_chunks":12,"anchor_ground_y":77,"anchor_biome":"Birch Forest","gpu_frame_ms":20.3104},
+    {"name":"s202607_estuary","category":"coast_river_mouth","status":"success","error":null,"seed":202607,"camera_mode":"fixed","requested_eye":[-2868,138,1126],"actual_eye":[-2868,138,1126],"camera_voxel":[-2868,138,1126],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":170,"pitch":-39,"day_time":0.38,"radius_chunks":12,"anchor_ground_y":60,"anchor_biome":"River","gpu_frame_ms":8.2825},
+    {"name":"s42_badlands_cliff","category":"arid_badlands","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[800,124,-1756],"actual_eye":[800,124,-1756],"camera_voxel":[800,124,-1756],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-45,"pitch":-24,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":86,"anchor_biome":"Badlands","gpu_frame_ms":17.7202},
+    {"name":"s42_snowy_forest","category":"forest_stands","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[0,114,-24],"actual_eye":[0,114,-24],"camera_voxel":[0,114,-24],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":35,"pitch":-22,"day_time":0.38,"radius_chunks":9,"anchor_ground_y":80,"anchor_biome":"Snowy Taiga","gpu_frame_ms":25.1236},
+    {"name":"s42_volcanic_region","category":"rare_volcanic","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[806,196,-1458],"actual_eye":[806,196,-1458],"camera_voxel":[806,196,-1458],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":-45,"pitch":-26,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":179,"anchor_biome":"Volcanic","gpu_frame_ms":18.5137},
+    {"name":"s1337_rocky_coast","category":"rocky_coast","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[7504,134,-3408],"actual_eye":[7504,134,-3408],"camera_voxel":[7504,134,-3408],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-33,"day_time":0.38,"radius_chunks":9,"anchor_ground_y":66,"anchor_biome":"Beach","gpu_frame_ms":5.74522}
+  ]
+}
