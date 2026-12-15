@@ -476,6 +476,7 @@ public:
 private:
   friend struct TerrainReliefTestAccess; // Inspect the production grid before thermal erosion.
   friend struct TerrainVegetationTestAccess; // Inspect individual feature placers & bounds.
+  friend struct TerrainUndergroundTestAccess; // Inspect underground invariants, trilinear sampling & vein walks.
   // =============================================
   // NOISE GENERATORS
   // =============================================
@@ -526,7 +527,51 @@ private:
     bool mountainOnly;
     int badlandsBonusClusters;
   };
+  static constexpr bool isValidOreDef(const OreDef &ore, int maxReach) noexcept
+  {
+    return ore.clusterSize > 0 &&
+           (ore.clusterSize - 1) <= maxReach &&
+           ore.minHeight >= 0 &&
+           ore.minHeight < ore.maxHeight &&
+           ore.maxHeight <= CHUNK_HEIGHT &&
+           ore.clustersPerChunk >= 0 &&
+           ore.badlandsBonusClusters >= 0;
+  }
+  static void validateOreDefs(std::span<const OreDef> ores);
+  static int computeOreStartY(const OreDef &ore, uint32_t h1, uint32_t h2, int minY, int maxY) noexcept;
+  static void stepOreWalk(int &worldX, int &worldY, int &worldZ, int salt, int step, int minY, int maxY) noexcept;
   std::vector<OreDef> m_ores;
+
+  struct OreWalkTrace
+  {
+    TextureType type{AIR};
+    TextureType deepType{AIR};
+    int minY{0};
+    int maxY{0};
+    int clusterSize{0};
+    int startX{0};
+    int startY{0};
+    int startZ{0};
+    bool mountainOnly{false};
+    bool accepted{false};
+    std::vector<glm::ivec3> steps;
+  };
+  struct UndergroundDebugInfo
+  {
+    uint64_t openings{0};
+    float siteX{0.f};
+    float siteZ{0.f};
+    float siteY{0.f};
+    uint32_t siteHash{0};
+    float tunnelBias{0.f};
+    float chamberBias{0.f};
+    worldgen::GeologyProvince dominant{worldgen::GeologyProvince::Sedimentary};
+  };
+  static float sampleCoarseUndergroundForTest(const float *values, int localX, int worldY, int localZ);
+  void fillCoarseSpaghettiAForTest(int chunkX, int chunkZ, std::vector<float> &out) const;
+  OreWalkTrace traceOreCandidateForTest(size_t oreIndex, int cellX, int cellZ, int candidateIndex) const;
+  UndergroundDebugInfo undergroundInfoForTest(int worldX, int worldZ) const;
+  static void validateOreConfigForTest(int clusterSize, int minHeight, int maxHeight);
 
   // Generation parameters
   int m_seed;
@@ -719,6 +764,30 @@ private:
   {
     return worldgen::featureHash(worldX, worldZ, seed);
   }
+
+  struct ColumnVoxelContext
+  {
+    int terrainHeight;
+    BiomeType biome;
+    const BiomeConfig &config;
+    BiomeType materialBiome;
+    const BiomeConfig &materialConfig;
+    float humidity;
+    float slope;
+    int waterLevel;
+    bool sediment;
+    const worldgen::GeologySample &geology;
+    bool cliff;
+    float snowLine;
+    int effectiveSubsurfaceDepth;
+    float exposedCliffThreshold;
+  };
+  ColumnVoxelContext makeColumnVoxelContext(int terrainHeight, BiomeType biome,
+                                            float temperature, float humidity,
+                                            float slope, SurfaceMaterial surface,
+                                            int waterLevel,
+                                            const worldgen::GeologySample &geology) const;
+  static TextureType voxelTypeInColumn(const ColumnVoxelContext &ctx, int worldY, float density);
 
   // Voxel type determination (slope = max |height delta| to 4 neighbors, for rock exposure)
   TextureType getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight, BiomeType biome, float temperature, float humidity, float slope, float density, SurfaceMaterial surface, int waterLevel, const worldgen::GeologySample &geology) const;

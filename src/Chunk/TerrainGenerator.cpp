@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 
 // =============================================
 // STATIC MEMBER INITIALIZATION
@@ -501,31 +502,8 @@ void TerrainGenerator::setupVegetationNoise()
   m_forestDensityNoise = forestScale;
 }
 
-void TerrainGenerator::setupOres()
-{
-  using D = OreDistribution;
-  // type, deep variant, Y range, vein size/count, seed, distribution,
-  // mountain-only, badlands bonus.
-  m_ores.push_back({COAL_ORE, DEEPSLATE_COAL_ORE, 32, 192, 17, 18, 10000,
-                    D::High, false, 0});
-  m_ores.push_back({IRON_ORE, DEEPSLATE_IRON_ORE, 4, 144, 10, 20, 11000,
-                    D::Mid, false, 0});
-  m_ores.push_back({COPPER_ORE, DEEPSLATE_COPPER_ORE, 20, 112, 11, 15, 12000,
-                    D::Mid, false, 0});
-  m_ores.push_back({GOLD_ORE, DEEPSLATE_GOLD_ORE, 4, 48, 9, 4, 13000,
-                    D::Deep, false, 8});
-  m_ores.push_back({LAPIS_ORE, DEEPSLATE_LAPIS_ORE, 4, 56, 7, 3, 14000,
-                    D::Mid, false, 0});
-  m_ores.push_back({REDSTONE_ORE, DEEPSLATE_REDSTONE_ORE, 4, 32, 8, 8, 15000,
-                    D::Deep, false, 0});
-  m_ores.push_back({DIAMOND_ORE, DEEPSLATE_DIAMOND_ORE, 4, 24, 8, 3, 16000,
-                    D::Deep, false, 0});
-  m_ores.push_back({EMERALD_ORE, DEEPSLATE_EMERALD_ORE, 4, 112, 4, 5, 17000,
-                    D::Uniform, true, 0});
-}
-
 // =============================================
-// THREAD-LOCAL STORAGE FOR OPTIMIZATION
+// HALO, UNDERGROUND & ORE INVARIANT CONSTANTS
 // =============================================
 
 // Height clamping
@@ -548,6 +526,24 @@ static constexpr int EXT_CORE_OFFSET = 2 * worldgen::maxFeatureRadius + 4;
 static constexpr int EXT_SIZE = CHUNK_SIZE + 2 * EXT_CORE_OFFSET;
 static_assert(EXT_CORE_OFFSET == 20 && EXT_SIZE == 56,
               "extended window geometry changed — re-verify the erosion/feature determinism bands");
+
+// Thermal erosion reads [0, EXT_SIZE - 1] and updates [1, EXT_SIZE - 2], so
+// the outer 2-block ring is non-canonical. Any world-space ore vein candidate
+// whose start column is read from extBiomes must stay inside [2, EXT_SIZE - 3],
+// which requires: reach = clusterSize - 1 <= EXT_CORE_OFFSET - 2.
+static constexpr int HALO_NON_CANONICAL_MARGIN = 2;
+static constexpr int ORE_CANONICAL_MAX_REACH = EXT_CORE_OFFSET - HALO_NON_CANONICAL_MARGIN;
+static constexpr int CHUNK_MAX_COORD = CHUNK_SIZE - 1;
+static constexpr int ORE_SOURCE_CELL_SIZE = 16;
+static constexpr int ORE_SOURCE_CELL_MASK = ORE_SOURCE_CELL_SIZE - 1;
+static constexpr int ORE_SOURCE_CELL_SHIFT = 7;
+static_assert(HALO_NON_CANONICAL_MARGIN == 2 && ORE_CANONICAL_MAX_REACH == 18,
+              "ore canonical reach bound changed — re-verify the 2-cell non-canonical erosion ring");
+static_assert((ORE_SOURCE_CELL_SIZE & ORE_SOURCE_CELL_MASK) == 0 && ORE_SOURCE_CELL_SIZE <= 256,
+              "ore source cell size must be a power of two <= 256 for h1 bit unpacking");
+static_assert(ORE_SOURCE_CELL_SHIFT >= 0 && ORE_SOURCE_CELL_SHIFT < ORE_SOURCE_CELL_SIZE,
+              "ore source cell shift must stay inside one source cell");
+
 static constexpr int UNDERGROUND_NOISE_MAX_Y = 96;
 static constexpr int LARGE_CAVERN_MAX_Y = 48;
 static constexpr int UNDERGROUND_COARSE_STEP = 2;
@@ -561,6 +557,92 @@ static constexpr int UNDERGROUND_COARSE_Y =
 static constexpr int UNDERGROUND_COARSE_VOLUME =
     UNDERGROUND_COARSE_XZ * UNDERGROUND_COARSE_Y *
     UNDERGROUND_COARSE_XZ;
+
+void TerrainGenerator::validateOreDefs(std::span<const OreDef> ores)
+{
+  for (const auto &ore : ores)
+  {
+    if (!isValidOreDef(ore, ORE_CANONICAL_MAX_REACH))
+    {
+      throw std::logic_error(
+          "Invalid OreDef: clusterSize must be > 0 and reach (clusterSize - 1) <= EXT_CORE_OFFSET - 2");
+    }
+  }
+}
+
+int TerrainGenerator::computeOreStartY(const OreDef &ore, uint32_t h1, uint32_t h2, int minY, int maxY) noexcept
+{
+  const float u1 = static_cast<float>((h1 >> 16) & 0xffffu) / 65535.0f;
+  const float u2 = static_cast<float>(h2 & 0xffffu) / 65535.0f;
+  float normalized = u1;
+  switch (ore.distribution)
+  {
+  case OreDistribution::High:
+    normalized = 1.0f - u1 * u2;
+    break;
+  case OreDistribution::Mid:
+    normalized = (u1 + u2) * 0.5f;
+    break;
+  case OreDistribution::Deep:
+    normalized = u1 * u2;
+    break;
+  case OreDistribution::Uniform:
+    break;
+  }
+  return minY + std::min(maxY - minY - 1, static_cast<int>(normalized * (maxY - minY)));
+}
+
+void TerrainGenerator::stepOreWalk(int &worldX, int &worldY, int &worldZ, int salt, int step, int minY, int maxY) noexcept
+{
+  const uint32_t stepHash = treeHash(worldX, worldZ, int(uint32_t(salt) + step * 7919 + worldY * 1337));
+  const int dir = stepHash % 6;
+  if (dir == 0) worldX++;
+  else if (dir == 1) worldX--;
+  else if (dir == 2 && worldY + 1 < maxY) worldY++;
+  else if (dir == 3 && worldY - 1 >= minY) worldY--;
+  else if (dir == 4) worldZ++;
+  else if (dir == 5) worldZ--;
+}
+
+void TerrainGenerator::setupOres()
+{
+  using D = OreDistribution;
+  // type, deep variant, Y range, vein size/count, seed, distribution,
+  // mountain-only, badlands bonus.
+  static constexpr std::array<OreDef, 8> kOreCatalog = {{
+      {COAL_ORE, DEEPSLATE_COAL_ORE, 32, 192, 17, 18, 10000,
+       D::High, false, 0},
+      {IRON_ORE, DEEPSLATE_IRON_ORE, 4, 144, 10, 20, 11000,
+       D::Mid, false, 0},
+      {COPPER_ORE, DEEPSLATE_COPPER_ORE, 20, 112, 11, 15, 12000,
+       D::Mid, false, 0},
+      {GOLD_ORE, DEEPSLATE_GOLD_ORE, 4, 48, 9, 4, 13000,
+       D::Deep, false, 8},
+      {LAPIS_ORE, DEEPSLATE_LAPIS_ORE, 4, 56, 7, 3, 14000,
+       D::Mid, false, 0},
+      {REDSTONE_ORE, DEEPSLATE_REDSTONE_ORE, 4, 32, 8, 8, 15000,
+       D::Deep, false, 0},
+      {DIAMOND_ORE, DEEPSLATE_DIAMOND_ORE, 4, 24, 8, 3, 16000,
+       D::Deep, false, 0},
+      {EMERALD_ORE, DEEPSLATE_EMERALD_ORE, 4, 112, 4, 5, 17000,
+       D::Uniform, true, 0},
+  }};
+  static_assert([]() constexpr {
+    for (const auto &ore : kOreCatalog)
+    {
+      if (!isValidOreDef(ore, ORE_CANONICAL_MAX_REACH))
+        return false;
+    }
+    return true;
+  }(), "ore cluster reach must satisfy clusterSize > 0 and clusterSize - 1 <= EXT_CORE_OFFSET - 2");
+
+  m_ores.assign(kOreCatalog.begin(), kOreCatalog.end());
+  validateOreDefs(m_ores);
+}
+
+// =============================================
+// THREAD-LOCAL STORAGE FOR OPTIMIZATION
+// =============================================
 
 struct GenBuffers
 {
@@ -716,6 +798,98 @@ inline Underground undergroundAt(int x, int z, int seed,
   return result;
 }
 
+struct CoarseUndergroundColumn
+{
+  int colOffset;
+  bool oddX;
+  bool oddZ;
+
+  CoarseUndergroundColumn(int localX, int localZ) noexcept
+      : colOffset(std::clamp((localZ + UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP, 0,
+                             UNDERGROUND_COARSE_XZ - 1) *
+                      (UNDERGROUND_COARSE_XZ * UNDERGROUND_COARSE_Y) +
+                  std::clamp((localX + UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP, 0,
+                             UNDERGROUND_COARSE_XZ - 1)),
+        oddX((localX & 1) != 0),
+        oddZ((localZ & 1) != 0)
+  {
+  }
+
+  inline float sample(const float *values, int worldY) const noexcept
+  {
+    // Odd coordinates lie halfway between nodes. Even outer halo
+    // samples must never read a successor outside the allocated grid.
+    constexpr int row = UNDERGROUND_COARSE_XZ;
+    constexpr int plane = row * UNDERGROUND_COARSE_Y;
+    const int y = std::clamp(worldY / UNDERGROUND_COARSE_STEP, 0,
+                             UNDERGROUND_COARSE_Y - 1);
+    const float *p = values + colOffset + y * row;
+    const auto alongX = [&](const float *q) noexcept {
+      return oddX ? (q[0] + q[1]) * 0.5f : q[0];
+    };
+    const auto xy = [&](const float *q) noexcept {
+      return (worldY & 1) ? (alongX(q) + alongX(q + row)) * 0.5f : alongX(q);
+    };
+    return oddZ ? (xy(p) + xy(p + plane)) * 0.5f : xy(p);
+  }
+};
+
+inline float sampleCoarseUnderground(const float *values, int localX,
+                                     int worldY, int localZ)
+{
+  return CoarseUndergroundColumn(localX, localZ).sample(values, worldY);
+}
+
+// Single shared carving rule for core, shell, and cave-lake floor search.
+// Preserves exact condition order while lazily evaluating 3D/coarse fields and region.
+template <typename CaveFn, typename RavineFn, typename RegionFn, typename CoarseFn>
+inline bool shouldCarveUnderground(int worldY, int terrainHeight,
+                                   CaveFn &&caveVal, RavineFn &&ravineVal,
+                                   bool hasUndergroundNoise,
+                                   RegionFn &&getRegion,
+                                   CoarseFn &&sampleCoarse)
+{
+  const float heightRatio =
+      std::clamp(static_cast<float>(worldY - TerrainGenerator::SEA_LEVEL) /
+                     64.0f,
+                 0.0f, 1.0f);
+  const float cheeseThreshold = 0.62f + heightRatio * 0.35f;
+  if (caveVal() > cheeseThreshold)
+    return true;
+  const float ravineThreshold = 0.81f + heightRatio * 0.15f;
+  if (ravineVal() > ravineThreshold)
+    return true;
+
+  const int cover = terrainHeight - worldY;
+  if (!hasUndergroundNoise || cover < 7)
+    return false;
+
+  const Underground &region = getRegion();
+  if (worldY < 63 && (region.openings & (uint64_t{1} << worldY)))
+    return true;
+
+  const float depthFactor =
+      1.0f - std::clamp(static_cast<float>(worldY) /
+                            static_cast<float>(UNDERGROUND_NOISE_MAX_Y),
+                        0.0f, 1.0f);
+  const float spaghettiThreshold = 0.735f - depthFactor * 0.06f - region.tunnelBias;
+  if (sampleCoarse(s_genBuffers.spaghettiA.data()) > spaghettiThreshold &&
+      sampleCoarse(s_genBuffers.spaghettiB.data()) > spaghettiThreshold)
+    return true;
+
+  if (worldY < LARGE_CAVERN_MAX_Y && cover >= 10)
+  {
+    const float ceilingFade =
+        std::clamp(static_cast<float>(LARGE_CAVERN_MAX_Y - worldY) / 16.0f,
+                   0.0f, 1.0f);
+    const float cavernThreshold = std::lerp(0.74f, 0.60f, ceilingFade);
+    if (sampleCoarse(s_genBuffers.cavern.data()) > cavernThreshold - region.chamberBias)
+      return true;
+  }
+
+  return false;
+}
+
 inline bool shouldCarveCave(int worldY, int terrainHeight, float cave,
                            float ravine, float spaghettiA, float spaghettiB,
                            float cavern, bool hasUndergroundNoise,
@@ -756,31 +930,6 @@ inline bool shouldCarveCave(int worldY, int terrainHeight, float cave,
   }
 
   return false;
-}
-
-inline float sampleCoarseUnderground(const float *values, int localX,
-                                     int worldY, int localZ)
-{
-  const int x = std::clamp(
-      (localX + UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP, 0,
-      UNDERGROUND_COARSE_XZ - 1);
-  const int y = std::clamp(worldY / UNDERGROUND_COARSE_STEP, 0,
-                           UNDERGROUND_COARSE_Y - 1);
-  const int z = std::clamp(
-      (localZ + UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP, 0,
-      UNDERGROUND_COARSE_XZ - 1);
-  // Odd coordinates lie halfway between nodes. Even outer halo
-  // samples must never read a successor outside the allocated grid.
-  constexpr int row = UNDERGROUND_COARSE_XZ;
-  constexpr int plane = row * UNDERGROUND_COARSE_Y;
-  const float *p = values + z * plane + y * row + x;
-  const auto alongX = [&](const float *q) {
-    return (localX & 1) ? (q[0] + q[1]) * 0.5f : q[0];
-  };
-  const auto xy = [&](const float *q) {
-    return (worldY & 1) ? (alongX(q) + alongX(q + row)) * 0.5f : alongX(q);
-  };
-  return (localZ & 1) ? (xy(p) + xy(p + plane)) * 0.5f : xy(p);
 }
 
 inline bool isMountainBiome(BiomeType biome)
@@ -845,17 +994,17 @@ inline CaveColumn caveColumn(int i)
   return {bedSeal(i), water, shell & ~water};
 }
 
-inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
-                              const CaveColumn &column, TextureType rock)
+inline bool caveFillUsesRock(int worldY, const CaveColumn &column)
 {
-  if (column.seal.contains(worldY))
-    return rock;
-  if (worldY <= 36)
-  {
-    const uint64_t bit = uint64_t{1} << worldY;
-    if (column.lining & bit) return rock;
-    if (column.water & bit) return TextureType::WATER;
-  }
+  return column.seal.contains(worldY) ||
+         (worldY <= 36 && (column.lining & (uint64_t{1} << worldY)));
+}
+
+inline TextureType caveVoidAt(int worldY, BiomeType biome, float aquifer,
+                              const CaveColumn &column)
+{
+  if (worldY <= 36 && (column.water & (uint64_t{1} << worldY)))
+    return TextureType::WATER;
   // A global deep lava table creates lakes without ever overlapping water.
   if (worldY <= 11)
     return TextureType::LAVA;
@@ -865,6 +1014,61 @@ inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
     return TextureType::LAVA;
 
   return TextureType::AIR;
+}
+
+inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
+                              const CaveColumn &column, TextureType rock)
+{
+  return caveFillUsesRock(worldY, column)
+             ? rock
+             : caveVoidAt(worldY, biome, aquifer, column);
+}
+
+template <typename SolidFn, typename RegionFn, typename CoarseFn>
+inline TextureType resolveColumnVoxel(
+    int y, int terrainHeight, BiomeType biome, int waterLevel,
+    float aquifer, float perturbAmp, bool inNoiseBand,
+    bool hasUndergroundNoise, int noiseIndex,
+    const float *surface3D, const float *cave, const float *ravine,
+    const CaveColumn &column,
+    SolidFn &&solidVoxel, RegionFn &&getRegion, CoarseFn &&sampleCoarse)
+{
+  if (y <= TerrainGenerator::BEDROCK_LEVEL)
+    return TextureType::BEDROCK;
+
+  float density = static_cast<float>(terrainHeight - y);
+  if (inNoiseBand && perturbAmp > 0.0f && density > -8.0f && density < 12.0f)
+  {
+    const float distToSurface = std::abs(density);
+    const float blend = std::max(0.0f, 1.0f - distToSurface / 12.0f);
+    density += surface3D[noiseIndex] * perturbAmp * blend;
+  }
+
+  if (density < 0.0f && density != -1.0f)
+  {
+    if (y <= waterLevel)
+    {
+      if ((biome == BIOME_FROZEN_OCEAN || biome == BIOME_FROZEN_RIVER) &&
+          y == waterLevel)
+        return TextureType::ICE;
+      return TextureType::WATER;
+    }
+    return TextureType::AIR;
+  }
+
+  if (density >= 0.0f && inNoiseBand &&
+      (column.inLake(y) || shouldCarveUnderground(
+           y, terrainHeight,
+           [&]() { return cave[noiseIndex]; },
+           [&]() { return ravine[noiseIndex]; },
+           hasUndergroundNoise, getRegion, sampleCoarse)))
+  {
+    return caveFillUsesRock(y, column)
+               ? solidVoxel(y, density)
+               : caveVoidAt(y, biome, aquifer, column);
+  }
+
+  return solidVoxel(y, density);
 }
 
 } // namespace
@@ -1545,16 +1749,24 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
       lake = 0;
       const float moisture = s_genBuffers.aquifer[i];
       if (moisture < -0.25f) continue;
-      const auto region = undergroundAt(chunkX + x, chunkZ + z, m_seed,
-          sampleGeology(chunkX + x, chunkZ + z), moisture);
+
+      const int colHeight = s_genBuffers.extHeights[i];
+      const int worldX = chunkX + x;
+      const int worldZ = chunkZ + z;
+      bool hasSealBase = false;
+      int sealBase = 0;
+      bool hasRegion = false;
+      Underground region{};
+      const CoarseUndergroundColumn coarseCol(x, z);
+
       for (int layer = 0; layer < 2; ++layer)
       {
         // Unsigned low bits give Euclidean remainders at negative coords.
-        const uint32_t wx = uint32_t(chunkX + x) + 17u * layer;
-        const uint32_t wz = uint32_t(chunkZ + z) + 13u * layer;
+        const uint32_t wx = uint32_t(worldX) + 17u * layer;
+        const uint32_t wz = uint32_t(worldZ) + 13u * layer;
         const uint32_t hash = treeHash(int(wx >> 5), int(wz >> 5), m_seed ^ (layer ? 0x37591 : 0x51729));
         const int level = (layer ? 29 : 18) + int(hash % 5u);
-        if (s_genBuffers.extHeights[i] - level < 10) continue;
+        if (colHeight - level < 10) continue;
         const int dx = int(wx & 31u) - 13 - int((hash >> 3) % 6u);
         const int dz = int(wz & 31u) - 13 - int((hash >> 8) % 6u);
         const float radius = std::clamp(9.f + moisture * 7.f + float((hash >> 15) & 3u), 5.f, 13.f);
@@ -1562,22 +1774,40 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
         const int minor = (hash & 0x400000u) ? dx : dz;
         const float r2 = (float(dx * dx + dz * dz) + stretch * float(minor * minor)) / (radius * radius);
         if (r2 >= 1.f) continue;
+
+        if (!hasSealBase)
+        {
+          sealBase = bedSeal(i).base;
+          hasSealBase = true;
+        }
+        if (level + 1 >= sealBase) continue;
+
         const int floorLimit = layer ? 25 : 12;
         int depth = 1 + int((1.f - r2) * (moisture > 0.42f ? 5.f : 3.f));
+        const float px = float(worldX) + NOISE_OFFSET;
+        const float pz = float(worldZ) + NOISE_OFFSET;
+        auto getRegion = [&]() -> const Underground & {
+          if (!hasRegion)
+          {
+            region = undergroundAt(worldX, worldZ, m_seed,
+                                   worldgen::sampleGeologyUnderground(worldX, worldZ, m_seed),
+                                   moisture);
+            hasRegion = true;
+          }
+          return region;
+        };
         // The entire candidate halo shares the same world-space probes.
         // Test the natural floor before adding any artificial lining so a
         // large open chamber cannot acquire a suspended disk of water.
         const auto openAt = [&](int y) {
-          const float px = float(chunkX + x) + NOISE_OFFSET;
-          const float pz = float(chunkZ + z) + NOISE_OFFSET;
-          return shouldCarveCave(y, s_genBuffers.extHeights[i],
-              m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000),
-              m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000),
-              sampleCoarseUnderground(s_genBuffers.spaghettiA.data(), x, y, z),
-              sampleCoarseUnderground(s_genBuffers.spaghettiB.data(), x, y, z),
-              sampleCoarseUnderground(s_genBuffers.cavern.data(), x, y, z), true, region);
+          return shouldCarveUnderground(
+              y, colHeight,
+              [&]() { return m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000); },
+              [&]() { return m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000); },
+              true, getRegion,
+              [&](const float *field) { return coarseCol.sample(field, y); });
         };
-        if (level + 1 >= bedSeal(i).base || !openAt(level + 1)) continue;
+        if (!openAt(level + 1)) continue;
         // Follow a descending floor within this stratum, leaving headroom
         // above the lower lake and a rock buffer above the lava table.
         while (level - depth >= floorLimit && openAt(level - depth)) ++depth;
@@ -1823,77 +2053,47 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       int extIndex = (localZ + EXT_CORE_OFFSET) * EXTENDED_SIZE + (localX + EXT_CORE_OFFSET);
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
       float humidity = std::clamp(humidityResults[extIndex], -1.0f, 1.0f);
-      const auto geology = sampleGeology(chunkX + localX, chunkZ + localZ);
-      const auto region = undergroundAt(chunkX + localX, chunkZ + localZ, m_seed,
-                                        geology, s_genBuffers.aquifer[extIndex]);
+      const int worldX = chunkX + localX;
+      const int worldZ = chunkZ + localZ;
+      const auto geology = sampleGeology(worldX, worldZ);
+      const float aquifer = s_genBuffers.aquifer[extIndex];
+      bool hasRegion = false;
+      Underground region{};
+      auto getRegion = [&]() -> const Underground & {
+        if (!hasRegion)
+        {
+          region = undergroundAt(worldX, worldZ, m_seed, geology, aquifer);
+          hasRegion = true;
+        }
+        return region;
+      };
+      const CoarseUndergroundColumn coarseCol(localX, localZ);
 
       // Max absolute height delta to the 4 neighbors (rock exposure on cliffs)
-      const auto material = surfaceMaterial(extIndex, chunkX + localX, chunkZ + localZ, m_seed);
+      const auto material = surfaceMaterial(extIndex, worldX, worldZ, m_seed);
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
 
       // 3D surface perturbation amplitude (overhangs/cliffs) for this biome
       const float perturbAmp = perturbation(extIndex);
+      const int waterLevel = surfaceWaterLevel(extIndex);
 
       int actualMaxHeight = 0;
       const auto column = caveColumn(extIndex);
+      const auto colCtx = makeColumnVoxelContext(
+          terrainHeight, biome, temperature, humidity, columnSlope, material, waterLevel, geology);
+      const int colNoiseBase = (localZ * caveYSize * CHUNK_SIZE) + localX;
       for (int y = caveYMin; y < yFillEnd; ++y)
       {
-        int voxelIndex = getVoxelIndex(localX, y, localZ);
+        const int voxelIndex = getVoxelIndex(localX, y, localZ);
         const bool inNoiseBand = (y >= caveYMin && y < yNoiseEnd);
-
-        float caveVal = 0.f;
-        float ravineVal = 0.f;
-        float spaghettiAVal = 0.f;
-        float spaghettiBVal = 0.f;
-        float cavernVal = 0.f;
-        float surface3DVal = 0.f;
-        if (inNoiseBand)
-        {
-          int localY = y - caveYMin;
-          int noiseIndex = (localZ * caveYSize * CHUNK_SIZE) + (localY * CHUNK_SIZE) + localX;
-          caveVal = caveResults[noiseIndex];
-          ravineVal = ravineResults[noiseIndex];
-          surface3DVal = surface3DResults[noiseIndex];
-        }
-        const bool hasUndergroundNoise =
-            y >= caveYMin && y < undergroundNoiseEnd;
-        if (hasUndergroundNoise)
-        {
-          spaghettiAVal =
-              sampleCoarseUnderground(spaghettiAResults, localX, y, localZ);
-          spaghettiBVal =
-              sampleCoarseUnderground(spaghettiBResults, localX, y, localZ);
-          cavernVal =
-              sampleCoarseUnderground(cavernResults, localX, y, localZ);
-        }
-
-        // 3D density: base density is distance below the heightmap surface
-        float density = static_cast<float>(terrainHeight - y);
-
-        // Perturb the surface near the heightmap boundary with a per-biome
-        // amplitude (mountains: cliffs/overhangs; badlands: hoodoos; flat
-        // biomes use 0 and stay pure heightmap).
-        if (inNoiseBand && perturbAmp > 0.0f && density > -8.0f && density < 12.0f) {
-           // Smooth blend: full effect at surface, fades to zero at edges
-           float distToSurface = std::abs(density);
-           float blend = std::max(0.0f, 1.0f - distToSurface / 12.0f);
-           density += surface3DVal * perturbAmp * blend;
-        }
-
-        TextureType type;
-        // Single call (review §4.5): both branches of the old density test
-        // invoked getVoxelTypeAt with identical arguments; only the cave
-        // carve below is density-gated.
-        type = getVoxelTypeAt(chunkX + localX, y, chunkZ + localZ, terrainHeight, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
-        if (density >= 0.0f && inNoiseBand && type != TextureType::BEDROCK && type != TextureType::WATER)
-        {
-          if (column.inLake(y) || shouldCarveCave(y, terrainHeight, caveVal, ravineVal,
-                              spaghettiAVal, spaghettiBVal, cavernVal,
-                              hasUndergroundNoise, region))
-          {
-            type = caveFillAt(y, biome, aquiferResults[extIndex], column, type);
-          }
-        }
+        const int noiseIndex = colNoiseBase + (y - caveYMin) * CHUNK_SIZE;
+        const TextureType type = resolveColumnVoxel(
+            y, terrainHeight, biome, waterLevel, aquifer, perturbAmp,
+            inNoiseBand, y < undergroundNoiseEnd, noiseIndex,
+            surface3DResults, caveResults, ravineResults, column,
+            [&](int wy, float d) { return voxelTypeInColumn(colCtx, wy, d); },
+            getRegion,
+            [&](const float *field) { return coarseCol.sample(field, y); });
 
         if (type != TextureType::AIR && type != TextureType::WATER &&
             type != TextureType::LAVA) {
@@ -1913,89 +2113,100 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   // Ore generation pass (depth- and biome-aware random-walk blobs).
   const auto oreStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
+  constexpr int shift = ORE_SOURCE_CELL_SHIFT;
+  constexpr int cellSize = ORE_SOURCE_CELL_SIZE;
+  constexpr int cellMask = ORE_SOURCE_CELL_MASK;
+  const auto floorCell = [](int v) { return v / cellSize - int(v % cellSize < 0); };
   for (const auto &ore : m_ores)
   {
-    int minY = std::max(0, ore.minHeight);
-    int maxY = std::min(CHUNK_HEIGHT, ore.maxHeight);
+    const int minY = std::max(0, ore.minHeight);
+    const int maxY = std::min(CHUNK_HEIGHT, ore.maxHeight);
     if (minY >= maxY)
       continue;
 
-    // Shift the source lattice off chunk boundaries. At most 16 moves
-    // from a start, so enumerate the intersecting source cells (up to 4x4).
-    constexpr int shift = 7;
+    // Shift the source lattice off chunk boundaries. At most (clusterSize - 1) moves
+    // from a start, bounded inside ORE_CANONICAL_MAX_REACH (EXT_CORE_OFFSET - 2)
+    // so every start column reads canonical post-erosion extBiomes.
     const int reach = ore.clusterSize - 1;
-    const auto floorCell = [](int v) { return v / 16 - int(v % 16 < 0); };
     const int bonus = (ore.clustersPerChunk + 3) / 4;
-    for (int cz = floorCell(chunkZ - reach - shift); cz <= floorCell(chunkZ + 15 + reach - shift); ++cz)
-    for (int cx = floorCell(chunkX - reach - shift); cx <= floorCell(chunkX + 15 + reach - shift); ++cx)
-    for (int i = -bonus; i < ore.clustersPerChunk + ore.badlandsBonusClusters; ++i) {
-      const int salt = int(uint32_t(m_seed) + ore.seedOffset + i);
-      const uint32_t h1 = treeHash(cx, cz, salt);
-      const int startX = cx * 16 + shift + int(h1 & 15u) - chunkX;
-      const int startZ = cz * 16 + shift + int((h1 >> 8) & 15u) - chunkZ;
-      if (std::max({-startX, startX - 15, 0}) + std::max({-startZ, startZ - 15, 0}) > reach)
-        continue;
-      const auto startBiome = extBiomes[(startZ + EXT_CORE_OFFSET) * EXT_SIZE + startX + EXT_CORE_OFFSET];
-      if (ore.mountainOnly && !isMountainBiome(startBiome))
-        continue;
-      if (i >= ore.clustersPerChunk && startBiome != BIOME_BADLANDS)
-        continue;
-      const uint32_t h2 = treeHash(cx, cz, salt ^ 0x37ae8);
-      if (i < bonus)
-      {
-        const auto g = sampleGeology(chunkX + startX, chunkZ + startZ);
-        const float affinity = ore.type == COPPER_ORE || ore.type == GOLD_ORE
-            ? g.volcanicPotential : ore.type == COAL_ORE ? 1.f - g.hardness : g.hardness;
-        const float richness = std::clamp(g.mineralRichness + affinity - 0.85f, -1.f, 1.f);
-        if (float(h2 >> 16) / 65536.f >= richness + float(i >= 0)) continue;
-      }
+    const int totalCandidates = ore.clustersPerChunk + ore.badlandsBonusClusters;
+    const int czMin = floorCell(chunkZ - reach - shift);
+    const int czMax = floorCell(chunkZ + CHUNK_MAX_COORD + reach - shift);
+    const int cxMin = floorCell(chunkX - reach - shift);
+    const int cxMax = floorCell(chunkX + CHUNK_MAX_COORD + reach - shift);
+    const uint32_t baseSalt = static_cast<uint32_t>(m_seed) + static_cast<uint32_t>(ore.seedOffset);
 
-      const float u1 = static_cast<float>((h1 >> 16) & 0xffffu) / 65535.0f;
-      const float u2 = static_cast<float>(h2 & 0xffffu) / 65535.0f;
-      float normalized = u1;
-      switch (ore.distribution)
+    for (int cz = czMin; cz <= czMax; ++cz)
+    {
+      const int cellOriginZ = cz * cellSize + shift - chunkZ;
+      const int minCellDistZ = std::max({-(cellOriginZ + cellMask), cellOriginZ - CHUNK_MAX_COORD, 0});
+      if (minCellDistZ > reach)
+        continue;
+      for (int cx = cxMin; cx <= cxMax; ++cx)
       {
-      case OreDistribution::High:
-        normalized = 1.0f - u1 * u2;
-        break;
-      case OreDistribution::Mid:
-        normalized = (u1 + u2) * 0.5f;
-        break;
-      case OreDistribution::Deep:
-        normalized = u1 * u2;
-        break;
-      case OreDistribution::Uniform:
-        break;
-      }
-      int startY =
-          minY + std::min(maxY - minY - 1,
-                          static_cast<int>(normalized * (maxY - minY)));
+        const int cellOriginX = cx * cellSize + shift - chunkX;
+        const int minCellDistX = std::max({-(cellOriginX + cellMask), cellOriginX - CHUNK_MAX_COORD, 0});
+        if (minCellDistX + minCellDistZ > reach)
+          continue;
 
-      int x = startX, y = startY, z = startZ;
-      for (int step = 0; step < ore.clusterSize; ++step) {
-        if (x >= 0 && x < CHUNK_SIZE && y >= minY && y < maxY &&
-            z >= 0 && z < CHUNK_SIZE) {
-          int voxelIndex = getVoxelIndex(x, y, z);
-          const auto host = static_cast<TextureType>(chunkData.voxels[voxelIndex].type);
-          const BiomeType targetBiome =
-              chunkData.biomes[getColumnIndex(x, z)];
-          if (blockIsOreHost(host) &&
-              (!ore.mountainOnly || isMountainBiome(targetBiome))) {
-            chunkData.voxels[voxelIndex].type = static_cast<uint8_t>(
-                (host == DEEPSLATE || host == TUFF)
-                    ? ore.deepType
-                    : ore.type);
+        for (int i = -bonus; i < totalCandidates; ++i)
+        {
+          const int salt = static_cast<int>(baseSalt + static_cast<uint32_t>(i));
+          const uint32_t h1 = treeHash(cx, cz, salt);
+          const int startX = cellOriginX + int(h1 & cellMask);
+          const int startZ = cellOriginZ + int((h1 >> 8) & cellMask);
+          if (std::max({-startX, startX - CHUNK_MAX_COORD, 0}) +
+                  std::max({-startZ, startZ - CHUNK_MAX_COORD, 0}) > reach)
+            continue;
+          const auto startBiome = extBiomes[(startZ + EXT_CORE_OFFSET) * EXT_SIZE + startX + EXT_CORE_OFFSET];
+          if (ore.mountainOnly && !isMountainBiome(startBiome))
+            continue;
+          if (i >= ore.clustersPerChunk && startBiome != BIOME_BADLANDS)
+            continue;
+          const uint32_t h2 = treeHash(cx, cz, salt ^ 0x37ae8);
+          if (i < bonus)
+          {
+            const auto g = worldgen::sampleGeologyTraits(chunkX + startX, chunkZ + startZ, m_seed);
+            const float affinity = ore.type == COPPER_ORE || ore.type == GOLD_ORE
+                ? g.volcanicPotential : ore.type == COAL_ORE ? 1.f - g.hardness : g.hardness;
+            const float richness = std::clamp(g.mineralRichness + affinity - 0.85f, -1.f, 1.f);
+            if (float(h2 >> 16) / 65536.f >= richness + float(i >= 0)) continue;
+          }
+
+          const int startY = computeOreStartY(ore, h1, h2, minY, maxY);
+
+          int x = startX, y = startY, z = startZ;
+          for (int step = 0; step < ore.clusterSize; ++step)
+          {
+            if (static_cast<unsigned>(x) < CHUNK_SIZE &&
+                static_cast<unsigned>(z) < CHUNK_SIZE)
+            {
+              const int voxelIndex = getVoxelIndex(x, y, z);
+              const auto host = static_cast<TextureType>(chunkData.voxels[voxelIndex].type);
+              if (blockIsOreHost(host) &&
+                  (!ore.mountainOnly || isMountainBiome(chunkData.biomes[getColumnIndex(x, z)])))
+              {
+                chunkData.voxels[voxelIndex].type = static_cast<uint8_t>(
+                    (host == DEEPSLATE || host == TUFF)
+                        ? ore.deepType
+                        : ore.type);
+              }
+            }
+            if (step + 1 >= ore.clusterSize)
+              break;
+            // Early out when the walk cannot reach the chunk core in the remaining moves.
+            const int distToCore = std::max({-x, x - CHUNK_MAX_COORD, 0}) +
+                                   std::max({-z, z - CHUNK_MAX_COORD, 0});
+            if (distToCore > reach - step)
+              break;
+
+            int wx = chunkX + x;
+            int wz = chunkZ + z;
+            stepOreWalk(wx, y, wz, salt, step, minY, maxY);
+            x = wx - chunkX;
+            z = wz - chunkZ;
           }
         }
-        
-        uint32_t stepHash = treeHash(chunkX + x, chunkZ + z, int(uint32_t(salt) + step * 7919 + y * 1337));
-        int dir = stepHash % 6;
-        if (dir == 0) x++;
-        else if (dir == 1) x--;
-        else if (dir == 2 && y + 1 < maxY) y++;
-        else if (dir == 3 && y - 1 >= minY) y--;
-        else if (dir == 4) z++;
-        else if (dir == 5) z--;
       }
     }
   }
@@ -4026,61 +4237,68 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
 
 } // namespace
 
-TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight,
-                                             BiomeType biome, float temperature, float humidity,
-                                             float slope, float density, SurfaceMaterial surface,
-                                             int waterLevel, const worldgen::GeologySample &geology) const
+TerrainGenerator::ColumnVoxelContext TerrainGenerator::makeColumnVoxelContext(
+    int terrainHeight, BiomeType biome, float temperature, float humidity,
+    float slope, SurfaceMaterial surface, int waterLevel,
+    const worldgen::GeologySample &geology) const
 {
-  (void)worldX;
-  (void)worldZ;
+  const BiomeConfig &config = getBiomeConfig(biome);
+  const BiomeType materialBiome = surface.community;
+  const BiomeConfig &materialConfig = getBiomeConfig(materialBiome);
+  const auto erodible = [](TextureType block) {
+    return block == GRASS_TOP || block == DIRT || block == MUD || block == SNOW || block == PODZOL ||
+           block == COARSE_DIRT || block == MOSS_BLOCK;
+  };
+  const bool cliff = slope > ROCKY_SLOPE_THRESHOLD &&
+      (erodible(config.surfaceBlock) || erodible(materialConfig.surfaceBlock) ||
+       biome == BIOME_MOUNTAINS || materialBiome == BIOME_MOUNTAINS ||
+       biome == BIOME_SNOWY_MOUNTAINS || materialBiome == BIOME_SNOWY_MOUNTAINS);
+  const float snowLine = 160.0f + temperature * 10.0f +
+                         5.5f * geology.mesoPatch + 2.0f * geology.finePatch;
+  const int effectiveSubsurfaceDepth = std::max(1, config.subsurfaceDepth - (slope > 2.0f ? 1 : 0));
+  const float exposedCliffThreshold = std::clamp(slope + 3.0f, 5.0f, 10.0f);
+  return {terrainHeight, biome, config, materialBiome, materialConfig,
+          humidity, slope, waterLevel, surface.sediment, geology,
+          cliff, snowLine, effectiveSubsurfaceDepth, exposedCliffThreshold};
+}
+
+TextureType TerrainGenerator::voxelTypeInColumn(const ColumnVoxelContext &ctx, int worldY, float density)
+{
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
 
   if (density == -1.0f)
-    density = static_cast<float>(terrainHeight - worldY);
+    density = static_cast<float>(ctx.terrainHeight - worldY);
 
   if (density >= 0.0f)
   {
-    const BiomeConfig &config = getBiomeConfig(biome);
-    const auto materialBiome = surface.community;
-    const auto &materialConfig = getBiomeConfig(materialBiome);
-    const auto erodible = [](TextureType block) {
-      return block == GRASS_TOP || block == DIRT || block == MUD || block == SNOW || block == PODZOL ||
-             block == COARSE_DIRT || block == MOSS_BLOCK;
-    };
-    const bool cliff = slope > ROCKY_SLOPE_THRESHOLD &&
-        (erodible(config.surfaceBlock) || erodible(materialConfig.surfaceBlock) ||
-         biome == BIOME_MOUNTAINS || materialBiome == BIOME_MOUNTAINS ||
-         biome == BIOME_SNOWY_MOUNTAINS || materialBiome == BIOME_SNOWY_MOUNTAINS);
+    const BiomeConfig &config = ctx.config;
+    const BiomeType biome = ctx.biome;
+    const worldgen::GeologySample &geology = ctx.geology;
 
     if (density < 1.0f)
     {
-      if (worldY <= waterLevel + 2)
+      if (worldY <= ctx.waterLevel + 2)
       {
         if (config.surfaceBlock == STONE ||
-            (biome == BIOME_BEACH && slope > ROCKY_SLOPE_THRESHOLD) ||
-            slope > ROCKY_SLOPE_THRESHOLD + 1.0f)
+            (biome == BIOME_BEACH && ctx.slope > ROCKY_SLOPE_THRESHOLD) ||
+            ctx.slope > ROCKY_SLOPE_THRESHOLD + 1.0f)
           return worldgen::rockStrataAt(worldY, geology, biome, density, true);
         return underwaterSurfaceBlockForBiome(biome, geology, config);
       }
 
-      // Global snow line: smooth multi-scale undulating snowline; very steep
-      // alpine cliffs keep rock exposed peeking through snow.
-      const float snowLine = 160.0f + temperature * 10.0f +
-                             5.5f * geology.mesoPatch + 2.0f * geology.finePatch;
-      if (static_cast<float>(worldY) > snowLine)
+      if (static_cast<float>(worldY) > ctx.snowLine)
       {
-        if (slope > 4.2f && geology.finePatch < 0.25f)
+        if (ctx.slope > 4.2f && geology.finePatch < 0.25f)
           return worldgen::rockStrataAt(worldY, geology, biome, density, true);
         return TextureType::SNOW;
       }
 
-      // Rock exposure on steep vegetated slopes (regional strata + coherent scree).
-      if (cliff)
+      if (ctx.cliff)
       {
         if (biome == BIOME_BADLANDS)
           return worldgen::badlandsStrataAt(worldY, geology);
-        if (slope <= ROCKY_SLOPE_THRESHOLD + 1.8f &&
+        if (ctx.slope <= ROCKY_SLOPE_THRESHOLD + 1.8f &&
             geology.mesoPatch + 0.40f * geology.finePatch > 0.35f)
         {
           return (geology.dominant == worldgen::GeologyProvince::Volcanic || biome == BIOME_VOLCANIC)
@@ -4090,17 +4308,16 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
         return worldgen::rockStrataAt(worldY, geology, biome, density, true);
       }
 
-      if (surface.sediment)
+      if (ctx.sediment)
         return (geology.mesoPatch > 0.35f) ? TextureType::GRAVEL : TextureType::SAND;
-      return surfaceBlockForBiome(materialBiome, materialConfig, worldY, slope, humidity, density, geology);
+      return surfaceBlockForBiome(ctx.materialBiome, ctx.materialConfig, worldY, ctx.slope, ctx.humidity, density, geology);
     }
 
-    const int effectiveSubsurfaceDepth = std::max(1, config.subsurfaceDepth - (slope > 2.0f ? 1 : 0));
-    if (density < static_cast<float>(effectiveSubsurfaceDepth + 1))
+    if (density < static_cast<float>(ctx.effectiveSubsurfaceDepth + 1))
     {
-      if (worldY <= waterLevel + 2 && config.subsurfaceBlock != TextureType::STONE)
+      if (worldY <= ctx.waterLevel + 2 && config.subsurfaceBlock != TextureType::STONE)
         return config.underwaterBlock;
-      if (cliff)
+      if (ctx.cliff)
         return (biome == BIOME_BADLANDS)
                    ? worldgen::badlandsStrataAt(worldY, geology)
                    : worldgen::rockStrataAt(worldY, geology, biome, density, true);
@@ -4113,18 +4330,32 @@ TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ,
 
     if (biome == BIOME_BADLANDS && density < static_cast<float>(config.subsurfaceDepth + 12))
       return worldgen::badlandsStrataAt(worldY, geology);
-    const bool exposedCliffFace = cliff && density < std::clamp(slope + 3.0f, 5.0f, 10.0f);
+    const bool exposedCliffFace = ctx.cliff && density < ctx.exposedCliffThreshold;
     return worldgen::rockStrataAt(worldY, geology, biome, density, exposedCliffFace);
   }
 
-  if (worldY <= waterLevel)
+  if (worldY <= ctx.waterLevel)
   {
-    if ((biome == BIOME_FROZEN_OCEAN || biome == BIOME_FROZEN_RIVER) &&
-        worldY == waterLevel)
+    if ((ctx.biome == BIOME_FROZEN_OCEAN || ctx.biome == BIOME_FROZEN_RIVER) &&
+        worldY == ctx.waterLevel)
       return TextureType::ICE;
     return TextureType::WATER;
   }
   return TextureType::AIR;
+}
+
+TextureType TerrainGenerator::getVoxelTypeAt(int worldX, int worldY, int worldZ, int terrainHeight,
+                                             BiomeType biome, float temperature, float humidity,
+                                             float slope, float density, SurfaceMaterial surface,
+                                             int waterLevel, const worldgen::GeologySample &geology) const
+{
+  (void)worldX;
+  (void)worldZ;
+  if (worldY <= BEDROCK_LEVEL)
+    return TextureType::BEDROCK;
+  const ColumnVoxelContext ctx = makeColumnVoxelContext(
+      terrainHeight, biome, temperature, humidity, slope, surface, waterLevel, geology);
+  return voxelTypeInColumn(ctx, worldY, density);
 }
 
 // =============================================
@@ -4248,65 +4479,156 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
       BiomeType biome = extBiomes[extIndex];
       float temperature = std::clamp(temperatureResults[extIndex], -1.0f, 1.0f);
       float humidity = std::clamp(s_genBuffers.humidity[extIndex], -1.0f, 1.0f);
-      const auto geology = sampleGeology(chunkX + lx, chunkZ + lz);
-      const auto region = undergroundAt(chunkX + lx, chunkZ + lz, m_seed,
-                                        geology, s_genBuffers.aquifer[extIndex]);
-      const auto material = surfaceMaterial(extIndex, chunkX + lx, chunkZ + lz, m_seed);
+      const int worldX = chunkX + lx;
+      const int worldZ = chunkZ + lz;
+      const auto geology = sampleGeology(worldX, worldZ);
+      const float aquifer = s_genBuffers.aquifer[extIndex];
+      bool hasRegion = false;
+      Underground region{};
+      auto getRegion = [&]() -> const Underground & {
+        if (!hasRegion)
+        {
+          region = undergroundAt(worldX, worldZ, m_seed, geology, aquifer);
+          hasRegion = true;
+        }
+        return region;
+      };
+      const CoarseUndergroundColumn coarseCol(lx, lz);
+      const auto material = surfaceMaterial(extIndex, worldX, worldZ, m_seed);
       float columnSlope = columnSlopeAt(extHeights, EXTENDED_SIZE, extIndex);
       const float perturbAmp = perturbation(extIndex);
+      const int waterLevel = surfaceWaterLevel(extIndex);
 
       const auto column = caveColumn(extIndex);
+      const auto colCtx = makeColumnVoxelContext(
+          height, biome, temperature, humidity, columnSlope, material, waterLevel, geology);
+      const int noiseX = (strip.xSize > 1) ? j : 0;
+      const int noiseZ = (strip.zSize > 1) ? j : 0;
+      const int colNoiseBase = noiseZ * (borderYSize * strip.xSize) + noiseX;
       for (int y = borderYMin; y < borderFillEnd; ++y)
       {
         const bool inNoiseBand = (y >= borderYMin && y < borderNoiseEnd);
-        int noiseX = (strip.xSize > 1) ? j : 0;
-        int noiseZ = (strip.zSize > 1) ? j : 0;
-        int localY = y - borderYMin;
-        int noiseIdx = noiseZ * (borderYSize * strip.xSize) + localY * strip.xSize + noiseX;
-        const bool hasUndergroundNoise =
-            y >= borderYMin && y < borderUndergroundEnd;
-
-        float density = static_cast<float>(height - y);
-        if (inNoiseBand && perturbAmp > 0.0f && density > -8.0f && density < 12.0f) {
-           float distToSurface = std::abs(density);
-           float blend = std::max(0.0f, 1.0f - distToSurface / 12.0f);
-           density += bSurface3D[noiseIdx] * perturbAmp * blend;
-        }
-
-        TextureType type;
-        if (density >= 0.0f) {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
-
-            if (inNoiseBand && type != TextureType::AIR && type != TextureType::BEDROCK && type != TextureType::WATER)
-            {
-              if (column.inLake(y) || shouldCarveCave(
-                      y, height, bCave[noiseIdx], bRavine[noiseIdx],
-                      hasUndergroundNoise
-                          ? sampleCoarseUnderground(
-                                s_genBuffers.spaghettiA.data(), lx, y, lz)
-                          : 0.0f,
-                      hasUndergroundNoise
-                          ? sampleCoarseUnderground(
-                                s_genBuffers.spaghettiB.data(), lx, y, lz)
-                          : 0.0f,
-                      hasUndergroundNoise
-                          ? sampleCoarseUnderground(
-                                s_genBuffers.cavern.data(), lx, y, lz)
-                          : 0.0f,
-                      hasUndergroundNoise, region))
-              {
-                type = caveFillAt(y, biome, s_genBuffers.aquifer[extIndex], column, type);
-              }
-            }
-        } else {
-            type = getVoxelTypeAt(chunkX + lx, y, chunkZ + lz, height, biome, temperature, humidity, columnSlope, density, material, surfaceWaterLevel(extIndex), geology);
-        }
+        const int noiseIdx = colNoiseBase + (y - borderYMin) * strip.xSize;
+        const TextureType type = resolveColumnVoxel(
+            y, height, biome, waterLevel, aquifer, perturbAmp,
+            inNoiseBand, y < borderUndergroundEnd, noiseIdx,
+            bSurface3D, bCave, bRavine, column,
+            [&](int wy, float d) { return voxelTypeInColumn(colCtx, wy, d); },
+            getRegion,
+            [&](const float *field) { return coarseCol.sample(field, y); });
 
         if (type != TextureType::AIR)
           setBorderVoxel(lx, y, lz, type);
       }
     }
   }
+}
+
+float TerrainGenerator::sampleCoarseUndergroundForTest(const float *values, int localX, int worldY, int localZ)
+{
+  return sampleCoarseUnderground(values, localX, worldY, localZ);
+}
+
+void TerrainGenerator::fillCoarseSpaghettiAForTest(int chunkX, int chunkZ, std::vector<float> &out) const
+{
+  out.resize(UNDERGROUND_COARSE_VOLUME);
+  const int coarseStartX =
+      (chunkX - UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP;
+  const int coarseStartZ =
+      (chunkZ - UNDERGROUND_COARSE_BORDER) / UNDERGROUND_COARSE_STEP;
+  m_spaghettiNoise->GenUniformGrid3D(
+      out.data(), coarseStartX, 0, coarseStartZ,
+      UNDERGROUND_COARSE_XZ, UNDERGROUND_COARSE_Y, UNDERGROUND_COARSE_XZ,
+      static_cast<float>(UNDERGROUND_COARSE_STEP), m_seed + 7000);
+}
+
+TerrainGenerator::OreWalkTrace TerrainGenerator::traceOreCandidateForTest(
+    size_t oreIndex, int cellX, int cellZ, int candidateIndex) const
+{
+  OreWalkTrace trace{};
+  if (oreIndex >= m_ores.size())
+    return trace;
+  const auto &ore = m_ores[oreIndex];
+  const int minY = std::max(0, ore.minHeight);
+  const int maxY = std::min(CHUNK_HEIGHT, ore.maxHeight);
+  trace.type = ore.type;
+  trace.deepType = ore.deepType;
+  trace.minY = minY;
+  trace.maxY = maxY;
+  trace.clusterSize = ore.clusterSize;
+  trace.mountainOnly = ore.mountainOnly;
+  if (minY >= maxY)
+    return trace;
+
+  const int bonus = (ore.clustersPerChunk + 3) / 4;
+  if (candidateIndex < -bonus || candidateIndex >= ore.clustersPerChunk + ore.badlandsBonusClusters)
+    return trace;
+
+  const int salt = int(uint32_t(m_seed) + ore.seedOffset + candidateIndex);
+  const uint32_t h1 = treeHash(cellX, cellZ, salt);
+  const int startX = cellX * ORE_SOURCE_CELL_SIZE + ORE_SOURCE_CELL_SHIFT + int(h1 & ORE_SOURCE_CELL_MASK);
+  const int startZ = cellZ * ORE_SOURCE_CELL_SIZE + ORE_SOURCE_CELL_SHIFT + int((h1 >> 8) & ORE_SOURCE_CELL_MASK);
+  trace.startX = startX;
+  trace.startZ = startZ;
+
+  const BiomeType startBiome = getBiomeAt(startX, startZ);
+  if (ore.mountainOnly && !isMountainBiome(startBiome))
+    return trace;
+  if (candidateIndex >= ore.clustersPerChunk && startBiome != BIOME_BADLANDS)
+    return trace;
+
+  const uint32_t h2 = treeHash(cellX, cellZ, salt ^ 0x37ae8);
+  if (candidateIndex < bonus)
+  {
+    const auto g = sampleGeology(startX, startZ);
+    const float affinity = ore.type == COPPER_ORE || ore.type == GOLD_ORE
+        ? g.volcanicPotential : ore.type == COAL_ORE ? 1.f - g.hardness : g.hardness;
+    const float richness = std::clamp(g.mineralRichness + affinity - 0.85f, -1.f, 1.f);
+    if (float(h2 >> 16) / 65536.f >= richness + float(candidateIndex >= 0))
+      return trace;
+  }
+
+  trace.accepted = true;
+  trace.startY = computeOreStartY(ore, h1, h2, minY, maxY);
+  trace.steps.reserve(static_cast<size_t>(ore.clusterSize));
+  int wx = startX, wy = trace.startY, wz = startZ;
+  for (int step = 0; step < ore.clusterSize; ++step)
+  {
+    trace.steps.emplace_back(wx, wy, wz);
+    stepOreWalk(wx, wy, wz, salt, step, minY, maxY);
+  }
+  return trace;
+}
+
+TerrainGenerator::UndergroundDebugInfo TerrainGenerator::undergroundInfoForTest(int worldX, int worldZ) const
+{
+  const auto g = sampleGeology(worldX, worldZ);
+  const float moisture = m_aquiferNoise->GenSingle2D(
+      static_cast<float>(worldX) + NOISE_OFFSET,
+      static_cast<float>(worldZ) + NOISE_OFFSET,
+      m_seed + 10000);
+  const Underground u = undergroundAt(worldX, worldZ, m_seed, g, moisture);
+  constexpr int spacing = 96;
+  const int cx = worldX / spacing - int(worldX % spacing < 0);
+  const int cz = worldZ / spacing - int(worldZ % spacing < 0);
+  const uint32_t h = worldgen::featureHash(cx, cz, m_seed ^ 0x37ad62);
+  UndergroundDebugInfo info{};
+  info.openings = u.openings;
+  info.siteX = float(cx * spacing + 24 + int(h % 49));
+  info.siteZ = float(cz * spacing + 24 + int((h >> 8) % 49));
+  info.siteY = float(19 + (h >> 16) % 24);
+  info.siteHash = h;
+  info.tunnelBias = u.tunnelBias;
+  info.chamberBias = u.chamberBias;
+  info.dominant = g.dominant;
+  return info;
+}
+
+void TerrainGenerator::validateOreConfigForTest(int clusterSize, int minHeight, int maxHeight)
+{
+  const OreDef def{COAL_ORE, DEEPSLATE_COAL_ORE, minHeight, maxHeight, clusterSize, 1, 10000,
+                   OreDistribution::High, false, 0};
+  validateOreDefs(std::span<const OreDef>(&def, 1));
 }
 
 // (review §4.5: the dead TerrainGenerator::smoothstep member was removed —
