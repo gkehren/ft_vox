@@ -1,0 +1,250 @@
+Display refresh rate: 165 Hz
+Vulkan device: NVIDIA GeForce RTX 4070 Ti
+Vulkan API: 1.4.357
+  validation=no dynamicRendering=yes timelineSemaphores=yes multiDrawIndirect=yes drawIndirectFirstInstance=yes maxDrawIndirectCount=4294967295 portabilitySubset=no
+  VMA allocator: ready
+Swapchain present mode: FIFO (VSync on)
+Resource pack: C:\Projects\ft_vox\build\Release\ressources/default-resource-pack.zip
+Texture array: 107 layers (16x16, 5 mips, aniso 8x)
+WorldRenderer ready (Shadow/Opaque/Water/Sky + post)
+SDL version: 3004018
+ft_vox: Vulkan — streaming procedural world
+  WASD move · Space jump/swim up · Shift sprint/swim down · V flight
+  Mouse look · LMB/RMB break/place · 1-9 hotbar · Q drop · B borders
+  C free mouse · E inventory · F1 Developer UI · F5 developer controls · F6 HUD hints · F10 VSync
+  ThreadPool workers: 16
+ChunkPool: pre-allocated 8894 chunks
+Bootstrap: 25 chunks around spawn
+World seed: 42 chunks=25 view=512
+Swapchain present mode: IMMEDIATE (VSync off, uncapped)
+Bootstrap: 25 chunks around spawn
+[bench] World reloaded seed=42 chunks=25
+[stream] chunks=137 draw=53 shadow=43 q=3235/2/3/0
+[stream] chunks=1021 draw=267 shadow=311 q=2352/2/1/0
+[stream] chunks=1805 draw=452 shadow=312 q=1564/1/1/0
+[stream] chunks=2547 draw=620 shadow=315 q=826/1/1/0
+[stream] chunks=3272 draw=703 shadow=312 q=100/1/1/0
+[stream] chunks=3596 draw=766 shadow=313 q=0/1/0/0
+[stream] chunks=3834 draw=834 shadow=313 q=0/0/0/0
+[stream] chunks=4094 draw=916 shadow=313 q=7/1/1/0
+[stream] chunks=4326 draw=1012 shadow=315 q=0/0/0/0
+[stream] chunks=4416 draw=1119 shadow=315 q=5/1/1/0
+[stream] chunks=4466 draw=1203 shadow=310 q=8/2/2/1
+[stream] chunks=4464 draw=1247 shadow=316 q=7/1/1/0
+[stream] chunks=4506 draw=1295 shadow=309 q=0/0/1/0
+[stream] chunks=4508 draw=1317 shadow=315 q=0/1/1/0
+[stream] chunks=4518 draw=1342 shadow=316 q=1/2/0/1
+[stream] chunks=4521 draw=1355 shadow=313 q=15/1/0/0
+[stream] chunks=4548 draw=1370 shadow=312 q=0/2/2/0
+[stream] chunks=4562 draw=1393 shadow=314 q=0/0/2/0
+[stream] chunks=4570 draw=1408 shadow=313 q=0/0/0/0
+[stream] chunks=4583 draw=1426 shadow=317 q=0/1/0/0
+[stream] chunks=4593 draw=1444 shadow=312 q=0/0/0/0
+[stream] chunks=4631 draw=1464 shadow=313 q=0/2/1/0
+[stream] chunks=4597 draw=1464 shadow=316 q=9/2/0/1
+[stream] chunks=4623 draw=1490 shadow=311 q=0/0/0/0
+[stream] chunks=4631 draw=1501 shadow=314 q=0/0/0/0
+[stream] chunks=4625 draw=1507 shadow=313 q=0/0/0/0
+[stream] chunks=4624 draw=1516 shadow=313 q=0/0/0/0
+[stream] chunks=4641 draw=1536 shadow=317 q=0/0/0/1
+[stream] chunks=4622 draw=1549 shadow=318 q=0/0/1/0
+[stream] chunks=4618 draw=1559 shadow=316 q=8/2/0/0
+[stream] chunks=4622 draw=1577 shadow=314 q=0/0/0/0
+[stream] chunks=4620 draw=1597 shadow=316 q=9/2/1/0
+[stream] chunks=4643 draw=1614 shadow=312 q=1/2/1/0
+[stream] chunks=4622 draw=1624 shadow=316 q=0/0/1/1
+[stream] chunks=4630 draw=1637 shadow=313 q=0/0/0/0
+[stream] chunks=4629 draw=1646 shadow=316 q=5/2/1/0
+[stream] chunks=4626 draw=1654 shadow=315 q=0/2/1/0
+[stream] chunks=4629 draw=1671 shadow=315 q=4/2/1/1
+[stream] chunks=4617 draw=1667 shadow=316 q=8/2/0/0
+[stream] chunks=4620 draw=1682 shadow=311 q=0/0/0/0
+[stream] chunks=4647 draw=1697 shadow=315 q=0/0/0/1
+[stream] chunks=4630 draw=1688 shadow=315 q=3/2/2/1
+[stream] chunks=4634 draw=1688 shadow=315 q=0/3/1/0
+[stream] chunks=4638 draw=1703 shadow=313 q=0/0/0/0
+[stream] chunks=4606 draw=1689 shadow=315 q=15/2/1/0
+[stream] chunks=4631 draw=1698 shadow=312 q=0/0/1/0
+[stream] chunks=4621 draw=1688 shadow=313 q=0/0/0/0
+[stream] chunks=4629 draw=1693 shadow=315 q=5/2/0/0
+[stream] chunks=4639 draw=1694 shadow=313 q=0/0/1/0
+[stream] chunks=4626 draw=1685 shadow=316 q=0/0/0/1
+[stream] chunks=4607 draw=1678 shadow=311 q=10/2/2/0
+[stream] chunks=4623 draw=1689 shadow=317 q=8/1/1/0
+[stream] chunks=4634 draw=1696 shadow=314 q=0/0/1/0
+[stream] chunks=4636 draw=1701 shadow=314 q=0/0/2/0
+[stream] chunks=4646 draw=1706 shadow=313 q=0/0/1/1
+[stream] chunks=4616 draw=1688 shadow=316 q=7/2/0/1
+[stream] chunks=4632 draw=1700 shadow=314 q=0/0/1/0
+[stream] chunks=4618 draw=1695 shadow=316 q=0/0/0/0
+[stream] chunks=4637 draw=1697 shadow=313 q=0/2/2/0
+[stream] chunks=4639 draw=1698 shadow=313 q=0/0/2/0
+[stream] chunks=4627 draw=1688 shadow=313 q=0/0/1/0
+[stream] chunks=4633 draw=1692 shadow=316 q=0/0/0/0
+[stream] chunks=4620 draw=1691 shadow=314 q=0/0/2/0
+[stream] chunks=4646 draw=1694 shadow=312 q=0/0/3/1
+[stream] chunks=4608 draw=1687 shadow=314 q=6/2/1/0
+[stream] chunks=4606 draw=1687 shadow=312 q=0/0/2/0
+[stream] chunks=4614 draw=1689 shadow=316 q=4/2/0/0
+[stream] chunks=4632 draw=1701 shadow=312 q=11/2/0/0
+[stream] chunks=4625 draw=1698 shadow=315 q=0/0/1/0
+[stream] chunks=4630 draw=1691 shadow=315 q=0/0/1/0
+[stream] chunks=4614 draw=1686 shadow=314 q=0/0/1/1
+[stream] chunks=4611 draw=1683 shadow=314 q=0/0/0/0
+[stream] chunks=4619 draw=1686 shadow=317 q=0/0/0/1
+[stream] chunks=4623 draw=1692 shadow=311 q=16/2/2/0
+[stream] chunks=4646 draw=1699 shadow=316 q=1/2/0/0
+[stream] chunks=4613 draw=1684 shadow=314 q=0/0/3/0
+[stream] chunks=4616 draw=1694 shadow=314 q=0/0/0/1
+[stream] chunks=4610 draw=1687 shadow=314 q=7/3/2/0
+[stream] chunks=4630 draw=1695 shadow=313 q=0/0/2/0
+[stream] chunks=4625 draw=1698 shadow=316 q=0/0/1/0
+[stream] chunks=4635 draw=1696 shadow=315 q=0/3/0/0
+[stream] chunks=4643 draw=1696 shadow=313 q=0/0/1/0
+[stream] chunks=4621 draw=1686 shadow=315 q=0/0/0/0
+[stream] chunks=4649 draw=1694 shadow=313 q=0/1/0/1
+[stream] chunks=4609 draw=1680 shadow=311 q=15/3/2/1
+[stream] chunks=4622 draw=1691 shadow=316 q=0/0/1/0
+[stream] chunks=4619 draw=1693 shadow=316 q=0/0/1/0
+[stream] chunks=4616 draw=1692 shadow=316 q=0/0/0/1
+[stream] chunks=4612 draw=1690 shadow=315 q=7/1/0/0
+[stream] chunks=4630 draw=1702 shadow=313 q=0/0/1/0
+
+ft_vox Benchmark Report
+=======================
+Score: 9899 / 10000  Grade: S
+Revision: 658f948f3b70
+  git 658f948f3b70  branch worldgen/348-final-calibration  describe 658f948
+  build UTC 2026-12-15T23:07:02Z
+Seed: 42  Duration: 60s  Warmup: 30s  Measured: 60.0022s  Frames: 24031
+Device: NVIDIA GeForce RTX 4070 Ti
+Viewport: 1920x1080  ViewDist: 512  FrontBias: 0.3  VSync: off  PresentMode: IMMEDIATE
+Indirect: multiDrawIndirect=yes  maxDrawIndirectCount=4294967295
+Stream maintenance: zeroWork=22704 (94.478% of calls)  incremental=1327  heading=0  full=0  queueSorts=1327  rowsVisited=104833  enter=14935  exit=14934  unloadScans=561
+
+Frame times (ms)
+  avg 2.49464  min 0.4622  max 6.3478
+  p50 2.1438  p95 5.1332  p99 5.5096
+  avg FPS 400.86  1% low FPS 181.501
+  frames >16.7ms: 0  >33.3ms: 0
+
+CPU scopes (avg ms)
+  Streaming 0.401596  Visibility 0.0697024
+  Acquire 1.63258  Record 0.391964  MeshUpload 0.0669235
+  Record p50 0.3702  p95 0.5286  p99 0.6278
+  ImGui 0  Present 0.0473003
+
+Worker jobs
+  TerrainGen  n=14011  avgMs=1.98332  totalMs=27788.3
+  MeshBuild   n=12318  avgMs=1.99405  totalMs=24562.7
+  MeshLOD     n=16707  avgMs=0.0190447  totalMs=318.18
+  LightCache  n=4291  avgMs=0.723396  totalMs=3104.09
+
+GPU timestamp queries: available
+  samples=24029 avgMs=2.11099
+  p95Ms=2.43706 p99Ms=2.57971
+  Uploads avgMs=0.00409753
+  Shadow avgMs=0.406838
+  Opaque avgMs=1.2861
+  Overlays avgMs=8.35684e-05
+  Water avgMs=0.0627488
+  Sky avgMs=0.125083
+  Post avgMs=0.225896
+  SSAO avgMs=0.0689655
+  Exposure avgMs=0.0253772
+  Mobs avgMs=3.9206e-06
+  Mob shadow 0 avgMs=3.70752e-06
+  Mob shadow 1 avgMs=3.75014e-06
+  Mob shadow 2 avgMs=3.6649e-06
+  Composite avgMs=0.0347044
+  AA (FXAA) avgMs=0.0341144
+  Delayed graphics-queue intervals; overlapping passes are not additive.
+Biome map: zoom=0 mode=scheduled (fixed center when enabled)
+  TerrainQueue n=14011 avgMs=0.00896824 totalMs=125.654
+  MeshQueue n=29023 avgMs=0.00878276 totalMs=254.902
+  LightCacheQueue n=4291 avgMs=0.00821324 totalMs=35.243
+  BiomeMap n=0 avgMs=0 totalMs=0
+Peaks: chunks=4659 draw=1709 indirect.commands.peak=19177 qLoad/Gen/Mesh/Light=25/4/3/1
+
+Memory / workload: enabled
+  Ownership bytes (not process RSS); current / peak at publication boundaries
+  voxel.bytes current=302841856 peak=305332224
+  shell.sizeBytes current=16798720 peak=19079168
+  shell.capacityBytes current=16798720 peak=19079168
+  cpu.opaque.vertex.sizeBytes current=114688 peak=542080
+  cpu.opaque.vertex.capacityBytes current=13104032 peak=13104032
+  cpu.opaque.index.sizeBytes current=43008 peak=208272
+  cpu.opaque.index.capacityBytes current=4919108 peak=4919108
+  cpu.water.vertex.sizeBytes current=0 peak=26496
+  cpu.water.vertex.capacityBytes current=424912 peak=424912
+  cpu.water.index.sizeBytes current=0 peak=9936
+  cpu.water.index.capacityBytes current=162272 peak=162272
+  column.bytes current=36700160 peak=36700160
+  occupancy.bytes current=286720 peak=286720
+  gpu.opaque.vertex.bytes current=671088640 peak=671088640
+  gpu.opaque.index.bytes current=268435456 peak=268435456
+  gpu.water.vertex.bytes current=134217728 peak=134217728
+  gpu.water.index.bytes current=67108864 peak=67108864
+  gpu.retired.bytes current=0 peak=0
+  gpu.retired.buffers current=0 peak=0
+  pool.capacity current=8894 peak=8894
+  pool.acquired current=4621 peak=4660
+  pool.free current=4273 peak=4295
+  chunks.active current=4621 peak=4659
+  chunks.deferred current=0 peak=47
+  staging.slice.bytes current=0 peak=839680
+  cpu.mesh.capacityBytes current=18610324 peak=18610324
+  gpu.live.bytes current=1140850688 peak=1140850688
+  voxel.pool.capacity current=4659 peak=4659
+  voxel.pool.active current=4621 peak=4659
+  voxel.pool.free current=38 peak=60
+  voxel.pool.capacityBytes current=305332224 peak=305332224
+  border.pool.capacity current=1472 peak=1472
+  border.pool.active current=965 peak=1096
+  border.pool.free current=507 peak=521
+  border.pool.capacityBytes current=25624576 peak=25624576
+  mesh.pool.capacity current=25 peak=25
+  mesh.pool.active current=7 peak=11
+  mesh.pool.free current=18 peak=21
+  mesh.pool.capacityBytes current=18610324 peak=18610324
+  light.pool.capacity current=228 peak=228
+  light.pool.active current=221 peak=228
+  light.pool.free current=7 peak=14
+  light.pool.capacityBytes current=29884416 peak=29884416
+  arena.pages current=11 peak=11
+  arena.freeBytes current=403348320 peak=507219088
+  arena.highWaterBytes current=754278864 peak=754278864
+  mesh.allocations.created total=2 avgPerFrame=8.32258e-05
+  mesh.allocations.destroyed total=0 avgPerFrame=0
+  pool.rejected total=0 avgPerFrame=0
+  upload.chunks total=12318 avgPerFrame=0.512588
+  upload.vertexBytes total=1700899456 avgPerFrame=70779.4
+  upload.indexBytes total=649548432 avgPerFrame=27029.6
+  upload.deferred total=0 avgPerFrame=0
+  staging.failures total=0 avgPerFrame=0
+  draws.opaque total=281353105 avgPerFrame=11707.9
+  draws.water total=30635847 avgPerFrame=1274.85
+  draws.shadow.0 total=29862213 avgPerFrame=1242.65
+  draws.shadow.1 total=48020715 avgPerFrame=1998.28
+  draws.shadow.2 total=52365673 avgPerFrame=2179.09
+  voxel.pool.growEvents total=8 avgPerFrame=0.000332903
+  border.pool.growEvents total=0 avgPerFrame=0
+  mesh.pool.growEvents total=0 avgPerFrame=0
+  arena.binds total=1107636 avgPerFrame=46.092
+  arena.growEvents total=2 avgPerFrame=8.32258e-05
+  draws.shadow.total=130248601 avgPerFrame=5420.02
+  mesh.skylight n=12316 totalMs=2967.95 avgMs=0.240983 p95Ms=0.1942
+  mesh.blocklight n=12316 totalMs=5161.37 avgMs=0.419079 p95Ms=0.6031
+  mesh.occupancy n=12316 totalMs=16.8788 avgMs=0.00137048 p95Ms=0.0026
+  mesh.facesGreedyAO n=12316 totalMs=16367.5 avgMs=1.32896 p95Ms=1.23
+  mesh.LOD n=16707 totalMs=273.07 avgMs=0.0163446 p95Ms=0.0159
+  mesh.haloFill n=12316 totalMs=3134.48 avgMs=0.254504 p95Ms=0.2878
+  mesh.build(sample-sum) n=29023 avgMs=0.853456 p95Ms=0.0171
+  lightCache.skylight n=4291 totalMs=1065.84 avgMs=0.24839 p95Ms=0.1947
+  lightCache.blocklight n=4291 totalMs=2031.66 avgMs=0.473469 p95Ms=0.5681
+  lightCache.haloFill n=4291 totalMs=1095.67 avgMs=0.255341 p95Ms=0.2711
+  lightCache.build(sample-sum) n=4291 avgMs=0.72186 p95Ms=0.7628
+  mesh.maskCells=12681226496 aoVertices=103932404 opaqueVertices=122854348 opaqueIndices=187209018 waterVertices=545160 waterIndices=817740
+Score: 45% avgFPS@60 + 15% headroom + 30% 1%low@60 + 10% stability;
+       -15% max penalty for fraction of frames >33ms.
+Benchmark saved: benchmark-results/bench_20261215_233252_658f948f3b70_s42_sc9899.txt
