@@ -618,7 +618,7 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 
 The gate itself is exercised by `python tests/worldgen_analyzer.py targets` on the
 committed reference summary (`exit 0`) and on the v3 summary (`exit 2`, incomplete),
-by `python tests/test_worldgen_targets.py` (42 tests: protocol completeness, biome
+by `python tests/test_worldgen_targets.py` (43 tests: protocol completeness, biome
 coverage validation, objective/band semantics, document validation, exit codes) and
 by `python tests/test_worldgen_contact_sheet.py` (11 tests: 7–12 layer packing). The
 v3→v4 A/B run stays available and partial, and a regression test pins that partial
