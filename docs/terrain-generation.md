@@ -1,7 +1,12 @@
 # Terrain generation reference
 
 This document is the implementation reference for Worldgen v4, generator version 11.
-See [Phase I underground](worldgen-v4-underground.md), [Phase H landmarks](worldgen-v4-landmarks.md), [Phase G vegetation](worldgen-v4-vegetation.md), [Phase F geology](worldgen-v4-geology.md), [Phase E hydrology](worldgen-v4-hydrology.md), [Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md), [Phase B geography](worldgen-v4-geography.md) and the
+See the [final calibration and sign-off](worldgen-v4-final.md) for the measured
+evidence on this version, [Phase I underground](worldgen-v4-underground.md),
+[Phase H landmarks](worldgen-v4-landmarks.md), [Phase G vegetation](worldgen-v4-vegetation.md),
+[Phase F geology](worldgen-v4-geology.md), [Phase E hydrology](worldgen-v4-hydrology.md),
+[Phase D ecology](worldgen-v4-ecology.md), [Phase C relief](worldgen-v4-relief.md),
+[Phase B geography](worldgen-v4-geography.md) and the
 [save compatibility policy](adr/worldgen-v4-compatibility.md).
 High-level engine ownership remains documented in
 [`engine-architecture.md`](engine-architecture.md).
@@ -13,10 +18,14 @@ High-level engine ownership remains documented in
   stored in byte-sized world and atlas data.
 - Chunk cores and one-block neighbor shells must resolve terrain, caves, and
   fluids identically.
-- Local features with horizontal reach are described by bounded
-  `worldgen::FeatureBounds` (radius, height, max slope) and evaluated
-  from world-aligned candidate cells with a halo covering the largest local radius.
-  Rare regional formations use a separate inset owner and clipped volume pass.
+- Local features with horizontal reach are described by `worldgen::FeatureSpec`
+  (asymmetric `minX..maxX`/`minY..maxY`/`minZ..maxZ`, `maxSlope`, `minSpacing`,
+  `priorityTier`, `SupportPolicy`, `PlacementScope`, `CompetitionMode`) and
+  evaluated from world-aligned candidate cells inside the halo covering
+  `maxFeatureRadius == 8`. `worldgen::FeatureBounds` survives only as a legacy
+  radius preset for callers that do not participate in placement.
+  Rare regional formations use a separate 32x32-cell inset owner and a clipped
+  volume pass that runs after caves, ores, decoration and the neighbor shell.
 - Biome queries (point query `getBiomeAt` and region query `getBiomeRegion`)
   return canonical biome samples for every output coordinate independently of
   display sampling step, using the canonical block-resolution erosion-aware
@@ -47,8 +56,13 @@ High-level engine ownership remains documented in
 5. Fill voxel columns, carve caves, and assign deterministic aquifer fluids.
 6. Place depth- and biome-aware ore veins.
 7. Decorate caves with dripstone, wet moss, and volcanic magma.
-8. Place surface and aquatic features from the cross-chunk candidate halo.
+8. Place surface and aquatic features from the cross-chunk candidate halo
+   (Matérn Type II competition for 21 tree/vertical families, then six
+   `LocalGroundPass` decorations under `VoxelReplacePolicy`).
 9. Generate the deterministic neighbor shell used by greedy meshing.
+10. Apply accepted regional landmark volumes (arches, basalt ridges, granite
+    tors) additively into air above the final surface. This pass writes no
+    water, cave air or ore, and updates `ChunkData::heightMap` only.
 
 ## FastNoise2 graphs
 
@@ -174,18 +188,27 @@ height, so canonical queries cannot develop seams.
 | Rivers | River, Frozen River | Variable depth, stepped local level, clay/gravel bed, optional ice |
 | Rare variants | Volcanic, Oasis, Mushroom Fields | Basalt/magma, palm pond, giant mushrooms |
 
-Ordinary terrestrial biomes target at least 0.5% across representative
-multi-seed regions. Ice Spikes, Glacier, Volcanic, Oasis, Mushroom Fields, and
-Coral Reef are intentionally rare and are measured separately.
+Ordinary terrestrial biomes target at least **1.0 %** of a 268 km² macro window
+(the Epic #338 agreement, with Desert raised to 3–8 %); Ice Spikes, Glacier,
+Volcanic, Oasis, Mushroom Fields and Coral Reef are intentionally rare and stay
+inside **0.05–1.0 %**. Both families are gated by
+`python tests/worldgen_analyzer.py targets` (see
+[the final report](worldgen-v4-final.md#4-target-range-verdicts)).
 
 ## Underground
 
 - [Phase I](worldgen-v4-underground.md) adds jittered gallery junctions,
-  inclined links, shafts and rooms. Geological traits and moisture modulate
-  their shape and the thresholds of the underlying noise fields.
-- Ore walks start in shifted world cells. Chunks replay intersecting candidates
-  in canonical order and write only the core. Mineral richness and rock affinity
-  vary the count while respecting the original host and depth rules.
+  inclined links, shafts and rooms. One seeded junction sits in the inner 49x49
+  positions of each 96-block cell at Y19-42; every column projects onto the four
+  incident segments, and the 24-block minimum endpoint inset exceeds the widest
+  chamber, so no diagonal owner contributes. Geological traits and moisture
+  modulate their shape and the thresholds of the underlying noise fields.
+- Ore walks start in shifted world cells (`ORE_SOURCE_CELL_SIZE = 16`,
+  `ORE_SOURCE_CELL_SHIFT = 7`, offset 7 blocks on both axes). Chunks replay
+  intersecting candidates in canonical order (ore -> source Z -> source X ->
+  candidate), reject by Manhattan distance before any biome read inside
+  `[2, EXT_SIZE - 3]`, and write only the core. Mineral richness and rock
+  affinity vary the count while respecting the original host and depth rules.
 - Medium cheese caves and ravines remain the base system.
 - Two independently seeded ridged fields are ANDed into winding tunnels.
 - Low-frequency rooms occur mainly below y=48.
@@ -301,11 +324,37 @@ Small vegetation uses an explicit `BlockShape` (`Cube`, `Cross`, `Flat`) in
 # Canonical sample atlas with water levels, drainage nodes and directed links
 ./build-vk/tests/test_terrain --atlas 256 32 1337 atlas.csv
 
-# Multi-scale Worldgen Analyzer (maps, JSON/Markdown metrics, optional CSV & chunk voxel audit)
+# Multi-scale Worldgen Analyzer (10 map layers, JSON/Markdown metrics, optional CSV & chunk voxel audit)
+./build-vk/tests/test_terrain --analyze --preset macro --seed 1337 --center 0 0 --out-dir out/m1337
 ./build-vk/tests/test_terrain --analyze --preset regional --seed 1337 --center 0 0 --out-dir out/r1337
+./build-vk/tests/test_terrain --analyze --preset local --seed 1337 --center 464 -224 --chunks 8 --out-dir out/l1337
 ./build-vk/tests/test_terrain --analyze-perf --seed 1337 --out-json out/perf_1337.json
-python tests/worldgen_analyzer.py baseline --exe build-vk/tests/test_terrain --out-dir out/baseline
-python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/baseline/baseline_summary.json
+
+# Full multi-seed baseline, strict A/B against the frozen reference, and the
+# executable Epic #338 target agreement (required targets + documented deviations)
+python tests/worldgen_analyzer.py baseline --exe build-vk/tests/test_terrain --out-dir out/v4
+python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/v4/baseline_summary.json --allow-partial --out out/ab.md
+python tests/worldgen_analyzer.py targets out/v4/baseline_summary.json --out out/targets.md
+
+# Contact sheet for one window (packs geology/materials/features when present)
+python tests/worldgen_analyzer.py pack-sheet out/v4/windows/macro_s1337_origin out/macro_1337.png
+
+# Phase-specific structural diagnostics
+./build-vk/tests/test_terrain --landmarks            # catalog + owner cells
+./build-vk/tests/test_terrain --landmark-audit       # byte diff, rooting, route
+./build-vk/tests/test_terrain --underground 1337 out/underground.bin          # 4-province columns
+./build-vk/tests/test_terrain --underground-large 1337 out/large.bin 1024    # 1024x1024 void slices
+./build-vk/tests/test_terrain --underground-provinces out/provinces.bin      # 3 seeds x 5 provinces
+python tests/underground.py --self-test                                      # walkability fixtures
+python tests/underground.py --large out/large.bin --provinces out/provinces.bin
+
+# In-engine galleries (opt-in; need a Vulkan device, 640x360 fixed cameras)
+./build-vk/tests/ft_vox_visual_tests --worldgen-baseline --camera-mode fixed --out out/views
+./build-vk/tests/ft_vox_visual_tests --worldgen-hydrology --camera-mode fixed --out out/hydrology
+./build-vk/tests/ft_vox_visual_tests --worldgen-geology --camera-mode fixed --out out/geology
+./build-vk/tests/ft_vox_visual_tests --worldgen-vegetation --out out/vegetation
+./build-vk/tests/ft_vox_visual_tests --worldgen-landmarks --out out/landmarks
+./build-vk/tests/ft_vox_visual_tests --worldgen-underground --out out/underground
 
 # Multi-seed world report: biomes, heights, features, caves, and ores
 ./build-vk/tests/test_terrain --world-stats 16 3
@@ -318,6 +367,44 @@ The regular `test_terrain` run additionally checks multi-thread and generation
 order determinism, chunk-border continuity, aquatic features, cave fluids,
 ore ranges, feature bounds, bedrock, block identifiers, and cross-API
 biome consistency.
+
+## Memory accounting (`--analyze-perf`, MSVC x64)
+
+| Structure | Size |
+| --- | ---: |
+| Drainage cache per worker (32×32 entries) | 77,824 B |
+| Province stencil per worker | 264 B |
+| Geology stencil per worker | 516 B |
+| **Total worker caches** (`TerrainGenerator::workerCacheBytes()`) | **78,604 B** |
+| Generation scratch TLS (`sizeof(GenBuffers)`, includes regional landmark scratch) | 1,157,624 B |
+| Reusable `ChunkGenerationTarget` buffers | 87,040 B |
+| `BiomeRegionScratch` tiled retention cap | 696,960 B |
+| `BiomeRegionScratch` dedicated UI dense cap | 10,650,240 B |
+| Analyzer process peak working set | ≈16.6 MiB |
+
+`workerCacheBytes()` is the sum of the three stencils; `worldgen_cache_total_per_worker`
+in the perf report must equal it, and the strict A/B comparator enforces that for
+every generator from 4 to 11.
+
+## Generator versions
+
+`kGeneratorVersion` is bumped by any change that alters generated voxels for a
+seed. The v4 ladder is:
+
+| Version | Phase | Change |
+| ---: | --- | --- |
+| 3 | A | v3 baseline (reference for every comparison) |
+| 4 | B | Continentality, basins, provinces |
+| 5 | C | Relief archetypes, ridge axis, erosion |
+| 6 | D | Geographic climate and biome selection |
+| 7 | E | Regional drainage, rivers, lakes, coasts |
+| 8 | F | Geological provinces, strata, materials |
+| 9 | G | Forest stands and vegetation contract |
+| 10 | H | Regional landmarks and height semantics |
+| 11 | I | Underground galleries, cave lakes, cross-chunk veins (current) |
+
+Diagnostics, tests and documentation never bump the version (Phase I's review
+round and Phase J are proof: both are evidence-only).
 
 ## Biome Query Invariants
 

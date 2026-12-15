@@ -114,6 +114,8 @@ def make_window(
 
 
 def make_perf(seed: int = 1337, gen_v: int = 3) -> dict:
+    province_bytes = 264 if gen_v >= 4 else 0
+    geology_bytes = 516 if gen_v >= 8 else 0
     return {
         "schema_version": 2,
         "quantile_method": "nearest_rank",
@@ -132,12 +134,13 @@ def make_perf(seed: int = 1337, gen_v: int = 3) -> dict:
             "drainage_cache_per_worker": 53248,
             **(
                 {
-                    "province_cache_per_worker": 264,
-                    "worldgen_cache_total_per_worker": 53512,
+                    "province_cache_per_worker": province_bytes,
+                    "worldgen_cache_total_per_worker": 53248 + province_bytes + geology_bytes,
                 }
                 if gen_v >= 4
                 else {}
             ),
+            **({"geology_cache_per_worker": geology_bytes} if gen_v >= 8 else {}),
             "biome_region_dense_scratch_cap": 10650240,
             "biome_region_tiled_scratch_cap": 696960,
             "chunk_target_buffers": 87040,
@@ -892,6 +895,42 @@ class WorldgenComparatorTests(unittest.TestCase):
             rc, _, msgs = wa.compare_summaries(base_v4, c_neg, allow_partial=partial)
             self.assertNotEqual(rc, 0)
             self.assertTrue(any("non-negative integer" in m for m in msgs))
+
+    def test_pj01_v11_worker_cache_composition(self) -> None:
+        """Phase J (#348): the strict memory gate must cover the whole v4 ladder.
+
+        Before this fix `WORKER_CACHE_COMPONENTS_BY_VERSION` only knew generator 4,
+        so every later version silently skipped the sum == total check.
+        """
+        # 1. Final v4 report with drainage + province + geology -> accepted.
+        v11 = make_summary(11)
+        rc, _, msgs = wa.compare_summaries(v11, copy.deepcopy(v11), allow_partial=False)
+        self.assertEqual(rc, 0, f"v11/v11 strict failed: {msgs}")
+
+        # 2. Geology excluded from the total -> rejected in both modes.
+        v11_bad_total = make_summary(11)
+        v11_bad_total["perf"]["1337"]["memory_bytes"]["worldgen_cache_total_per_worker"] -= 516
+        for partial in (False, True):
+            rc, _, msgs = wa.compare_summaries(v11, v11_bad_total, allow_partial=partial)
+            self.assertNotEqual(rc, 0, f"inconsistent v11 total must fail (allow_partial={partial})")
+            self.assertTrue(any("inconsistent" in m for m in msgs), msgs)
+
+        # 3. Missing geology component -> strict rejection, PARTIAL otherwise.
+        v11_no_geology = make_summary(11)
+        del v11_no_geology["perf"]["1337"]["memory_bytes"]["geology_cache_per_worker"]
+        rc, _, msgs = wa.compare_summaries(v11, v11_no_geology, allow_partial=False)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("geology_cache_per_worker" in m for m in msgs), msgs)
+        rc, rep, msgs = wa.compare_summaries(v11, v11_no_geology, allow_partial=True)
+        self.assertEqual(rc, 0, f"expected partial pass, got {msgs}")
+        self.assertIn("PARTIAL COMPARISON", rep)
+
+        # 4. Historical pre-geology versions keep the two-component composition.
+        for gen_v in (5, 6, 7):
+            with self.subTest(gen_v=gen_v):
+                hist = make_summary(gen_v)
+                rc, _, msgs = wa.compare_summaries(hist, copy.deepcopy(hist), allow_partial=False)
+                self.assertEqual(rc, 0, f"gen {gen_v} strict failed: {msgs}")
 
     def test_p3_01_v3_hydrology_cross_validation(self) -> None:
         def make_v3_summary() -> dict:

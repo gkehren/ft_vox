@@ -117,3 +117,45 @@ reports arena high-water and both zero-failure counters against the above
 limits. Direct solo startup runs from main entry to the first successful
 unpaused terrain presentation. This is measured separately from the
 streaming flight and has no numerical Phase A threshold.
+
+## Phase J final verification (generator 11)
+
+The full budget table above was re-measured on the final generator. Detail,
+method and per-seed numbers: [World Generation v4 — final sign-off](../worldgen-v4-final.md#7-performance-and-resources-against-the-phase-a-budgets).
+
+**CPU (`test_terrain --analyze-perf`, medians of seeds 1337 / 42 / 863251)**
+
+| Metric | v3 | v11 | Soft / hard | Verdict |
+| --- | ---: | ---: | --- | --- |
+| Chunk cold / warm p50 | 1.48 / 1.40 ms | 1.68 / 1.63 ms | 1.85 / 1.75 (soft), 2.25 / 2.10 (hard) | pass |
+| Dispersed p95 / p99 | 1.87 / 2.26 ms | 2.76 / 3.21 ms | 2.50 / 3.00 (soft), 3.10 / 3.75 (hard) | **soft overrun**, hard pass |
+| Biome point warm p50 / p95 | 3.5 / 4.2 µs | 4.4 / 6.2 µs | 6 / 8 (soft), 10 / 15 (hard) | pass |
+| Biome point cold p95 | 58.7 µs | 57.6 µs | 90 / 150 µs | pass |
+| Dense biome map p95 | 9.8 ms | 12.2 ms | 16 / 25 ms | pass |
+| Tiled map zoom 0.10 p95 | 711 / 685 ms | 964 / 983 ms | 950 (soft), 1,250 (hard) | **soft overrun +1.4 %**, hard pass |
+| Worker caches per worker | 52 KiB | 78,604 B | 256 / 512 KiB | pass |
+| UI dense scratch | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | pass |
+| Peak RSS | 15.56 MiB | 16.61 MiB | — | +6.7 % |
+
+`fallbackPixels == 0` on every map iteration, so the tiled soft overrun never
+degrades the map — it only misses the tighter target.
+
+**In-game (`ft_vox --benchmark 15`)**
+
+| Metric (3-seed median) | v3 | v11 | Soft / hard | Verdict |
+| --- | ---: | ---: | --- | --- |
+| Frame avg | 2.50 ms | 1.52 ms | — | −39 % |
+| Frame p95 / p99 | 5.83 / 9.95 ms | 3.19 / 3.85 ms | 7.50 / 12.50 (soft), 9.00 / 15.00 (hard) | pass |
+| TerrainGen worker | 2.48 ms | 1.53 ms | 3.10 / 3.75 ms | pass |
+| MeshBuild worker | 4.60 ms | 2.07 ms | 5.50 / 6.20 ms | pass |
+| GPU avg / p95 | 1.15 / 1.73 ms | 0.98 / 1.71 ms | 1.50 / 2.20 (soft), 1.85 / 2.75 (hard) | pass on median |
+| Arena high-water | 201.3 MB | 174.2 MB (max 254.4) | 300 / 400 MB | pass |
+| Staging failures / pool rejections | 0 / 0 | 0 / 0 | 0 | pass |
+
+**Open item:** seed `42` (fully inland forest/mountain flight) measures GPU avg
+1.92 ms (repeat 1.84) and p95 2.86 ms against the 1.85 / 2.75 ms hard cap, while
+frame pacing stays inside every limit (p95 5.48 ms, zero frames > 33.3 ms in the
+first run). It is recorded as an unresolved hard-cap breach needing either explicit
+acceptance or a renderer-side forest/LOD budget — see WG-J6 in the final report.
+No other metric crosses a hard cap, and no staging failure, pool rejection or
+`fallbackPixels` regression was observed on any seed.

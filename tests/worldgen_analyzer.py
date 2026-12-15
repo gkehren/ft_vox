@@ -11,6 +11,7 @@ Usage:
     python tests/worldgen_analyzer.py baseline --exe build/tests/Release/test_terrain.exe --out-dir out/v3
     python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json out/v4/baseline_summary.json
     python tests/worldgen_analyzer.py compare base.json cand.json --allow-partial --out diff.md
+    python tests/worldgen_analyzer.py targets out/v4/baseline_summary.json --out targets.md
     python tests/worldgen_analyzer.py pack-sheet out/v3/windows/macro_s1337_origin out/macro_1337.png
 """
 
@@ -448,8 +449,18 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         ("RELIEF PROFILE", "relief_profile.png"),
         ("DRAINAGE", "drainage.png"),
     ]
-    if (window_dir / "provinces.png").exists():
-        panels.extend([("PROVINCES", "provinces.png"), ("UPLIFT / FRAGMENT / SHELF", "geography.png")])
+    # Phases B/F/H added maps after Phase A fixed the original seven. They are
+    # packed when present so a contact sheet reflects the whole v4 model
+    # (Phase J / #348); older window directories keep the original layout.
+    for label, fname in (
+        ("PROVINCES", "provinces.png"),
+        ("UPLIFT / FRAGMENT / SHELF", "geography.png"),
+        ("GEOLOGY", "geology.png"),
+        ("SURFACE MATERIALS", "materials.png"),
+        ("FEATURES", "features.png"),
+    ):
+        if (window_dir / fname).exists():
+            panels.append((label, fname))
     loaded = []
     tile_w = tile_h = 0
     for label, fname in panels:
@@ -460,7 +471,10 @@ def pack_contact_sheet(window_dir: Path, out_png: Path, title: str | None = None
         tile_w, tile_h = w, h
         loaded.append((label, data))
 
-    cols, rows = (len(panels) + 1) // 2, 2
+    # Always leave one free cell for the metrics summary panel, and grow the
+    # row count when the extended layer set no longer fits in two rows.
+    cols = (len(panels) + 2) // 2
+    rows = max(2, (len(panels) + cols - 1) // cols)
     pad, label_h = 12, 18
     header_h = 28 if title else 8
     sheet_w = pad + cols * (tile_w + pad)
@@ -621,6 +635,20 @@ def aggregate_group(reports: list[dict[str, Any]]) -> dict[str, Any]:
         "chain_len_p90_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_length_blocks", "p90"), chain_reports)),
         "chain_len_max_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_length_blocks", "max"), chain_reports)),
         "chain_ocean_pct_median": med_or_none(extract(("hydrology", "drainage_graph_exact", "chain_reaching_ocean_pct"), chain_reports)),
+        "chain_ocean_or_lake_pct_median": med_or_none(
+            [
+                value
+                for value in (
+                    r["hydrology"]["drainage_graph_exact"].get(
+                        "chain_reaching_ocean_or_connected_lake_pct"
+                    )
+                    for r in chain_reports
+                )
+                # An unmeasured lake leaves the share undefined; keep it out of
+                # the median instead of treating it as zero (or crashing).
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            ]
+        ),
         "inland_terminal_lakes_mean": mean(extract(("hydrology", "drainage_graph_exact", "inland_terminal_lakes"))),
         "confluences_mean": mean(extract(("hydrology", "drainage_graph_exact", "confluences"))),
     }
@@ -804,11 +832,31 @@ REQUIRED_MEMORY_KEYS_V4_EXTRA = (
     "worldgen_cache_total_per_worker",
 )
 
+# Phase F (#344) introduced the geology stencil at generator 8, so every
+# later report must account for it explicitly (Phase J / #348).
+REQUIRED_MEMORY_KEYS_GEOLOGY_SINCE_VERSION = 8
+REQUIRED_MEMORY_KEYS_GEOLOGY_EXTRA = ("geology_cache_per_worker",)
+
 # Per-version worker-cache components whose sum must equal
 # worldgen_cache_total_per_worker (extend when future phases add caches).
+# Generator 4 (Phase B / #340) adds the province stencil; generator 8
+# (Phase F / #344) adds the geology stencil. Later versions keep Phase F's
+# composition, so the strict A/B check now covers the whole v4 ladder
+# instead of silently skipping it from generator 5 on (Phase J / #348).
+_GEO_CACHE_COMPONENTS = (
+    "drainage_cache_per_worker",
+    "province_cache_per_worker",
+    "geology_cache_per_worker",
+)
 WORKER_CACHE_COMPONENTS_BY_VERSION: dict[int, tuple[str, ...]] = {
     4: ("drainage_cache_per_worker", "province_cache_per_worker"),
+    5: ("drainage_cache_per_worker", "province_cache_per_worker"),
+    6: ("drainage_cache_per_worker", "province_cache_per_worker"),
+    7: ("drainage_cache_per_worker", "province_cache_per_worker"),
+    **{v: _GEO_CACHE_COMPONENTS for v in range(8, 12)},
 }
+# Final World Generation v4 generator version (Phase I / #347).
+FINAL_V4_GENERATOR_VERSION = 11
 
 METRIC_DEFINED_COUNTER: dict[str, str] = {
     "height_land_p50_median": "height_land_defined_windows",
@@ -1499,6 +1547,8 @@ def _validate_perf_entry(
             errs.append(f"{ctx}: 'memory_bytes' must be an object (got {type(mem).__name__})")
         else:
             req_mem_keys = REQUIRED_MEMORY_KEYS + (REQUIRED_MEMORY_KEYS_V4_EXTRA if gen_v >= 4 else ())
+            if gen_v >= REQUIRED_MEMORY_KEYS_GEOLOGY_SINCE_VERSION:
+                req_mem_keys = req_mem_keys + REQUIRED_MEMORY_KEYS_GEOLOGY_EXTRA
             for req_mk in req_mem_keys:
                 if req_mk not in mem or mem[req_mk] is None:
                     completeness_issues.append(f"{ctx}: missing required memory_bytes['{req_mk}']")
@@ -2252,6 +2302,349 @@ def compare_summaries(
     return 0, "\n".join(header_lines + body_lines) + "\n", partial_warnings
 
 
+# ---------------------------------------------------------------------------
+# World Generation v4 target-range gate (Epic #338 Phase J, issue #348)
+#
+# `docs/worldgen-v4-baseline.md` §4 states the agreed v4 target ranges and
+# §5.1 states the qualitative rubric. This gate turns the numeric part of that
+# agreement into an executable check so a final or later candidate cannot
+# drift out of the accepted bands without an explicit, reviewed change.
+# ---------------------------------------------------------------------------
+
+TARGETS_SCHEMA_VERSION = 1
+DEFAULT_TARGETS_FILE = Path(__file__).resolve().parent / "fixtures" / "worldgen-v4-targets.json"
+
+VALID_TARGET_KINDS = {"aggregate", "biome_coverage", "window_median"}
+TARGET_VERDICT_PASS = "PASS"
+
+
+class TargetError(Exception):
+    """Malformed target document or summary: the gate fails closed."""
+
+
+def _target_aggregate(summary: dict[str, Any], bucket: str, metric: str) -> float | None:
+    aggregates = summary.get("aggregates")
+    if not isinstance(aggregates, dict):
+        raise TargetError("summary: missing 'aggregates' object")
+    agg = aggregates.get(bucket)
+    if not isinstance(agg, dict):
+        raise TargetError(
+            f"summary: aggregate bucket '{bucket}' is missing "
+            f"(present: {', '.join(sorted(aggregates)) or 'none'})"
+        )
+    node: Any = agg
+    for part in metric.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    value = node
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TargetError(f"summary: '{bucket}.{metric}' is not numeric ({value!r})")
+    if not math.isfinite(float(value)):
+        raise TargetError(f"summary: '{bucket}.{metric}' is not finite ({value!r})")
+    return float(value)
+
+
+def _target_biome_coverage(
+    summary: dict[str, Any],
+    bucket: str,
+    biome: str,
+    windows_by_bucket: dict[str, list[dict[str, Any]]],
+) -> tuple[float | None, int]:
+    bucket_windows = windows_by_bucket.get(bucket, [])
+    if not bucket_windows:
+        raise TargetError(f"summary: no windows belong to bucket '{bucket}'")
+    values: list[float] = []
+    for w in bucket_windows:
+        biomes = w.get("biomes")
+        if not isinstance(biomes, dict):
+            raise TargetError(f"window '{w.get('protocol_id')}': missing 'biomes' layer")
+        info = biomes.get(biome)
+        if isinstance(info, dict) and "coverage_pct" in info:
+            values.append(float(info["coverage_pct"]))
+    if not values:
+        return None, 0
+    return round(statistics.median(values), 4), len(values)
+
+
+def _target_verdict(value: float | None, lower: float | None, upper: float | None) -> str:
+    if value is None:
+        return "MISSING"
+    if lower is not None and value < lower:
+        return "BELOW"
+    if upper is not None and value > upper:
+        return "ABOVE"
+    return TARGET_VERDICT_PASS
+
+
+def _format_target_range(lower: float | None, upper: float | None, unit: str) -> str:
+    if lower is not None and upper is not None:
+        text = f"{lower:g}–{upper:g}"
+    elif lower is not None:
+        text = f"≥ {lower:g}"
+    elif upper is not None:
+        text = f"≤ {upper:g}"
+    else:
+        text = "n/a"
+    return f"{text} {unit}".strip()
+
+
+def _target_bounds(entry: dict[str, Any], label: str) -> tuple[float | None, float | None]:
+    bounds: list[float | None] = []
+    for key in ("min", "max"):
+        raw = entry.get(key)
+        if raw is None:
+            bounds.append(None)
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+            raise TargetError(f"{label}: '{key}' must be a finite number")
+        bounds.append(float(raw))
+    lower, upper = bounds
+    if lower is not None and upper is not None and lower > upper:
+        raise TargetError(f"{label}: 'min' {lower} exceeds 'max' {upper}")
+    if lower is None and upper is None:
+        raise TargetError(f"{label}: needs at least one of 'min' or 'max'")
+    return lower, upper
+
+
+def _target_path_value(obj: Any, path: str, ctx: str) -> Any:
+    cur = obj
+    for part in path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            raise TargetError(f"{ctx}: '{path}' is not present in the window report")
+        cur = cur[part]
+    if isinstance(cur, bool) or not isinstance(cur, (int, float)):
+        raise TargetError(f"{ctx}: '{path}' is not numeric ({cur!r})")
+    if not math.isfinite(float(cur)):
+        raise TargetError(f"{ctx}: '{path}' is not finite ({cur!r})")
+    return float(cur)
+
+
+def _target_window_median(
+    entry: dict[str, Any],
+    bucket: str,
+    windows_by_bucket: dict[str, list[dict[str, Any]]],
+) -> tuple[float | None, int]:
+    """Median of a per-window statistic over the windows that contain the landform.
+
+    Land-form metrics (patch area, effective biome count, 1-block slope) are only
+    meaningful where the window actually contains the landform. With v4's larger
+    continents a fixed 2 km window can sit entirely inside an ocean basin, so the
+    ``where`` predicate selects the windows whose regime the metric describes.
+    """
+    metric = entry.get("metric")
+    where = entry.get("where")
+    if not isinstance(metric, str) or not metric:
+        raise TargetError(f"target '{entry.get('id')}': 'metric' is required for kind 'window_median'")
+    if where is not None:
+        if not isinstance(where, dict) or not isinstance(where.get("metric"), str):
+            raise TargetError(f"target '{entry.get('id')}': 'where' must be an object with a 'metric' path")
+        for bound in ("min", "max"):
+            raw = where.get(bound)
+            if raw is not None and (isinstance(raw, bool) or not isinstance(raw, (int, float))):
+                raise TargetError(f"target '{entry.get('id')}': 'where.{bound}' must be a number")
+    bucket_windows = windows_by_bucket.get(bucket, [])
+    if not bucket_windows:
+        raise TargetError(f"summary: no windows belong to bucket '{bucket}'")
+    values: list[float] = []
+    for w in bucket_windows:
+        wid = w.get("protocol_id", "?")
+        if where is not None:
+            gate = _target_path_value(w, where["metric"], f"window '{wid}'")
+            if isinstance(where.get("min"), (int, float)) and gate < float(where["min"]):
+                continue
+            if isinstance(where.get("max"), (int, float)) and gate > float(where["max"]):
+                continue
+        values.append(_target_path_value(w, metric, f"window '{wid}'"))
+    if not values:
+        return None, 0
+    return round(statistics.median(values), 4), len(values)
+
+
+def _evaluate_target_entries(
+    summary: dict[str, Any],
+    entries: list[dict[str, Any]],
+    section: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    if not isinstance(entries, list):
+        raise TargetError(f"targets: '{section}' must be a list")
+    windows_by_bucket = _group_windows_by_bucket(summary["windows"]) if isinstance(summary.get("windows"), dict) else {}
+    failures: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise TargetError(f"targets: '{section}' entries must be objects")
+        tid = entry.get("id")
+        if not isinstance(tid, str) or not tid:
+            raise TargetError(f"targets: '{section}' entry without a string 'id'")
+        label = entry.get("label", tid)
+        kind = entry.get("kind", "aggregate")
+        if kind not in VALID_TARGET_KINDS:
+            raise TargetError(f"target '{tid}': unknown kind {kind!r} (expected {sorted(VALID_TARGET_KINDS)})")
+        unit = entry.get("unit", "")
+        if not isinstance(unit, str):
+            raise TargetError(f"target '{tid}': 'unit' must be a string")
+        lower, upper = _target_bounds(entry, f"target '{tid}'")
+        buckets = entry.get("buckets")
+        if not isinstance(buckets, list) or not buckets or not all(isinstance(b, str) for b in buckets):
+            raise TargetError(f"target '{tid}': 'buckets' must be a non-empty list of aggregate bucket names")
+        if kind == "aggregate" and not isinstance(entry.get("metric"), str):
+            raise TargetError(f"target '{tid}': 'metric' is required for kind 'aggregate'")
+        if kind == "biome_coverage" and not isinstance(entry.get("biome"), str):
+            raise TargetError(f"target '{tid}': 'biome' is required for kind 'biome_coverage'")
+
+        for bucket in buckets:
+            if kind == "aggregate":
+                value = _target_aggregate(summary, bucket, entry["metric"])
+                samples = 1
+            elif kind == "biome_coverage":
+                value, samples = _target_biome_coverage(summary, bucket, entry["biome"], windows_by_bucket)
+            else:
+                value, samples = _target_window_median(entry, bucket, windows_by_bucket)
+            verdict = _target_verdict(value, lower, upper)
+            rows.append(
+                {
+                    "id": tid,
+                    "label": label,
+                    "bucket": bucket,
+                    "value": value,
+                    "samples": samples,
+                    "range": _format_target_range(lower, upper, unit),
+                    "verdict": verdict,
+                    "phase": entry.get("phase", ""),
+                    "reason": entry.get("reason", ""),
+                    "where": entry.get("where", {}).get("metric", "") if kind == "window_median" else "",
+                    "section": section,
+                }
+            )
+            if verdict != TARGET_VERDICT_PASS:
+                detail = "metric absent from the summary" if verdict == "MISSING" else f"measured {value:g} outside {rows[-1]['range']}"
+                failures.append(f"{section} '{tid}' ({label}) on {bucket}: {verdict} ({detail})")
+    return failures, rows
+
+
+def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str]]:
+    """Check a baseline summary against the agreed v4 target ranges.
+
+    Returns ``(exit_code, markdown_report, failures)``. Malformed input raises
+    :class:`TargetError`; the CLI turns that into exit code 2 so a typo can
+    never be mistaken for a pass.
+    """
+    if not isinstance(targets_doc, dict):
+        raise TargetError("targets: root JSON value must be an object")
+    sv = targets_doc.get("schema_version")
+    if not _is_int(sv) or sv != TARGETS_SCHEMA_VERSION:
+        raise TargetError(
+            f"targets: unsupported schema_version={sv!r} (supported: {TARGETS_SCHEMA_VERSION})"
+        )
+    if not isinstance(summary, dict):
+        raise TargetError("summary: root JSON value must be an object")
+    if not isinstance(summary.get("windows"), dict) or not summary["windows"]:
+        raise TargetError("summary: missing or empty 'windows' map")
+    if not isinstance(summary.get("generator_version"), int):
+        raise TargetError("summary: missing 'generator_version'")
+
+    if not isinstance(targets_doc.get("targets"), list) or not targets_doc["targets"]:
+        # A document without required targets would pass vacuously.
+        raise TargetError("targets: 'targets' must be a non-empty list")
+    failures: list[str] = []
+    req_fail, req_rows = _evaluate_target_entries(summary, targets_doc["targets"], "target")
+    doc_fail, doc_rows = _evaluate_target_entries(
+        summary, targets_doc.get("documented_changes", []), "documented change"
+    )
+    failures.extend(req_fail)
+    failures.extend(doc_fail)
+
+    gen_v = summary["generator_version"]
+    lines = [
+        f"# World Generation v4 target-range gate (generator {gen_v}, schema v{summary.get('schema_version')})",
+        "",
+        f"Source of the ranges: `{targets_doc.get('source', 'docs/worldgen-v4-baseline.md')}`.",
+        "",
+        "## Required targets",
+        "",
+    ]
+    if req_rows:
+        lines.extend(
+            [
+                "| Target | Bucket | Measured | Target | Verdict | Phase |",
+                "| --- | --- | ---: | --- | --- | --- |",
+            ]
+        )
+        for row in req_rows:
+            measured = "n/a" if row["value"] is None else f"{row['value']:.4g}"
+            if row["where"]:
+                measured += f" ({row['samples']} win, `{row['where']}` filter)"
+            lines.append(
+                f"| {row['label']} | `{row['bucket']}` | {measured} | {row['range']} | "
+                f"{row['verdict']} | {row['phase']} |"
+            )
+    else:
+        lines.append("_No required targets defined._")
+    lines.extend(["", "## Documented intentional changes", ""])
+    if doc_rows:
+        lines.extend(
+            [
+                "| Change | Bucket | Measured | Accepted band | Verdict | Why |",
+                "| --- | --- | ---: | --- | --- | --- |",
+            ]
+        )
+        for row in doc_rows:
+            measured = "n/a" if row["value"] is None else f"{row['value']:.4g}"
+            if row["where"]:
+                measured += f" ({row['samples']} win)"
+            lines.append(
+                f"| {row['label']} | `{row['bucket']}` | {measured} | {row['range']} | "
+                f"{row['verdict']} | {row['reason']} |"
+            )
+    else:
+        lines.append("_No documented deviations recorded._")
+    req_pass = sum(1 for r in req_rows if r["verdict"] == TARGET_VERDICT_PASS)
+    doc_pass = sum(1 for r in doc_rows if r["verdict"] == TARGET_VERDICT_PASS)
+    lines.extend(
+        [
+            "",
+            f"**Verdict:** {req_pass}/{len(req_rows)} required targets pass, "
+            f"{doc_pass}/{len(doc_rows)} documented changes stay inside their accepted band.",
+            "",
+        ]
+    )
+    if failures:
+        lines.append("Misread or drifted entries:")
+        lines.append("")
+        lines.extend(f"- {f}" for f in failures)
+        lines.append("")
+    return (0 if not failures else 1), "\n".join(lines), failures
+
+
+def targets_cli(args: argparse.Namespace) -> int:
+    try:
+        summary = json.loads(Path(args.summary).read_text(encoding="utf-8"))
+        targets_path = Path(args.targets) if args.targets else DEFAULT_TARGETS_FILE
+        targets_doc = json.loads(targets_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"ERROR: failed to read JSON input: {exc}", file=sys.stderr)
+        return 2
+    try:
+        rc, report, failures = evaluate_targets(summary, targets_doc)
+    except TargetError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(report, encoding="utf-8")
+        print(f"Wrote {out_path}")
+    else:
+        print(report)
+    if failures:
+        for f in failures:
+            print(f"ERROR: {f}", file=sys.stderr)
+    return rc
+
+
 def compare_baselines_cli(args: argparse.Namespace) -> int:
     try:
         base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
@@ -2278,6 +2671,16 @@ def compare_baselines_cli(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    # Windows consoles default to a legacy code page, and the reports contain
+    # non-ASCII range/unit glyphs. Force UTF-8 on the streams we print to so a
+    # report never crashes on encode (Phase J / #348).
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
     parser = argparse.ArgumentParser(description="ft_vox multi-scale Worldgen Analyzer CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -2301,6 +2704,19 @@ def main() -> int:
                        help="Allow missing/extra windows or perf cases and mark output as PARTIAL")
     p_cmp.add_argument("--out", default="", help="Optional markdown output path")
     p_cmp.set_defaults(func=compare_baselines_cli)
+
+    p_tgt = sub.add_parser(
+        "targets",
+        help="Check a baseline_summary.json against the agreed Epic #338 v4 target ranges",
+    )
+    p_tgt.add_argument("summary", help="baseline_summary.json to evaluate")
+    p_tgt.add_argument(
+        "--targets",
+        default="",
+        help=f"Target document (default: {DEFAULT_TARGETS_FILE.name} next to this script)",
+    )
+    p_tgt.add_argument("--out", default="", help="Optional markdown output path")
+    p_tgt.set_defaults(func=targets_cli)
 
     p_sheet = sub.add_parser("pack-sheet", help="Pack 7 map layers into one compact PNG sheet")
     p_sheet.add_argument("window_dir", help="Analyzer window output dir")

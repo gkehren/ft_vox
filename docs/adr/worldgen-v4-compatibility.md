@@ -28,6 +28,16 @@ lake-floor sampling and mineral placement. Refuse v10 metadata before
 applying sparse overrides. The save format, item and material ordinals,
 wire layout and surface sampling contract remain unchanged.
 
+**Phase J (#348)** is evidence-only and **does not change the version**: the
+released generator is 11, every refusal path above was re-executed on it, and the
+frozen references are `tests/fixtures/worldgen-v4-baseline.json` (generator 11) and
+`tests/fixtures/worldgen-v4-targets.json` (the numeric agreement). Measured
+evidence, the target verdicts and the tracked follow-ups are in
+[`docs/worldgen-v4-final.md`](../worldgen-v4-final.md). Re-scoping a target at
+closure is allowed only through the `documented_changes` section of the target
+document, which keeps the original bar, the measured value and the reason next to
+the accepted band — never by deleting a check.
+
 ### 2.2 Save & Checkpoint Refusal Policy (No Silent Reinterpretation)
 
 `ft_vox` maintains the existing **fail-closed refusal policy** established in v1/v2 → v3:

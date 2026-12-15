@@ -3529,14 +3529,20 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 	};
 
 	const BaselineView baselineViews[] = {
-		{"s1337_mountain_vista", 1337, {196.f, 152.f, -120.f}, 45.f, -10.f, 0.37f, 9, "mountain_range"},
-		{"s1337_river_steps", 1337, {464.f, 79.f, -232.f}, 110.f, -16.f, 0.39f, 8, "elevated_river_steps"},
-		{"s1337_river_lake", 1337, {45.f, 111.f, 78.f}, -115.f, -38.f, 0.39f, 8, "inland_terminal_lake"},
-		{"s1337_river_mouth", 1337, {-2204.f, 104.f, -1594.f}, -148.f, -38.f, 0.39f, 8, "coast_river_mouth"},
-		{"s42_badlands_ridge", 42, {310.f, 140.f, 480.f}, 42.f, -18.f, 0.36f, 9, "arid_badlands_relief"},
-		{"s42_lowland_forest", 42, {0.f, 118.f, -32.f}, 35.f, -20.f, 0.38f, 9, "lowland_forest_plains"},
-		{"s4217_volcanic_highland", 4217, {860.f, 150.f, -900.f}, 35.f, -12.f, 0.37f, 9, "rare_volcanic_massif"},
-		{"s863251_coastal_highland", 863251, {-3040.f, 118.f, 1340.f}, -145.f, -22.f, 0.38f, 9, "coast_highland_transition"},
+		// Phase J (#348) re-anchored this gallery. The v3 anchors were picked on
+		// the v3 world; after Phases B-I several of them sit over open ocean or
+		// inside raised terrain, so they no longer show the landform in their
+		// category name. Each entry below is a coordinate verified on the final
+		// generator (11) by the phase gallery that owns that landform, and the
+		// v3 sheet stays committed as historical evidence.
+		{"s1337_glacier_torrent", 1337, {6960.f, 221.f, -5240.f}, -135.f, -31.f, 0.38f, 9, "mountain_range"},
+		{"s1337_river_junction", 1337, {3019.f, 211.f, 3304.f}, 90.f, -73.f, 0.38f, 12, "river_hierarchy"},
+		{"s42_regional_lake", 42, {797.f, 164.f, -610.f}, 90.f, -43.f, 0.38f, 12, "inland_lake"},
+		{"s202607_estuary", 202607, {-2868.f, 138.f, 1126.f}, 170.f, -39.f, 0.38f, 12, "coast_river_mouth"},
+		{"s42_badlands_cliff", 42, {800.f, 124.f, -1756.f}, -45.f, -24.f, 0.37f, 10, "arid_badlands"},
+		{"s42_snowy_forest", 42, {0.f, 114.f, -24.f}, 35.f, -22.f, 0.38f, 9, "forest_stands"},
+		{"s42_volcanic_region", 42, {806.f, 196.f, -1458.f}, -45.f, -26.f, 0.37f, 10, "rare_volcanic"},
+		{"s1337_rocky_coast", 1337, {7504.f, 134.f, -3408.f}, 90.f, -33.f, 0.38f, 9, "rocky_coast"},
 	};
 
 	const BaselineView ecologyViews[] = {
@@ -3562,8 +3568,10 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 	};
 	const BaselineView geologyViews[] = {
 		{"badlands_cliff", 42, {800.f, 124.f, -1756.f}, -45.f, -24.f, 0.37f, 10, "sedimentary_badlands_cliff"},
-		{"mountain_rock_face", 42, {868.f, 186.f, -1112.f}, -45.f, -22.f, 0.37f, 10, "mountain_rock_face"},
-		{"volcanic_region", 42, {806.f, 160.f, -1458.f}, -45.f, -26.f, 0.37f, 10, "volcanic_region"},
+		// Phase J (#348): the final terrain top here is Y195 (landmark rock added by Phase H),
+		// so the v8 camera height sat inside solid voxels. Same viewpoint, lifted clear.
+		{"mountain_rock_face", 42, {868.f, 214.f, -1112.f}, -45.f, -22.f, 0.37f, 10, "mountain_rock_face"},
+		{"volcanic_region", 42, {806.f, 196.f, -1458.f}, -45.f, -26.f, 0.37f, 10, "volcanic_region"},
 		{"province_transition", 42, {692.f, 174.f, -1700.f}, 0.f, -24.f, 0.37f, 10, "sedimentary_granitic_transition"},
 	};
 	const BaselineView vegetationViews[] = {

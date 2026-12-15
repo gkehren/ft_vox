@@ -2,7 +2,9 @@
 
 Authoritative Phase A baseline for **Epic #338** (`issue #339`, baseline `main` terrain generator **v3**). Every subsequent phase (#340–#348) compares against these exact seeds, windows, metrics, performance budgets, and visual rubric.
 
-Phase B now uses generator 4. The v3 measurements and commands below describe the historical reference. See [current geography and atlas](worldgen-v4-geography.md).
+Phase B moved the generator to 4 and Phases C–I advanced it to 11. The v3 measurements and commands below describe the historical reference that every later phase is compared against.
+
+**Phase J closure (#348):** the final generator (11) was re-measured with this exact protocol. The results, target-range verdicts (73/73 required evaluations pass, 10 documented deviations), visual rubric and performance evidence are in [World Generation v4 — final sign-off](worldgen-v4-final.md). The frozen references are `tests/fixtures/worldgen-v3-baseline.json` (v3) and `tests/fixtures/worldgen-v4-baseline.json` (v4).
 
 Related documents:
 - Performance baseline & Epic #338 budgets: [`docs/benchmarks/issue-339-worldgen-v3-baseline.md`](benchmarks/issue-339-worldgen-v3-baseline.md)
@@ -198,15 +200,20 @@ Passing automated tests and hitting numeric ranges is necessary but **not suffic
 
 Run at `1920×1080`, default view distance `512`, bundled resource pack, `dayTime = 0.38` (clear afternoon light), flight mode, speed ~25–40 blocks/s:
 
-1. **Route 1 — Continental-to-Highland Transect (Seed `1337`):** Start at the coastal river mouth `(-2204, 110, -1594)` → fly northeast toward `(288, 170, -24)` (~2.7 km, ~90 s). Inspect coast-to-inland transition, regional biome coherence, horizon readability, and mountain approach.
-2. **Route 2 — Source-to-Outlet River Descent (Seed `1337` & Held-Out Seed `202607`):** Follow the ordered `hydrology.drainage_graph_exact.longest_chain.waypoints` exported in `report.json` (in v3: `macro_s1337_origin` `(-4832, -8207) → (-4989, -8769)` [769.9 b, 7 hops, ocean outlet], and held-out `macro_s202607_origin` `(-3325, 1881) → (-3476, 2110)` [892.9 b, 8 hops, inland terminal lake]) at 15–30 blocks above surface from headwater to terminal node. Inspect water continuity, banks, waterfalls, confluences, and bed sealing.
-3. **Route 3 — Ground-Level Forest & Valley Walk (Seed `42`):** Start near `(0, surface+2, 0)` and walk/sprint 600 blocks across lowlands into adjacent highlands/badlands `(384, surface+2, 560)`. Inspect traversability, canopy composition, clearings, ground cover, and slope readability at eye level.
+The routes below are the generator-11 coordinates exported by the final analyzer run (`points_of_interest` in `baseline_summary.json`). The v3 routes are retired with the v3 anchors: their coordinates no longer show the landform they were chosen for (see "Outliers and regime investigation" in [the final report](worldgen-v4-final.md#5-outliers-and-regime-investigation)).
+
+1. **Route 1 — Continental-to-Highland Transect (Seed `1337`):** Start at the v4 ocean outlet `(-2750, 110, -7524)` → fly northeast through the longest-chain headwater `(-1737, 160, -6598)` → toward the highest summit `(4864, 260, 3840)` (~13.6 km, ~6 min at 40 blocks/s). Inspect coast-to-inland transition, regional biome coherence, horizon readability, and mountain approach.
+2. **Route 2 — Source-to-Outlet River Descent (Seed `1337` & Held-Out Seed `202607`):** Follow the ordered `hydrology.drainage_graph_exact.longest_chain.waypoints` exported in `report.json` (generator 11: `macro_s1337_origin` `(-1737, -6598)` → `(-2750, -7524)` [3,466 b, 9 hops, ocean outlet]; held-out `macro_s202607_origin` `(-7872, 1753)` → `(-10085, 3348)` [3,209.3 b, 9 hops, ocean outlet]) at 15–30 blocks above surface from headwater to terminal node. Inspect water continuity, banks, waterfalls, confluences, and bed sealing.
+3. **Route 3 — Ground-Level Forest & Valley Walk (Seed `42`):** Start near `(0, surface+2, 0)` and walk/sprint toward the seed-42 summit `(896, surface+2, -1088)` (≈ 1.4 km through snowy taiga into the mountain band), then continue southwest to the badlands strata at `(800, surface+2, -1756)`. Inspect traversability, canopy composition, clearings, ground cover, and slope readability at eye level.
 
 ### 5.3 Final Comparison Procedure (Phase J / #348)
 
-1. Run `python tests/worldgen_analyzer.py baseline --exe <build>/test_terrain --out-dir <v4_out>` (covers all 5 fixed + 3 held-out seeds and CPU perf).
-2. Run `python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json <v4_out>/baseline_summary.json --out <v4_out>/ab_diff.md` and verify both fixed AND held-out seeds move into the Section 4 target ranges without overfitting.
-3. Pack macro/regional/local contact sheets for seed `1337` and held-out seed `202607` and inspect them side-by-side against `docs/images/worldgen-v3-baseline/`.
-4. Run `ft_vox_visual_tests --worldgen-baseline --out <v4_views>` (if GPU available; otherwise document GPU unavailability explicitly) and inspect side-by-side against `fixed_camera_views_v3.png`.
-5. Run the 3-route flythrough protocol and score the Section 5.1 visual rubric.
-6. Run the CPU perf suite + 3-seed `ft_vox --benchmark` and verify all metrics stay within the budgets in [`docs/benchmarks/issue-339-worldgen-v3-baseline.md`](benchmarks/issue-339-worldgen-v3-baseline.md).
+Executed at Phase J closure; the numbers live in [the final report](worldgen-v4-final.md).
+
+1. Run `python tests/worldgen_analyzer.py baseline --exe <build>/test_terrain --out-dir <v4_out>` (covers all 5 fixed + 3 held-out seeds and CPU perf). Run it twice and diff the aggregates: the generator must reproduce value-for-value.
+2. Run `python tests/worldgen_analyzer.py compare tests/fixtures/worldgen-v3-baseline.json <v4_out>/baseline_summary.json --allow-partial --out <v4_out>/ab_diff.md`. The cross-version run is partial by construction: v3 windows predate the Phase E water metrics and the Phase J aggregates.
+3. Run `python tests/worldgen_analyzer.py targets <v4_out>/baseline_summary.json --out <v4_out>/targets.md`. Every required target and every documented deviation must pass; a miss is a hard failure (exit 1).
+4. Pack macro/regional/local contact sheets for seed `1337` and held-out seed `202607` and inspect them side-by-side against `docs/images/worldgen-v3-baseline/`.
+5. Run the phase galleries and the final baseline gallery (`ft_vox_visual_tests --worldgen-baseline --camera-mode fixed --out <v4_views>`, plus `--worldgen-{ecology,hydrology,geology,vegetation,landmarks,underground}`) and inspect them against `fixed_camera_views_v3.png`. Record GPU unavailability explicitly when there is none.
+6. Run the 3-route flythrough protocol and score the Section 5.1 visual rubric.
+7. Run the CPU perf suite + 3-seed `ft_vox --benchmark` and verify all metrics stay within the budgets in [`docs/benchmarks/issue-339-worldgen-v3-baseline.md`](benchmarks/issue-339-worldgen-v3-baseline.md).

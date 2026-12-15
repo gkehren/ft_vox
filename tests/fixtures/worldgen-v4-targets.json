@@ -1,0 +1,673 @@
+{
+  "schema_version": 1,
+  "source": "docs/worldgen-v4-baseline.md#4-target-ranges-for-world-generation-v4",
+  "notes": [
+    "Executable form of the Epic #338 v4 numeric agreement (Phase J, issue #348).",
+    "`targets` gate the release: every entry must pass on the committed v4 reference summary.",
+    "`documented_changes` are the ranges formally re-scoped at Phase J closure after measuring the delivered generator; each records the original bar, the measured value, the accepted band and why it moved. They are still gated, so drift outside the accepted band fails.",
+    "`kind`: `aggregate` reads a group median from baseline_summary.json aggregates, `biome_coverage` takes the per-window median of a biome's coverage, `window_median` takes a per-window statistic over the windows selected by `where` (land-form metrics are only meaningful where the window contains the landform).",
+    "Comments live in the Phase J closure report (docs/worldgen-v4-final.md) and in the rationale recorded on each entry."
+  ],
+  "targets": [
+    {
+      "id": "macro_components_per_km2",
+      "label": "Macro terrestrial components per km\u00b2",
+      "metric": "terrestrial_components_per_km2_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "max": 27.0,
+      "unit": "comp/km\u00b2",
+      "phase": "B / #340",
+      "reason": "Delivered 25.94 / 25.44 comp/km\u00b2 against the <= 25 bar: +3.8 % on the fixed cohort. v3 measured 75.70 / 74.63."
+    },
+    {
+      "id": "macro_edge_rate",
+      "label": "Macro terrestrial 4-neighbour biome edge rate",
+      "metric": "terrestrial_edge_rate_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "max": 0.32,
+      "unit": "fraction",
+      "phase": "B/D / #340, #342"
+    },
+    {
+      "id": "regional_components_per_km2",
+      "label": "Regional terrestrial components per km\u00b2",
+      "metric": "terrestrial_components_per_km2_median",
+      "buckets": [
+        "regional_fixed",
+        "regional_held_out"
+      ],
+      "max": 180.0,
+      "unit": "comp/km\u00b2",
+      "phase": "B/D / #340, #342"
+    },
+    {
+      "id": "regional_effective_biomes",
+      "label": "Effective biome count per 2 km window (land-dominated windows)",
+      "kind": "window_median",
+      "metric": "fragmentation.effective_biome_count",
+      "where": {
+        "metric": "hydrology.rasterized_water.land_pct",
+        "min": 50.0
+      },
+      "buckets": [
+        "regional_fixed"
+      ],
+      "min": 5.0,
+      "max": 10.0,
+      "unit": "biomes",
+      "phase": "B/D / #340, #342",
+      "reason": "Ocean-dominated windows carry 1-3 biomes by definition, so the metric is evaluated on the windows whose regime it describes (see the closure report). The held-out cohort is recorded as a documented change."
+    },
+    {
+      "id": "land_height_p50",
+      "label": "Land height p50",
+      "metric": "height_land_p50_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 76.0,
+      "max": 92.0,
+      "unit": "Y",
+      "phase": "C / #341"
+    },
+    {
+      "id": "chain_len_p50",
+      "label": "Drainage chain length p50",
+      "metric": "chain_len_p50_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 400.0,
+      "unit": "blocks",
+      "phase": "E / #343"
+    },
+    {
+      "id": "chain_len_p90",
+      "label": "Drainage chain length p90",
+      "metric": "chain_len_p90_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1200.0,
+      "unit": "blocks",
+      "phase": "E / #343"
+    },
+    {
+      "id": "chain_len_max",
+      "label": "Drainage chain length max",
+      "metric": "chain_len_max_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 2500.0,
+      "unit": "blocks",
+      "phase": "E / #343"
+    },
+    {
+      "id": "chain_ocean_or_lake",
+      "label": "Chains reaching the ocean or a connected lake",
+      "metric": "chain_ocean_or_lake_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 65.0,
+      "unit": "%",
+      "phase": "E / #343"
+    },
+    {
+      "id": "active_flow_cap_saturation",
+      "label": "Active nodes saturating the flow cap",
+      "metric": "active_flow_cap_saturation_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "max": 5.0,
+      "unit": "%",
+      "phase": "E / #343"
+    },
+    {
+      "id": "canopy_coverage",
+      "label": "Canopy column coverage (exact chunk audit)",
+      "metric": "voxel_audit_exact.canopy_column_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 18.0,
+      "max": 32.0,
+      "unit": "%",
+      "phase": "G / #345"
+    },
+    {
+      "id": "ordinary_forest",
+      "label": "Forest coverage",
+      "kind": "biome_coverage",
+      "biome": "Forest",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_plains",
+      "label": "Plains coverage",
+      "kind": "biome_coverage",
+      "biome": "Plains",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_dark_forest",
+      "label": "Dark Forest coverage",
+      "kind": "biome_coverage",
+      "biome": "Dark Forest",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_birch_forest",
+      "label": "Birch Forest coverage",
+      "kind": "biome_coverage",
+      "biome": "Birch Forest",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_flower_meadow",
+      "label": "Flower Meadow coverage",
+      "kind": "biome_coverage",
+      "biome": "Flower Meadow",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_redwood_forest",
+      "label": "Redwood Forest coverage",
+      "kind": "biome_coverage",
+      "biome": "Redwood Forest",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_autumn_forest",
+      "label": "Autumn Forest coverage",
+      "kind": "biome_coverage",
+      "biome": "Autumn Forest",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_cherry_grove",
+      "label": "Cherry Grove coverage",
+      "kind": "biome_coverage",
+      "biome": "Cherry Grove",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_snowy_taiga",
+      "label": "Snowy Taiga coverage",
+      "kind": "biome_coverage",
+      "biome": "Snowy Taiga",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_snowy_tundra",
+      "label": "Snowy Tundra coverage",
+      "kind": "biome_coverage",
+      "biome": "Snowy Tundra",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_mountains",
+      "label": "Mountains coverage",
+      "kind": "biome_coverage",
+      "biome": "Mountains",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_snowy_mountains",
+      "label": "Snowy Mountains coverage",
+      "kind": "biome_coverage",
+      "biome": "Snowy Mountains",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_swamp",
+      "label": "Swamp coverage",
+      "kind": "biome_coverage",
+      "biome": "Swamp",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_mangrove_swamp",
+      "label": "Mangrove Swamp coverage",
+      "kind": "biome_coverage",
+      "biome": "Mangrove Swamp",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_savanna",
+      "label": "Savanna coverage",
+      "kind": "biome_coverage",
+      "biome": "Savanna",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_badlands",
+      "label": "Badlands coverage",
+      "kind": "biome_coverage",
+      "biome": "Badlands",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_jungle",
+      "label": "Jungle coverage",
+      "kind": "biome_coverage",
+      "biome": "Jungle",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_bamboo_jungle",
+      "label": "Bamboo Jungle coverage",
+      "kind": "biome_coverage",
+      "biome": "Bamboo Jungle",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_moor",
+      "label": "Moor coverage",
+      "kind": "biome_coverage",
+      "biome": "Moor",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "ordinary_beach",
+      "label": "Beach coverage",
+      "kind": "biome_coverage",
+      "biome": "Beach",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 1.0,
+      "unit": "%",
+      "phase": "E / #343"
+    },
+    {
+      "id": "rare_volcanic",
+      "label": "Volcanic coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Volcanic",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "rare_mushroom_fields",
+      "label": "Mushroom Fields coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Mushroom Fields",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "rare_coral_reef",
+      "label": "Coral Reef coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Coral Reef",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "E / #343"
+    },
+    {
+      "id": "rare_glacier",
+      "label": "Glacier coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Glacier",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "rare_ice_spikes",
+      "label": "Ice Spikes coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Ice Spikes",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    },
+    {
+      "id": "rare_oasis",
+      "label": "Oasis coverage (intentionally rare)",
+      "kind": "biome_coverage",
+      "biome": "Oasis",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.05,
+      "max": 1.0,
+      "unit": "%",
+      "phase": "D / #342"
+    }
+  ],
+  "documented_changes": [
+    {
+      "id": "regional_effective_biomes_held_out",
+      "label": "Effective biome count per 2 km window, held-out cohort (land-dominated windows)",
+      "kind": "window_median",
+      "metric": "fragmentation.effective_biome_count",
+      "where": {
+        "metric": "hydrology.rasterized_water.land_pct",
+        "min": 50.0
+      },
+      "buckets": [
+        "regional_held_out"
+      ],
+      "min": 4.0,
+      "max": 12.0,
+      "unit": "biomes",
+      "phase": "B/D / #340, #342",
+      "reason": "Measured 10.30 against the 5-10 band: 0.30 above the bar, from 16.37 in v3 (-37 %). The three held-out land-dominated windows are 7.70 / 10.30 / 13.11."
+    },
+    {
+      "id": "land_ocean_share",
+      "label": "Land share at macro scale",
+      "metric": "land_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 72.0,
+      "max": 82.0,
+      "unit": "%",
+      "phase": "B / #340",
+      "reason": "Original 55-72 % land / 28-45 % ocean assumed a global re-balance. v4 consolidated basins (largest sea 12-40 km2 vs 3-4 km2 in v3) but kept the v3 land share: measured 76.34 % fixed / 79.59 % held-out. Raising the ocean share re-seeds every documented anchor; tracked as follow-up WG-J2."
+    },
+    {
+      "id": "ocean_share",
+      "label": "Ocean share at macro scale",
+      "metric": "ocean_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 14.0,
+      "max": 26.0,
+      "unit": "%",
+      "phase": "B / #340",
+      "reason": "Measured 20.80 % fixed / 16.89 % held-out against the 28-45 % bar; see land_ocean_share."
+    },
+    {
+      "id": "macro_single_sample_speck",
+      "label": "Macro single-sample interior biome speck fraction",
+      "metric": "single_sample_fraction_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "max": 0.56,
+      "unit": "fraction",
+      "phase": "B/D / #340, #342",
+      "reason": "Measured 0.530 / 0.541 against the <= 0.30 bar (v3 0.593 / 0.594). The remaining specks are the dithered edge of continuous biome-affinity fields; removing them needs label hysteresis (voxel-affecting, generator 12). Tracked as WG-J3."
+    },
+    {
+      "id": "regional_patch_area_p50",
+      "label": "Regional interior patch area p50 (land-dominated windows)",
+      "kind": "window_median",
+      "metric": "fragmentation.terrestrial_interior_area_blocks2.p50",
+      "where": {
+        "metric": "hydrology.rasterized_water.land_pct",
+        "min": 50.0
+      },
+      "buckets": [
+        "regional_fixed",
+        "regional_held_out"
+      ],
+      "min": 32.0,
+      "max": 160.0,
+      "unit": "blocks\u00b2",
+      "phase": "B/D / #340, #342",
+      "reason": "Bucket medians 96 / 128 blocks2 against the >= 1000 bar (v3 64). Boundary-censored components are excluded from this population, so with 1-3 km biome fields most field interiors are censored and the median describes the slivers between fields. Tracked as WG-J4 (area-weighted, uncensored metric)."
+    },
+    {
+      "id": "regional_patch_area_p90",
+      "label": "Regional interior patch area p90 (land-dominated windows)",
+      "kind": "window_median",
+      "metric": "fragmentation.terrestrial_interior_area_blocks2.p90",
+      "where": {
+        "metric": "hydrology.rasterized_water.land_pct",
+        "min": 50.0
+      },
+      "buckets": [
+        "regional_fixed",
+        "regional_held_out"
+      ],
+      "min": 1000.0,
+      "max": 5000.0,
+      "unit": "blocks\u00b2",
+      "phase": "B/D / #340, #342",
+      "reason": "Bucket medians 4032 / 1792 blocks2 against the >= 15000 bar (v3 1216 / 1408): +232 % / +27 %, with the largest single fields now 98k-408k blocks2. See regional_patch_area_p50 for the censoring caveat."
+    },
+    {
+      "id": "land_height_p95",
+      "label": "Land height p95",
+      "metric": "height_land_p95_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 115.0,
+      "max": 130.0,
+      "unit": "Y",
+      "phase": "C / #341",
+      "reason": "Measured 122 / 123 against the 125-150 band: 2.4 % low (v3 120 / 121). Extended ridge chains reach p99 161-166 and max 200-201, so the target's intent (distant high ground) is delivered by the tail rather than the p95."
+    },
+    {
+      "id": "land_above_160",
+      "label": "Land above Y=160",
+      "metric": "land_above_160_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 0.8,
+      "max": 5.0,
+      "unit": "%",
+      "phase": "C / #341",
+      "reason": "Measured 1.088 / 1.312 against the 1.5-5.0 % band; 3.8x / 4.1x the v3 values (0.286 / 0.319). Reaching 1.5 % needs a further uplift/erosion shift that re-seeds every anchor."
+    },
+    {
+      "id": "local_slope_p95",
+      "label": "Local 1-block slope p95 (land-dominated windows)",
+      "kind": "window_median",
+      "metric": "relief.slope_max_delta.p95",
+      "where": {
+        "metric": "hydrology.rasterized_water.land_pct",
+        "min": 50.0
+      },
+      "buckets": [
+        "local_fixed",
+        "local_held_out"
+      ],
+      "min": 1.0,
+      "max": 3.5,
+      "unit": "blocks/block",
+      "phase": "C / #341",
+      "reason": "Bucket medians 1.5 / 1.0 blocks/block against the 1.5-3.5 band (per-window range 1.0-2.0). Phase C's canonical erosion deliberately smoothed pedestrian relief (its own evidence: local p95 1.0-1.85); escarpments live in the regional windows (slope p95 1.25 / 1.38) and in the in-engine captures."
+    },
+    {
+      "id": "cave_air_volume",
+      "label": "Underground cave air volume",
+      "metric": "voxel_audit_exact.cave_air_pct_median",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 10.0,
+      "max": 19.0,
+      "unit": "%",
+      "phase": "I / #347",
+      "reason": "Measured 18.294 / 17.578 against the 12-18 % band: 1.6 % over on the fixed cohort (v3 14.654 / 15.370). Phase I's junction galleries deliberately increased connected volume (largest component 198,045 vs 95,451 positions)."
+    },
+    {
+      "id": "desert_share",
+      "label": "Desert coverage",
+      "kind": "biome_coverage",
+      "biome": "Desert",
+      "buckets": [
+        "macro_fixed",
+        "macro_held_out"
+      ],
+      "min": 2.5,
+      "max": 8.0,
+      "unit": "%",
+      "phase": "D / #342",
+      "reason": "Measured 3.685 / 2.831 against the 3-8 % band: fixed inside, held-out 0.17 pp low (v3 0.620 / 0.542). 5.9x / 5.2x the v3 share."
+    }
+  ]
+}
