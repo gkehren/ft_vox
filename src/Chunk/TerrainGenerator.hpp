@@ -2,6 +2,7 @@
 
 #include <FastNoise/FastNoise.h>
 #include <array>
+#include <optional>
 #include <functional>
 #include <glm/glm.hpp>
 #include <span>
@@ -66,6 +67,11 @@ struct ChunkGenerationTarget
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> grassColors;
   std::span<uint32_t, CHUNK_SIZE * CHUNK_SIZE> foliageColors;
   worldgen::VoxelAttemptRecorder *attemptRecorder{nullptr};
+  // Substrate = solid top after density and caves, before regional rock.
+  // Optional caller-owned diagnostic snapshots. Never retained by the generator.
+  std::array<int, CHUNK_SIZE * CHUNK_SIZE> *substrateHeights{nullptr};
+  std::array<Voxel, CHUNK_VOLUME> *beforeLandmark{nullptr};
+  std::array<Voxel, CHUNK_VOLUME> *afterLandmark{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -116,7 +122,7 @@ public:
   // #180): stored in `world.meta` and validated when opening a saved world.
   // Bump whenever a worldgen change would alter what an unmodified voxel is
   // for the same seed.
-  static constexpr uint32_t kGeneratorVersion = 9;
+  static constexpr uint32_t kGeneratorVersion = 10;
   static constexpr int SEA_LEVEL = 64;
   static constexpr int BEDROCK_LEVEL = 5;
   // Max horizontal reach of any vegetation feature from its trunk/center column.
@@ -257,6 +263,19 @@ public:
   static constexpr size_t kMaxTileDensePoints = 132 * 132;
   static constexpr size_t kBiomeRegionScratchFields = 10;
 
+  // Arch structural screen of validateArch() (Phase H): 2 * pier + 1 by 21
+  // canonical columns, sampled through getSurfaceContextRegion(), whose dense
+  // domain adds kSurfaceContextHalo on every side. Pinned against pier and
+  // depth in TerrainGenerator.cpp.
+  static constexpr int kArchScreenWidth = 33;
+  static constexpr int kArchScreenDepth = 21;
+  static constexpr int kSurfaceContextHalo = 3;
+  static constexpr size_t kArchScreenPoints =
+      static_cast<size_t>(kArchScreenWidth) * static_cast<size_t>(kArchScreenDepth);
+  static constexpr size_t kArchScreenDensePoints =
+      static_cast<size_t>(kArchScreenWidth + 2 * kSurfaceContextHalo) *
+      static_cast<size_t>(kArchScreenDepth + 2 * kSurfaceContextHalo);
+
   // Scratch working set for one getBiomeRegion() call. Owned by the caller
   // so heavy capacity is not retained indefinitely inside TerrainGenerator's
   // shared thread-local chunk buffers. Reuse one scratch per producer job
@@ -297,6 +316,27 @@ public:
     // scratch outside getBiomeRegion().
     void trimOversizedCapacity();
   };
+
+  // Phase H (#346) landmark memory accounting. These describe the arch
+  // structural screen without changing it, and stay separate from
+  // generationScratchBytes() so historical TLS figures remain comparable:
+  //
+  //   fixed      sizeof(GenBuffers), the per-thread block chunk generation
+  //              always holds (reported by generationScratchBytes()).
+  //   retained   capacity a region scratch keeps between calls, bounded per
+  //              field by min(retainedPointsCap, kMaxDenseDomainPoints).
+  //   transient  one arch screen's one-call temporaries, released on return.
+  //
+  // The arch screen contributes landmarkRegionDenseBytes() to the internal
+  // thread-local scratch (retained, still inside the retention bound) and
+  // landmarkTransientBytes() per call (never retained).
+  static size_t regionScratchBytes(const BiomeRegionScratch &scratch);
+  static size_t threadRegionScratchBytes();
+  static size_t landmarkTransientBytes();
+  static constexpr size_t landmarkRegionDenseBytes()
+  {
+    return kArchScreenDensePoints * kBiomeRegionScratchFields * sizeof(float);
+  }
 
   // Counters describing how a getBiomeRegion() call was executed.
   struct BiomeRegionStats
@@ -356,6 +396,22 @@ public:
     float slope{0.0f};                  // Exact 1-block cardinal max |delta H|
     worldgen::GeologySample geology{};
   };
+
+  // Phase H. One inset owner per region. The point query returns the
+  // accepted plan, independent of residency and of the observing chunk.
+  struct Landmark
+  {
+    enum class Family { Arch, Basalt, Tor };
+    static constexpr int cell = 288, inset = 64, radius = 24;
+    Family family;
+    int x, y, z;
+    uint32_t key;
+    static int cellAt(int i) { return i / cell - (i % cell < 0); }
+    int halfDepth() const { return family == Family::Arch ? 10 : 16; }
+    bool swapped() const { return (key & 1u) != 0; }
+    bool reserves(int wx, int wz, int reach) const;
+  };
+  std::optional<Landmark> landmarkAtCell(int cx, int cz) const;
 
   SurfaceContext sampleSurfaceContext(int worldX, int worldZ) const;
   bool getSurfaceContextRegionTile(const BiomeRegionGrid &grid, const BiomeRegionTile &tile,
@@ -578,7 +634,13 @@ private:
   struct VegHaloCtx;
   void placeBoulder(const ChunkGenerationTarget &, int x, int y, int z, TextureType rock,
                     int radius, const worldgen::SupportGrid5x5 &support);
-  void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
+  std::optional<Landmark> resolveLandmark(int cx, int cz, bool &structuralReject, Landmark *candidate = nullptr) const;
+  bool validateArch(const Landmark &p) const;
+  std::optional<Landmark> nearbyLandmark(int chunkX, int chunkZ) const;
+  void generateLandmark(const ChunkGenerationTarget &data, int chunkX, int chunkZ,
+                        const Landmark &plan, const VegHaloCtx &background);
+  void generateVegetation(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ,
+                          const Landmark *plan);
   int placeFeatureFamily(const ChunkGenerationTarget &chunkData, int localX, int localZ,
                          int baseY, worldgen::FeatureFamily family, worldgen::TreeAgeClass age,
                          int worldX, int worldZ, uint32_t hash,

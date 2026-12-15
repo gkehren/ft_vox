@@ -294,8 +294,17 @@ struct GeologyMetrics
 	QuantileStats strataOffset{};
 };
 
+struct LandmarkRegion
+{
+	std::string family;
+	int x, y, z, minX, maxX, minZ, maxZ;
+	bool operator==(const LandmarkRegion &) const = default;
+};
+
 struct AnalyzerReport
 {
+	std::vector<LandmarkRegion> landmarks;
+	bool landmarksComplete{true};
 	static constexpr int kSchemaVersion = 3;
 
 	AnalyzerConfig config{};

@@ -76,9 +76,21 @@ To keep macro, regional, local, and feature scales cleanly decoupled without cir
 | **E / Hydrology & Coasts** | #343 | Multi-scale watershed/drainage hierarchy, rivers, lakes, waterfalls, estuaries, littoral coasts | Macro (B), Relief (C), **base climate only** (D) | Channel bed/water surface levels, riparian moisture/distance signal (fed back cleanly into D's final ecology & G's flora) |
 | **F / Geology & Materials** | #344 | Geological provinces, coherent strata, surface/subsurface rock palettes | Macro (B), Relief (C), Hydrology (E) | `geologyId`, strata/rock column rules |
 | **G / Vegetation** | #345 | Forest stands, clearings, species/age diversity, spacing, mangrove supports | Final biome (D), Hydrology/riparian (E), Geology (F) | Bounded `worldgen::FeatureBounds` placements + `featureMask` bits |
-| **H / Natural Landmarks** | #346 | Rare large natural formations & volumetric landmarks | Macro (B), Relief (C), Hydrology (E), Geology (F) | Deterministic bounded feature contract (no blanket halo expansion for every chunk) + `featureMask` bits |
+| **H / Natural Landmarks** | #346 | Rare large natural formations & volumetric landmarks | Macro (B), Relief (C), Hydrology (E), Geology (F) | Bounded regional plans from `landmarkAtCell`, separate from point samples |
 | **I / Underground** | #347 | Regional cave networks, aquifers/cave lakes, connected galleries, cross-chunk mineral veins | Relief (C), Hydrology/bed seal (E), Geology (F) | 3D carving, fluid tables, cross-chunk veins with core/shell parity |
 | **J / Integration & Calibration** | #348 | Multi-seed A/B evidence, visual rubric review, budget verification, updated fixtures & docs | All layers (A–I) | Release-ready v4 sign-off |
+
+**Phase H decision (#346, PR #366).** The Analyzer enumerates each regional
+owner once per report. Its JSON `landmarks` layer lists intersecting plans in
+Z/X order, with family, center [X, post-erosion Y, Z] and inclusive reservation
+bounds [minX, minZ, maxX, maxZ]. Bounds describe a conservative footprint,
+including the open arch window. They are independent of pixel cadence.
+The 64-block inset exceeds every radius, so no outside owner can intersect.
+Windows covering more than 4096 cells return `landmarks_complete: false`
+and an empty layer. Subdivide such a window to obtain a complete inventory.
+This prevents sparse map queries from expanding into millions of proposals.
+`TerrainSample::featureMask` remains reserved and zero. Pixel sampling and
+interactive biome maps do not resolve regional structures.
 
 ### 3.3 Avoiding Circular Dependencies Between Climate (D) and Hydrology (E)
 

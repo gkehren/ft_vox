@@ -983,6 +983,30 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		return false;
 	}
 
+	// Inset > radius: a footprint never leaves its owner cell. Enumerate
+	// cells once, independently of pixel spacing or sampling tile boundaries.
+	using Plan = TerrainGenerator::Landmark;
+	const int firstX = Plan::cellAt(minCol.x), lastX = Plan::cellAt(maxCol.x);
+	const int firstZ = Plan::cellAt(minCol.y), lastZ = Plan::cellAt(maxCol.y);
+	// Avoid expanding sparse continental presets into millions of proposals.
+	// Explicitly report an unavailable layer instead of a partial catalog.
+	outReport.landmarksComplete = int64_t(lastX - firstX + 1) * (lastZ - firstZ + 1) <= 4096;
+	if (outReport.landmarksComplete)
+		for (int z = firstZ; z <= lastZ; ++z)
+			for (int x = firstX; x <= lastX; ++x)
+			{
+				const auto p = gen.landmarkAtCell(x, z);
+				if (!p) continue;
+				const int rx = p->swapped() ? p->halfDepth() : Plan::radius;
+				const int rz = p->swapped() ? Plan::radius : p->halfDepth();
+				if (p->x + rx < minCol.x || p->x - rx > maxCol.x ||
+					p->z + rz < minCol.y || p->z - rz > maxCol.y) continue;
+				const char *family = p->family == Plan::Family::Arch ? "arch" :
+					p->family == Plan::Family::Basalt ? "basalt" : "tor";
+				outReport.landmarks.push_back({family, p->x, p->y, p->z,
+					p->x - rx, p->x + rx, p->z - rz, p->z + rz});
+			}
+
 	const int W = config.width;
 	const int H = config.height;
 	const size_t N = samples.size();
@@ -1818,7 +1842,10 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					(static_cast<int64_t>(baseChunkZ) +
 					 static_cast<int64_t>(cz - half) * config.chunkStride) * CHUNK_SIZE);
 				const size_t anchorStart = acceptedAnchors.size();
-				gen.generateChunkIntoWithAnchors(worldChunkX, worldChunkZ, chunkBuf.target(), acceptedAnchors);
+				std::array<int, CHUNK_SIZE * CHUNK_SIZE> substrate{};
+				auto target = chunkBuf.target();
+				target.substrateHeights = &substrate;
+				gen.generateChunkIntoWithAnchors(worldChunkX, worldChunkZ, target, acceptedAnchors);
 				++va.chunksSampled;
 
 				// Record nominal geometry height + center-column voxel proxy separately (P3-01).
@@ -1905,9 +1932,9 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 					{
 						++va.columnsSampled;
 						const int colIdx = lz * CHUNK_SIZE + lx;
-						const int surfY = chunkBuf.heightMap[static_cast<size_t>(colIdx)];
 						const BiomeType colBiome = chunkBuf.biomes[static_cast<size_t>(colIdx)];
-						const int caveTop = std::min(95, surfY - 8);
+						// Keep the v9 cave envelope even below a v10 bridge.
+						const int caveTop = std::min(95, substrate[static_cast<size_t>(colIdx)] - 8);
 						bool hasCanopy = false;
 						int logRun = 0;
 						bool countedTrunk = false;
@@ -1991,7 +2018,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 											  static_cast<size_t>(cx * CHUNK_SIZE + lx);
 							if (hasCanopy)
 								canopyGrid[gi] = 1;
-							else if (surfY > TerrainGenerator::SEA_LEVEL &&
+							else if (substrate[static_cast<size_t>(colIdx)] > TerrainGenerator::SEA_LEVEL &&
 									 TerrainGenerator::getBiomeConfig(colBiome).treeDensity >= 0.08f)
 								forestOpenGrid[gi] = 1;
 						}
@@ -2535,6 +2562,15 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << ",\"fallback_pixels\":" << r.samplingStats.fallbackPixels
 	   << ",\"peak_scratch_bytes\":" << r.samplingStats.peakScratchBytes << "}\n"
 	   << "  },\n"
+	   << "  \"landmarks_complete\": " << (r.landmarksComplete ? "true" : "false") << ",\n"
+	   << "  \"landmarks\": [";
+	for (const auto &p : r.landmarks)
+	{
+		if (&p != &r.landmarks.front()) os << ",";
+		os << "{\"family\":\"" << p.family << "\",\"center\":[" << p.x << "," << p.y << "," << p.z
+		   << "],\"bounds_xz\":[" << p.minX << "," << p.minZ << "," << p.maxX << "," << p.maxZ << "]}";
+	}
+	os << "],\n"
 	   << "  \"measurement_provenance\": {\n"
 	   << "    \"surface_2d_grid\": \""
 	   << (r.config.step == 1 ? "exact_canonical_block_grid_post_erosion_2d" : "sampled_canonical_2d_approximation")
@@ -2553,7 +2589,8 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"drainage\": {\"populated\": true, \"kind\": \"exact_drainage_graph_and_channels\"},\n"
 	   << "    \"regions\": {\"populated\": true, \"kind\": \"canonical_2d\"},\n"
 	   << "    \"geology\": {\"populated\": true, \"kind\": \"regional_provinces_and_strata_fields\"},\n"
-	   << "    \"features\": {\"populated\": false, \"status\": \"reserved_v4_phase_g_h\"}\n"
+	   << "    \"features\": {\"populated\": " << (r.landmarksComplete ? "true" : "false")
+	   << ", \"kind\": \"regional_landmarks\", \"point_mask\": \"reserved\"}\n"
 	   << "  },\n"
 	   << "  \"fragmentation\": {\n"
 	   << "    \"measurement_kind\": \"sampled_connected_components_with_boundary_censoring\",\n"
@@ -2808,7 +2845,7 @@ std::string formatReportJson(const AnalyzerReport &r)
 		   << "    },\n"
 		   << "    \"underground\": {\n"
 		   << "      \"cave_candidate_voxels\": " << va.caveCandidateVoxels << ",\n"
-		   << "      \"cave_stratum_criterion\": \"BEDROCK_LEVEL < y <= min(95, surfaceHeight - 8)\",\n"
+		   << "      \"cave_stratum_criterion\": \"BEDROCK_LEVEL < y <= min(95, substrateHeight - 8)\",\n"
 		   << "      \"cave_air_pct\": " << fmtNum(va.caveAirPct, 4) << ",\n"
 		   << "      \"cave_water_lower_voxels\": " << va.caveWaterLowerVoxels << ",\n"
 		   << "      \"cave_water_upper_voxels\": " << va.caveWaterUpperVoxels << ",\n"
@@ -2874,6 +2911,8 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	   << "` at `step = " << r.config.step << "` blocks "
 	   << "(world X `[" << r.worldMinX << ", " << r.worldMaxX << "]`, Z `["
 	   << r.worldMinZ << ", " << r.worldMaxZ << "]`, area `" << fmtNum(r.areaKm2, 4) << " km²`)\n"
+	   << "- **Regional footprints:** " << (r.landmarksComplete ? std::to_string(r.landmarks.size()) :
+			"unavailable (over 4096 cells, split the window)") << "\n"
 	   << "- **Quantile method:** `nearest_rank`\n"
 	   << "- **Sampling time:** `" << fmtNum(r.sampleElapsedMs, 2) << " ms` "
 	   << "(denseTiles=" << r.samplingStats.denseTiles
@@ -3076,7 +3115,7 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 		   << va.canopyStands.interiorAreaP50 << " / " << va.forestClearings.interiorAreaP50
 		   << " | stands=" << va.canopyStands.totalComponents << ", clearings=" << va.forestClearings.totalComponents << " |\n"
 		   << "| Cave air volume | " << fmtNum(va.caveAirPct, 2)
-		   << "% | `BEDROCK < y <= min(95, surf-8)` (" << va.caveCandidateVoxels << " candidate voxels) |\n"
+		   << "% | `BEDROCK < y <= min(95, substrate-8)` (" << va.caveCandidateVoxels << " candidate voxels) |\n"
 		   << "| Cave water (lower / upper) / lava voxels | "
 		   << va.caveWaterLowerVoxels << " / " << va.caveWaterUpperVoxels << " / "
 		   << va.caveLavaVoxels << " | underground stratum only |\n"
