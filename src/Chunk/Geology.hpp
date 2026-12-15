@@ -235,20 +235,33 @@ inline detail::GeologyStencil &ensureGeologyStencil(int ix, int iz, int seed)
     return last;
 }
 
-// Lightweight province-id lookup sharing the exact 9-site stencil cache without
-// evaluating the 6 multi-scale noise fields (used by batch TerrainSample queries).
-inline uint32_t geologyProvinceId(int worldX, int worldZ, int seed)
+namespace detail
 {
+
+inline const GeologyStencil &geologyStencilAt(int worldX, int worldZ, int seed,
+                                              float &fx, float &fz)
+{
+    // Rotated (12/13, 5/13) at 1,280-block spacing: deliberately unaligned
+    // with continental provinces ((0.8, 0.6) @ 1,536b), drainage (320b), and chunks (16b).
     constexpr double kCellSpacing = 1280.0;
     constexpr double kInvDenom = 1.0 / (13.0 * kCellSpacing);
     const double u = (12.0 * worldX + 5.0 * worldZ) * kInvDenom;
     const double v = (12.0 * worldZ - 5.0 * worldX) * kInvDenom;
     const int ix = static_cast<int>(std::floor(u));
     const int iz = static_cast<int>(std::floor(v));
-    const float fx = static_cast<float>(u - ix);
-    const float fz = static_cast<float>(v - iz);
+    fx = static_cast<float>(u - ix);
+    fz = static_cast<float>(v - iz);
+    return ensureGeologyStencil(ix, iz, seed);
+}
 
-    const auto &last = ensureGeologyStencil(ix, iz, seed);
+} // namespace detail
+
+// Lightweight province-id lookup sharing the exact 9-site stencil cache without
+// evaluating the 6 multi-scale noise fields (used by batch TerrainSample queries).
+inline uint32_t geologyProvinceId(int worldX, int worldZ, int seed)
+{
+    float fx = 0.f, fz = 0.f;
+    const auto &last = detail::geologyStencilAt(worldX, worldZ, seed, fx, fz);
     uint32_t id = 1u;
     float nearest = 2.f;
     for (const detail::GeologySite &site : last.sites)
@@ -265,22 +278,53 @@ inline uint32_t geologyProvinceId(int worldX, int worldZ, int seed)
     return id;
 }
 
+// Lightweight traits lookup (hardness, karst, volcanic, mineral richness)
+// sharing the exact 9-site stencil blend without evaluating the 6 patch/fold fields.
+inline GeologySample sampleGeologyTraits(int worldX, int worldZ, int seed)
+{
+    float fx = 0.f, fz = 0.f;
+    const auto &last = detail::geologyStencilAt(worldX, worldZ, seed, fx, fz);
+    GeologySample out{};
+    out.hardness = 0.f;
+    float total = 0.f;
+    for (const detail::GeologySite &site : last.sites)
+    {
+        const float dx = fx - site.x - 0.5f - site.jitterX;
+        const float dz = fz - site.z - 0.5f - site.jitterZ;
+        const float t = std::max(0.f, 1.5625f - (dx * dx + dz * dz));
+        const float w = t * t * t;
+        total += w;
+        out.hardness += w * site.hardness;
+        out.karstPotential += w * site.karst;
+        out.volcanicPotential += w * site.volcanic;
+        out.mineralRichness += w * site.mineral;
+    }
+    const float invTotal = total > 0.f ? (1.f / total) : 1.f;
+    out.hardness *= invTotal;
+    out.karstPotential *= invTotal;
+    out.volcanicPotential *= invTotal;
+    out.mineralRichness *= invTotal;
+    return out;
+}
+
+// Underground traits + mesoPatch only (used by cave/lake regional carving without
+// evaluating the remaining 5 surface stratigraphic/patch noise fields).
+inline GeologySample sampleGeologyUnderground(int worldX, int worldZ, int seed)
+{
+    GeologySample out = sampleGeologyTraits(worldX, worldZ, seed);
+    out.mesoPatch = detail::smoothValue2D(static_cast<double>(worldX),
+                                          static_cast<double>(worldZ),
+                                          1.0 / 16.0, 8.0 / 17.0, 15.0 / 17.0,
+                                          static_cast<uint32_t>(seed) ^ 0x2c1b3c6du);
+    return out;
+}
+
 // Evaluate regional geological identity, smooth province weights, and
 // continuous stratigraphic / multi-scale material fields at (worldX, worldZ).
 inline GeologySample sampleGeology(int worldX, int worldZ, int seed)
 {
-    // Rotated (12/13, 5/13) at 1,280-block spacing: deliberately unaligned
-    // with continental provinces ((0.8, 0.6) @ 1,536b), drainage (320b), and chunks (16b).
-    constexpr double kCellSpacing = 1280.0;
-    constexpr double kInvDenom = 1.0 / (13.0 * kCellSpacing);
-    const double u = (12.0 * worldX + 5.0 * worldZ) * kInvDenom;
-    const double v = (12.0 * worldZ - 5.0 * worldX) * kInvDenom;
-    const int ix = static_cast<int>(std::floor(u));
-    const int iz = static_cast<int>(std::floor(v));
-    const float fx = static_cast<float>(u - ix);
-    const float fz = static_cast<float>(v - iz);
-
-    const auto &last = ensureGeologyStencil(ix, iz, seed);
+    float fx = 0.f, fz = 0.f;
+    const auto &last = detail::geologyStencilAt(worldX, worldZ, seed, fx, fz);
 
     GeologySample out{};
     out.hardness = 0.f;

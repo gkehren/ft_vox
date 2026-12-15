@@ -3514,7 +3514,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks)
+							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks, bool underground)
 {
 	struct BaselineView
 	{
@@ -3580,7 +3580,16 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"basalt_ridge", -54321, {1060.f, 119.f, 655.f}, 126.f, -18.f, 0.37f, 9, "volcanic_joints"},
 		{"granite_tor", 202607, {-538.f, 148.f, -491.f}, 52.f, -18.f, 0.37f, 9, "upland_granite"},
 	};
-	const std::span<const BaselineView> kViews = landmarks
+	const BaselineView undergroundViews[] = {
+		{"chamber", 1337, {26.5f, 21.5f, -20.5f}, 10.f, 4.f, 0.37f, 5, "deep_chamber"},
+		{"lake", 1337, {52.5f, 23.5f, 8.5f}, 90.f, -16.f, 0.37f, 5, "cave_lake"},
+		{"vein", 1337, {-32.5f, 51.5f, 4.5f}, 0.f, 0.f, 0.37f, 5, "exposed_ore"},
+		{"entrance", 1337, {6074.5f, 53.5f, -6184.5f}, 45.f, 48.f, 0.37f, 5, "karst_mouth"},
+		{"transition", 42, {715.5f, 31.5f, -1691.5f}, 0.f, -6.f, 0.37f, 5, "bedding_transition"},
+		{"gallery", 1337, {-70.5f, 37.5f, 49.5f}, 12.f, -4.f, 0.37f, 5, "gallery_junction"},
+	};
+	const std::span<const BaselineView> kViews = underground
+		? std::span<const BaselineView>(undergroundViews) : landmarks
 		? std::span<const BaselineView>(landmarkViews) : vegetation
 		? std::span<const BaselineView>(vegetationViews) : geology
 		? std::span<const BaselineView>(geologyViews) : hydrology
@@ -3629,6 +3638,9 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 			harness.post().autoExposureEnabled = false;
 			harness.renderSettings() = RenderSettings{};
 			harness.shader() = ShaderParameters{};
+			if (underground && std::string_view(v.name) != "entrance" &&
+			    std::string_view(v.name) != "chamber")
+				harness.post().exposure = 6.f;
 			harness.shader().dayTime = v.dayTime;
 			deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
 
@@ -3805,7 +3817,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
-	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false;
+	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false, underground = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3822,6 +3834,8 @@ int main(int argc, char **argv)
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
+		else if (arg == "--worldgen-underground")
+			underground = true;
 		else if (arg == "--worldgen-landmarks")
 			landmarks = true;
 		else if (arg == "--worldgen-vegetation")
@@ -3930,9 +3944,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks) {
+	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

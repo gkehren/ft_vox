@@ -13,6 +13,7 @@
 #include <barrier>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -45,8 +46,13 @@ static int voxelIndex(int x, int y, int z)
 	return y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x;
 }
 
-/// Legacy underground ore/decorations remain chunk-local. All surface
-/// features, including large trees, are compared exactly against the shell.
+/// Core-only underground writes omitted from the 1-thick neighbor shell.
+/// Since Phase I (#347), ores are no longer generated from chunk-local
+/// candidates: they replay deterministic world-space source cells across
+/// chunk boundaries, and only their voxel writes (along with cave decorations
+/// such as dripstone, moss, and magma) remain restricted to the chunk core.
+/// This exception preserves the meshing tolerance for those core-only writes
+/// without masking carving or fluid divergences.
 static bool isChunkLocalFeature(uint8_t raw)
 {
 	switch (static_cast<TextureType>(raw))
@@ -74,6 +80,18 @@ static bool isChunkLocalFeature(uint8_t raw)
 	default:
 		return false;
 	}
+}
+
+static bool isCompatibleCoreOnlyShellOverwrite(uint8_t expectedShell, uint8_t actualCore)
+{
+	if (!isChunkLocalFeature(actualCore))
+		return false;
+	const TextureType shell = static_cast<TextureType>(expectedShell);
+	if (shell == WATER || shell == LAVA)
+		return false;
+	if (static_cast<TextureType>(actualCore) == DRIPSTONE_BLOCK)
+		return shell == AIR;
+	return shell != AIR;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,9 +328,9 @@ static EdgeStats checkEdge(const ChunkData &owner, int shellLx, int shellLz,
 			++stats.compared;
 			if (expected == actual)
 				continue;
-			if (isChunkLocalFeature(actual))
+			if (isCompatibleCoreOnlyShellOverwrite(expected, actual))
 			{
-				++stats.skips; // neighbor-local vegetation/ore overwrote terrain
+				++stats.skips; // core-only ore or cave decoration overwrote matching host/air
 				continue;
 			}
 			if (reported < 5)
@@ -544,7 +562,7 @@ static void testBorderConsistency()
 			++s.compared;
 			if (expected == actual)
 				continue;
-			if (isChunkLocalFeature(actual))
+			if (isCompatibleCoreOnlyShellOverwrite(expected, actual))
 			{
 				++s.skips;
 				continue;
@@ -585,11 +603,1234 @@ static bool isLogType(uint8_t raw)
 	}
 }
 
+struct WalkabilitySummary
+{
+	int spatialComponents{0};
+	int spatialLargest{0};
+	int walkablePositions{0};
+	int walkableComponents{0};
+	int walkableLargest{0};
+	double walkableLargestShare{0.0};
+	int walkableMaxHorizSpanSq{0};
+	std::vector<int> spatialLabels;
+	std::vector<int> walkableLabels;
+};
+
+static WalkabilitySummary analyzeWalkabilityGrid(const std::vector<TextureType> &grid,
+												 int w, int h, int d,
+												 int yMin = 1, int yMax = -1)
+{
+	if (yMax < 0)
+		yMax = h - 1;
+	auto idx = [w, d](int x, int y, int z) {
+		return (y * d + z) * w + x;
+	};
+	auto isDryAir = [](TextureType t) { return t == AIR; };
+	auto isSolid = [](TextureType t) { return t != AIR && t != WATER && t != LAVA; };
+
+	const int total = w * h * d;
+	WalkabilitySummary out{};
+	out.spatialLabels.assign(static_cast<size_t>(total), 0);
+	out.walkableLabels.assign(static_cast<size_t>(total), 0);
+
+	// 1. Spatial 6-connected 2-high dry clearance (preserving existing connectivity definition).
+	std::vector<uint8_t> clear2(static_cast<size_t>(total), 0);
+	for (int y = yMin; y < yMax; ++y)
+		for (int z = 0; z < d; ++z)
+			for (int x = 0; x < w; ++x)
+				if (isDryAir(grid[idx(x, y, z)]) && isDryAir(grid[idx(x, y + 1, z)]))
+					clear2[idx(x, y, z)] = 1;
+
+	std::queue<int> q;
+	for (int y = yMin; y < yMax; ++y)
+		for (int z = 0; z < d; ++z)
+			for (int x = 0; x < w; ++x)
+			{
+				const int s = idx(x, y, z);
+				if (!clear2[s] || out.spatialLabels[s] != 0)
+					continue;
+				++out.spatialComponents;
+				const int comp = out.spatialComponents;
+				out.spatialLabels[s] = comp;
+				q.push(s);
+				int size = 0;
+				while (!q.empty())
+				{
+					const int cur = q.front();
+					q.pop();
+					++size;
+					const int cy = cur / (w * d);
+					const int rem = cur % (w * d);
+					const int cz = rem / w;
+					const int cx = rem % w;
+					const int nbs[6][3] = {
+						{cx - 1, cy, cz}, {cx + 1, cy, cz},
+						{cx, cy, cz - 1}, {cx, cy, cz + 1},
+						{cx, cy - 1, cz}, {cx, cy + 1, cz},
+					};
+					for (const auto &nb : nbs)
+					{
+						if (nb[0] < 0 || nb[0] >= w || nb[2] < 0 || nb[2] >= d ||
+							nb[1] < yMin || nb[1] >= yMax)
+							continue;
+						const int ni = idx(nb[0], nb[1], nb[2]);
+						if (clear2[ni] && out.spatialLabels[ni] == 0)
+						{
+							out.spatialLabels[ni] = comp;
+							q.push(ni);
+						}
+					}
+				}
+				out.spatialLargest = std::max(out.spatialLargest, size);
+			}
+
+	// 2. Walkable connectivity: 2-block dry air + solid floor underneath,
+	// 4-neighbor horizontal moves with |dy| <= 1 and jump headroom (y + 2 dry air).
+	std::vector<uint8_t> walk(static_cast<size_t>(total), 0);
+	for (int y = yMin; y < yMax; ++y)
+		for (int z = 0; z < d; ++z)
+			for (int x = 0; x < w; ++x)
+				if (clear2[idx(x, y, z)] && isSolid(grid[idx(x, y - 1, z)]))
+				{
+					walk[idx(x, y, z)] = 1;
+					++out.walkablePositions;
+				}
+
+	for (int y = yMin; y < yMax; ++y)
+		for (int z = 0; z < d; ++z)
+			for (int x = 0; x < w; ++x)
+			{
+				const int s = idx(x, y, z);
+				if (!walk[s] || out.walkableLabels[s] != 0)
+					continue;
+				++out.walkableComponents;
+				const int comp = out.walkableComponents;
+				out.walkableLabels[s] = comp;
+				q.push(s);
+				int size = 0;
+				int minX = x, maxX = x, minZ = z, maxZ = z;
+				while (!q.empty())
+				{
+					const int cur = q.front();
+					q.pop();
+					++size;
+					const int cy = cur / (w * d);
+					const int rem = cur % (w * d);
+					const int cz = rem / w;
+					const int cx = rem % w;
+					minX = std::min(minX, cx);
+					maxX = std::max(maxX, cx);
+					minZ = std::min(minZ, cz);
+					maxZ = std::max(maxZ, cz);
+
+					const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+					for (const auto &dir : dirs)
+					{
+						const int nx = cx + dir[0];
+						const int nz = cz + dir[1];
+						if (nx < 0 || nx >= w || nz < 0 || nz >= d)
+							continue;
+						for (int dy : {-1, 0, 1})
+						{
+							const int ny = cy + dy;
+							if (ny < yMin || ny >= yMax)
+								continue;
+							const int ni = idx(nx, ny, nz);
+							if (!walk[ni] || out.walkableLabels[ni] != 0)
+								continue;
+							// Jumping up 1 block requires headroom at source (cy + 2).
+							if (dy == 1 && (cy + 2 >= h || !isDryAir(grid[idx(cx, cy + 2, cz)])))
+								continue;
+							// Symmetric step-down requires headroom at target (cy + 1).
+							if (dy == -1 && (cy + 1 >= h || !isDryAir(grid[idx(nx, cy + 1, nz)])))
+								continue;
+							out.walkableLabels[ni] = comp;
+							q.push(ni);
+						}
+					}
+				}
+				if (size > out.walkableLargest)
+				{
+					out.walkableLargest = size;
+					const int dx = maxX - minX;
+					const int dz = maxZ - minZ;
+					out.walkableMaxHorizSpanSq = dx * dx + dz * dz;
+				}
+			}
+
+	out.walkableLargestShare = out.walkablePositions > 0
+		? static_cast<double>(out.walkableLargest) / static_cast<double>(out.walkablePositions)
+		: 0.0;
+	return out;
+}
+
+static void testWalkabilityFixtures()
+{
+	constexpr int W = 12, H = 12, D = 5;
+	auto idx = [](int x, int y, int z) { return (y * D + z) * W + x; };
+	auto makeSolid = [&]() { return std::vector<TextureType>(static_cast<size_t>(W * H * D), STONE); };
+
+	// 1. Horizontal gallery with solid support -> walkable
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 10; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.spatialComponents == 1 && s.walkableComponents == 1 &&
+				  s.walkableLabels[idx(1, 2, 2)] == s.walkableLabels[idx(10, 2, 2)] &&
+				  s.walkableLabels[idx(1, 2, 2)] != 0,
+			  "fixture 1: horizontal gallery with support is walkable");
+	}
+
+	// 2. Gallery with climbable 1-block steps and headroom -> walkable
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 10; ++x)
+		{
+			const int floorY = 2 + std::max(0, (x - 3) / 2);
+			for (int y = floorY; y <= floorY + 2; ++y)
+				g[idx(x, y, 2)] = AIR;
+		}
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.walkableComponents == 1 &&
+				  s.walkableLabels[idx(1, 2, 2)] == s.walkableLabels[idx(10, 5, 2)] &&
+				  s.walkableLabels[idx(1, 2, 2)] != 0,
+			  "fixture 2: stepped gallery with 1-block rises and headroom is walkable");
+	}
+
+	// 3. Vertical shaft without intermediate ledges -> spatially connected, NOT walkable
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 4; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		for (int y = 2; y <= 8; ++y)
+			g[idx(5, y, 2)] = AIR;
+		for (int x = 6; x <= 10; ++x)
+			for (int y = 7; y <= 8; ++y)
+				g[idx(x, y, 2)] = AIR;
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.spatialComponents == 1 &&
+				  s.spatialLabels[idx(1, 2, 2)] == s.spatialLabels[idx(10, 7, 2)] &&
+				  s.walkableLabels[idx(1, 2, 2)] != 0 &&
+				  s.walkableLabels[idx(10, 7, 2)] != 0 &&
+				  s.walkableLabels[idx(1, 2, 2)] != s.walkableLabels[idx(10, 7, 2)],
+			  "fixture 3: vertical shaft is spatially connected but not round-trip walkable");
+	}
+
+	// 4. Passage with insufficient headroom (1-block squeeze) -> NOT walkable
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 4; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		g[idx(5, 2, 2)] = AIR; // 1 block high only
+		for (int x = 6; x <= 10; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.walkableLabels[idx(1, 2, 2)] != 0 &&
+				  s.walkableLabels[idx(10, 2, 2)] != 0 &&
+				  s.walkableLabels[idx(1, 2, 2)] != s.walkableLabels[idx(10, 2, 2)],
+			  "fixture 4: 1-block-high crawlspace is not walkable");
+	}
+
+	// 5. Passage interrupted by lava -> NOT dry-walkable
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 10; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		g[idx(5, 1, 2)] = LAVA;
+		g[idx(5, 2, 2)] = LAVA;
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.walkableLabels[idx(1, 2, 2)] != 0 &&
+				  s.walkableLabels[idx(10, 2, 2)] != 0 &&
+				  s.walkableLabels[idx(1, 2, 2)] != s.walkableLabels[idx(10, 2, 2)],
+			  "fixture 5: lava-interrupted passage is not dry-walkable");
+	}
+
+	// 6. Two galleries separated by a solid wall -> NOT connected
+	{
+		auto g = makeSolid();
+		for (int x = 1; x <= 4; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		for (int x = 6; x <= 10; ++x)
+			for (int y = 2; y <= 3; ++y)
+				g[idx(x, y, 2)] = AIR;
+		const auto s = analyzeWalkabilityGrid(g, W, H, D, 1, H - 1);
+		CHECK(s.spatialComponents == 2 && s.walkableComponents == 2 &&
+				  s.spatialLabels[idx(1, 2, 2)] != s.spatialLabels[idx(10, 2, 2)] &&
+				  s.walkableLabels[idx(1, 2, 2)] != s.walkableLabels[idx(10, 2, 2)],
+			  "fixture 6: wall-separated galleries are disconnected");
+	}
+}
+
+static void testUndergroundNetwork()
+{
+	TerrainGenerator gen(1337);
+	// Redstone source cell (-6,-5), candidate 6. The fourth move
+	// crosses east at negative X. Check the whole unique walk footprint.
+	const auto east = gen.generateChunk(-80, -64);
+	const auto west = gen.generateChunk(-96, -64);
+	for (auto p : {glm::ivec3(-82,14,-58), glm::ivec3(-81,14,-58),
+				   glm::ivec3(-81,14,-59), glm::ivec3(-81,13,-59),
+				   glm::ivec3(-80,13,-59), glm::ivec3(-80,13,-58)})
+	{
+		const auto &chunk = p.x < -80 ? west : east;
+		const auto t = chunk.voxels[voxelIndex(p.x & 15, p.y, p.z & 15)].type;
+		CHECK(t == REDSTONE_ORE || t == DEEPSLATE_REDSTONE_ORE, "continuous cross-border redstone");
+	}
+
+	// Six-connected two-block clearance, with a closed sentinel rim.
+	// Restrict the search to a 48-wide swath around one gallery edge.
+	constexpr int width = 130, plane = width * 50;
+	auto index = [](int x, int y, int z) { return x + 81 + (z - 31) * width + (y - 23) * plane; };
+	std::vector<uint8_t> open(plane * 33);
+	for (int cz = 32; cz < 80; cz += 16)
+		for (int cx = -80; cx < 48; cx += 16)
+		{
+			const auto chunk = gen.generateChunk(cx, cz);
+			for (int z = 0; z < 16; ++z)
+				for (int x = 0; x < 16; ++x)
+					for (int y = 24; y < 55; ++y)
+						open[index(cx + x, y, cz + z)] =
+							chunk.voxels[voxelIndex(x, y, z)].type == AIR &&
+							chunk.voxels[voxelIndex(x, y + 1, z)].type == AIR;
+		}
+	std::queue<int> work;
+	const int start = index(-71, 37, 49);
+	CHECK(open[start], "western junction is dry");
+	open[start] = 2;
+	work.push(start);
+	int volume = 0;
+	while (!work.empty())
+	{
+		const int i = work.front();
+		work.pop();
+		++volume;
+		for (int d : {-1, 1, -width, width, -plane, plane})
+			if (open[i + d] == 1)
+			{
+				open[i + d] = 2;
+				work.push(i + d);
+			}
+	}
+	CHECK(volume > 20000 && open[index(31, 29, 71)] == 2 && open[index(-71, 53, 49)] == 2,
+		  "gallery links two chambers over 100 blocks and reaches a vertical shaft");
+
+	// Walkability check on the exact same multi-chunk swath (down to Y=12 above lava table).
+	constexpr int wYMin = 12, wYMax = 57;
+	constexpr int wW = 128, wH = wYMax - wYMin + 1, wD = 48; // cx in [-80..47], cz in [32..79]
+	std::vector<TextureType> walkGrid(static_cast<size_t>(wW * wH * wD), STONE);
+	auto wIdx = [wYMin](int wx, int wy, int wz) {
+		return ((wy - wYMin) * wD + (wz - 32)) * wW + (wx + 80);
+	};
+	for (int cz = 32; cz < 80; cz += 16)
+		for (int cx = -80; cx < 48; cx += 16)
+		{
+			const auto chunk = gen.generateChunk(cx, cz);
+			for (int z = 0; z < 16; ++z)
+				for (int x = 0; x < 16; ++x)
+					for (int y = wYMin; y <= wYMax; ++y)
+						walkGrid[wIdx(cx + x, y, cz + z)] =
+							static_cast<TextureType>(chunk.voxels[voxelIndex(x, y, z)].type);
+		}
+	const auto walkSummary = analyzeWalkabilityGrid(walkGrid, wW, wH, wD, 1, wH - 2);
+	auto findFloorY = [&](int wx, int wz, int maxY) -> int {
+		for (int y = maxY; y >= wYMin + 1; --y)
+			if (walkSummary.walkableLabels[wIdx(wx, y, wz)] != 0)
+				return y;
+		return -1;
+	};
+	const int westFloorY = findFloorY(-71, 49, 37);
+	const int eastFloorY = findFloorY(31, 71, 29);
+	CHECK(westFloorY >= wYMin + 1 && eastFloorY >= wYMin + 1,
+		  "walkable floors exist in both western and eastern chambers");
+	CHECK(walkSummary.walkableLabels[wIdx(-71, 53, 49)] == 0,
+		  "mid-air shaft position is spatially connected but not walkable on foot");
+	CHECK(walkSummary.walkableMaxHorizSpanSq >= 80 * 80,
+		  "largest walkable component in swath spans >= 80 blocks horizontally");
+
+	// Verify a genuinely round-trip dry-walkable route spanning >100 blocks across multiple chunks
+	// in seed 1337 (cx in [-96..-32), cz in [-80..32)).
+	constexpr int rW = 64, rD = 112;
+	std::vector<TextureType> routeGrid(static_cast<size_t>(rW * wH * rD), STONE);
+	auto rIdx = [wYMin](int wx, int wy, int wz) {
+		return ((wy - wYMin) * rD + (wz + 80)) * rW + (wx + 96);
+	};
+	for (int cz = -80; cz < 32; cz += 16)
+		for (int cx = -96; cx < -32; cx += 16)
+		{
+			const auto chunk = gen.generateChunk(cx, cz);
+			for (int z = 0; z < 16; ++z)
+				for (int x = 0; x < 16; ++x)
+					for (int y = wYMin; y <= wYMax; ++y)
+						routeGrid[rIdx(cx + x, y, cz + z)] =
+							static_cast<TextureType>(chunk.voxels[voxelIndex(x, y, z)].type);
+		}
+	const auto routeSummary = analyzeWalkabilityGrid(routeGrid, rW, wH, rD, 1, wH - 2);
+	CHECK(routeSummary.walkableLargest >= 1000 && routeSummary.walkableMaxHorizSpanSq >= 100 * 100,
+		  "multi-chunk underground route is round-trip walkable over >= 100 blocks");
+}
+
+struct TerrainUndergroundTestAccess
+{
+	using OreWalkTrace = TerrainGenerator::OreWalkTrace;
+	using UndergroundDebugInfo = TerrainGenerator::UndergroundDebugInfo;
+	static constexpr int kCoarseStep = 2;
+	static constexpr int kCoarseBorder = 2;
+	static constexpr int kCoarseXZ = (CHUNK_SIZE + 2 * kCoarseBorder) / kCoarseStep + 1;
+	static constexpr int kCoarseY = 96 / kCoarseStep + 1;
+	static constexpr int kCoarseMaxY = 96;
+
+	static float sampleCoarse(const float *values, int localX, int worldY, int localZ)
+	{
+		return TerrainGenerator::sampleCoarseUndergroundForTest(values, localX, worldY, localZ);
+	}
+	static void fillSpaghettiA(const TerrainGenerator &gen, int chunkX, int chunkZ, std::vector<float> &out)
+	{
+		gen.fillCoarseSpaghettiAForTest(chunkX, chunkZ, out);
+	}
+	static size_t oreCount(const TerrainGenerator &gen) { return gen.m_ores.size(); }
+	static int oreClustersPerChunk(const TerrainGenerator &gen, size_t idx)
+	{
+		return gen.m_ores[idx].clustersPerChunk;
+	}
+	static int oreTotalCandidates(const TerrainGenerator &gen, size_t idx)
+	{
+		return gen.m_ores[idx].clustersPerChunk + gen.m_ores[idx].badlandsBonusClusters;
+	}
+	static int oreClusterSize(const TerrainGenerator &gen, size_t idx)
+	{
+		return gen.m_ores[idx].clusterSize;
+	}
+	static TerrainGenerator::OreWalkTrace traceOre(const TerrainGenerator &gen, size_t oreIndex,
+												   int cellX, int cellZ, int candidateIndex)
+	{
+		return gen.traceOreCandidateForTest(oreIndex, cellX, cellZ, candidateIndex);
+	}
+	static TerrainGenerator::UndergroundDebugInfo undergroundInfo(const TerrainGenerator &gen, int wx, int wz)
+	{
+		return gen.undergroundInfoForTest(wx, wz);
+	}
+	static void validateOreConfig(int clusterSize, int minHeight, int maxHeight)
+	{
+		TerrainGenerator::validateOreConfigForTest(clusterSize, minHeight, maxHeight);
+	}
+	static std::pair<int, int> oreCellYRange(const TerrainGenerator &gen, size_t idx)
+	{
+		return {gen.m_ores[idx].minHeight, gen.m_ores[idx].maxHeight};
+	}
+	static int oreSeedOffset(const TerrainGenerator &gen, size_t idx)
+	{
+		return gen.m_ores[idx].seedOffset;
+	}
+	static int computeStartY(const TerrainGenerator &gen, size_t idx, uint32_t h1, uint32_t h2, int minY, int maxY)
+	{
+		return TerrainGenerator::computeOreStartY(gen.m_ores[idx], h1, h2, minY, maxY);
+	}
+	static void stepWalk(int &wx, int &wy, int &wz, int salt, int step, int minY, int maxY)
+	{
+		TerrainGenerator::stepOreWalk(wx, wy, wz, salt, step, minY, maxY);
+	}
+};
+
+static void testOreReachValidation()
+{
+	auto expectReject = [](int clusterSize, int minH, int maxH, const char *label) {
+		bool threw = false;
+		try
+		{
+			TerrainUndergroundTestAccess::validateOreConfig(clusterSize, minH, maxH);
+		}
+		catch (const std::logic_error &)
+		{
+			threw = true;
+		}
+		CHECK(threw, label);
+	};
+	expectReject(0, 4, 32, "ore validation rejects zero clusterSize");
+	expectReject(-3, 4, 32, "ore validation rejects negative clusterSize");
+	expectReject(20, 4, 32, "ore validation rejects reach 19 > EXT_CORE_OFFSET - 2 (18)");
+	expectReject(8, 32, 32, "ore validation rejects empty Y range");
+	expectReject(8, -1, 32, "ore validation rejects negative minHeight");
+
+	bool acceptedMax = true;
+	try
+	{
+		TerrainUndergroundTestAccess::validateOreConfig(19, 4, 32);
+		TerrainUndergroundTestAccess::validateOreConfig(17, 32, 192);
+	}
+	catch (const std::exception &)
+	{
+		acceptedMax = false;
+	}
+	CHECK(acceptedMax, "ore validation accepts boundary reach 18 (clusterSize 19) and Coal 17");
+}
+
+static void testTrilinearReconstruction()
+{
+	constexpr int row = TerrainUndergroundTestAccess::kCoarseXZ;
+	constexpr int plane = row * TerrainUndergroundTestAccess::kCoarseY;
+	std::vector<float> grid(static_cast<size_t>(plane * row), 0.0f);
+
+	auto linearFn = [](int lx, int y, int lz) {
+		return 0.03f * static_cast<float>(lx) + 0.07f * static_cast<float>(y) -
+			   0.05f * static_cast<float>(lz) + 1.25f;
+	};
+	for (int iz = 0; iz < row; ++iz)
+	{
+		const int lz = -TerrainUndergroundTestAccess::kCoarseBorder +
+					   iz * TerrainUndergroundTestAccess::kCoarseStep;
+		for (int iy = 0; iy < TerrainUndergroundTestAccess::kCoarseY; ++iy)
+		{
+			const int wy = iy * TerrainUndergroundTestAccess::kCoarseStep;
+			for (int ix = 0; ix < row; ++ix)
+			{
+				const int lx = -TerrainUndergroundTestAccess::kCoarseBorder +
+							   ix * TerrainUndergroundTestAccess::kCoarseStep;
+				grid[static_cast<size_t>(iz * plane + iy * row + ix)] = linearFn(lx, wy, lz);
+			}
+		}
+	}
+
+	struct SampleCase { int lx, wy, lz; const char *label; };
+	const SampleCase cases[] = {
+		{0, 0, 0, "all-even origin"},
+		{4, 16, 8, "all-even interior"},
+		{14, 94, 12, "all-even upper"},
+		{1, 0, 0, "odd X only"},
+		{15, 24, 6, "odd X interior"},
+		{0, 1, 0, "odd Y only"},
+		{6, 47, 10, "odd Y interior"},
+		{0, 0, 1, "odd Z only"},
+		{8, 32, 15, "odd Z interior"},
+		{1, 1, 1, "simultaneous 3-axis odd"},
+		{7, 33, 13, "simultaneous 3-axis odd interior"},
+		{15, 95, 15, "simultaneous 3-axis odd upper"},
+		{-2, 10, 4, "halo west even limit"},
+		{-1, 11, 5, "halo west odd"},
+		{16, 20, 16, "halo east/north even"},
+		{17, 21, 17, "halo east/north odd"},
+		{18, 22, 18, "halo outer even limit (no out-of-bounds read)"},
+		{4, 0, 4, "vertical bottom extremity Y=0"},
+		{4, 1, 4, "vertical bottom odd Y=1"},
+		{4, 95, 4, "vertical top odd Y=95"},
+		{4, 96, 4, "vertical top extremity Y=96 (no out-of-bounds read)"},
+	};
+	for (const auto &c : cases)
+	{
+		const float got = TerrainUndergroundTestAccess::sampleCoarse(grid.data(), c.lx, c.wy, c.lz);
+		const float expected = linearFn(c.lx, c.wy, c.lz);
+		CHECK(std::abs(got - expected) < 1e-4f,
+			  "trilinear linear reproduction: " << c.label << " got=" << got << " expected=" << expected);
+	}
+
+	// Non-linear unit impulse at node (ix=2, iy=5, iz=3) -> localX=2, worldY=10, localZ=4.
+	std::fill(grid.begin(), grid.end(), 0.0f);
+	grid[static_cast<size_t>(3 * plane + 5 * row + 2)] = 1.0f;
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 2, 10, 4) - 1.0f) < 1e-6f,
+		  "unit impulse center weight = 1.0");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 3, 10, 4) - 0.5f) < 1e-6f,
+		  "unit impulse 1-axis midpoint weight = 0.5");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 2, 11, 4) - 0.5f) < 1e-6f,
+		  "unit impulse Y midpoint weight = 0.5");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 2, 10, 5) - 0.5f) < 1e-6f,
+		  "unit impulse Z midpoint weight = 0.5");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 3, 11, 4) - 0.25f) < 1e-6f,
+		  "unit impulse 2-axis midpoint weight = 0.25");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 3, 11, 5) - 0.125f) < 1e-6f,
+		  "unit impulse 3-axis midpoint weight = 0.125");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 1, 9, 3) - 0.125f) < 1e-6f,
+		  "unit impulse negative-side 3-axis midpoint weight = 0.125");
+	CHECK(std::abs(TerrainUndergroundTestAccess::sampleCoarse(grid.data(), 4, 10, 4)) < 1e-6f,
+		  "unit impulse adjacent node weight = 0.0");
+
+	// Neighbor chunk correspondence at positive and negative / zero-crossing coords.
+	TerrainGenerator gen(1337);
+	std::vector<float> a, bx, bz, neg, posX, posZ;
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, 0, 0, a);
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, 16, 0, bx);
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, 0, 16, bz);
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, -16, -16, neg);
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, 0, -16, posX);
+	TerrainUndergroundTestAccess::fillSpaghettiA(gen, -16, 0, posZ);
+
+	for (int y = 0; y <= TerrainUndergroundTestAccess::kCoarseMaxY; ++y)
+	{
+		for (int lz = -1; lz <= CHUNK_SIZE; ++lz)
+		{
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				const float vA = TerrainUndergroundTestAccess::sampleCoarse(a.data(), 16 + dx, y, lz);
+				const float vB = TerrainUndergroundTestAccess::sampleCoarse(bx.data(), dx, y, lz);
+				CHECK(std::abs(vA - vB) < 1e-6f, "positive X neighbor trilinear correspondence");
+
+				const float vNeg = TerrainUndergroundTestAccess::sampleCoarse(neg.data(), 16 + dx, y, lz);
+				const float vPos = TerrainUndergroundTestAccess::sampleCoarse(posX.data(), dx, y, lz);
+				CHECK(std::abs(vNeg - vPos) < 1e-6f, "negative/zero-crossing X neighbor trilinear correspondence");
+			}
+		}
+		for (int lx = -1; lx <= CHUNK_SIZE; ++lx)
+		{
+			for (int dz = -1; dz <= 1; ++dz)
+			{
+				const float vA = TerrainUndergroundTestAccess::sampleCoarse(a.data(), lx, y, 16 + dz);
+				const float vB = TerrainUndergroundTestAccess::sampleCoarse(bz.data(), lx, y, dz);
+				CHECK(std::abs(vA - vB) < 1e-6f, "positive Z neighbor trilinear correspondence");
+
+				const float vNeg = TerrainUndergroundTestAccess::sampleCoarse(neg.data(), lx, y, 16 + dz);
+				const float vPos = TerrainUndergroundTestAccess::sampleCoarse(posZ.data(), lx, y, dz);
+				CHECK(std::abs(vNeg - vPos) < 1e-6f, "negative/zero-crossing Z neighbor trilinear correspondence");
+			}
+		}
+	}
+}
+
+static bool blockIsAnyOre(TextureType type)
+{
+	return (type >= COAL_ORE && type <= REDSTONE_ORE) ||
+		   (type >= DEEPSLATE_COAL_ORE && type <= DEEPSLATE_REDSTONE_ORE);
+}
+
+static void testMultiChunkOreVeins()
+{
+	TerrainGenerator gen(1337);
+	auto chunkOrigin = [](int w) {
+		return (w / 16 - int(w % 16 < 0)) * 16;
+	};
+	struct PairKey
+	{
+		int x, z;
+		bool operator<(const PairKey &o) const { return x != o.x ? x < o.x : z < o.z; }
+	};
+	struct VoxelKey
+	{
+		int x, y, z;
+		bool operator<(const VoxelKey &o) const
+		{
+			if (x != o.x) return x < o.x;
+			if (y != o.y) return y < o.y;
+			return z < o.z;
+		}
+	};
+
+	std::map<PairKey, ChunkData> cache;
+	auto getChunk = [&](TerrainGenerator &g, int cx, int cz) -> const ChunkData & {
+		const PairKey k{cx, cz};
+		auto it = cache.find(k);
+		if (it == cache.end())
+			it = cache.emplace(k, g.generateChunk(cx, cz)).first;
+		return it->second;
+	};
+	auto voxelAt = [&](TerrainGenerator &g, glm::ivec3 p) -> TextureType {
+		const int cx = chunkOrigin(p.x);
+		const int cz = chunkOrigin(p.z);
+		const auto &cd = getChunk(g, cx, cz);
+		return static_cast<TextureType>(cd.voxels[voxelIndex(p.x - cx, p.y, p.z - cz)].type);
+	};
+	auto matchesTraceOre = [](const TerrainUndergroundTestAccess::OreWalkTrace &tr, TextureType t) {
+		return t == tr.type || t == tr.deepType;
+	};
+
+	const size_t nOres = TerrainUndergroundTestAccess::oreCount(gen);
+	struct LocatedWalk
+	{
+		size_t oreIdx;
+		int cellX, cellZ, candIdx;
+		TerrainUndergroundTestAccess::OreWalkTrace trace;
+	};
+	// One candidate claiming a voxel, with the step index that reaches it.
+	struct OwnerRef
+	{
+		size_t id;
+		int step;
+	};
+	std::vector<LocatedWalk> accepted;
+	std::map<VoxelKey, std::vector<OwnerRef>> voxelOwners;
+
+	bool foundPosX = false, foundZ = false, foundDiag = false, foundNegZero = false, foundNearMax = false;
+	TerrainUndergroundTestAccess::OreWalkTrace posXTrace{}, zTrace{}, diagTrace{}, negZeroTrace{}, nearMaxTrace{};
+
+	for (size_t oreIdx = 0; oreIdx < nOres; ++oreIdx)
+	{
+		const int bonus = (TerrainUndergroundTestAccess::oreClustersPerChunk(gen, oreIdx) + 3) / 4;
+		const int total = TerrainUndergroundTestAccess::oreTotalCandidates(gen, oreIdx);
+		for (int cz = -5; cz <= 4; ++cz)
+		{
+			for (int cx = -5; cx <= 4; ++cx)
+			{
+				for (int i = -bonus; i < total; ++i)
+				{
+					auto tr = TerrainUndergroundTestAccess::traceOre(gen, oreIdx, cx, cz, i);
+					if (!tr.accepted || tr.steps.empty())
+						continue;
+					const size_t idx = accepted.size();
+					accepted.push_back({oreIdx, cx, cz, i, tr});
+					for (int step = 0; step < static_cast<int>(tr.steps.size()); ++step)
+					{
+						const glm::ivec3 &p = tr.steps[static_cast<size_t>(step)];
+						voxelOwners[{p.x, p.y, p.z}].push_back({idx, step});
+					}
+
+					const int scx = chunkOrigin(tr.startX);
+					const int scz = chunkOrigin(tr.startZ);
+					for (const auto &p : tr.steps)
+					{
+						const int pcx = chunkOrigin(p.x);
+						const int pcz = chunkOrigin(p.z);
+						if (!foundPosX && tr.startX >= 0 && p.x >= 0 && pcx != scx &&
+							matchesTraceOre(tr, voxelAt(gen, tr.steps.front())) &&
+							matchesTraceOre(tr, voxelAt(gen, p)))
+						{
+							foundPosX = true;
+							posXTrace = tr;
+						}
+						if (!foundZ && pcz != scz &&
+							matchesTraceOre(tr, voxelAt(gen, tr.steps.front())) &&
+							matchesTraceOre(tr, voxelAt(gen, p)))
+						{
+							foundZ = true;
+							zTrace = tr;
+						}
+						if (!foundDiag && pcx != scx && pcz != scz &&
+							matchesTraceOre(tr, voxelAt(gen, p)))
+						{
+							foundDiag = true;
+							diagTrace = tr;
+						}
+						if (!foundNegZero &&
+							((tr.startX < 0 && p.x >= 0) || (tr.startX >= 0 && p.x < 0) ||
+							 (tr.startZ < 0 && p.z >= 0) || (tr.startZ >= 0 && p.z < 0)) &&
+							matchesTraceOre(tr, voxelAt(gen, p)))
+						{
+							foundNegZero = true;
+							negZeroTrace = tr;
+						}
+						if (!foundNearMax)
+						{
+							const int reach = tr.clusterSize - 1;
+							const int manhattan = std::max({pcx - tr.startX, tr.startX - (pcx + 15), 0}) +
+												  std::max({pcz - tr.startZ, tr.startZ - (pcz + 15), 0});
+							if (reach >= 6 && manhattan >= reach - 1 && matchesTraceOre(tr, voxelAt(gen, p)))
+							{
+								foundNearMax = true;
+								nearMaxTrace = tr;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Canonical priority: ore catalog order, then source Z, source X and the
+	// candidate index, which is the generator's own loop nesting. Owner lists are
+	// deduplicated per candidate so a random walk revisiting a voxel can never
+	// look like a second candidate competing for it.
+	auto canonicalLess = [&accepted](size_t lhs, size_t rhs) {
+		const LocatedWalk &a = accepted[lhs];
+		const LocatedWalk &b = accepted[rhs];
+		if (a.oreIdx != b.oreIdx)
+			return a.oreIdx < b.oreIdx;
+		if (a.cellZ != b.cellZ)
+			return a.cellZ < b.cellZ;
+		if (a.cellX != b.cellX)
+			return a.cellX < b.cellX;
+		return a.candIdx < b.candIdx;
+	};
+	auto sameCandidate = [&accepted](size_t lhs, size_t rhs) {
+		const LocatedWalk &a = accepted[lhs];
+		const LocatedWalk &b = accepted[rhs];
+		return a.oreIdx == b.oreIdx && a.cellX == b.cellX && a.cellZ == b.cellZ &&
+			   a.candIdx == b.candIdx;
+	};
+	for (auto &[vk, owners] : voxelOwners)
+	{
+		std::sort(owners.begin(), owners.end(), [&](const OwnerRef &lhs, const OwnerRef &rhs) {
+			if (lhs.id != rhs.id)
+				return canonicalLess(lhs.id, rhs.id);
+			return lhs.step < rhs.step;
+		});
+		owners.erase(std::unique(owners.begin(), owners.end(),
+								 [](const OwnerRef &lhs, const OwnerRef &rhs) { return lhs.id == rhs.id; }),
+					 owners.end());
+	}
+
+	// Steps the generator really executes in one chunk: the walk stops as soon as
+	// the remaining moves cannot reach [0, CHUNK_SIZE - 1]^2. Placement is always
+	// evaluated on that prefix, so a truncated walk is never mistaken for a loss.
+	auto writePrefix = [](const TerrainUndergroundTestAccess::OreWalkTrace &tr, int chunkX, int chunkZ) {
+		const int reach = tr.clusterSize - 1;
+		const int steps = static_cast<int>(tr.steps.size());
+		for (int step = 0; step + 1 < steps; ++step)
+		{
+			const glm::ivec3 &p = tr.steps[static_cast<size_t>(step)];
+			const int lx = p.x - chunkX;
+			const int lz = p.z - chunkZ;
+			const int distToCore = std::max({-lx, lx - (CHUNK_SIZE - 1), 0}) +
+								   std::max({-lz, lz - (CHUNK_SIZE - 1), 0});
+			if (distToCore > reach - step)
+				return step + 1;
+		}
+		return steps;
+	};
+	// Owners are already in canonical order, so the first one that reaches the
+	// chunk in that walk is the candidate allowed to write the voxel.
+	auto canonicalWriter = [&](const std::vector<OwnerRef> &owners, int chunkX,
+							   int chunkZ) -> const OwnerRef * {
+		for (const auto &owner : owners)
+			if (owner.step < writePrefix(accepted[owner.id].trace, chunkX, chunkZ))
+				return &owner;
+		return nullptr;
+	};
+
+	// If the 10x10 window didn't happen to roll a walk at reach - 1 .. reach,
+	// pre-filter pure integer walks across [-25..25] before touching terrain.
+	if (!foundNearMax)
+	{
+		for (size_t oreIdx = 0; oreIdx < nOres && !foundNearMax; ++oreIdx)
+		{
+			const int clusterSize = TerrainUndergroundTestAccess::oreClusterSize(gen, oreIdx);
+			const int reach = clusterSize - 1;
+			if (reach < 6)
+				continue;
+			const int bonus = (TerrainUndergroundTestAccess::oreClustersPerChunk(gen, oreIdx) + 3) / 4;
+			const int total = TerrainUndergroundTestAccess::oreTotalCandidates(gen, oreIdx);
+			const auto [minY, maxY] = TerrainUndergroundTestAccess::oreCellYRange(gen, oreIdx);
+			const int seedOffset = TerrainUndergroundTestAccess::oreSeedOffset(gen, oreIdx);
+			for (int cz = -25; cz <= 25 && !foundNearMax; ++cz)
+			{
+				for (int cx = -25; cx <= 25 && !foundNearMax; ++cx)
+				{
+					for (int i = -bonus; i < total && !foundNearMax; ++i)
+					{
+						const int salt = int(uint32_t(gen.getSeed()) + seedOffset + i);
+						const uint32_t uh1 = worldgen::featureHash(cx, cz, salt);
+						const int sx = cx * 16 + 7 + int(uh1 & 15u);
+						const int sz = cz * 16 + 7 + int((uh1 >> 8) & 15u);
+						const uint32_t uh2 = worldgen::featureHash(cx, cz, salt ^ 0x37ae8);
+						const int sy = TerrainUndergroundTestAccess::computeStartY(gen, oreIdx, uh1, uh2, minY, maxY);
+						if (sy > 58)
+							continue;
+						int wx = sx, wy = sy, wz = sz;
+						bool farStep = false;
+						for (int step = 0; step < clusterSize; ++step)
+						{
+							const int pcx = chunkOrigin(wx);
+							const int pcz = chunkOrigin(wz);
+							const int manhattan = std::max({pcx - sx, sx - (pcx + 15), 0}) +
+												  std::max({pcz - sz, sz - (pcz + 15), 0});
+							if (manhattan >= reach - 1)
+							{
+								farStep = true;
+								break;
+							}
+							TerrainUndergroundTestAccess::stepWalk(wx, wy, wz, salt, step, minY, maxY);
+						}
+						if (!farStep)
+							continue;
+						auto tr = TerrainUndergroundTestAccess::traceOre(gen, oreIdx, cx, cz, i);
+						if (!tr.accepted || tr.steps.empty())
+							continue;
+						for (const auto &p : tr.steps)
+						{
+							const int pcx = chunkOrigin(p.x);
+							const int pcz = chunkOrigin(p.z);
+							const int manhattan = std::max({pcx - tr.startX, tr.startX - (pcx + 15), 0}) +
+												  std::max({pcz - tr.startZ, tr.startZ - (pcz + 15), 0});
+							if (manhattan >= reach - 1 && matchesTraceOre(tr, voxelAt(gen, p)))
+							{
+								foundNearMax = true;
+								nearMaxTrace = tr;
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	CHECK(foundPosX, "located deterministic positive-X cross-border ore walk");
+	CHECK(foundZ, "located deterministic Z cross-border ore walk");
+	CHECK(foundDiag, "located deterministic diagonal-chunk ore walk");
+	CHECK(foundNegZero, "located deterministic negative/zero-crossing ore walk");
+	CHECK(foundNearMax, "located deterministic near-max-reach (manhattan >= reach - 1) ore walk");
+
+	// Exact replay over the structurally complete region. Every source cell that
+	// can reach these 96x96 columns is enumerated above (max reach 18 blocks is
+	// less than three source cells), so the placed material follows from the
+	// canonical order alone and nothing is skipped because a chunk already
+	// agrees: an ore host proves the winning candidate never wrote, and an ore
+	// that is not the winner's proves a later candidate overwrote it.
+	constexpr int kReplayMinCell = -2, kReplayMaxCell = 3;
+	const int replayMin = kReplayMinCell * CHUNK_SIZE;
+	const int replayMax = (kReplayMaxCell + 1) * CHUNK_SIZE;
+	int replayedVoxels = 0;
+	for (const auto &[vk, owners] : voxelOwners)
+	{
+		if (vk.x < replayMin || vk.x >= replayMax || vk.z < replayMin || vk.z >= replayMax)
+			continue;
+		const OwnerRef *writer = canonicalWriter(owners, chunkOrigin(vk.x), chunkOrigin(vk.z));
+		if (writer == nullptr)
+			continue;
+		const auto &winner = accepted[writer->id];
+		if (winner.trace.mountainOnly)
+			continue; // EMERALD_ORE is gated on the column biome, which this replay does not mirror.
+		const TextureType actual = voxelAt(gen, glm::ivec3(vk.x, vk.y, vk.z));
+		++replayedVoxels;
+		CHECK(!blockIsOreHost(actual),
+			  "canonical ore writer replaced every eligible host at ("
+				  << vk.x << "," << vk.y << "," << vk.z << "), found " << textureTypeString[static_cast<size_t>(actual)]);
+		CHECK(!blockIsAnyOre(actual) || matchesTraceOre(winner.trace, actual),
+			  "only the canonical first candidate may own (" << vk.x << "," << vk.y << "," << vk.z
+															 << "), found " << textureTypeString[static_cast<size_t>(actual)]
+															 << " for " << textureTypeString[static_cast<size_t>(winner.trace.type)]);
+	}
+	CHECK(replayedVoxels > 1000, "exact ore replay covered the structurally complete region ("
+									 << replayedVoxels << " claimed voxels)");
+
+	// Overlap fixtures are chosen from walk geometry plus one neutral question:
+	// did any candidate actually write this voxel? Which candidate won is never
+	// part of the selection, so a regression cannot hide behind a voxel that was
+	// claimed but never placed (a cave crossed by both walks).
+	bool foundSameOverlap = false, foundCrossOverlap = false;
+	size_t sameA = 0, sameB = 0, crossWinner = 0, crossLoser = 0;
+	glm::ivec3 sameShared{}, crossShared{}, crossOtherStep{};
+	for (const auto &[vk, owners] : voxelOwners)
+	{
+		if (owners.size() < 2)
+			continue;
+		if (vk.x < replayMin || vk.x >= replayMax || vk.z < replayMin || vk.z >= replayMax)
+			continue; // outside the region where every candidate is enumerated
+		const glm::ivec3 p(vk.x, vk.y, vk.z);
+		if (!blockIsAnyOre(voxelAt(gen, p)))
+			continue;
+		const int pcx = chunkOrigin(vk.x);
+		const int pcz = chunkOrigin(vk.z);
+		for (size_t k = 1; k < owners.size() && (!foundSameOverlap || !foundCrossOverlap); ++k)
+		{
+			CHECK(!sameCandidate(owners.front().id, owners[k].id),
+				  "overlap owners are distinct candidates, never one walk recorded twice");
+			if (owners.front().step >= writePrefix(accepted[owners.front().id].trace, pcx, pcz) ||
+				owners[k].step >= writePrefix(accepted[owners[k].id].trace, pcx, pcz))
+				continue; // one of the two never reaches this chunk in that walk
+			const LocatedWalk &first = accepted[owners.front().id];
+			const LocatedWalk &other = accepted[owners[k].id];
+			if (!foundSameOverlap && first.oreIdx == other.oreIdx)
+			{
+				foundSameOverlap = true;
+				sameA = owners.front().id;
+				sameB = owners[k].id;
+				sameShared = p;
+			}
+			if (!foundCrossOverlap && first.oreIdx != other.oreIdx && !first.trace.mountainOnly)
+			{
+				// A step of the loser that no earlier candidate claims proves the
+				// loser still writes its own tail after losing the shared voxel.
+				bool haveOtherStep = false;
+				for (const auto &q : other.trace.steps)
+				{
+					if (q == p)
+						continue;
+					if (q.x < replayMin || q.x >= replayMax || q.z < replayMin || q.z >= replayMax)
+						continue;
+					const auto it = voxelOwners.find(VoxelKey{q.x, q.y, q.z});
+					if (it == voxelOwners.end())
+						continue;
+					const OwnerRef *qWriter =
+						canonicalWriter(it->second, chunkOrigin(q.x), chunkOrigin(q.z));
+					if (qWriter != nullptr && qWriter->id == owners[k].id &&
+						blockIsAnyOre(voxelAt(gen, q)))
+					{
+						crossOtherStep = q;
+						haveOtherStep = true;
+						break;
+					}
+				}
+				if (haveOtherStep)
+				{
+					foundCrossOverlap = true;
+					crossWinner = owners.front().id;
+					crossLoser = owners[k].id;
+					crossShared = p;
+				}
+			}
+		}
+		if (foundSameOverlap && foundCrossOverlap)
+			break;
+	}
+
+	CHECK(foundSameOverlap, "located overlapping candidates of the same ore");
+	CHECK(foundCrossOverlap, "located overlapping candidates of different ore types obeying canonical priority");
+
+	std::set<PairKey> touchedChunks;
+	auto recordWalkChunks = [&](const TerrainUndergroundTestAccess::OreWalkTrace &tr) {
+		for (const auto &p : tr.steps)
+			touchedChunks.insert({chunkOrigin(p.x), chunkOrigin(p.z)});
+	};
+	for (const auto *tr : {&posXTrace, &zTrace, &diagTrace, &negZeroTrace, &nearMaxTrace})
+		recordWalkChunks(*tr);
+	if (foundSameOverlap)
+	{
+		recordWalkChunks(accepted[sameA].trace);
+		recordWalkChunks(accepted[sameB].trace);
+	}
+	if (foundCrossOverlap)
+	{
+		recordWalkChunks(accepted[crossWinner].trace);
+		recordWalkChunks(accepted[crossLoser].trace);
+	}
+	for (int cz = kReplayMinCell; cz <= kReplayMaxCell; ++cz)
+		for (int cx = kReplayMinCell; cx <= kReplayMaxCell; ++cx)
+			touchedChunks.insert({cx * CHUNK_SIZE, cz * CHUNK_SIZE});
+
+	std::vector<PairKey> order(touchedChunks.begin(), touchedChunks.end());
+	TerrainGenerator::resetDiagnosticCaches();
+	TerrainGenerator revGen(1337);
+	for (auto it = order.rbegin(); it != order.rend(); ++it)
+	{
+		const ChunkData rev = revGen.generateChunk(it->x, it->z);
+		const ChunkData &fwd = getChunk(gen, it->x, it->z);
+		expectChunkDataEqual(fwd, rev, "ore walk reverse-order independence");
+	}
+
+	auto verifyWalkFootprint = [&](const TerrainUndergroundTestAccess::OreWalkTrace &tr, const char *label) {
+		int matched = 0;
+		for (const auto &p : tr.steps)
+		{
+			const TextureType actual = voxelAt(gen, p);
+			if (matchesTraceOre(tr, actual))
+			{
+				++matched;
+				continue;
+			}
+			CHECK(!blockIsOreHost(actual),
+				  label << ": unreplaced ore host rock at (" << p.x << "," << p.y << "," << p.z << ")");
+		}
+		CHECK(matched > 0, label << ": placed at least one ore block");
+	};
+	verifyWalkFootprint(posXTrace, "posX walk");
+	verifyWalkFootprint(zTrace, "Z walk");
+	verifyWalkFootprint(diagTrace, "diagonal walk");
+	verifyWalkFootprint(negZeroTrace, "neg/zero-crossing walk");
+	verifyWalkFootprint(nearMaxTrace, "near-max-reach walk");
+	if (foundSameOverlap)
+	{
+		CHECK(!sameCandidate(sameA, sameB), "same-ore overlap joins two distinct candidates");
+		CHECK(accepted[sameA].oreIdx == accepted[sameB].oreIdx, "same-ore overlap uses one ore type");
+		const TextureType shared = voxelAt(gen, sameShared);
+		CHECK(matchesTraceOre(accepted[sameA].trace, shared) && matchesTraceOre(accepted[sameB].trace, shared),
+			  "same-ore overlap fills the shared voxel with that ore");
+		CHECK(!blockIsOreHost(shared), "same-ore overlap replaces the host rock of the shared voxel");
+	}
+	if (foundCrossOverlap)
+	{
+		// The two ore types are distinct, so the observed material names the winner
+		// unambiguously. An inverted catalog priority writes the loser's ore into the
+		// shared voxel and fails the first check below.
+		CHECK(accepted[crossWinner].trace.type != accepted[crossLoser].trace.type &&
+				  accepted[crossWinner].trace.deepType != accepted[crossLoser].trace.type,
+			  "cross-ore overlap pits two distinguishable ore types");
+		const TextureType shared = voxelAt(gen, crossShared);
+		CHECK(matchesTraceOre(accepted[crossWinner].trace, shared),
+			  "cross-ore overlap keeps the shared voxel on the earlier canonical ore");
+		CHECK(!matchesTraceOre(accepted[crossLoser].trace, shared),
+			  "cross-ore overlap: the later ore never rewrites the shared voxel");
+		const TextureType other = voxelAt(gen, crossOtherStep);
+		CHECK(matchesTraceOre(accepted[crossLoser].trace, other) && !blockIsOreHost(other),
+			  "cross-ore overlap loser still places the steps no earlier candidate claims");
+	}
+}
+
+static void testGalleryCellBoundaries()
+{
+	TerrainGenerator gen(1337);
+
+	auto verifyCoreShellPair = [&](int ax, int az, int bx, int bz, const char *label) {
+		const ChunkData ca = gen.generateChunk(ax, az);
+		const ChunkData cb = gen.generateChunk(bx, bz);
+		TerrainGenerator::resetDiagnosticCaches();
+		TerrainGenerator genRev(1337);
+		const ChunkData cbRev = genRev.generateChunk(bx, bz);
+		const ChunkData caRev = genRev.generateChunk(ax, az);
+		expectChunkDataEqual(ca, caRev, label);
+		expectChunkDataEqual(cb, cbRev, label);
+
+		const bool alongZ = (ax != bx);
+		const int shellLx = alongZ ? (bx > ax ? CHUNK_SIZE : -1) : 0;
+		const int shellLz = alongZ ? 0 : (bz > az ? CHUNK_SIZE : -1);
+		const int coreX = alongZ ? (bx > ax ? 0 : CHUNK_SIZE - 1) : 0;
+		const int coreZ = alongZ ? 0 : (bz > az ? 0 : CHUNK_SIZE - 1);
+		for (int y = 0; y < CHUNK_HEIGHT; ++y)
+		{
+			for (int i = 0; i < CHUNK_SIZE; ++i)
+			{
+				const int lx = alongZ ? shellLx : i;
+				const int lz = alongZ ? i : shellLz;
+				const int cx = alongZ ? coreX : i;
+				const int cz = alongZ ? i : coreZ;
+				const uint8_t shell = ca.borderVoxels[borderIndex(lx, y, lz)];
+				const uint8_t core = cb.voxels[voxelIndex(cx, y, cz)].type;
+				if (shell == core)
+					continue;
+				CHECK(isCompatibleCoreOnlyShellOverwrite(shell, core),
+					  label << ": gallery boundary core/shell divergence at y=" << y);
+			}
+		}
+	};
+
+	for (int b : {-96, 0, 96})
+	{
+		verifyCoreShellPair(b - 16, 32, b, 32, "96-grid X boundary core/shell");
+		verifyCoreShellPair(32, b - 16, 32, b, "96-grid Z boundary core/shell");
+	}
+
+	bool foundBoundaryJunction = false;
+	bool foundProvinceEdge = false;
+	for (int cz = -4; cz <= 4 && (!foundBoundaryJunction || !foundProvinceEdge); ++cz)
+	{
+		for (int cx = -4; cx <= 4 && (!foundBoundaryJunction || !foundProvinceEdge); ++cx)
+		{
+			const int baseX = cx * 96;
+			const int baseZ = cz * 96;
+			const auto info = TerrainUndergroundTestAccess::undergroundInfo(gen, baseX + 48, baseZ + 48);
+			const int rx = static_cast<int>(info.siteX) - baseX;
+			const int rz = static_cast<int>(info.siteZ) - baseZ;
+			if (!foundBoundaryJunction && (rx <= 25 || rx >= 71 || rz <= 25 || rz >= 71))
+			{
+				foundBoundaryJunction = true;
+				const int jcx = (static_cast<int>(info.siteX) / 16 - int(static_cast<int>(info.siteX) % 16 < 0)) * 16;
+				const int jcz = (static_cast<int>(info.siteZ) / 16 - int(static_cast<int>(info.siteZ) % 16 < 0)) * 16;
+				verifyCoreShellPair(jcx, jcz, jcx + 16, jcz, "domain-limit junction X shell");
+				verifyCoreShellPair(jcx, jcz, jcx, jcz + 16, "domain-limit junction Z shell");
+			}
+			const auto nbrInfo = TerrainUndergroundTestAccess::undergroundInfo(gen, baseX + 144, baseZ + 48);
+			if (!foundProvinceEdge && info.dominant != nbrInfo.dominant)
+			{
+				foundProvinceEdge = true;
+				const int seamX = baseX + 96;
+				const int seamZ = static_cast<int>(std::round((info.siteZ + nbrInfo.siteZ) * 0.5f));
+				const int scz = (seamZ / 16 - int(seamZ % 16 < 0)) * 16;
+				verifyCoreShellPair(seamX - 16, scz, seamX, scz, "province-transition gallery X seam");
+			}
+		}
+	}
+	CHECK(foundBoundaryJunction, "located junction near [24,72] allowed domain limit");
+	CHECK(foundProvinceEdge, "located 96-block gallery edge across geological province change");
+
+	auto checkBoundaryLink = [&](int minX, int maxX, int minZ, int maxZ,
+								 int seamCoord, bool alongX, const char *label) {
+		const int w = maxX - minX;
+		const int d = maxZ - minZ;
+		const int plane = w * d;
+		std::vector<uint8_t> open(static_cast<size_t>(plane * 56), 0);
+		auto idx = [&](int wx, int y, int wz) {
+			return (y - 12) * plane + (wz - minZ) * w + (wx - minX);
+		};
+		for (int cz = minZ; cz < maxZ; cz += 16)
+		{
+			for (int cx = minX; cx < maxX; cx += 16)
+			{
+				const auto chunk = gen.generateChunk(cx, cz);
+				for (int lz = 0; lz < 16; ++lz)
+					for (int lx = 0; lx < 16; ++lx)
+					{
+						if (cx + lx == minX || cx + lx == maxX - 1 ||
+							cz + lz == minZ || cz + lz == maxZ - 1)
+							continue;
+						for (int y = 13; y < 66; ++y)
+						{
+							const auto b0 = chunk.voxels[voxelIndex(lx, y, lz)].type;
+							const auto b1 = chunk.voxels[voxelIndex(lx, y + 1, lz)].type;
+							if (b0 == AIR && b1 == AIR)
+								open[idx(cx + lx, y, cz + lz)] = 1;
+						}
+					}
+			}
+		}
+		int seedVoxel = -1;
+		for (int t = (alongX ? minZ : minX) + 1; t < (alongX ? maxZ : maxX) - 1 && seedVoxel < 0; ++t)
+		{
+			for (int y = 16; y < 56; ++y)
+			{
+				const int wx = alongX ? seamCoord - 1 : t;
+				const int wz = alongX ? t : seamCoord - 1;
+				if (wx <= minX || wx >= maxX - 1 || wz <= minZ || wz >= maxZ - 1)
+					continue;
+				if (open[idx(wx, y, wz)] == 1 &&
+					open[idx(alongX ? seamCoord : wx, y, alongX ? wz : seamCoord)] == 1)
+				{
+					seedVoxel = idx(wx, y, wz);
+					break;
+				}
+			}
+		}
+		CHECK(seedVoxel >= 0, label << ": found open seam voxel");
+		if (seedVoxel < 0)
+			return;
+		std::queue<int> q;
+		open[seedVoxel] = 2;
+		q.push(seedVoxel);
+		bool crossedBothSides = false;
+		int count = 0;
+		while (!q.empty())
+		{
+			const int cur = q.front();
+			q.pop();
+			++count;
+			const int rem = cur % plane;
+			const int wx = minX + (rem % w);
+			const int wz = minZ + (rem / w);
+			if ((alongX && wx >= seamCoord + 8) || (!alongX && wz >= seamCoord + 8))
+				crossedBothSides = true;
+			for (int delta : {-1, 1, -w, w, -plane, plane})
+				if (open[cur + delta] == 1)
+				{
+					open[cur + delta] = 2;
+					q.push(cur + delta);
+				}
+		}
+		CHECK(crossedBothSides && count > 200, label << ": gallery traverses 96-block cell boundary");
+	};
+
+	checkBoundaryLink(-32, 32, 32, 80, 0, true, "X=0 negative-to-positive boundary");
+	bool foundDryZBoundary = false;
+	for (int cz = -8; cz <= 8 && !foundDryZBoundary; ++cz)
+	{
+		for (int cx = -8; cx <= 8 && !foundDryZBoundary; ++cx)
+		{
+			const auto infoS = TerrainUndergroundTestAccess::undergroundInfo(gen, cx * 96 + 48, cz * 96 + 48);
+			const auto infoN = TerrainUndergroundTestAccess::undergroundInfo(gen, cx * 96 + 48, (cz + 1) * 96 + 48);
+			const int seamZ = (cz + 1) * 96;
+			const int midX = static_cast<int>(std::round((infoS.siteX + infoN.siteX) * 0.5f));
+			const auto sS = gen.getTerrainSample(midX, seamZ - 12);
+			const auto sM = gen.getTerrainSample(midX, seamZ);
+			const auto sN = gen.getTerrainSample(midX, seamZ + 12);
+			if (sS.postErosionHeight >= 68 && sM.postErosionHeight >= 68 && sN.postErosionHeight >= 68 &&
+				sS.waterLevel <= TerrainGenerator::SEA_LEVEL &&
+				sM.waterLevel <= TerrainGenerator::SEA_LEVEL &&
+				sN.waterLevel <= TerrainGenerator::SEA_LEVEL)
+			{
+				const int x0 = ((midX - 24) / 16 - int((midX - 24) % 16 < 0)) * 16;
+				const int x1 = x0 + 48;
+				checkBoundaryLink(x0, x1, seamZ - 32, seamZ + 32, seamZ, false, "dry Z cell boundary");
+				foundDryZBoundary = true;
+			}
+		}
+	}
+	CHECK(foundDryZBoundary, "located dry Z 96-block cell boundary");
+}
+
 static void testConcurrentAndMultiSeedDeterminism()
 {
 	constexpr int kSeeds[] = {1, 1337, 9001};
 	constexpr int kCoords[][2] = {
-		{0, 0}, {16, 0}, {-16, 32}, {512, -768},
+		{0, 0}, {16, 0}, {-16, 32}, {512, -768}, {-96, -64}, {-80, -64},
 		{-2048, 1024}, {4096, 4096}, {-8192, -256}, {128, 2048},
 	};
 
@@ -5787,6 +7028,189 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
+	// Column records for underground.py in chunk Z/X, local Z/X order.
+	if (argc == 4 && std::strcmp(argv[1], "--underground") == 0)
+	{
+		TerrainGenerator gen(std::stoi(argv[2]));
+		std::ofstream out(argv[3], std::ios::binary);
+		for (int region = -1; region < 5; ++region)
+		{
+			int ox = -96, oz = -96;
+			if (region >= 0)
+			{
+				bool found = false;
+				for (int z = -8192; z <= 8192 && !found; z += 512)
+					for (int x = -8192; x <= 8192; x += 512)
+						if (gen.sampleGeology(x, z).weights[region] > 0.8f)
+						{
+							ox += x;
+							oz += z;
+							found = true;
+							break;
+						}
+				if (!found) return 1;
+			}
+			std::cout << region << " " << ox << " " << oz << '\n';
+			for (int cz = oz; cz < oz + 192; cz += 16)
+				for (int cx = ox; cx < ox + 192; cx += 16)
+				{
+					const auto data = gen.generateChunk(cx, cz);
+					for (int z = 0; z < 16; ++z)
+						for (int x = 0; x < 16; ++x)
+						{
+							out.put(char(data.heightMap[z * 16 + x]));
+							out.put(char(gen.sampleGeology(cx + x, cz + z).dominant));
+							for (int y = 0; y < 256; ++y)
+							{
+								const auto t = TextureType(data.voxels[voxelIndex(x, y, z)].type);
+								out.put(char(t == AIR ? 1 : t == WATER ? 2 : t == LAVA ? 3 :
+											 oreGroup(t) < 0 ? 0 : 4 + oreGroup(t)));
+							}
+						}
+				}
+		}
+		return out.flush() ? 0 : 1;
+	}
+	// Large-scale multi-period underground slices + Z=0 cross-section (streaming row-by-row).
+	if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "--underground-large") == 0)
+	{
+		TerrainGenerator gen(std::stoi(argv[2]));
+		std::ofstream out(argv[3], std::ios::binary);
+		const int size = (argc == 5) ? std::max(192, (std::stoi(argv[4]) / 16) * 16) : 1024;
+		const int ox = -(size / 2 / 16) * 16;
+		const int oz = ox;
+		constexpr uint32_t ySlices[4] = {20, 28, 36, 48};
+		constexpr uint32_t crossH = 80;
+		const uint32_t crossZ = static_cast<uint32_t>(-oz);
+		auto encodeVox = [](TextureType t) -> uint8_t {
+			if (t == AIR) return 1;
+			if (t == WATER) return 2;
+			if (t == LAVA) return 3;
+			const int og = oreGroup(t);
+			return static_cast<uint8_t>(og < 0 ? 0 : 4 + og);
+		};
+		auto writeU32 = [&](uint32_t v) {
+			out.write(reinterpret_cast<const char *>(&v), sizeof(v));
+		};
+		out.write("FTUL", 4);
+		writeU32(static_cast<uint32_t>(size));
+		for (uint32_t ys : ySlices) writeU32(ys);
+		writeU32(crossZ);
+		writeU32(crossH);
+
+		TargetBuffers buf;
+		std::vector<uint8_t> strip(static_cast<size_t>(16) * size * 8);
+		std::vector<uint8_t> cross(static_cast<size_t>(size) * crossH, 0);
+		for (int cz = oz; cz < oz + size; cz += 16)
+		{
+			std::fill(strip.begin(), strip.end(), uint8_t{0});
+			for (int cx = ox; cx < ox + size; cx += 16)
+			{
+				gen.generateChunkInto(cx, cz, buf.target());
+				const int bx = cx - ox;
+				for (int z = 0; z < 16; ++z)
+				{
+					const int wz = cz + z;
+					for (int x = 0; x < 16; ++x)
+					{
+						const int wx = cx + x;
+						const size_t colBase = (static_cast<size_t>(z) * size + (bx + x)) * 8;
+						const int hm = std::clamp(buf.heightMap[z * 16 + x], 0, 255);
+						strip[colBase + 0] = static_cast<uint8_t>(hm);
+						strip[colBase + 1] = static_cast<uint8_t>(gen.sampleGeology(wx, wz).dominant);
+						for (int k = 0; k < 4; ++k)
+							strip[colBase + 2 + k] = encodeVox(static_cast<TextureType>(
+								buf.voxels[voxelIndex(x, static_cast<int>(ySlices[k]), z)].type));
+						int voidCount = 0;
+						int run = 0, maxRun = 0;
+						for (int y = 12; y <= 60; ++y)
+						{
+							const auto t = static_cast<TextureType>(buf.voxels[voxelIndex(x, y, z)].type);
+							if (t == AIR)
+							{
+								if (y < 48) ++voidCount;
+								++run;
+								maxRun = std::max(maxRun, run);
+							}
+							else
+							{
+								run = 0;
+							}
+						}
+						strip[colBase + 6] = static_cast<uint8_t>(std::min(255, voidCount));
+						strip[colBase + 7] = static_cast<uint8_t>(std::min(255, maxRun));
+						if (wz == 0)
+						{
+							for (uint32_t y = 0; y < crossH; ++y)
+								cross[static_cast<size_t>(bx + x) * crossH + y] = encodeVox(
+									static_cast<TextureType>(buf.voxels[voxelIndex(x, static_cast<int>(y), z)].type));
+						}
+					}
+				}
+			}
+			out.write(reinterpret_cast<const char *>(strip.data()), static_cast<std::streamsize>(strip.size()));
+		}
+		out.write(reinterpret_cast<const char *>(cross.data()), static_cast<std::streamsize>(cross.size()));
+		return out.flush() ? 0 : 1;
+	}
+	// Cover-controlled dry-land province windows across seeds 1337, 42, 863251.
+	if (argc == 3 && std::strcmp(argv[1], "--underground-provinces") == 0)
+	{
+		std::ofstream out(argv[2], std::ios::binary);
+		TargetBuffers buf;
+		for (int seed : {1337, 42, 863251})
+		{
+			TerrainGenerator gen(seed);
+			for (int region = 0; region < 5; ++region)
+			{
+				int ox = -96, oz = -96;
+				bool found = false;
+				for (int minH : {66, 62, 56})
+				{
+					for (int z = -8192; z <= 8192 && !found; z += 128)
+						for (int x = -8192; x <= 8192; x += 128)
+						{
+							if (gen.sampleGeology(x, z).weights[region] <= 0.8f)
+								continue;
+							const int hC = gen.getTerrainSample(x, z).postErosionHeight;
+							if (hC < minH + 4) continue;
+							const int h0 = gen.getTerrainSample(x - 72, z - 72).postErosionHeight;
+							const int h1 = gen.getTerrainSample(x + 72, z - 72).postErosionHeight;
+							const int h2 = gen.getTerrainSample(x - 72, z + 72).postErosionHeight;
+							const int h3 = gen.getTerrainSample(x + 72, z + 72).postErosionHeight;
+							if (std::min({h0, h1, h2, h3}) >= minH)
+							{
+								ox = ((x / 16 - int(x % 16 < 0)) * 16) - 96;
+								oz = ((z / 16 - int(z % 16 < 0)) * 16) - 96;
+								found = true;
+								break;
+							}
+						}
+					if (found) break;
+				}
+				if (!found) return 1;
+				std::cout << seed << " " << region << " " << ox << " " << oz << '\n';
+				for (int cz = oz; cz < oz + 192; cz += 16)
+					for (int cx = ox; cx < ox + 192; cx += 16)
+					{
+						gen.generateChunkInto(cx, cz, buf.target());
+						for (int z = 0; z < 16; ++z)
+							for (int x = 0; x < 16; ++x)
+							{
+								out.put(char(buf.heightMap[z * 16 + x]));
+								out.put(char(gen.sampleGeology(cx + x, cz + z).dominant));
+								for (int y = 0; y < 256; ++y)
+								{
+									const auto t = TextureType(buf.voxels[voxelIndex(x, y, z)].type);
+									out.put(char(t == AIR ? 1 : t == WATER ? 2 : t == LAVA ? 3 :
+												 oreGroup(t) < 0 ? 0 : 4 + oreGroup(t)));
+								}
+							}
+					}
+			}
+		}
+		return out.flush() ? 0 : 1;
+	}
     if (argc > 1 && std::strcmp(argv[1], "--atlas") == 0) return exportTerrainAtlas(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--analyze") == 0)
 		return worldgen_analyzer::runAnalyzeCli(argc, argv);
@@ -5810,6 +7234,12 @@ int main(int argc, char **argv)
 	testDeterminismSameSeed();
 	testDifferentSeedsDiffer();
 	testConcurrentAndMultiSeedDeterminism();
+	testUndergroundNetwork();
+	testWalkabilityFixtures();
+	testOreReachValidation();
+	testTrilinearReconstruction();
+	testMultiChunkOreVeins();
+	testGalleryCellBoundaries();
 	testGenerateChunkIntoTarget();
 	testTerrainProfilingDoesNotChangeOutput();
 	testBorderConsistency();

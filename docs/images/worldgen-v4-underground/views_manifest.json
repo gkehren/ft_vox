@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "generator_version": 11,
+  "camera_mode": "fixed",
+  "width": 640,
+  "height": 360,
+  "views_total": 6,
+  "views_failed": 0,
+  "views": [
+    {"name":"chamber","category":"deep_chamber","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[26.5,21.5,-20.5],"actual_eye":[26.5,21.5,-20.5],"camera_voxel":[26,21,-21],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":10,"pitch":4,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":60,"anchor_biome":"Ocean","gpu_frame_ms":0.21408},
+    {"name":"lake","category":"cave_lake","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[52.5,23.5,8.5],"actual_eye":[52.5,23.5,8.5],"camera_voxel":[52,23,8],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-16,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":61,"anchor_biome":"Ocean","gpu_frame_ms":0.233728},
+    {"name":"vein","category":"exposed_ore","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[-32.5,51.5,4.5],"actual_eye":[-32.5,51.5,4.5],"camera_voxel":[-33,51,4],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":0,"pitch":0,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":61,"anchor_biome":"Ocean","gpu_frame_ms":0.23216},
+    {"name":"entrance","category":"karst_mouth","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[6074.5,53.5,-6184.5],"actual_eye":[6074.5,53.5,-6184.5],"camera_voxel":[6074,53,-6185],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":45,"pitch":48,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":84,"anchor_biome":"Savanna","gpu_frame_ms":0.329152},
+    {"name":"transition","category":"bedding_transition","status":"success","error":null,"seed":42,"camera_mode":"fixed","requested_eye":[715.5,31.5,-1691.5],"actual_eye":[715.5,31.5,-1691.5],"camera_voxel":[715,31,-1692],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":0,"pitch":-6,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":163,"anchor_biome":"Mountains","gpu_frame_ms":0.289056},
+    {"name":"gallery","category":"gallery_junction","status":"success","error":null,"seed":1337,"camera_mode":"fixed","requested_eye":[-70.5,37.5,49.5],"actual_eye":[-70.5,37.5,49.5],"camera_voxel":[-71,37,49],"below_terrain":true,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":12,"pitch":-4,"day_time":0.37,"radius_chunks":5,"anchor_ground_y":64,"anchor_biome":"Beach","gpu_frame_ms":0.244256}
+  ]
+}

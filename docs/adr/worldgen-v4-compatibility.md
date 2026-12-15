@@ -23,6 +23,11 @@ World Generation v4 (Epic #338) will replace v3's continentality, regional relie
    - No two commits on `main` sharing the same `kGeneratorVersion` may generate different unmodified voxels for the same `(seed, chunkX, chunkZ)`.
    - Additive diagnostic fields (`TerrainSample` extension slots), pure tooling changes, or append-only catalog entries that leave existing seeds' voxels untouched do **not** require a version bump.
 
+**Phase I (#347)** advances generator 10 to 11 for underground carving,
+lake-floor sampling and mineral placement. Refuse v10 metadata before
+applying sparse overrides. The save format, item and material ordinals,
+wire layout and surface sampling contract remain unchanged.
+
 ### 2.2 Save & Checkpoint Refusal Policy (No Silent Reinterpretation)
 
 `ft_vox` maintains the existing **fail-closed refusal policy** established in v1/v2 → v3:
