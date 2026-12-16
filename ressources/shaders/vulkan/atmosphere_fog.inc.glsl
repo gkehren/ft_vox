@@ -60,6 +60,8 @@ struct AtmosphereFog
 // underwater composite, instead of trusting each call site to remember.
 AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
 {
+    // The overview eye arm is unrelated to atmospheric travel.
+    if (frame.projection[3][3] == 1.0) return AtmosphereFog(0.0, vec3(0.0), 1.0);
     AtmosphereFog f;
     float fogStart = frame.fogParams.x;
     float fogEnd = frame.fogParams.y;

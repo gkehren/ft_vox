@@ -8,6 +8,7 @@
 #include "utils.hpp"
 
 #include <SDL3/SDL.h>
+#include <glm/gtc/packing.hpp>
 
 #include <algorithm>
 #include <miniz.h>
@@ -83,6 +84,14 @@ void VisualHarness::initRenderer(std::ostream &log)
 	m_chunkPool = std::make_unique<ChunkPool>(estimateChunkPoolCapacity(512));
 	m_renderer.init(m_context, m_swapchain, m_imm, m_retire, "");
 
+	allocateTargets();
+	m_gpu.init(m_context, WorldRenderer::kMaxFramesInFlight); // both FIF slots may be driven
+	m_rendererReady = true;
+	log << "VisualHarness renderer ready (Shadow/Opaque/Water/Sky + post)\n";
+}
+
+void VisualHarness::allocateTargets()
+{
 	// Offscreen composite target: same format the swapchain chose so the
 	// bytes match what the on-screen path would present. Transfer source for
 	// the test-only readback. The HDR target is copied in the same submit
@@ -98,9 +107,25 @@ void VisualHarness::initRenderer(std::ostream &log)
 		createBuffer(allocator, size_t(m_extent.width) * m_extent.height * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 					 VMA_MEMORY_USAGE_AUTO,
 					 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-	m_gpu.init(m_context, WorldRenderer::kMaxFramesInFlight); // both FIF slots may be driven
-	m_rendererReady = true;
-	log << "VisualHarness renderer ready (Shadow/Opaque/Water/Sky + post)\n";
+}
+
+void VisualHarness::releaseTargets()
+{
+	if (m_target.image)
+		destroyImage(m_context.getAllocator(), m_context.getDevice(), m_target);
+	if (m_readback.buffer)
+		destroyBuffer(m_context.getAllocator(), m_readback);
+	if (m_hdrReadback.buffer)
+		destroyBuffer(m_context.getAllocator(), m_hdrReadback);
+}
+
+void VisualHarness::resizeOutput(VkExtent2D extent)
+{
+	// resizeOutput waits for idle before replacing the production targets.
+	m_renderer.resizeOutput(extent, m_targetFormat, m_swapchain.getColorSpace());
+	releaseTargets();
+	m_extent = extent;
+	allocateTargets();
 }
 
 void VisualHarness::shutdown()
@@ -115,12 +140,7 @@ void VisualHarness::shutdown()
 	m_terrain.reset();
 	if (m_rendererReady)
 		m_renderer.shutdown();
-	if (m_target.image)
-		destroyImage(m_context.getAllocator(), m_context.getDevice(), m_target);
-	if (m_readback.buffer)
-		destroyBuffer(m_context.getAllocator(), m_readback);
-	if (m_hdrReadback.buffer)
-		destroyBuffer(m_context.getAllocator(), m_hdrReadback);
+	releaseTargets();
 	m_retire.flush();
 	m_retire.shutdown();
 	m_threadPool.reset();
@@ -199,6 +219,14 @@ autoexposure::ExposureGpuState VisualHarness::exposureMeterProbe(
 	});
 	m_renderer.refreshExposureReadout(m_frameSlot); // synchronous submit: safe
 	return m_renderer.exposureReadout();
+}
+
+// renderFrame has already synchronized and invalidated this mapped readback.
+glm::vec3 VisualHarness::centerHdr() const
+{
+	const auto *rgb = static_cast<const uint16_t *>(m_hdrReadback.info.pMappedData)
+					+ 4 * (size_t(m_extent.height / 2) * m_extent.width + m_extent.width / 2);
+	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
 void VisualHarness::beginScene(int seed)
@@ -373,7 +401,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 	m_drawList.clear();
 	m_shadowList.clear();
 	m_chunkManager->collectDrawList(m_drawList);
-	m_chunkManager->collectShadowList(m_shadowList, m_camera, m_renderSettings.shadowDistance);
+	m_chunkManager->collectShadowList(m_shadowList, m_camera, m_renderSettings, shader.lightDirection);
 
 	const uint64_t frame = m_frameCounter++;
 	m_renderer.arenas().beginFrame(frame);

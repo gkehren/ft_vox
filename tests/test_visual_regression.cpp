@@ -3242,6 +3242,25 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	}
 	harness.shader().waterDebugView = 0.0f;
 
+	// Flat waves make distortion exactly zero. Even at silhouettes the
+	// nominal refraction path must match an explicit zero strength.
+	harness.shader().waterWaveStrength = 0.f;
+	harness.shader().waterRefraction = 0.f;
+	const auto flat = harness.renderFrame(kTime, {});
+	harness.shader().waterRefraction = 0.1f;
+	need(flat.valid() && flat.pixels == harness.renderFrame(kTime, {}).pixels, errors,
+		 "zero distortion altered a lake silhouette");
+	harness.camera().setPosition({12.5f, 102.f, -8.5f});
+	harness.camera().setYawPitch(180.f, -80.f);
+	harness.post().underwater = true;
+	harness.post().qualityPreset = GraphicsQualityPreset::Low;
+	const auto plain = harness.renderFrame(kTime, {});
+	harness.post().qualityPreset = GraphicsQualityPreset::High;
+	const auto floor = harness.renderFrame(kTime, {});
+	need(floor.valid() && !harness.lastNonFiniteSamples() &&
+		 visual::compareImages(plain, floor, 1).hotPixels > 10, errors,
+		 "normal-gated caustics missing on submerged floor");
+
 	// --- underside transmitted-sky direction ---------------------------------
 	// Camera just below the surface, underwater composite OFF so the raw
 	// water-pass output is inspected directly: the boundary background is
@@ -4192,6 +4211,134 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 	return 0;
 }
 
+// Production passes, deterministic voxel geometry and fixed exposure. Run last
+// so resizing the offscreen output cannot affect golden-image comparisons.
+void checkScreenSpace(VisualHarness &h)
+{
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	auto &post = h.post();
+	post.autoExposureEnabled = post.fxaaEnabled = post.godRaysEnabled = false;
+	post.bloomEnabled = false;
+	post.ssaoEnabled = true;
+	post.ssaoRadius = 1.f;
+	post.filmGrain = 0.f;
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	cam.setPosition({0.f, 206.f, 0.f});
+	cam.setYawPitch(0.f, -30.f);
+	h.buildArea(cam.getPosition(), 3);
+	for (int z = -32; z <= 32; ++z)
+	{
+		for (int x = -8; x < 10; ++x)
+			h.chunks().placeVoxel({x, 200, z}, STONE);
+		for (int y = 201; y <= 220; ++y)
+			h.chunks().placeVoxel({10, y, z}, STONE);
+	}
+	h.remeshEditedChunks();
+	auto frame = [&]() {
+		auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid screen-space probe");
+		return image;
+	};
+	for (VkExtent2D extent : {VkExtent2D{640,360}, {360,360}, {840,360}, {641,359}})
+	{
+		if (extent.width != h.extent().width || extent.height != h.extent().height)
+			h.resizeOutput(extent);
+		const auto w = extent.width;
+		const auto height = extent.height;
+		const auto sample = [=](const RgbaImage &img, unsigned y, unsigned channel) {
+			return int(img.pixels[4 * (y * w + w / 2) + channel]);
+		};
+		post.ssaoDebugView = 3;
+		const auto normals = frame();
+		// Floor +Y tilts toward +view Y, wall -X toward -view Y.
+		const int floorY = sample(normals, 3 * height / 4, 1);
+		const int wallY = sample(normals, height / 4, 1);
+		post.ssaoDebugView = 1;
+		const auto ao = frame();
+		int crease = 255;
+		for (unsigned y = height / 3; y < 2 * height / 3; ++y)
+			crease = std::min(crease, sample(ao, y, 0));
+		int plane = sample(ao, 3 * height / 4, 0);
+		std::cout << "[screen-space] " << w << "x" << height << " floor/wall G " << floorY << "/"
+				  << wallY << " plane/crease AO " << plane << "/" << crease << std::endl;
+		if (floorY < 220 || wallY > 160 || plane < 250 || crease >= plane - 3)
+			throw std::runtime_error("mirrored normal or invalid plane/crease occlusion");
+	}
+	post.ssaoDebugView = 0;
+	post.ssaoEnabled = false;
+	h.shader().fogStart = 400.f;
+	h.shader().fogEnd = 600.f;
+	h.shader().automaticAtmosphere = false;
+	h.shader().lightDirection = glm::normalize(glm::vec3(-1.f, 0.3f, 0.f));
+	cam.setPosition({-190.f, 210.f, 0.f});
+	cam.setYawPitch(0.f, 0.f);
+	// A floating slab 40 blocks toward the light casts onto the wall.
+	// Keep it above the eye ray and outside the measured receiver pixels.
+	for (int y = 213; y <= 231; ++y)
+		for (int z = -15; z <= 15; ++z)
+			h.chunks().placeVoxel({-30, y, z}, STONE);
+	h.remeshEditedChunks();
+	h.renderSettings().shadowCascadeFar = 280.f;
+	const auto shadowed = frame();
+	h.renderSettings().shadowCascadeFar = 160.f;
+	const auto clear = frame();
+	int delta = 0;
+	for (unsigned y = clear.height/2 - 4; y <= clear.height/2 + 4; ++y)
+		for (unsigned x = clear.width/2 - 4; x <= clear.width/2 + 4; ++x)
+		{
+			const auto i = 4 * (y * clear.width + x);
+			delta += int(clear.pixels[i]) - int(shadowed.pixels[i]);
+		}
+	std::cout << "[screen-space] far shadow red delta " << delta << std::endl;
+	if (delta < 81) throw std::runtime_error("missing 200-block shadow or far cutoff");
+
+	cam.setMode(CameraMode::ISOMETRIC);
+	cam.setPosition({0.f, 201.f, 0.f});
+	for (float zoom : {8.f, 64.f, 512.f})
+	{
+		cam.setIsometricZoom(zoom);
+		const auto view = cam.getViewMatrix();
+		const auto eye = view * glm::vec4(cam.renderEye(), 1);
+		const auto focus = cam.getProjectionMatrix(641, 359, 512) * view * glm::vec4(cam.getPosition(), 1);
+		if (glm::length(glm::vec3(eye)) > 0.001f || std::abs(focus.z - 0.5f) > 0.001f)
+			throw std::runtime_error("overview eye or focus clipped");
+		post.ssaoEnabled = post.underwater = post.godRaysEnabled = true;
+		post.ssaoDebugView = 3;
+		const auto overview = frame();
+		post.ssaoEnabled = post.underwater = post.godRaysEnabled = false;
+		post.ssaoDebugView = 0;
+		if (overview.pixels != frame().pixels || h.drawWork().shadowChunks || !h.drawWork().opaqueChunks)
+			throw std::runtime_error("overview fallback differs from explicit settings");
+	}
+
+	// An empty parallel view gives a constant HDR sky, so blur cannot
+	// smooth away a discontinuity in the production extract shader.
+	cam.setPosition({1500.f, 100.f, 1500.f});
+	cam.setIsometricZoom(8.f);
+	h.shader().fogColor = glm::vec3(2.f);
+	h.shader().dayFactor = 1.f;
+	h.shader().nightFactor = h.shader().sunsetFactor = 0.f;
+	post.exposure = 0.6f;
+	post.bloomEnabled = true;
+	post.bloomIntensity = 2.f;
+	frame();
+	const float lum = glm::dot(h.centerHdr(), glm::vec3(0.2126f, 0.7152f, 0.0722f));
+	auto bloom = [&](float scale) {
+		post.bloomThreshold = lum * scale;
+		const auto img = frame();
+		return int(img.pixels[4 * ((img.height / 2) * img.width + img.width / 2)]);
+	};
+	const int below = bloom(0.998f), above = bloom(1.002f), off = bloom(2.f);
+	std::cout << "[screen-space] bloom at " << lum << ": " << below << "/" << above << "/" << off << std::endl;
+	if (lum < 0.51f || below < above || below - above > 2 || above <= off)
+		throw std::runtime_error("bloom threshold step or missing contribution");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -4596,11 +4743,13 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "water_surface_terms") != onlyScenes.end();
 	const bool godrayAlignmentRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
+	const bool screenRequested =
+		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
 	const bool itemChecksRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested)
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested)
 	{
 		std::cerr << "FAIL: --scene";
 		for (const std::string &name : onlyScenes)
@@ -4615,7 +4764,7 @@ int main(int argc, char **argv)
 					 " river_steps, river_lake, river_confluence, river_mouth,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
-					 " item_rendering_checks, resize_check)\n";
+					 " item_rendering_checks, resize_check, screen_space)\n";
 		++failures;
 	}
 
@@ -4803,6 +4952,16 @@ int main(int argc, char **argv)
 		catch (const std::exception &e)
 		{
 			std::cerr << "  FAIL water-surface-terms: exception: " << e.what() << std::endl;
+			++failures;
+		}
+	}
+
+	if (onlyScenes.empty() || screenRequested)
+	{
+		try { checkScreenSpace(harness); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "FAIL screen-space: " << e.what() << std::endl;
 			++failures;
 		}
 	}

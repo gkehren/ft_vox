@@ -57,6 +57,7 @@ public:
 	/// buffers. Throws on failure (that is a test failure, not a skip). The
 	/// caller asserts no validation errors were raised by this stage.
 	void initRenderer(std::ostream &log);
+	void resizeOutput(VkExtent2D extent);
 
 	void shutdown();
 
@@ -71,6 +72,8 @@ public:
 	RenderSettings &renderSettings() { return m_renderSettings; }
 	long validationErrors() const { return m_context.validationErrorCount(); }
 	bool isValidationEnabled() const { return m_context.isValidationEnabled(); }
+	/// Center RGB after a synchronous frame with HDR readback.
+	glm::vec3 centerHdr() const;
 	/// Non-finite fp16 samples found in the HDR target during the last
 	/// renderFrame (NaN/Inf must be checked pre-tonemap: compositing
 	/// quantizes them into undefined bytes).
@@ -129,6 +132,8 @@ public:
 													  const PostProcessSettings &settings);
 
   private:
+	void allocateTargets();
+	void releaseTargets();
 	SDL_Window *m_window{nullptr};
 	VkContext m_context;
 	VkGpuProfiler m_gpu;

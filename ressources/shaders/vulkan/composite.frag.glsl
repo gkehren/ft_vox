@@ -60,22 +60,36 @@ vec3 reinhard(vec3 x)
 // Cheap animated film grain
 float filmNoise(vec2 uv, float time)
 {
-    vec2 p = uv * vec2(1280.0, 720.0) + vec2(time * 37.0, time * 19.0);
+    vec2 p = uv / pc.p2.xy + vec2(time * 37.0, time * 19.0);
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
-// View-space position from screen uv + raw depth. Same RH_ZO linearization
-// as the water pass. The negative-height production viewport maps ndc.y = +1
-// to framebuffer row 0, so the inverse projection needs the vertical mirror
-// (1 - 2*uv.y) — the earlier (uv*2-1) form reconstructed a vertically
-// mirrored world, which stayed invisible while the transport only consumed
-// path lengths, but breaks any consumer that needs the true direction or
-// height (water rework: detecting that a depth hit IS the water surface).
 vec3 underwaterViewPos(vec2 uv, float depth)
 {
-    float t = frame.projection[3][2] / (depth + frame.projection[2][2]);
-    return vec3((uv.x * 2.0 - 1.0) * t / frame.projection[0][0],
-                (1.0 - 2.0 * uv.y) * t / frame.projection[1][1], -t);
+    return viewPosAt(uv, viewDepth(depth, frame.projection), frame.projection);
+}
+
+// Gate both derivatives at silhouettes. Missing axes (including a 1px
+// extent) have no reliable normal and contribute no caustic light.
+vec3 floorDelta(ivec2 pixel, ivec2 axis, vec3 center)
+{
+    ivec2 size = textureSize(sceneDepthBuffer, 0);
+    vec3 best = vec3(0.0);
+    float limit = 0.5;
+    for (int signStep = -1; signStep <= 1; signStep += 2)
+    {
+        ivec2 q = pixel + signStep * axis;
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+        float raw = texelFetch(sceneDepthBuffer, q, 0).r;
+        if (isSkyDepth(raw)) continue;
+        vec3 delta = underwaterViewPos((vec2(q) + 0.5) / vec2(size), raw) - center;
+        if (abs(delta.z) < limit)
+        {
+            best = float(signStep) * delta;
+            limit = abs(delta.z);
+        }
+    }
+    return best;
 }
 
 void main()
@@ -227,16 +241,12 @@ void main()
                     {
                         // Unfiltered neighbor depths: interpolation across a
                         // silhouette would fabricate normals (water-pass policy).
-                        // Cross order: with the corrected reconstruction,
-                        // screen +v runs DOWNWARD in view space, so
-                        // (pU - pC) x (pR - pC) is the camera-facing normal —
-                        // a flat floor reconstructs world +Y.
-                        vec3 pR = underwaterViewPos(vUV + vec2(pc.p2.x, 0.0),
-                            texelFetch(sceneDepthBuffer, clamp(texel + ivec2(1, 0), ivec2(0), depthSize - 1), 0).r);
-                        vec3 pU = underwaterViewPos(vUV + vec2(0.0, pc.p2.y),
-                            texelFetch(sceneDepthBuffer, clamp(texel + ivec2(0, 1), ivec2(0), depthSize - 1), 0).r);
-                        vec3 nView = normalize(cross(pU - viewPos, pR - viewPos));
-                        upFactor = clamp((transpose(mat3(frame.view)) * nView).y, 0.0, 1.0);
+                        vec3 dx = floorDelta(texel, ivec2(1, 0), viewPos);
+                        vec3 dy = floorDelta(texel, ivec2(0, 1), viewPos);
+                        vec3 n = cross(dy, dx);
+                        float area = length(n);
+                        upFactor = area > 1e-12
+                            ? clamp((transpose(mat3(frame.view)) * n).y / area, 0.0, 1.0) : 0.0;
                     }
                     float occlusion = clamp(texture(ssaoBuffer, vUV).r, 0.0, 1.0);
                     float pattern = causticPattern(worldPos.xz, time);

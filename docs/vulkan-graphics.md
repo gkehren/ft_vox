@@ -177,7 +177,8 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 - **Receiver sampling is shared** by terrain and mobs through `ressources/shaders/vulkan/csm.inc.glsl` (`sampleDirectionalShadow`): footprint-scaled receiver bias + raster depth bias documented together, 12-tap Poisson rotated by a **world-stable absolute light-grid texel hash** (local shadow-map texel + the cascade's absolute grid origin `FrameUBO::cascadeGridOffsets01/2` — invariant across cascade recentering; no fixed banding), radius derived from `textureSize` (no hardcoded map size), cascade blend band preserved.
 - **Quality tier** (issue #137): `PostProcessSettings::shadowMapSize` (1024 Low/Medium, 2048 High/Cinematic presets) recreates the shadow array deferred (`WorldRenderer::applyShadowMapSize` → device idle, rebuild, rewrite receiver descriptors incl. mob sets); CLI override `--shadow-size N`. Debug visualization modes (cascade index / blend bands / texel density / receiver depth) via `ShaderParameters::shadowDebug` → `FrameUBO::visualParams.w`, read by `terrain.frag.glsl`.
 - Pipeline: `shadow.vert` / `shadow.frag` (depth-only style).
-- Caster list comes from `RenderWorldBridge::collectShadowList` (XZ radius = `RenderSettings::shadowDistance`).
+- The last split limits both view depth and XZ range. Receivers fade over its last 10%. Each following cascade includes the previous 12% blend band. RenderWorldBridge selects resident chunks in a disk of radius shadowCascadeFar swept toward the light by shadowDistance (default 160 extra blocks, capped at 320), plus chunk and filter margins. ShadowPass then culls each cascade. Light-space Z expands toward the light by 424 blocks to cover the diagonal of 320 horizontal and 256 vertical blocks plus padding. Low-sun occluders beyond the sweep and unloaded chunks are intentionally outside the budget.
+- See [Rendering V2 camera and depth checks](rendering-correctness.md) for the overview policy, evidence and cost measurements.
 
 ### OpaquePass (`Renderer/OpaquePass.*`)
 
@@ -201,7 +202,7 @@ Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light
 - `sky_radiance.inc.glsl` supplies the normalized day/sunset/night gradient and directional horizon glow to both the sky and water. Clouds/stars/discs are not part of this inexpensive fallback. Downward reflection directions are not mirrored upward.
 - High/Cinematic trace current-frame opaque color/depth (no temporal history or extra world render): 24/48 quadratic-distance steps over 40/64 world units, five bisections per candidate crossing and a 0.35 view-space-unit thickness. Hits additionally reject sky depths and silhouette-crossing bilinear neighborhoods; confidence fades at screen edges, grazing horizon directions, long rays and uncertain hits. On SSR pixels a **roughness-scaled 4-tap neighborhood blur** averages depth-validated neighbors only (invalid taps do not join the average), so failures fade to the sky fallback without black bands. Vertical faces use the sky fallback. Missing/offscreen geometry cannot be reflected.
 - Top-face classification (SSR eligibility, wave-normal masking) and the CSM receiver normal use the flat geometric face normal passed from the vertex stage — never the wave-perturbed shading normal, which oscillates with wave strength and phase and would spatially/temporally toggle SSR and shadow reception on true horizontal faces.
-- Refraction uses unfiltered reconstructed depth and validates all four texels in the bilinear color footprint. It rejects foreground samples and depth jumps, backs off distortion up to four times, and falls back to the original UV. Distortion fades at shores and screen edges.
+- Refraction uses unfiltered reconstructed depth and validates all four texels in the bilinear color footprint. It rejects foreground samples and depth jumps, backs off distortion up to four times, and falls back to an exact color texel at the original pixel. Clear depth, the underside and zero displacement bypass filtered refraction. Distortion fades at shores and screen edges.
 - Medium and above receive the shared CSM policy on top faces. Visibility modulates direct scatter and sun/moon glitter; the refracted opaque color and ambient scatter remain independent of that multiplier.
 
 #### Shared aerial perspective (`atmosphere_fog.inc.glsl`, issue #159)
@@ -261,10 +262,12 @@ full-res depth (nearest)
   -> ssao.frag (half-res): raw AO + encoded view-space normal
      target: R8G8B8A8_UNORM (r = AO, gb = normal.xy * 0.5 + 0.5, a = normal.z * 0.5 + 0.5)
   -> ssaoUpsample.frag (full-res): joint bilateral upsample (texel-exact texelFetch on the
-     four true half-res texels; depth-nearest fallback)
+     four true half-res texels, nearest compatible fallback)
      target: R8_UNORM (upsampled/denoised AO)
   -> composite.frag: b3 = final AO, b4 = raw half-res RGBA (debug views)
 ```
+
+The raw pass and upsampler use the same full-resolution pixel at index 2p + 1 for each half-resolution texel p, clamped for singleton axes. A tap outside three depth sigmas has zero weight even if it is the only sample. Sigma is 2% of absolute view Z clamped to 0.025–0.15 blocks. No compatible tap means unoccluded.
 
 - **Estimator:** per pixel, view position and a camera-facing normal are reconstructed from depth (edge-aware central differences, orientation fixed by `dot(N, normalize(P))` so it is UV/y-flip independent). Each slice builds an exact frame: `zeta = cross(dq, V)` is the **slice-plane normal** (never an elevation axis — every sample vector lies in the plane, so `dot(v, zeta) == 0`), the in-plane axes are `xi = cross(V, zeta)` (horizontal) and `eta = -V` (elevation, toward the camera). `steps` samples are marched per slice with mid-bin placement (the outermost sample never sits on the radius boundary where falloff reaches zero). For each side (+xi / −xi, each parameterized on its own axis so angles stay in [−π/2, π/2]), `N` is projected into the slice plane with magnitude `m = length(vec2(dot(N, xi), dot(N, eta)))` — slices with `m ≈ 0` (normal parallel to the slice normal) carry no Lambert weight and are skipped. For a sample horizon `h` above the tangent bound `thetaN − pi/2`, the exact Lambert-weighted occluded arc is
 

@@ -13,21 +13,25 @@ void Camera::setWindow(SDL_Window *window)
 	this->window = window;
 }
 
+glm::vec3 Camera::renderFront() const
+{
+	if (mode != CameraMode::ISOMETRIC)
+		return front;
+	const float az = glm::radians(isometricYaw);
+	const float el = glm::radians(isometricPitch);
+	return glm::normalize(glm::vec3(std::cos(az) * std::cos(el), std::sin(el), std::sin(az) * std::cos(el)));
+}
+
+glm::vec3 Camera::renderEye() const
+{
+	return mode == CameraMode::ISOMETRIC ? position - renderFront() * (isometricZoom * kIsometricEyeArmFactor)
+										 : position;
+}
+
 glm::mat4 Camera::getViewMatrix() const
 {
 	if (mode == CameraMode::ISOMETRIC)
-	{
-		// Compute a fixed look direction from the isometric yaw/pitch angles
-		glm::vec3 isoFront;
-		isoFront.x = cos(glm::radians(isometricYaw)) * cos(glm::radians(isometricPitch));
-		isoFront.y = sin(glm::radians(isometricPitch));
-		isoFront.z = sin(glm::radians(isometricYaw)) * cos(glm::radians(isometricPitch));
-		isoFront = glm::normalize(isoFront);
-
-		// Place the eye far enough behind the focal point so nothing clips
-		glm::vec3 eye = position - isoFront * (isometricZoom * kIsometricEyeArmFactor);
-		return glm::lookAt(eye, position, glm::vec3(0.0f, 1.0f, 0.0f));
-	}
+		return glm::lookAt(renderEye(), position, glm::vec3(0.f, 1.f, 0.f));
 	return glm::lookAt(position, position + front, up);
 }
 
@@ -45,7 +49,8 @@ glm::mat4 Camera::getProjectionMatrix(float screenWidth, float screenHeight, flo
 		float halfH = isometricZoom;
 		float halfW = isometricZoom * aspect;
 		// Near/far span the whole potential camera arm plus world depth
-		return glm::ortho(-halfW, halfW, -halfH, halfH, -farPlane, farPlane);
+		const float arm = halfH * kIsometricEyeArmFactor;
+		return glm::ortho(-halfW, halfW, -halfH, halfH, arm - farPlane, arm + farPlane);
 	}
 	return glm::perspective(glm::radians(80.0f), aspect, 0.1f, farPlane);
 }

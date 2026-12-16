@@ -427,7 +427,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange)
 {
 	m_time = time;
-	m_lastCamPos = camera.getPosition();
+	const bool overview = camera.getMode() == CameraMode::ISOMETRIC;
 
 	const float dayTime = params.dayTime;
 	const float sunAngle = dayTime * 6.2831853f - 1.5707963f;
@@ -441,7 +441,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	std::array<float, kCascadeCount> halfExtents{};
 	std::array<float, kCascadeCount> depthSpans{};
 	std::array<glm::ivec2, kCascadeCount> gridOffsets{};
-	shadow::buildCascadeUBOFromFront(camera.getPosition(), camera.getFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
+	shadow::buildCascadeUBOFromFront(camera.renderEye(), camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
 									0.1f, cascadeFar, aspect, shadow::kDefaultFovYDegrees, m_cascadeMatrices, splits,
 									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets);
 
@@ -451,7 +451,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.cascadeMatrix0 = m_cascadeMatrices[0];
 	ubo.cascadeMatrix1 = m_cascadeMatrices[1];
 	ubo.cascadeMatrix2 = m_cascadeMatrices[2];
-	ubo.viewPos = glm::vec4(camera.getPosition(), 1.0f);
+	ubo.viewPos = glm::vec4(camera.renderEye(), 1.0f);
 	ubo.lightDirection = glm::vec4(m_lightDir, 0.0f);
 	ubo.fogColor = glm::vec4(params.fogColor, params.automaticAtmosphere ? 1.f : 0.f);
 	ubo.fogParams = glm::vec4(params.fogStart, params.fogEnd, params.fogDensity, params.fogHeightFalloff);
@@ -485,7 +485,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y), 0.f, 0.f);
 	ubo.moonAmbient = glm::vec4(0.22f, 0.30f, 0.48f, params.moonAmbientStrength);
 	ubo.lightingParams = glm::vec4(params.blockLightScale, params.emissiveScale, params.fogBaseY,
-								underwater ? 1.0f : 0.0f);
+								underwater && !overview ? 1.0f : 0.0f);
 	ubo.waterParams = glm::vec4(params.waterWaveStrength, params.waterRefraction, params.waterSpecular,
 								params.waterFoamStrength);
 	ubo.waterSurfaceParams = glm::vec4(glm::clamp(params.waterRoughness, 0.04f, 0.35f),
@@ -550,10 +550,10 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		PROFILE_SCOPE("Post");
 		const auto *ubo = static_cast<const FrameUBO *>(m_frameUbos[frameIndex].uboMapped);
 		glm::vec4 sunClip =
-			ubo->projection * ubo->view * glm::vec4(m_lastCamPos + glm::vec3(ubo->sunDir) * 500.f, 1.f);
+			ubo->projection * ubo->view * glm::vec4(glm::vec3(ubo->sunDir), 0.f);
 		glm::vec2 sunScreen(0.5f, 0.5f);
 		float sunVisibility = 0.f;
-		if (sunClip.w > 0.f)
+		if (sunClip.w > 0.f && ubo->projection[3][3] == 0.f)
 		{
 			glm::vec3 ndc = glm::vec3(sunClip) / sunClip.w;
 			// Negative-height scene viewport: ndc.y = +1 is framebuffer row 0,
@@ -569,8 +569,16 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		// the UBO created a second source of truth that could drift. The UBO
 		// value remains the shader-side transport, not a CPU state owner.
 		if (gpu) gpu->beginPass(cmd, GpuPass::Post);
+		auto effectivePost = m_postSettings;
+		if (ubo->projection[3][3] == 1.f)
+		{
+			// A parallel overview has no single submerged observer or sun pixel.
+			effectivePost.underwater = false;
+			effectivePost.ssaoEnabled = false;
+			effectivePost.godRaysEnabled = false;
+		}
 		m_post.recordPost(cmd, targetImage, targetView, extent,
-						  frameIndex, set0, m_postSettings, sunScreen,
+						  frameIndex, set0, effectivePost, sunScreen,
 						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget);
 		if (gpu) gpu->endPass(cmd, GpuPass::Post);
 	}

@@ -13,16 +13,10 @@ void main()
     // Sharper soft-knee threshold — only bright sun / emissive peaks contribute
     float thr = max(pc.bloomThreshold, 0.5);
     float soft = thr * 0.35; // narrower knee than typical → less soft wash bloom
-    float contrib = 0.0;
-    if (lum > thr)
-        contrib = lum - thr + soft;
-    else if (lum > thr - soft)
-    {
-        float x = lum - (thr - soft);
-        contrib = (x * x) / max(4.0 * soft, 1e-4);
-    }
+    // Value and slope meet the linear branch at thr + soft.
+    float x = clamp(lum - thr + soft, 0.0, 2.0 * soft);
+    float contrib = max(lum - thr, x * x / (4.0 * soft));
 
-    // Prefer warm / sun / lava-like (high R or R+G vs B) and pure bright peaks
     float warm = max(0.0, color.r - color.b) + max(0.0, 0.5 * (color.r + color.g) - color.b);
     float warmBoost = 1.0 + clamp(warm * 1.8, 0.0, 2.5);
     // Peak channel boost for sun disk / specular spikes

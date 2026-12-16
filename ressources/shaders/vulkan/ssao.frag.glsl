@@ -69,7 +69,7 @@ layout(push_constant) uniform PC {
 // the screen borders — treat out-of-bounds taps as absent geometry instead.
 float depthAt(vec2 uv)
 {
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
         return 1.0;
     return texture(depthBuffer, uv).r;
 }
@@ -84,7 +84,10 @@ void main()
 {
     const vec2 t = pc.p0.xy; // full-res texel size in UV
 
-    float depth = texture(depthBuffer, vUV).r;
+    // Match the upsampler even when a half pixel straddles two full texels.
+    ivec2 pixel = halfDepthPixel(ivec2(gl_FragCoord.xy), textureSize(depthBuffer, 0));
+    vec2 center = (vec2(pixel) + 0.5) * t;
+    float depth = texelFetch(depthBuffer, pixel, 0).r;
     // Sky / far plane: never occluded, never an occluder.
     if (isSkyDepth(depth))
     {
@@ -92,7 +95,7 @@ void main()
         return;
     }
 
-    vec3 P = viewPosFromDepth(vUV, depth, pc.invProj);
+    vec3 P = viewPosFromDepth(center, depth, pc.invProj);
     // Reject invalid reconstructions (behind camera / explosion)
     if (P.z > -0.05 || any(isnan(P)))
     {
@@ -105,18 +108,18 @@ void main()
     // (sky / off-screen) neighbor must NOT compete in the smaller-delta pick
     // (substituting it with P would win with a fake zero delta). Selection
     // policy mirrored by lighting::ssaoPickAxisDelta (unit-tested).
-    float dRd = depthAt(vUV + vec2(t.x, 0.0));
-    float dLd = depthAt(vUV - vec2(t.x, 0.0));
-    float dUd = depthAt(vUV + vec2(0.0, t.y));
-    float dDd = depthAt(vUV - vec2(0.0, t.y));
+    float dRd = depthAt(center + vec2(t.x, 0.0));
+    float dLd = depthAt(center - vec2(t.x, 0.0));
+    float dUd = depthAt(center + vec2(0.0, t.y));
+    float dDd = depthAt(center - vec2(0.0, t.y));
     const bool validR = !isSkyDepth(dRd);
     const bool validL = !isSkyDepth(dLd);
     const bool validU = !isSkyDepth(dUd);
     const bool validD = !isSkyDepth(dDd);
-    const vec3 vpR = validR ? viewPosFromDepth(vUV + vec2(t.x, 0.0), dRd, pc.invProj) : P;
-    const vec3 vpL = validL ? viewPosFromDepth(vUV - vec2(t.x, 0.0), dLd, pc.invProj) : P;
-    const vec3 vpU = validU ? viewPosFromDepth(vUV + vec2(0.0, t.y), dUd, pc.invProj) : P;
-    const vec3 vpD = validD ? viewPosFromDepth(vUV - vec2(0.0, t.y), dDd, pc.invProj) : P;
+    const vec3 vpR = validR ? viewPosFromDepth(center + vec2(t.x, 0.0), dRd, pc.invProj) : P;
+    const vec3 vpL = validL ? viewPosFromDepth(center - vec2(t.x, 0.0), dLd, pc.invProj) : P;
+    const vec3 vpU = validU ? viewPosFromDepth(center + vec2(0.0, t.y), dUd, pc.invProj) : P;
+    const vec3 vpD = validD ? viewPosFromDepth(center - vec2(0.0, t.y), dDd, pc.invProj) : P;
 
     // Per axis: when both neighbors are valid, take the side with the
     // smaller view-z delta; a single valid side wins; with none, the axis
@@ -137,7 +140,7 @@ void main()
     else if (validD)
         dpy = P - vpD;
 
-    vec3 N = cross(dpx, dpy);
+    vec3 N = cross(dpy, dpx);
     float nLen = length(N);
     if (nLen < 1e-6)
         N = vec3(0.0, 0.0, 1.0);
@@ -149,12 +152,7 @@ void main()
     if (dot(N, normalize(P)) > 0.0)
         N = -N;
 
-    // --- Isotropic view-space radius -> UV step. GLM perspective:
-    // invProj[0][0] = aspect * tan(fovY/2) (horizontal scale),
-    // invProj[1][1] = tan(fovY/2) (vertical). A UV step o along direction
-    // a2 spans o * |z| * 2 * length(a2 * fovScale) view-meters (per-axis
-    // meters-per-UV are |z|*2*fovScale), so invert per direction to reach
-    // exactly `radius` meters on every slice.
+    // Choose directions in view XY, then project the same vector to UV.
     const vec2 fovScale = vec2(pc.invProj[0][0], pc.invProj[1][1]);
     const float viewDist = max(-P.z, 1e-4);
 
@@ -173,7 +171,7 @@ void main()
         float phi = 3.14159265 * ((float(d) + ign) / float(dirs));
         vec2 a2 = vec2(cos(phi), sin(phi));
 
-        float uvRadius = pc.p0.z / (viewDist * 2.0 * length(a2 * fovScale));
+        vec2 uvRadius = a2 * vec2(1.0, -1.0) * pc.p0.z / (viewDist * 2.0 * fovScale);
 
         // Exact slice frame. dq is the constant-depth lateral step along the
         // slice, so every sample vector v = SP - P lies in the plane
@@ -181,7 +179,7 @@ void main()
         // never serve as an elevation axis (dot(v, zeta) == 0 identically).
         // The in-plane axes are xi = cross(V, zeta) (horizontal) and
         // eta = -V (elevation, toward the camera).
-        vec3 dq = viewPosFromDepth(vUV + a2 * t, depth, pc.invProj) - P;
+        vec3 dq = vec3(a2, 0.0);
         vec3 zeta = cross(dq, V);
         float zLen = length(zeta);
         if (zLen < 1e-8)
@@ -226,11 +224,11 @@ void main()
             // Mid-bin placement: the outermost sample must not sit on the
             // radius boundary, where the distance falloff reaches zero.
             float r = (float(s) - 0.5) / float(steps);
-            vec2 off = a2 * uvRadius * r;
+            vec2 off = uvRadius * r;
 
             // + side
             {
-                vec2 suv = vUV + off;
+                vec2 suv = center + off;
                 float sd = depthAt(suv);
                 if (!isSkyDepth(sd)) // sky / off-screen samples never occlude
                 {
@@ -258,7 +256,7 @@ void main()
             // - side (mirrored: measured on the -xi axis so the angle stays
             // in [-pi/2, pi/2] instead of wrapping through +/-pi)
             {
-                vec2 suv = vUV - off;
+                vec2 suv = center - off;
                 float sd = depthAt(suv);
                 if (!isSkyDepth(sd))
                 {

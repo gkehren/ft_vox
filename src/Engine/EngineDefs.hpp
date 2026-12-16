@@ -125,7 +125,7 @@ struct RenderSettings
 	// radius without invalidating their render meshes. 0 disables the
 	// dedicated path (caches then only populate during real mesh builds).
 	int lightCachePerSec{96};
-	// Shadow casters within this XZ radius (blocks). Caps shadow pass cost.
+	// Extra horizontal caster reach toward the light beyond the receiver disk.
 	float shadowDistance{160.f};
 	/// Cascade far plane used for CSM split distances (view-space).
 	float shadowCascadeFar{280.f};

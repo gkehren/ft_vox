@@ -16,6 +16,33 @@ namespace shadow
 {
 
 inline constexpr int kCascadeCount = 3;
+// A caster can reach the receiver from one world height above and up
+// to the UI limit horizontally. Budget the diagonal plus filtering room.
+inline constexpr float kMaxCasterReach = 320.f;
+inline constexpr float kLightDepthPad = 424.f;
+
+// Minkowski sum of the receiver disk and a bounded segment toward the sun.
+// Include the chunk circumradius plus a PCF margin in the broad phase.
+struct CasterFootprint
+{
+	glm::vec2 axis;
+	float reach;
+	float radius;
+
+	CasterFootprint(glm::vec3 light, float farSplit, float extra, float chunkSize)
+		: axis(light.x, light.z), reach(std::clamp(extra, 0.f, kMaxCasterReach)),
+		  radius(std::max(farSplit, 64.f) + 0.708f * chunkSize + 16.f)
+	{
+		axis /= std::max(glm::length(axis), 1e-6f);
+	}
+
+	bool contains(glm::vec2 offset) const
+	{
+		const auto delta = offset - axis * std::clamp(glm::dot(offset, axis), 0.f, reach);
+		return glm::dot(delta, delta) <= radius * radius;
+	}
+};
+
 inline constexpr float kCascadeLambda = 0.65f;
 inline constexpr float kDefaultFovYDegrees = 80.0f;
 inline constexpr float kCascadeBlendFraction = 0.12f; // soft blend band as fraction of split gap
@@ -137,7 +164,7 @@ inline CascadeBounds computeFrustumSliceCascade(const glm::vec3 &camPos, const g
 	float radius = 0.f;
 	for (const auto &c : corners)
 		radius = std::max(radius, glm::length(c - sphereCenter));
-	radius += 4.f; // filter-radius margin
+	radius += std::max(4.f, radius * 24.f / float(std::max(1u, shadowMapResolution))); // filter-radius margin
 
 	const float texel = (2.f * radius) / static_cast<float>(std::max(1u, shadowMapResolution));
 
@@ -155,7 +182,7 @@ inline CascadeBounds computeFrustumSliceCascade(const glm::vec3 &camPos, const g
 	// Light view: eye on the *sun side* of the anchor. lightDir is "toward
 	// the sun" (same as terrain.frag N·L), so the light arrives from +dir.
 	// (anchor - dir put the camera on the anti-sun side → inverted self-shadow.)
-	const float pullBack = 500.f;
+	const float pullBack = radius + kLightDepthPad + 16.f;
 	out.lightView = glm::lookAt(worldAnchor + dir * pullBack, worldAnchor, lightUp);
 	out.halfExtentX = radius;
 	out.halfExtentY = radius;
@@ -170,9 +197,9 @@ inline CascadeBounds computeFrustumSliceCascade(const glm::vec3 &camPos, const g
 		minZ = std::min(minZ, z);
 		maxZ = std::max(maxZ, z);
 	}
-	const float zPad = (maxZ - minZ) * 0.5f + 80.f;
-	minZ -= zPad;
-	maxZ += 16.f;
+	// RH light view looks down -Z. Casters toward the sun increase Z.
+	minZ -= 16.f;
+	maxZ += kLightDepthPad;
 
 	// GLM RH lookAt: view looks down -Z, so scene points have negative eye Z.
 	// glm::ortho(zNear, zFar) expects positive distances (maps eye.z ∈ [-zFar,-zNear]).
@@ -223,7 +250,9 @@ inline void buildCascadeUBO(const glm::vec3 &camPos, const glm::vec3 &front, con
 			(*outDepthSpans)[i] = std::max(b.zFar - b.zNear, 1.0f);
 		if (outGridOffsets)
 			(*outGridOffsets)[i] = b.gridOffset;
-		prev = splits[i];
+		// Include the entire blend band sampled from the preceding split.
+		const float start = i == 0 ? nearPlane : splits[i - 1];
+		prev = splits[i] - kCascadeBlendFraction * (splits[i] - start);
 	}
 	outSplits = glm::vec4(splits[0], splits[1], splits[2], static_cast<float>(kCascadeCount));
 }

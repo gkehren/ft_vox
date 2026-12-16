@@ -7,7 +7,7 @@
 // The four TRUE half-res texels straddling the output pixel are combined
 // (texelFetch — no sampler filtering, so each tap is exactly one texel)
 // with a joint bilateral weight: bilinear spatial weight x depth weight
-// (10% relative view-depth sigma, view-space meters via invProj, sampled at
+// (bounded view-depth sigma, view-space meters via invProj, sampled at
 // each tap's texel CENTER so depth and AO describe the same surface patch).
 // Sky taps get zero weight.
 //
@@ -44,7 +44,7 @@ void main()
         return;
     }
     float zvC = viewPosFromDepth(vUV, zc, pc.invProj).z;
-    const float depthSigma = max(0.1 * abs(zvC), 1e-3); // 10% relative view-depth sigma (meters)
+    const float depthSigma = clamp(0.02 * abs(zvC), 0.025, 0.15); // bounded view-depth sigma (meters)
 
     // Continuous half-res texel coordinate (textureSize — not
     // 2/resolution — so odd full-res sizes are handled exactly). The four
@@ -57,7 +57,6 @@ void main()
     float wAcc = 0.0;
     float bestAo = 1.0;
     float bestDepthDiff = 3.4e38;
-    bool haveBest = false;
 
     for (int dy = 0; dy < 2; ++dy)
     {
@@ -71,18 +70,19 @@ void main()
 
             // Representative full-res depth at this half-res texel's CENTER,
             // so the depth weight and the fetched AO describe the same patch.
-            vec2 centerUV = (vec2(tc) + 0.5) / halfSize;
-            float td = texture(depthBuffer, centerUV).r;
+            ivec2 pixel = halfDepthPixel(tc, textureSize(depthBuffer, 0));
+            vec2 centerUV = (vec2(pixel) + 0.5) * pc.p0.xy;
+            float td = texelFetch(depthBuffer, pixel, 0).r;
 
             float w = 0.0;
             if (!isSkyDepth(td)) // sky tap -> weight 0
             {
                 float tapZ = viewPosFromDepth(centerUV, td, pc.invProj).z;
                 float depthDiff = abs(tapZ - zvC);
+                if (depthDiff >= 3.0 * depthSigma) continue;
                 w = spatial * exp(-depthDiff / depthSigma);
-                if (!haveBest || depthDiff < bestDepthDiff)
+                if (depthDiff < bestDepthDiff)
                 {
-                    haveBest = true;
                     bestDepthDiff = depthDiff;
                     bestAo = tap.r;
                 }
@@ -93,13 +93,9 @@ void main()
         }
     }
 
-    // Degenerate neighborhoods (all depth weights underflowed): use the
-    // depth-nearest valid tap ONLY if it is genuinely depth-compatible with
-    // the pixel (within 3 sigma); otherwise stay unoccluded. Falling back to
-    // a mere "non-sky" tap would paint background AO onto thin foreground —
-    // exactly the halo this pass exists to prevent.
-    bool depthCompatible = haveBest && bestDepthDiff < 3.0 * depthSigma;
-    float ao = wAcc > 1e-4 ? aoAcc / wAcc : (depthCompatible ? bestAo : 1.0);
+    // Only compatible taps entered the reduction. With none, bestAo
+    // remains white and a thin foreground never inherits background AO.
+    float ao = wAcc > 1e-4 ? aoAcc / wAcc : bestAo;
 
     outColor = vec4(ao); // R8 target: only r is stored
 }
