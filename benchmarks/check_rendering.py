@@ -38,6 +38,10 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
 def metadata(path, partial):
     manifest = path.with_name(path.stem + "_manifest.json")
     require(manifest.is_file(), f"missing manifest {manifest}")
@@ -49,18 +53,37 @@ def metadata(path, partial):
     require(m["extent"] in ([1920, 1080], [2560, 1440], [3440, 1440]), "invalid extent")
     if m["schema"] == 0:
         require(m["matrix"] == 1 and m["intervals"] == 1, "invalid historical contract")
+        require(set(m["sources"]) == set(SCENES), "historical source map incomplete")
         return m, SCENES
     require(set(m) == set(REQUIRED), f"manifest fields changed: {set(m) ^ set(REQUIRED)}")
     require(m["matrix"] == 2 and m["samples"] == 200 and m["warmup"] == 30, "invalid protocol")
     require(m["tiers"] in ([0, 1, 2, 3], [3, 2, 1, 0]), "invalid preset order")
     require(not m["partial"] or partial, "targeted campaign requires --partial")
-    require(m["campaign"] and m["views"], "empty campaign")
+    for key in ("dirty", "validation", "partial", "save_images"):
+        require(type(m[key]) is bool, f"invalid {key}")
+    for key in ("campaign", "engine", "harness", "built", "build", "os", "gpu", "pack",
+                "profiling", "submission", "present", "percentile", "readback"):
+        require(isinstance(m[key], str) and m[key].strip(), f"missing {key}")
+    for key in ("driver", "vendor", "device", "format", "generator", "pack_crc32", "frames_in_flight"):
+        require(type(m[key]) is int and m[key] >= 0, f"invalid {key}")
+    require(m["views"], "empty campaign")
     names = []
     for view in m["views"]:
         require(set(view) == set(VIEW), f"missing or unknown view field in {view.get('scene')}")
         require(len(view["eye"]) == 3 and len(view["fog"]) == 8 and len(view["distance"]) == 4,
                 f"{view['scene']}: malformed workload")
-        require(isinstance(view["graphics"], dict) and view["graphics"], "missing graphics settings")
+        graphics = view["graphics"]
+        require(isinstance(graphics, dict) and
+                {"shadowMapSize", "autoExposureEnabled", "ssaoEnabled", "fxaaEnabled"} <= graphics.keys(),
+                "missing graphics settings")
+        for field in ("yaw", "pitch", "fov", "time", "day", "exposure"):
+            require(number(view[field]), f"invalid {field}")
+        for field in ("eye", "fog", "distance"):
+            require(all(map(number, view[field])), f"invalid {field}")
+        for field in ("seed", "tier", "radius", "water_draws"):
+            require(type(view[field]) is int, f"invalid {field}")
+        require(view["fixture"] and type(view["underwater"]) is bool, "invalid fixture")
+        require(all(type(v) is bool or number(v) for v in view["graphics"].values()), "invalid graphics")
         if view["scene"] not in names:
             names.append(view["scene"])
     expected = [s for s in MATRICES[2] if not m["partial"] or s in names]
