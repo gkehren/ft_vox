@@ -118,14 +118,19 @@ limits. Direct solo startup runs from main entry to the first successful
 unpaused terrain presentation. This is measured separately from the
 streaming flight and has no numerical Phase A threshold.
 
-## Phase J final verification (generator 11)
+## Phase J verification (generator 11) — historical record
 
-The full budget table above was re-measured on the final generator. Detail,
-method and per-seed numbers: [World Generation v4 — final sign-off](../worldgen-v4-final.md#7-performance-and-resources-against-the-phase-a-budgets).
+**The budget table above is the source of truth for the caps and is unchanged. The
+numbers in this section are the Phase J record, produced before the validated revision
+`a087248`; they are kept for the v3 → v4 narrative and are superseded by the
+re-measurements in
+[World Generation v4 — final sign-off](../worldgen-v4-final.md#7-performance-and-resources-against-the-phase-a-budgets)
+(§7.1 CPU re-run on the frozen revision with raw JSON under
+`docs/benchmarks/worldgen-v4-cpu/`, §7.2 in-game campaign).**
 
-**CPU (`test_terrain --analyze-perf`, medians of seeds 1337 / 42 / 863251)**
+**CPU (`test_terrain --analyze-perf`, medians of seeds 1337 / 42 / 863251, Phase J)**
 
-| Metric | v3 | v11 | Soft / hard | Verdict |
+| Metric | v3 | v11 (Phase J) | Soft / hard | Verdict then |
 | --- | ---: | ---: | --- | --- |
 | Chunk cold / warm p50 | 1.48 / 1.40 ms | 1.68 / 1.63 ms | 1.85 / 1.75 (soft), 2.25 / 2.10 (hard) | pass |
 | Dispersed p95 / p99 | 1.87 / 2.26 ms | 2.76 / 3.21 ms | 2.50 / 3.00 (soft), 3.10 / 3.75 (hard) | **soft overrun**, hard pass |
@@ -138,11 +143,15 @@ method and per-seed numbers: [World Generation v4 — final sign-off](../worldge
 | Peak RSS | 15.56 MiB | 16.61 MiB | — | +6.7 % |
 
 `fallbackPixels == 0` on every map iteration, so the tiled soft overrun never
-degrades the map — it only misses the tighter target.
+degrades the map — it only misses the tighter target. **Re-measured on `a087248`:
+the tiled map is now 1,053.5 / 1,030.8 ms (+10.9 % / +8.5 % over the soft cap, one seed
+above the hard cap), the dispersed soft overrun is gone, and the other cases stay
+inside their budgets.** See §7.1 and issue
+[#378](https://github.com/gkehren/ft_vox/issues/378).
 
-**In-game (`ft_vox --benchmark 15`)**
+**In-game (`ft_vox --benchmark 15`, Phase J)**
 
-| Metric (3-seed median) | v3 | v11 | Soft / hard | Verdict |
+| Metric (3-seed median) | v3 | v11 (Phase J) | Soft / hard | Verdict then |
 | --- | ---: | ---: | --- | --- |
 | Frame avg | 2.50 ms | 1.52 ms | — | −39 % |
 | Frame p95 / p99 | 5.83 / 9.95 ms | 3.19 / 3.85 ms | 7.50 / 12.50 (soft), 9.00 / 15.00 (hard) | pass |

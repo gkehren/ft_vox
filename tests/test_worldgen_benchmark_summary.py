@@ -201,6 +201,26 @@ class IdentityTests(unittest.TestCase):
             self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
                            lambda t: t.replace("Revision: 658f948f3b70", "Revision: 0000000"))
 
+    def test_gpu_without_samples_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("samples=8150 avgMs=", "samples=0 avgMs="))
+
+    def test_terrain_jobs_without_population_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("TerrainGen  n=", "TerrainGen  n=0 //"))
+
+    def test_mesh_jobs_without_population_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("MeshBuild   n=", "MeshBuild   n=0 //"))
+
+    def test_report_without_frames_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("Measured: 15.0021s  Frames: 8152", "Measured: 15.0021s  Frames: 0"))
+
     def test_measured_duration_drives_the_normalisation(self) -> None:
         report = load()[0]
         table = bs.table_geometry([report])
@@ -274,7 +294,9 @@ class LodTests(unittest.TestCase):
         self.assertEqual(lod["jobs"], 118_041)
         self.assertAlmostEqual(lod["worker_total_ms"], 1932.391, places=3)
         self.assertEqual(lod["passes_with_lod"], [7, 8, 10, 11, 12])
-        self.assertEqual(lod["contract_passes_without_lod"], [1, 2, 3, 4, 5, 6, 9])
+        # Only the contract passes are meant: 4 is a 1024 switch, 9 initial load.
+        self.assertEqual(lod["contract_passes_without_lod"], [1, 2, 3, 5, 6])
+        self.assertEqual(lod["passes_without_lod"], [1, 2, 3, 4, 5, 6, 9])
 
     def test_per_pass_lod_cost(self) -> None:
         reports = {r.pass_id: r for r in load()}
@@ -341,6 +363,30 @@ class DocumentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             problems = bs.verify_document(self.reports, self._copy(tmp, drop))
         self.assertTrue(any("lod" in p for p in problems))
+
+    def test_inverted_markers_are_rejected(self) -> None:
+        def invert(text: str) -> str:
+            begin = bs.BLOCK_BEGIN.format(name="lod")
+            end = bs.BLOCK_END.format(name="lod")
+            return text.replace(begin, "@KEEP@").replace(end, begin).replace("@KEEP@", end)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._copy(tmp, invert)
+            with self.assertRaises(bs.ReportError):
+                bs.update_document(self.reports, target)
+            self.assertEqual(bs.verify_document(self.reports, target)[0][:9], "document:")
+
+    def test_duplicated_marker_is_rejected_without_writing(self) -> None:
+        def duplicate(text: str) -> str:
+            begin = bs.BLOCK_BEGIN.format(name="gaps")
+            return text.replace(begin, begin + chr(10) + begin)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._copy(tmp, duplicate)
+            before = target.read_text(encoding="utf-8")
+            with self.assertRaises(bs.ReportError):
+                bs.update_document(self.reports, target)
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
 
     def test_update_document_restores_a_perturbed_block(self) -> None:
         def corrupt(text: str) -> str:

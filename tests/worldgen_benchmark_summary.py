@@ -174,6 +174,8 @@ def parse_report(path: Path) -> PassReport:
     report_seed, report_duration, report_warmup = (int(report_seed), int(report_duration),
                                                    int(report_warmup))
     report.measured_s = float(measured)
+    if report.measured_s <= 0.0:
+        raise ReportError(f"{stem}: measured duration is {report.measured_s}s")
 
     view = _match(r"^Viewport: (\d+)x(\d+)  ViewDist: (\d+)  FrontBias: ([\d.]+)  "
                   r"VSync: (\w+)  PresentMode: (\w+)$",
@@ -224,6 +226,8 @@ def parse_report(path: Path) -> PassReport:
 
 
     m["frames"] = _int(r"Frames: (\d+)", text, "Frames", stem)
+    if m["frames"] == 0:
+        raise ReportError(f"{stem}: no frame was measured")
     m["frame_avg"] = _float(r"^  avg ([\d.]+)  min", text, "frame avg", stem)
     m["frame_max"] = _float(r"^  avg [\d.]+  min [\d.]+  max ([\d.]+)", text, "frame max", stem)
     m["frame_p50"] = _float(r"^  p50 ([\d.]+)  p95", text, "frame p50", stem)
@@ -232,13 +236,23 @@ def parse_report(path: Path) -> PassReport:
     m["frames_over_33"] = _int(r">33\.3ms: (\d+)", text, "frames >33.3ms", stem)
     m["streaming_ms"] = _float(r"^  Streaming ([\d.]+)", text, "Streaming", stem)
 
+    m["terrain_jobs"] = _int(r"TerrainGen  n=(\d+)", text, "TerrainGen jobs", stem)
     m["terrain_gen"] = _float(r"TerrainGen  n=\d+  avgMs=([\d.]+)", text, "TerrainGen", stem)
+    m["mesh_jobs"] = _int(r"MeshBuild   n=(\d+)", text, "MeshBuild jobs", stem)
     m["mesh_build"] = _float(r"MeshBuild   n=\d+  avgMs=([\d.]+)", text, "MeshBuild", stem)
+    if m["terrain_jobs"] == 0 or m["mesh_jobs"] == 0:
+        raise ReportError(f"{stem}: TerrainGen/n={m['terrain_jobs']} "
+                          f"MeshBuild/n={m['mesh_jobs']} — a mean without a population "
+                          f"cannot support a budget verdict")
     report.lod_jobs = _int(r"MeshLOD     n=(\d+)", text, "MeshLOD jobs", stem)
     report.lod_avg_ms = _float(r"MeshLOD     n=\d+  avgMs=([\d.]+)", text, "MeshLOD avg", stem)
     report.lod_total_ms = _float(r"MeshLOD     n=\d+  avgMs=[\d.]+  totalMs=([\d.]+)", text, "MeshLOD total", stem)
     m["mesh_lod_stage_total_ms"] = _float(r"^  mesh\.LOD n=\d+ totalMs=([\d.]+)", text, "mesh.LOD stage", stem)
 
+    m["gpu_samples"] = _int(r"  samples=(\d+) avgMs=", text, "GPU samples", stem)
+    if m["gpu_samples"] == 0:
+        raise ReportError(f"{stem}: GPU samples=0 — a mean without a population "
+                          f"cannot support a budget verdict")
     m["gpu_avg"] = _float(r"  samples=\d+ avgMs=([\d.]+)", text, "GPU avg", stem)
     m["gpu_p95"] = _float(r"  p95Ms=([\d.]+) p99Ms", text, "GPU p95", stem)
     m["gpu_p99"] = _float(r"  p95Ms=[\d.]+ p99Ms=([\d.]+)", text, "GPU p99", stem)
@@ -510,47 +524,89 @@ def render_blocks(reports: list[PassReport]) -> dict[str, str]:
     return {name: builder(reports) for name, (_, builder) in TABLES.items()}
 
 
+def marker_ranges(text: str) -> dict[str, tuple[int, int]]:
+    """Locate every generated block; reject a document whose markers are unusable."""
+    ranges: dict[str, tuple[int, int]] = {}
+    for name in TABLES:
+        begin = BLOCK_BEGIN.format(name=name)
+        end = BLOCK_END.format(name=name)
+        if text.count(begin) != 1 or text.count(end) != 1:
+            raise ReportError(f"document: markers for '{name}' must appear exactly once")
+        start = text.index(begin) + len(begin)
+        stop = text.index(end)
+        if stop < start:
+            raise ReportError(f"document: end marker of '{name}' precedes its begin marker")
+        ranges[name] = (start, stop)
+    ordered = sorted(ranges.items(), key=lambda item: item[1][0])
+    for (name_a, (_, stop_a)), (name_b, (start_b, _)) in zip(ordered, ordered[1:]):
+        if start_b < stop_a:
+            raise ReportError(f"document: blocks '{name_a}' and '{name_b}' overlap")
+    return ranges
+
+
+def marker_ranges(text: str) -> dict[str, tuple[int, int]]:
+    """Locate every generated block; reject a document whose markers are unusable."""
+    ranges: dict[str, tuple[int, int]] = {}
+    for name in TABLES:
+        begin = BLOCK_BEGIN.format(name=name)
+        end = BLOCK_END.format(name=name)
+        if text.count(begin) != 1 or text.count(end) != 1:
+            raise ReportError(f"document: markers for '{name}' must appear exactly once")
+        start = text.index(begin) + len(begin)
+        stop = text.index(end)
+        if stop < start:
+            raise ReportError(f"document: end marker of '{name}' precedes its begin marker")
+        ranges[name] = (start, stop)
+    ordered = sorted(ranges.items(), key=lambda item: item[1][0])
+    for (name_a, (_, stop_a)), (name_b, (start_b, _)) in zip(ordered, ordered[1:]):
+        if start_b < stop_a:
+            raise ReportError(f"document: blocks '{name_a}' and '{name_b}' overlap")
+    return ranges
+
+
 def extract_block(document: str, name: str) -> str:
     begin = BLOCK_BEGIN.format(name=name)
     end = BLOCK_END.format(name=name)
     if document.count(begin) != 1 or document.count(end) != 1:
         raise ReportError(f"document: markers for '{name}' must appear exactly once")
     start = document.index(begin) + len(begin)
-    return document[start:document.index(end)].strip("\n")
+    stop = document.index(end)
+    if stop < start:
+        raise ReportError(f"document: end marker of '{name}' precedes its begin marker")
+    return document[start:stop].strip("\n")
 
 
 def verify_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
     """Compare every generated block published in `path` with the reports."""
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    try:
+        marker_ranges(text)
+    except ReportError as exc:
+        return [str(exc)]
     problems = []
     for name, block in render_blocks(reports).items():
-        try:
-            published = extract_block(text, name)
-        except ReportError as exc:
-            problems.append(str(exc))
-            continue
+        published = extract_block(text, name)
         if published.strip() != block.strip():
             problems.append(f"{path.name}: block '{name}' does not match the raw reports")
     return problems
 
 
 def update_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
-    """Rewrite every marked block in `path`; returns the names actually updated."""
+    """Rewrite every marked block in `path`.
+
+    The document is validated first: a missing, duplicated, inverted or
+    overlapping marker raises before anything is written.
+    """
     raw = path.read_text(encoding="utf-8")
     newline = "\r\n" if "\r\n" in raw else "\n"
     text = raw.replace("\r\n", "\n")
-    updated = []
-    for name, block in render_blocks(reports).items():
-        begin = BLOCK_BEGIN.format(name=name)
-        end = BLOCK_END.format(name=name)
-        if text.count(begin) != 1 or text.count(end) != 1:
-            continue
-        start = text.index(begin) + len(begin)
-        stop = text.index(end)
-        text = text[:start] + "\n" + block.strip("\n") + "\n" + text[stop:]
-        updated.append(name)
+    ranges = marker_ranges(text)
+    blocks = render_blocks(reports)
+    for name in sorted(ranges, key=lambda item: ranges[item][0], reverse=True):
+        start, stop = ranges[name]
+        text = text[:start] + "\n" + blocks[name].strip("\n") + "\n" + text[stop:]
     path.write_text(text.replace("\n", newline), encoding="utf-8", newline="")
-    return updated
+    return sorted(blocks)
 
 
 def summarize(reports: list[PassReport]) -> dict[str, object]:
@@ -563,7 +619,9 @@ def summarize(reports: list[PassReport]) -> dict[str, object]:
             "jobs": sum(r.lod_jobs for r in lods),
             "worker_total_ms": round(sum(r.lod_total_ms for r in lods), 3),
             "avg_ms_per_job": round(sum(r.lod_total_ms for r in lods) / sum(r.lod_jobs for r in lods), 7) if lods else 0.0,
-            "contract_passes_without_lod": [r.pass_id for r in reports if not r.lod_jobs],
+            "contract_passes_without_lod": [r.pass_id for r in reports
+                                            if r.scenario == CONTRACT and not r.lod_jobs],
+            "passes_without_lod": [r.pass_id for r in reports if not r.lod_jobs],
         },
         "verdicts": {
             f"P{r.pass_id}": {metric: contract_verdict(r, metric) for metric in BUDGETS}
@@ -591,7 +649,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.update_doc:
-        updated = update_document(reports, args.doc)
+        try:
+            updated = update_document(reports, args.doc)
+        except ReportError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            print("nothing was written", file=sys.stderr)
+            return 2
         print(f"updated {len(updated)} block(s) in {args.doc}: {', '.join(sorted(updated))}")
         return 0
 

@@ -18,7 +18,7 @@ untouched; the references here are the ones committed at `6db6387`.
 | `scenes/<scene>/diff.png` | The harness difference image. |
 | `scenes/<scene>/metrics.txt` | `mean_abs`, `rms`, `max_abs`, `hot_pixels`/`ratio`, `verdict` — the numbers the comparison used. |
 | `scenes/<scene>/errors.txt` | Every error string the scene produced, in order. |
-| `scenes.csv` | One row per scene: classification, basis, **failure kind**, invariant-error count, the metrics, and the first 16 hex digits of the `expected`/`actual` SHA-256. |
+| `scenes.csv` | One row per scene: observed mismatch, **unverified cause**, scene function, invariant result, approval state, the metrics, and the first 16 hex digits of the `expected`/`actual` SHA-256. |
 
 Total ≈ 30 MB (31 scenes × 5 files). That is the point: these are the original
 artefacts, at 640×360, not a recipe to regenerate them.
@@ -34,7 +34,7 @@ The harness fails a scene for two different reasons, and they are not equivalent
 
 **All 31 scenes fail on the reference comparison only**: every `errors.txt` in this
 directory contains a single `reference mismatch` line and nothing else, which
-`scenes.csv` encodes as `failure_kind = reference_comparison_only` and
+`scenes.csv` encodes as `observed = reference_mismatch`, `invariants = PASS` and
 `invariant_errors = 0`. No scene in the suite reports a broken invariant, and the
 non-golden checks that run alongside (`resize-check`, `item-rendering-checks`,
 `underwater-optics`, `underwater-exposure`, `water-surface-terms`, `godray-alignment`,
@@ -86,16 +86,32 @@ fixture and a per-commit shader A/B, which the harness does not offer today. Unt
 a run exists, the honest statement is "terrain change and/or renderer change", and the
 maintainer's visual review decides whether the new image is acceptable.
 
+## How the rows are classified
+
+An earlier version of this README called 30 scenes `EXPECTED_TERRAIN_CHANGE`. That is
+withdrawn: it named a **cause** the available evidence cannot establish. The columns in
+`scenes.csv` now separate four independent axes, and no row claims more than it can
+prove.
+
+| Column | Values here | Meaning |
+| --- | --- | --- |
+| `observed` | `reference_mismatch` × 31 | What the run reported. |
+| `cause` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` × 31 | The reference predates `d7682d9` and `07c6063`, so neither terrain nor renderer can be excluded. `cause_note` records a plausible mechanism where one exists. |
+| `function` | `PRESERVED` × 30, `LOST` × 1 | Whether the frame still exercises the feature the scene exists for. `cave_basin` does not. |
+| `invariants` / `invariant_errors` | `PASS` × 31 / `0` × 31 | No functional invariant fired; `errors.txt` holds one `reference mismatch` line per scene and nothing else. |
+| `approval` | `PENDING_APPROVAL` × 31 | No reference is approved, regenerated or blessed here. |
+
+No scene is called a rendering regression — nothing broken is visible in the 31 frames —
+and no scene is called a terrain change either, for the same reason. Both statements
+would need the controlled experiment described above.
+
 ## The three scenes that were investigated
 
-| Scene | Finding | Classification |
-| --- | --- | --- |
-| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, faint surface line above, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the scene was framed on, so the trees left the frame; the red-channel loss follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `EXPECTED_TERRAIN_CHANGE` — the scene still shows the surface from below, but the anchor should be re-chosen. |
-| `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function the scene exists for is still exercised. | `EXPECTED_TERRAIN_CHANGE` |
-| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0` any sky-lit surface saturates: 19.5 % of pixels are above luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `STALE_REFERENCE_FUNCTION_LOST` — a new golden would bless a frame that no longer tests the feature; the anchor has to be re-chosen first. |
-
-`POTENTIAL_RENDERING_REGRESSION` stays at **0** for these three: nothing shows a broken
-frame, a missing water surface or a black screen, and no invariant fired.
+| Scene | Finding (observation) | Function | Cause |
+| --- | --- | --- | --- |
+| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, faint surface line above, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the scene was framed on, so the trees left the frame; the red-channel loss follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `PRESERVED` (surface from below still visible) | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
+| `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function the scene exists for is still exercised. | `PRESERVED` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
+| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0` any sky-lit surface saturates: 19.5 % of pixels are above luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` — a new golden would bless a frame that no longer tests the feature; re-anchor first. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
 
 ## Regenerating the references (not done, needs approval)
 

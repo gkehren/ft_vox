@@ -27,7 +27,7 @@ evidence instead of being presented as equally fresh:
 | --- | --- |
 | `DEMONSTRATED` | Requirement backed by evidence produced on the validated revision: the analyzer fixtures, the gate verdicts, the §6.1 v11 recapture and exploration samples, the §7.2.1 benchmark repetitions, the §9 suites. |
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
-| `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1), the §7.2 benchmark campaign (Phase J), the Phase J CPU numbers (§7.1). It supports the phase narrative and is **not** evidence about version 11. |
+| `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
 | `PENDING_APPROVAL` | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the settled-regime GPU and arena overruns (§7.2.2), the visual sign-off (§6.2) and the deferrals (§10.2). |
 | `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved. **None is recorded in this report**: every open one stays `PENDING_APPROVAL` until the maintainer decides. |
@@ -733,8 +733,9 @@ needed to read them):
   **every error string the scene produced**;
 - `sheets/sheet1.png` … `sheet4.png` — the four composite review sheets for a quick
   visual pass;
-- `scenes.csv` — per scene: classification, basis, failure kind, invariant-error count,
-  metrics and the SHA-256 prefix of `expected.png` / `actual.png`;
+- `scenes.csv` — per scene: the observed mismatch, the unverified cause, the scene
+  function, the invariant result, the approval state, the metrics and the SHA-256
+  prefix of `expected.png` / `actual.png`;
 - `README.md` — run mode, renderer provenance, reproduction and regeneration procedures.
 
 | Item | Value |
@@ -744,31 +745,40 @@ needed to read them):
 | Determinism | A rerun of the three investigated scenes reproduced `actual.png` and `diff.png` bit-identically (SHA-256 equal) and printed the same metrics |
 | Failure kind | **All 31 fail on the reference comparison only**: each `errors.txt` holds a single `reference mismatch` line, so `invariant_errors = 0` for every scene. The scene invariants and the non-golden checks of the same run (`resize-check`, `item-rendering-checks`, `underwater-optics`, `underwater-exposure`, `water-surface-terms`, `godray-alignment`, `auto-exposure-*`) all pass. |
 
-| Classification | Scenes | Meaning |
-| --- | ---: | --- |
-| `EXPECTED_TERRAIN_CHANGE` | 30 | The actual frame shows different terrain under the fixed camera (different biome, relief, hydrology or cavity), with no shading artefact attributable to the renderer. 28 from the review sheets, 2 investigated at full resolution. |
-| `STALE_REFERENCE_FUNCTION_LOST` | 1 | `cave_basin`: the frame changed *and* no longer exercises the feature the scene exists for, so regenerating the golden would bless a test that tests nothing. |
-| `POTENTIAL_RENDERING_REGRESSION` | 0 | No black frame, no missing water, no broken post chain was visible in any of the 31 actual images. |
-| `UNDETERMINED` | 0 | The three previously undetermined scenes are resolved below; the remaining uncertainty is the renderer window described above, which applies to all of them. |
+The previous taxonomy called 30 scenes `EXPECTED_TERRAIN_CHANGE`. That is withdrawn:
+it named a **cause** the available evidence cannot establish. Cause, function,
+invariants and approval are now four separate axes, and no scene carries a cause
+stronger than "unverified".
+
+| Axis | Result | Meaning |
+| --- | --- | --- |
+| Cause of the mismatch | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` — **31 / 31** | The reference predates two renderer commits, so neither terrain nor renderer can be excluded. `scenes.csv` records this token for every row, with a `cause_note` where a mechanism is plausible (the two underwater anchors, the `cave_basin` cavity). |
+| Scene function | `PRESERVED` 30 · `LOST` 1 (`cave_basin`) | Whether the frame still exercises what the scene exists to test. `cave_basin` does not: an open cavity plus a fixed exposure of 6.0 saturates the frame. |
+| Scene invariants | `PASS` 31 · `FAIL` 0 | Every `errors.txt` holds one `reference mismatch` line and nothing else: no functional invariant fired, and the non-golden checks of the run all pass. |
+| Approval | `PENDING_APPROVAL` — **31 / 31** | No reference is approved, regenerated or blessed by this report. |
+
+`POTENTIAL_RENDERING_REGRESSION` is **not** claimed to be zero as a finding: no
+rendering artefact is *visible* in the 31 frames, which is weaker than a clearance.
+No scene is called a terrain change either, for the same reason.
 
 **The three scenes that were open in the previous round**, now re-run and inspected at
 full resolution:
 
-| Scene | Finding | Classification |
-| --- | --- | --- |
-| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, the surface visible from below, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the frame was built on, so the trees left the frame; the red-channel loss (mean R 86.7 → 38.1) follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `EXPECTED_TERRAIN_CHANGE` — the surface-from-below function survives, the anchor should be re-chosen. |
-| `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function is still exercised. | `EXPECTED_TERRAIN_CHANGE` |
-| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `STALE_REFERENCE_FUNCTION_LOST` — re-anchor before regenerating. |
+| Scene | Finding (observation) | Function | Cause |
+| --- | --- | --- | --- |
+| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, the surface visible from below, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the frame was built on, so the trees left the frame; the red-channel loss (mean R 86.7 → 38.1) follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `PRESERVED` — surface from below still visible; the anchor should be re-chosen. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (anchor geometry and water optics both changed) |
+| `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function is still exercised. | `PRESERVED` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
+| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` — re-anchor before any regeneration. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (cavity geometry and the `ChunkLighting` skylight fix are both in the window) |
 
-**What this section does not say.** It does not clear the renderer. Regenerating the
-references would **not** settle it either: rendering the current revision and comparing
-it against a reference taken from the same revision measures reproducibility, not
-causality. Separating terrain from shading needs a controlled experiment — old geometry
+**What this section does not say.** It does not clear the renderer, and it does not
+certify a terrain change. Regenerating the references would **not** settle it either:
+rendering the current revision and comparing it against a reference taken from the same
+revision measures reproducibility, not causality. Separating terrain from shading needs a controlled experiment — old geometry
 through new shaders, or a per-commit shader A/B on a fixed terrain fixture — which the
 harness does not offer today. Until such a run exists, every row stays "terrain
-change and/or renderer change". This section does not accept the 30
-terrain classifications either — they are visual judgements on 640×360 composites, and
-the maintainer decides whether any of them is a disqualifying defect.
+change and/or renderer change". It does not accept any of the 31 scenes: the
+visual judgement behind each row is a reading of a 640×360 composite, and the maintainer
+decides whether the scene is acceptable, needs re-anchoring, or hides a renderer defect.
 
 **Regeneration procedure, once approved** (not executed here): re-anchor `cave_basin`
 (and ideally `underwater`) so the scene exercises its feature again, then run
@@ -843,32 +853,54 @@ Two evidence states share this section and are labelled per subsection:
 
 | Subsection | State | Why |
 | --- | --- | --- |
-| §7.1 CPU | `HISTORICAL` | Phase J `test_terrain --analyze-perf` medians, produced before the validated revision |
+| §7.1 CPU | `DEMONSTRATED` | `test_terrain --analyze-perf` re-run on `a087248`, three seeds, raw JSON committed under `docs/benchmarks/worldgen-v4-cpu/` |
 | §7.2 In-game table | `HISTORICAL` | the Phase J `ft_vox --benchmark 15` campaign, kept as the v3 → v4 record |
 | §7.2.1–§7.2.4 | `DEMONSTRATED` | twelve passes re-run on `a087248`, raw reports committed verbatim |
 
-### 7.1 CPU (`test_terrain --analyze-perf`, medians of 3 seeds, nearest-rank)
+### 7.1 CPU (`test_terrain --analyze-perf`, medians of 3 seeds, nearest-rank) — re-measured on `a087248`
 
-| Case | v3 baseline | v4 | Soft / hard budget | Verdict |
-| --- | ---: | ---: | --- | --- |
-| Chunk cold p50 | 1.48 ms | 1.68 ms | 1.85 / 2.25 | pass |
-| Chunk warm p50 | 1.40 ms | 1.63 ms | 1.75 / 2.10 | pass |
-| Dispersed p95 / p99 | 1.87 / 2.26 ms | 2.76 / 3.21 ms | 2.50 / 3.00 (soft), 3.10 / 3.75 (hard) | soft overrun, hard pass |
-| Point `getBiomeAt` warm p50 / p95 | 3.5 / 4.2 µs | 4.4 / 6.2 µs | 6.0 / 8.0 (soft), 10 / 15 (hard) | pass |
-| Point cold p95 | 58.7 µs | 57.6 µs | 90 / 150 µs | pass |
-| Dense biome map p95 | 9.8 ms | 12.16 ms | 16 / 25 ms | pass |
-| Tiled map (zoom 0.10) p95 | 710.8 / 684.8 ms | 963.7 / 983.2 ms | 950 (soft), 1,250 (hard) | soft overrun (+1.4 %), hard pass |
-| Worker caches per worker | 52 KiB | 78,604 B | 256 / 512 KiB | pass |
-| UI dense scratch cap | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | pass |
-| Analyzer peak RSS | 15.56 MiB | 16.61 MiB | — | +6.7 % |
-| `fallbackPixels` in every map run | 0 | 0 | 0 | pass |
+Raw reports: [`docs/benchmarks/worldgen-v4-cpu/`](benchmarks/worldgen-v4-cpu/)
+(three JSON reports plus the console capture of each seed, commands and environment in
+the README there). Budgets are the Phase A ones, unchanged.
 
-Per-chunk stage profile (seed 1337, 256 chunks): `noise2D` 0.147, aquifer 0.054,
-erosion 0.015, base 3D 0.150, spaghetti 0.019, cavern 0.010, voxel fill 0.420,
-ore 0.041, decoration 0.027, vegetation 0.089, border 0.186 ms → **1.559 ms/chunk**
-(v3 1.48 ms, +5 %). The two soft overruns (dispersed p95/p99, tiled map) have been
-carried since Phase E and are accepted tradeoffs: both stay inside the hard caps and
-`fallbackPixels` is zero, i.e. the UI map still completes rather than degrading.
+| Case | v3 baseline | v11 on `a087248` (median) | Per-seed spread | Soft / hard | Verdict |
+| --- | ---: | ---: | --- | --- | --- |
+| Chunk cold p50 | 1.48 ms | 1.74 ms | 1.47–2.05 | 1.85 / 2.25 | `PASS` (+17.6 % vs v3, 6 % margin) |
+| Chunk warm p50 | 1.40 ms | 1.65 ms | 1.45–1.99 | 1.75 / 2.10 | `PASS` (+17.9 %, 6 % margin) |
+| Dispersed p95 / p99 | 1.87 / 2.26 ms | 2.45 / 2.93 ms | p95 2.24–2.94, p99 2.63–3.39 | 2.50 / 3.10 (soft), 3.00 / 3.75 (hard) | `PASS`, 2 % margin on p95 |
+| Point `getBiomeAt` warm p50 / p95 | 3.5 / 4.2 µs | 4.40 / 5.80 µs | 4.4 / 5.2–5.9 | 6.0 / 8.0 (soft), 10 / 15 (hard) | `PASS`, 3 % margin on p95 |
+| Point cold p95 | 58.7 µs | 50.8 µs | 46.1–52.9 | 90 / 150 | `PASS` (−13 %) |
+| Dense biome map p95, cold / warm | 9.8 / — ms | 12.97 / 11.16 ms | cold 12.79–17.42, warm 10.21–12.20 | 16 / 25 | `PASS` on the median; seed 42 cold (17.42) is above the soft cap, below the hard cap |
+| Tiled map zoom 0.10 p95, cold / warm | 710.8 / 684.8 ms | **1,053.5 / 1,030.8 ms** | cold 1,043.8–1,070.6, warm 1,019.0–1,275.8 | 950 (soft), 1,250 (hard) | **`SOFT_CAP_EXCEEDED`** (+10.9 % / +8.5 %); seed 42 warm (1,275.8) **crosses the hard cap** |
+| Worker caches per worker | 52 KiB | 78,604 B (76.8 KiB) | constant | 256 / 512 KiB | `PASS` |
+| UI dense scratch cap | 10.16 MiB | 10,650,240 B (10.16 MiB) | constant | 14 / 16 MiB | `PASS` |
+| Analyzer peak RSS | 15.56 MiB | 16.66 MiB | 16.61–16.66 | — | +7.0 % |
+| `fallbackPixels` in every map run | 0 | 0 | 0 | 0 | `PASS` |
+
+Per-chunk stage profile (seed 1337, 256 chunks): `noise2D` 0.139, aquifer 0.051,
+erosion 0.014, base 3D 0.141, spaghetti 0.017, cavern 0.009, voxel fill 0.376,
+ore 0.038, decoration 0.025, vegetation 0.083, border 0.173 ms → **1.432 ms/chunk**
+(v3 1.48 ms, −3.3 %).
+
+What this re-measurement changes, and what it does not:
+
+- **The Phase J CPU numbers are superseded.** They were produced before the validated
+  revision and are no longer quoted as current anywhere in this report.
+- **Most budgets are met, with thin margins.** Chunk cold/warm, point warm p95 and
+  dispersed p95 sit 2–6 % below their soft caps while the same cases move by ±10–15 %
+  between runs on this machine (seed 1337 was measured twice and its cold p50 moved
+  from 1.54 to 1.74 ms). "Inside the budget" here means "inside it on this run", not
+  "comfortably inside it".
+- **The dispersed soft overrun of Phase J is gone** (2.45 / 2.93 ms against
+  2.50 / 3.10), while the **tiled biome map got worse**: 1,053.5 / 1,030.8 ms against a
+  950 ms soft cap, and seed 42's warm run reaches 1,275.8 ms, above the 1,250 ms hard
+  cap. The Phase J record had this case at +1.4 % over the soft cap. This is the one
+  CPU item that needs a decision (§10, item 12, [#378](https://github.com/gkehren/ft_vox/issues/378)): it is a rendering/UI cost, not a
+  generator cost — the generator stages are all inside their budgets — and the map still
+  completes (`fallbackPixels = 0`), so it degrades quality/headroom rather than
+  correctness.
+- **Memory is unchanged** (worker caches, dense scratch cap), and `fallbackPixels` is
+  zero on every map case.
 
 ### 7.2 In-game (`ft_vox --benchmark 15`, 1920×1080, view 512, VSync off, IMMEDIATE) — historical Phase J campaign
 
@@ -1221,7 +1253,7 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
 **82 passed, 2 skipped, 1 failed of 85** (143 s wall). One test was added by this
 review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
-identity checks and the `§7.2` tables against the twelve raw reports (44 tests).
+identity and population checks and the `§7.2` tables against the twelve raw reports (50 tests).
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
@@ -1257,7 +1289,7 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 44/44 OK — 12 passes, 118,041 LOD jobs, report identity, every published `§7.2` block regenerated and verified |
+| `python tests/test_worldgen_benchmark_summary.py` | 50/50 OK — 12 passes, 118,041 LOD jobs, report identity and sample populations, every published `§7.2` block regenerated and verified |
 | `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
@@ -1331,6 +1363,12 @@ here, and that is recorded as a limitation rather than claimed.
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
     engine changes since the v3 capture; only §7.1 isolates worldgen cost.
+12. **Tiled biome map over its soft budget** (§7.1) — `map_biome_256_zoom0.10_tiled`
+    measures 1,053.5 ms cold / 1,030.8 ms warm p95 against a 950 ms soft cap, and seed
+    42's warm run (1,275.8 ms) crosses the 1,250 ms hard cap. The generator stages are
+    inside their budgets and `fallbackPixels` stays 0, so this is a UI map cost, not a
+    worldgen cost. Tracked as [#378](https://github.com/gkehren/ft_vox/issues/378);
+    fixing it or re-basing the budget is a maintainer decision.
 
 ### 10.1 The ten relaxed thresholds — decision sheet
 
@@ -1363,11 +1401,14 @@ is a metric-level tradeoff whose follow-up would restore the original bar.
 | **Demonstrated** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
 | **Deviation to accept or reject** | the 10 rows of §10.1 |
 | **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) |
-| **Blocking** | the human six-axis visual verdict (§6.2, **WG-J7**), and the `VisualRegression` goldens until that verdict approves them |
+| **Blocking** | three closure conditions, none of which is a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**); (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4); (3) the three official flythrough routes of §6.5, `NOT_EXECUTED` as of this revision. The CPU micro-benchmark campaign that was the fourth condition is **done** (§7.1, re-measured on `a087248`); its one budget question — the tiled biome map — is a decision item, not an unmeasured requirement |
 
 The gate and this table must agree: `Numeric gate: PASS` with
 `Closure contract: NOT satisfied` is the expected state until the deviations and the
-deferrals are decided and the human verdict exists. Nothing in this report upgrades a
+deferrals are decided and the four blocking conditions above are met. They are
+**requirements**, not options: §10.4 asks the maintainer *who* runs the flythroughs and
+*when*, not whether they may be skipped. A waiver of any of them would have to be an
+explicit `APPROVED_DEVIATION`, recorded here, and none is recorded. Nothing in this report upgrades a
 deferral to a demonstration.
 
 ### 10.3 Phase G measurements deferred to Phase J
@@ -1377,7 +1418,7 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 | Deferral | Status | Evidence / gap |
 | --- | --- | --- |
 | Standalone v8 vs v9 mesh throughput and vertex/index buffers on dense forest windows | **partially covered** | No v8/v9 binary exists in the tree any more; the *absolute* v11 cost is measured instead: MeshBuild 1.93–2.06 ms/job in the contract regime and 4.80–4.89 M cumulative opaque vertices per measured second on seed 42 vs 1.58–1.66 M on 1337 and 863251 (§7.2.1, §7.2.3). A true v8-vs-v9 replay needs both historical commits rebuilt and is **not reproducible from the current tree** — recorded, not inferred. **No replay is proposed**: v9 is two versions behind the released generator, so the absolute v11 number is the one that can inform a decision; rebuilding the pair would cost a full harness run for a comparison that no longer gates anything. |
-| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) is measurable, and 512 is only available as the engine default: there is no `--view-distance` flag, so pinning 512 explicitly and running 256 or 1024 statically would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, queue drained): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
+| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) is measurable, and 512 is only available as the engine default: there is no `--view-distance` flag, so pinning 512 explicitly and running 256 or 1024 statically would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, 0–10 pending loads at the end rather than a fully drained queue): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
 | Full cross-version comparative visual calibration across the integrated biome suites | **partially covered** | The v11 recapture (§6.1) gives the integrated suites on the final generator; the cross-version comparison exists only as the historical galleries, labelled by landscape type, and needs the human pass (§6.2) to be scored. |
 
 ### 10.4 Decision requested from the maintainer
@@ -1385,18 +1426,19 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 One block, in this order: (1) accept or reject the ten thresholds of §10.1, naming
 the two identity rows separately; (2) approve or reject the four deferrals of §10.2,
 now tracked as #369 (WG-J4), #370 (WG-J5), #371 (WG-J8) and #372 (WG-J9) with their
-expected outcomes and acceptance criteria; (3) rule on the performance item of §7.2.2:
+expected outcomes and acceptance criteria; (3) rule on the tiled biome map of §7.1 — fix it (#378) or re-base its soft budget —
+and on the performance item of §7.2.2:
 the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms) and the
 arena hard cap (754 vs 400 MB) while the contract-regime window stays inside the GPU
 caps and only exceeds the 300 MB soft cap — choose between keeping the budgets and
 scheduling the renderer work, or accepting a quantified derogation for seed 42 (no
 threshold is changed either way), and decide whether the multi-distance / LOD
 instrumentation of #374 is enough to close the Phase G item or needs its own round;
-(4) score the six axes of §6.2 on the v11 captures, decide whether the three official
-flythrough routes of §6.5 have to be executed before closure, and decide whether the 31
-stale `VisualRegression` goldens may be regenerated — including the re-anchoring of
-`cave_basin` — in which case that regeneration lands as its own commit after the
-approval; (5) confirm the validated SHA `a087248` is the one to close on. Until (1)–(4)
+(4) score the six axes of §6.2 on the v11 captures, name who runs the three official
+flythrough routes of §6.5 and when (they are required for closure, not optional), and
+decide whether the 31 stale `VisualRegression` goldens may be regenerated — including
+the re-anchoring of `cave_basin` — in which case that regeneration lands as its own
+commit after the approval; (5) confirm the validated SHA `a087248` is the one to close on. Until (1)–(4)
 are answered, #348 stays open and this report intentionally does not say the contract is
 satisfied.
 
