@@ -110,7 +110,11 @@ checks AO isolation and exercises a partial pack with an authored map and a
 return to the bundled atlas. With outdoor ambient disabled, the AO on/off
 probe measures the maximum delta on tagged lava and the 99.9th percentile
 on diffuse pixels, excluding FXAA at material boundaries. Both were 0 LSB
-on the Windows Vulkan reference machine.
+on the Windows Vulkan reference machine. That probe cannot isolate the lava
+branch of the composite tag gate, because outdoor ambient is exactly the
+term lava sees reduced: with it disabled, lava has no diffuse left for SSAO
+to subtract and would stay stable even without the tag. A shader source
+contract pins `kSurfaceLava` in the gate instead.
 
 ```powershell
 $env:FT_VOX_VALIDATION = "1"
@@ -140,27 +144,75 @@ all four tiers with 30 warmup and 200 measured frames. The compared captures
 match fixture checksums, cameras, visible draw counts, index counts and settings.
 These are offscreen samples with no readback in the measured interval.
 
-| Resolution | High preset scene | Phase C GPU frame p50 / p95 / p99 (ms) | Phase D GPU frame p50 / p95 / p99 (ms) |
-| --- | --- | --- | --- |
-| 1920×1080 | Forest (3-pair median) | 1.424 / 1.715 / 2.001 | 1.502 / 2.027 / 2.254 |
-| 1920×1080 | Dry (3-pair median) | 1.097 / 1.533 / 1.731 | 1.166 / 1.611 / 1.967 |
-| 1920×1080 | Midnight | 0.652 / 0.660 / 0.667 | 0.649 / 0.658 / 0.659 |
-| 1920×1080 | Cave lava | 0.765 / 0.778 / 0.781 | 0.809 / 0.816 / 0.820 |
-| 2560×1440 | Forest | 1.943 / 1.961 / 2.210 | 2.092 / 2.351 / 2.430 |
-| 2560×1440 | Dry | 1.508 / 1.519 / 1.752 | 1.626 / 1.807 / 1.891 |
-| 3440×1440 | Forest | 2.453 / 2.487 / 2.717 | 2.665 / 2.928 / 3.002 |
-| 3440×1440 | Dry | 1.896 / 1.912 / 2.143 | 2.063 / 2.270 / 2.340 |
+GPU Frame **p50 is the only timing gate** quoted here. The repeatability study in
+[the Rendering V2 contract](rendering-v2.md#measurement-contract-and-review-budgets)
+measured 54 p95 and 30 p99 flags across 84 cases on re-runs of a single build,
+and concluded that no single-run p95/p99 gate is justified. The p95 and p99
+columns stay in this table and in the CSV for tail inspection, not as pass/fail.
 
-The measured VMA device-local allocation delta was 16.98 MiB, 30.11 MiB and
-40.42 MiB respectively. The baseline checker flagged the 16 MiB allocation
-margin at all three extents. At High ultrawide, the forest median increased
-0.212 ms, with 0.119 ms in Opaque and 0.086 ms in Post. The first 1080p
-forest candidate had a p99 of 5.736 ms. The two alternating reruns measured
-2.254 and 2.209 ms. The CSV retains all runs, including the initial spike.
-QHD and ultrawide use one pair each. The matched captures
-cover fixed-camera recording and GPU cost. Live streaming and cross-platform
-GPU cost still need measurement, and the memory increase needs maintainer
-acceptance or a lower-cost attachment. The memory figures above measure the
-original comparison. The review moved the small detail buffer to
-device-preferred memory without changing the diffuse attachment or its
-8-byte-per-pixel cost.
+| Resolution | High preset scene | Phase C p50 / p95 / p99 (ms) | Phase D p50 / p95 / p99 (ms) | p50 delta, bound ≤ 10 % |
+| --- | --- | --- | --- | --- |
+| 1920×1080 | Forest (3-pair median) | 1.424 / 1.715 / 2.001 | 1.502 / 2.027 / 2.254 | pass, +5.5 %, bound 1.566 |
+| 1920×1080 | Dry (3-pair median) | 1.097 / 1.533 / 1.731 | 1.166 / 1.611 / 1.967 | pass, +6.3 %, bound 1.207 |
+| 1920×1080 | Midnight | 0.652 / 0.660 / 0.667 | 0.649 / 0.658 / 0.659 | pass, −0.5 %, bound 0.752 |
+| 1920×1080 | Cave lava | 0.765 / 0.778 / 0.781 | 0.809 / 0.816 / 0.820 | pass, +5.8 %, bound 0.865 |
+| 2560×1440 | Forest | 1.943 / 1.961 / 2.210 | 2.092 / 2.351 / 2.430 | pass, +7.7 %, bound 2.137 |
+| 2560×1440 | Dry | 1.508 / 1.519 / 1.752 | 1.626 / 1.807 / 1.891 | pass, +7.8 %, bound 1.659 |
+| 3440×1440 | Forest | 2.453 / 2.487 / 2.717 | 2.665 / 2.928 / 3.002 | pass, +8.6 %, bound 2.698 |
+| 3440×1440 | Dry | 1.896 / 1.912 / 2.143 | 2.063 / 2.270 / 2.340 | pass, +8.8 %, bound 2.086 |
+
+Every p50 above passes. The 1080p forest and dry rows are medians of three
+pairs; the remaining rows are single-pair samples and carry that caveat. One
+case outside the table does not pass: ultrawide Dry at tier 1 measured
+1.533 → 1.705 ms against a bound of 1.686 ms, a 1.1 % overshoot on a **single
+pair**. The contract requires three alternating pairs before a p50 flag is
+attributable to the patch, and that repeat is outstanding rather than waived.
+
+The added cost is bandwidth, not shading. The attachment writes 8 bytes per
+pixel in the opaque pass and reads them again in composite, so per-frame traffic
+is 16 bytes per pixel: 33.2 MB at 1080p and 79.3 MB at 3440×1440. The measured
++0.078 ms and +0.212 ms imply an effective 425 GB/s and 374 GB/s. Cost therefore
+scales with resolution and no shader optimisation removes it; only bytes per
+pixel or display resolution do. At High ultrawide the 0.212 ms splits into
+0.119 ms in Opaque and 0.086 ms in Post. The first 1080p forest candidate had a
+p99 of 5.736 ms; the two alternating reruns measured 2.254 and 2.209 ms, and the
+CSV retains all runs including that spike. QHD and ultrawide use one pair each.
+The matched captures cover fixed-camera recording and GPU cost. Live streaming
+and cross-platform GPU cost still need measurement.
+
+### Accepted allocation overrun
+
+The VMA device-local delta was 16.98 MiB, 30.11 MiB and 40.42 MiB, which crosses
+the 16 MiB delta margin at every measured extent. That is an explicit reviewer
+exception under
+[the measurement contract](rendering-v2.md#measurement-contract-and-review-budgets),
+not a passing gate.
+
+| Field | Value |
+| --- | --- |
+| Scene | all 12 paired captures: forest, dry, midnight and water_cave_lava |
+| Preset | tiers 0–3 at 1920×1080, 2560×1440 and 3440×1440 |
+| Metric | VMA device-local allocations, `local_bytes` |
+| Before → after | 559.2 → 576.2 MiB, 636.3 → 666.4 MiB, 698.2 → 738.6 MiB (+16.98 / +30.11 / +40.42 MiB) |
+| Visible benefit | Exact separation of vertex and screen-space occlusion on sky and ground diffuse, with direct light, specular, emission and air in-scatter excluded from both masks; borne out by the matched gallery comparison and the tagged AO probe |
+| Fallback | Phase C at `2c417ae`: negative HDR alpha for lava, vertex AO folded into albedo, SSAO on all composed HDR |
+| Owner | @gkehren |
+| Follow-up | Half-resolution RGBA16F diffuse-plus-visibility attachment with a bilateral upsample; to be filed before merge |
+
+Render targets, summed from the formats in `PostStack::createTargets`:
+
+| Extent | Before | After | Growth | Share of total device-local |
+| --- | --- | --- | --- | --- |
+| 1920×1080 | 63.3 MiB | 79.1 MiB | +25 % | +3.0 % |
+| 2560×1440 | 112.5 MiB | 140.6 MiB | +25 % | +4.7 % |
+| 3440×1440 | 151.2 MiB | 189.0 MiB | +25 % | +5.8 % |
+
+Every extent stays under the 256 MiB render-target ceiling, with 67 MiB of
+headroom at ultrawide. A cheaper attachment is rejected here rather than
+deferred silently. Full-resolution RGBA8 would still cross the delta margin at
+3440×1440 at 18.9 MiB and would band in the dark ambient the term exists to
+darken. A half-resolution attachment would move a new tag-boundary bleeding risk
+into the exact feature under review, because the composite still classifies the
+surface tag at full resolution. The memory figures above measure the original
+comparison; the review moved the small detail buffer to device-preferred memory
+without changing the diffuse attachment or its 8-byte-per-pixel cost.

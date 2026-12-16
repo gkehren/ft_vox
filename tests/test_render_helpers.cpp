@@ -1051,6 +1051,14 @@ int main()
                         surfaceLighting.find("applyAtmosphereFog") == std::string::npos ||
                         surfaceLighting.find("airTransmittedContribution(visibleDiffuse, fog)") == std::string::npos)
                         ok = fail("surface lighting must evaluate the shared atmosphere contract");
+                    // The composite applies SSAO through the surface tag. Lava contributes a
+                    // reduced diffuse term, so the gate must list it. The material probe cannot
+                    // reach that branch: with outdoor ambient disabled lava has no diffuse left
+                    // to subtract, so a removed lava tag would pass it silently.
+                    const std::string composite = readSource("composite.frag.glsl");
+                    if (composite.find("surfaceTag == kSurfaceDiffuse") == std::string::npos ||
+                        composite.find("surfaceTag == kSurfaceLava") == std::string::npos)
+                        ok = fail("composite must apply SSAO to diffuse and lava surface tags");
                     for (const char *family : {"terrain", "water", "mob", "item"})
                     {
                         const std::string filename = std::string(family) + ".frag.glsl";
