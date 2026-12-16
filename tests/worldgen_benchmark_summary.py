@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import statistics
 import sys
@@ -574,23 +575,73 @@ CPU_CASES: tuple[CpuCase, ...] = (
             "memory:biome_region_dense_scratch_cap"),
     CpuCase("peak_rss", "Analyzer process peak RSS", "15.56 MiB", "MiB", None, None,
             "memory:process_peak_rss", scope=CPU_REFERENCE),
+    # `region_stats` is where the Phase A §2.3 map protocol aggregates `denseTiles`,
+    # `fallbackPixels` and `peakScratchBytes`; all eight map cases carry them.
+    CpuCase("fallback_pixels", "Map fallback pixels (all map cases, total)", "0", "count",
+            0.0, 0.0, "region:fallback_pixels_total:sum"),
+    CpuCase("dense_tiles", "Map dense tiles emitted (all map cases, total)", "—", "count",
+            None, None, "region:dense_tiles_total:sum", scope=CPU_REFERENCE),
+    CpuCase("peak_scratch", "Peak map scratch (max over map cases)", "—", "MiB",
+            None, None, "region:peak_scratch_bytes:max", scope=CPU_REFERENCE),
 )
 
 CPU_UNIT_LABEL = {"ms/chunk": "ms/chunk", "us/query": "µs/query", "ms/map": "ms/map",
                   "KiB": "KiB", "MiB": "MiB"}
 CPU_BYTE_UNIT = {"KiB": 1024.0, "MiB": 1048576.0}
 #: Smallest population each statistic may be quoted from.
-CPU_MIN_SAMPLES = {"p50": 20, "p95": 20, "p99": 20}
+#: The `--analyze-perf` defaults the Phase A protocol fixes. A report built with any
+#: other workload is a different campaign and cannot be compared with the budgets.
+CPU_CONFIG = {
+    "chunk_grid": 16,
+    "dispersed_stride": 31,
+    "micro_chunk_samples": 100,
+    "point_samples": 500,
+    "map_iterations": 20,
+    "map_size": 256,
+}
+#: Samples each case family must carry, from the protocol, per statistic.
+CPU_EXPECTED_SAMPLES = {
+    "micro_chunk": {"p50": 100, "p95": 100, "p99": 100},
+    "micro_point": {"p50": 500, "p95": 500, "p99": 500},
+    "stream": {"p50": 256, "p95": 256, "p99": 256},
+    "map": {"p50": 20, "p95": 20, "p99": 20},
+}
+#: A p99 from fewer samples than this is not a percentile: the protocol flags it
+#: `p99_representative = false`, and no row may quote it.
+CPU_P99_MIN_SAMPLES = 100
+#: Region counters the map cases must report, and how they aggregate.
+CPU_REGION_KEYS = {
+    "fallback_pixels_total": "sum",
+    "dense_tiles_total": "sum",
+    "peak_scratch_bytes": "max",
+}
+
+
+def _case_family(case_id: str) -> str:
+    for family in ("micro_chunk", "micro_point", "stream", "map"):
+        if case_id.startswith(family + "_") or case_id.startswith(family):
+            return family
+    raise ReportError(f"case '{case_id}' belongs to no known family")
+
+
+def _finite(value: object, label: str, stem: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ReportError(f"{stem}: {label} is {value!r}, not a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ReportError(f"{stem}: {label} is {number!r}, not a finite number")
+    return number
 
 
 @dataclass
 class CpuReport:
-    """One `--analyze-perf` JSON report, with its identity already checked."""
+    """One `--analyze-perf` JSON report, with its identity and workload checked."""
 
     seed: int
     path: Path
     cases: dict[str, dict]
     memory: dict[str, int]
+    config: dict[str, int]
 
     def statistic(self, spec: CpuCase) -> float:
         """Read one budget row, in the unit the Phase A table prints."""
@@ -598,10 +649,44 @@ class CpuReport:
             key = spec.source.split(":", 1)[1]
             if key not in self.memory:
                 raise ReportError(f"{self.path.name}: memory counter '{key}' is missing")
-            value = float(self.memory[key])
+            value = _finite(self.memory[key], f"memory counter '{key}'", self.path.name)
             if value <= 0:
                 raise ReportError(f"{self.path.name}: memory counter '{key}' is {value}")
             return value / CPU_BYTE_UNIT.get(spec.unit, 1.0)
+        if spec.source.startswith("region:"):
+            return self._region_counter(spec)
+        return self._case_statistic(spec)
+
+    def _region_counter(self, spec: CpuCase) -> float:
+        _, key, aggregate = spec.source.split(":", 2)
+        if key not in CPU_REGION_KEYS or aggregate != CPU_REGION_KEYS[key]:
+            raise ReportError(f"{spec.source}: unknown region counter or aggregation")
+        values: list[float] = []
+        for case_id, case in self.cases.items():
+            if _case_family(case_id) != "map":
+                continue
+            stats = case.get("region_stats")
+            if not isinstance(stats, dict) or key not in stats:
+                raise ReportError(f"{self.path.name}: map case '{case_id}' has no "
+                                  f"'region_stats.{key}'")
+            values.append(_finite(stats[key], f"region_stats.{key} of '{case_id}'",
+                                  self.path.name))
+            if not case.get("failed_calls") == 0:
+                raise ReportError(f"{self.path.name}: map case '{case_id}' reports "
+                                  f"failed_calls={case.get('failed_calls')}")
+        if not values:
+            raise ReportError(f"{self.path.name}: no map case carries region statistics")
+        total = max(values) if aggregate == "max" else float(sum(values))
+        if key == "dense_tiles_total":
+            if total <= 0:
+                raise ReportError(f"{self.path.name}: no dense tile was emitted — the map "
+                                  f"cases are empty")
+            return total
+        if key == "fallback_pixels_total" and total < 0:
+            raise ReportError(f"{self.path.name}: negative {key} ({total})")
+        return total / CPU_BYTE_UNIT.get(spec.unit, 1.0)
+
+    def _case_statistic(self, spec: CpuCase) -> float:
         case = self.cases.get(spec.source)
         if case is None:
             raise ReportError(f"{self.path.name}: case '{spec.source}' is missing")
@@ -609,17 +694,41 @@ class CpuReport:
         if unit != spec.unit:
             raise ReportError(f"{self.path.name}: case '{spec.source}' reports {unit!r}, "
                               f"expected {spec.unit!r}")
+        failed = case.get("failed_calls")
+        if failed != 0:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' reports "
+                              f"failed_calls={failed!r}, expected 0")
         stats = case.get("stats") or {}
         count = int(stats.get("count", 0))
-        if count < CPU_MIN_SAMPLES.get(spec.stat, 1):
-            raise ReportError(f"{self.path.name}: case '{spec.source}' has {count} sample(s) "
-                              f"behind {spec.stat} — not a population")
-        if spec.stat in ("p95", "p99") and not case.get(f"{spec.stat}_representative", True):
-            raise ReportError(f"{self.path.name}: case '{spec.source}' marks {spec.stat} "
-                              f"as not representative")
+        family = _case_family(spec.source)
+        expected = CPU_EXPECTED_SAMPLES[family].get(spec.stat)
+        if expected is not None and count != expected:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' holds {count} sample(s), "
+                              f"the protocol fixes {expected}")
+        if spec.stat == "p99" and count < CPU_P99_MIN_SAMPLES:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' quotes a p99 from "
+                              f"{count} sample(s) — below the {CPU_P99_MIN_SAMPLES} the "
+                              f"protocol needs for a percentile")
+        if spec.stat in ("p95", "p99"):
+            flag = case.get(f"{spec.stat}_representative")
+            if flag is None:
+                raise ReportError(f"{self.path.name}: case '{spec.source}' has no "
+                                  f"'{spec.stat}_representative' flag")
+            if flag is not True:
+                raise ReportError(f"{self.path.name}: case '{spec.source}' marks {spec.stat} "
+                                  f"as not representative")
         if spec.stat not in stats:
             raise ReportError(f"{self.path.name}: case '{spec.source}' has no {spec.stat}")
-        return float(stats[spec.stat])
+        value = _finite(stats[spec.stat], f"{spec.stat} of '{spec.source}'", self.path.name)
+        if spec.unit == "count":
+            if value < 0:
+                raise ReportError(f"{self.path.name}: case '{spec.source}' has a negative "
+                                  f"{spec.stat} ({value})")
+            return value
+        if value <= 0:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' measures {value} "
+                              f"{spec.unit} — not a usable measurement")
+        return value
 
 
 def load_cpu_reports(directory: Path = CPU_DIR) -> dict[int, CpuReport]:
@@ -633,20 +742,38 @@ def load_cpu_reports(directory: Path = CPU_DIR) -> dict[int, CpuReport]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise ReportError(f"{path.name}: {exc}") from exc
-        if int(data.get("seed", -1)) != seed:
-            raise ReportError(f"{path.name}: declares seed {data.get('seed')}, expected {seed}")
-        if int(data.get("generator_version", -1)) != CPU_GENERATOR_VERSION:
-            raise ReportError(f"{path.name}: generator {data.get('generator_version')}, "
+        if not isinstance(data, dict):
+            raise ReportError(f"{path.name}: the report is not an object")
+        if data.get("seed") != seed:
+            raise ReportError(f"{path.name}: declares seed {data.get('seed')!r}, expected {seed}")
+        if data.get("generator_version") != CPU_GENERATOR_VERSION:
+            raise ReportError(f"{path.name}: generator {data.get('generator_version')!r}, "
                               f"expected {CPU_GENERATOR_VERSION}")
-        if int(data.get("schema_version", -1)) != CPU_SCHEMA_VERSION:
-            raise ReportError(f"{path.name}: schema {data.get('schema_version')}, "
+        if data.get("schema_version") != CPU_SCHEMA_VERSION:
+            raise ReportError(f"{path.name}: schema {data.get('schema_version')!r}, "
                               f"expected {CPU_SCHEMA_VERSION}")
         if data.get("quantile_method") != CPU_QUANTILE_METHOD:
             raise ReportError(f"{path.name}: quantiles via {data.get('quantile_method')!r}, "
                               f"expected {CPU_QUANTILE_METHOD!r}")
         if data.get("ok") is not True:
             raise ReportError(f"{path.name}: the run did not complete")
-        reports[seed] = CpuReport(seed, path, data.get("cases") or {}, data.get("memory_bytes") or {})
+        config = data.get("config")
+        if not isinstance(config, dict):
+            raise ReportError(f"{path.name}: no workload configuration")
+        for key, expected in CPU_CONFIG.items():
+            if key not in config:
+                raise ReportError(f"{path.name}: config.{key} is missing")
+            if config[key] != expected:
+                raise ReportError(f"{path.name}: config.{key}={config[key]!r}, the Phase A "
+                                  f"protocol fixes {expected}")
+        extra = sorted(set(config) - set(CPU_CONFIG))
+        if extra:
+            raise ReportError(f"{path.name}: unknown config key(s) {', '.join(extra)} — "
+                              f"a different workload cannot be compared with the budgets")
+        if not isinstance(data.get("cases"), dict) or not data["cases"]:
+            raise ReportError(f"{path.name}: no cases")
+        reports[seed] = CpuReport(seed, path, data["cases"], data.get("memory_bytes") or {},
+                                  {k: int(v) for k, v in config.items()})
     extras = sorted(p.name for p in directory.glob("perf_seed_*.json")
                     if p.stem.split("_")[-1].isdigit() and int(p.stem.split("_")[-1]) not in CPU_SEEDS)
     if extras:
@@ -670,6 +797,8 @@ def classify(value: float, soft: float | None, hard: float | None) -> str:
 
 
 def cpu_value_label(value: float, unit: str) -> str:
+    if unit == "count":
+        return f"{int(round(value)):,}"
     if unit == "us/query":
         return f"{value:.1f}"
     if unit == "KiB":
@@ -682,6 +811,8 @@ def cpu_value_label(value: float, unit: str) -> str:
 
 
 def cpu_cap_label(spec: CpuCase, value: float) -> str:
+    if spec.unit == "count":
+        return f"{int(round(value)):,}"
     if spec.unit in ("KiB", "MiB"):
         return f"{value:g}"
     if spec.unit == "us/query":
@@ -694,6 +825,8 @@ def cpu_cap_label(spec: CpuCase, value: float) -> str:
 def cpu_budget_label(spec: CpuCase) -> str:
     if spec.soft is None and spec.hard is None:
         return "— (informational)"
+    if spec.soft == 0 and spec.hard == 0:
+        return "must stay 0"
     parts = f"{cpu_cap_label(spec, spec.soft)} / {cpu_cap_label(spec, spec.hard)}"
     if spec.unit in ("KiB", "MiB"):
         return f"{parts} {spec.unit}"
@@ -912,21 +1045,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--update-doc", action="store_true",
                         help="rewrite the generated blocks in --doc from the raw reports")
     args = parser.parse_args(argv)
-
     try:
-        reports = load_reports(args.dir)
-        cpu = load_cpu_reports(args.cpu_dir)
-    except ReportError as exc:
+        return _run(args)
+    except (ReportError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        if args.update_doc:
+            print("nothing was written", file=sys.stderr)
         return 2
 
+
+def _run(args: argparse.Namespace) -> int:
+    """Every mode shares one error path: a bad report is an `ERROR:` line, not a traceback."""
+    reports = load_reports(args.dir)
+    cpu = load_cpu_reports(args.cpu_dir)
+
     if args.update_doc:
-        try:
-            updated = update_document(reports, args.doc, cpu)
-        except ReportError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            print("nothing was written", file=sys.stderr)
-            return 2
+        updated = update_document(reports, args.doc, cpu)
         print(f"updated {len(updated)} block(s) in {args.doc}: {', '.join(sorted(updated))}")
         return 0
 

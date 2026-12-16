@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import math
 import statistics
@@ -2412,6 +2413,10 @@ VALID_CONTRACT_STATUSES = {
     "required",  # gated automatically against the original §4 bar
     "documented_change",  # metric/methodology redefinition, original bar kept
     "pending_approval",  # threshold relaxed at closure, awaiting the maintainer
+    # The maintainer approved the relaxed threshold, with a date, a scope and a
+    # reference. It is no longer outstanding, but it is still a deviation: the
+    # original §4 bar stays in the table and the gate keeps enforcing the band.
+    "approved_deviation",
     "external_validation",  # proven by another named test, not by this protocol
     "not_measured",  # no measurement exists yet; follow-up recorded
     "visual_rubric",  # qualitative, judged by the Phase A §5.1 rubric
@@ -2836,6 +2841,19 @@ def _validate_target_entry(
         approval = entry.get("requires_approval")
         if not isinstance(approval, bool):
             errs.append(f"{ctx}: 'requires_approval' must be true or false")
+        decision = entry.get("approval")
+        if decision is not None:
+            _validate_decision(decision, f"{ctx}: 'approval'", errs,
+                               statuses={"approved"}, require_follow_up=False)
+            if isinstance(decision, dict) and decision.get("status") == "approved" \
+                    and approval is True:
+                errs.append(f"{ctx}: records an approval but still sets "
+                            "'requires_approval': true — pick one")
+            if isinstance(decision, dict) and decision.get("status") == "approved" \
+                    and not isinstance(reason, str):
+                errs.append(f"{ctx}: an approved deviation keeps its 'reason'")
+        elif approval is True:
+            pass  # pending: the maintainer has not decided yet
     else:
         for key in ("original", "measured_at_closure", "requires_approval"):
             if key in entry:
@@ -2844,6 +2862,49 @@ def _validate_target_entry(
                     "'documented_changes' instead"
                 )
     return tid
+
+
+#: Statuses whose gap can be carried by a recorded disposition.
+DISPOSITION_STATUSES = {"not_measured", "methodology_unresolved", "external_validation",
+                        "visual_rubric"}
+#: Fields an approved decision must carry: when, how far, and by which reference.
+DECISION_FIELDS = ("decided_on", "scope", "reference")
+
+
+def _iso_date(value: str) -> "datetime.date | None":
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _validate_decision(record: Any, ctx: str, errs: list[str], *,
+                       statuses: set[str], require_follow_up: bool) -> None:
+    """Validate one approval/disposition/deferral record in place."""
+    if not isinstance(record, dict):
+        errs.append(f"{ctx}: must be an object")
+        return
+    status = record.get("status")
+    if not isinstance(status, str) or status not in statuses:
+        errs.append(f"{ctx}: unknown status {_short_repr(status)} (expected one of "
+                    f"{sorted(statuses)})")
+        return
+    if status == "approved":
+        for key in DECISION_FIELDS:
+            value = record.get(key)
+            if not isinstance(value, str) or not value.strip():
+                errs.append(f"{ctx}: an approved decision needs '{key}'")
+        decided = record.get("decided_on")
+        if isinstance(decided, str) and decided.strip() and _iso_date(decided) is None:
+            errs.append(f"{ctx}: 'decided_on' must be an ISO date (YYYY-MM-DD), got {decided!r}")
+    follow_up = record.get("follow_up")
+    if require_follow_up or (follow_up is not None):
+        if not isinstance(follow_up, (str, int)) or isinstance(follow_up, bool) \
+                or not str(follow_up).strip():
+            errs.append(f"{ctx}: needs a 'follow_up' naming the tracking issue")
+    unexpected = sorted(set(record) - {"status", *DECISION_FIELDS, "follow_up"})
+    if unexpected:
+        errs.append(f"{ctx}: unknown field(s) {', '.join(unexpected)}")
 
 
 def _validate_target_document(doc: Any) -> None:
@@ -2932,7 +2993,8 @@ def _validate_target_document(doc: Any) -> None:
         if not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
             errs.append(f"{ctx}: 'entries' must be a list of target/document id strings")
             refs = []
-        if status in {"required", "documented_change", "pending_approval"} and not refs:
+        if status in {"required", "documented_change", "pending_approval",
+                      "approved_deviation"} and not refs:
             errs.append(f"{ctx}: status '{status}' must reference at least one entry id")
         for ref in refs:
             if ref not in owners:
@@ -3002,9 +3064,66 @@ def _validate_target_document(doc: Any) -> None:
                     f"{ctx}: '{ref}' relaxes an agreed threshold, so it must be audited as "
                     "'pending_approval', not 'documented_change'"
                 )
+            if status == "approved_deviation":
+                decision = ref_entry.get("approval")
+                approved = isinstance(decision, dict) and decision.get("status") == "approved"
+                if not approved:
+                    errs.append(
+                        f"{ctx}: '{ref}' is audited as an approved deviation but records no "
+                        "'approval' with a status of 'approved'"
+                    )
+            if status not in {"approved_deviation", "pending_approval"}:
+                decision = ref_entry.get("approval")
+                if isinstance(decision, dict) and decision.get("status") == "approved":
+                    errs.append(
+                        f"{ctx}: '{ref}' is approved by the maintainer, so it must be audited "
+                        f"as 'approved_deviation', not '{status}'"
+                    )
+        disposition = entry.get("disposition")
+        if disposition is not None:
+            if status not in DISPOSITION_STATUSES:
+                errs.append(
+                    f"{ctx}: a disposition is only possible on "
+                    f"{sorted(DISPOSITION_STATUSES)} (got '{status}')"
+                )
+            _validate_decision(disposition, f"{ctx}: 'disposition'", errs,
+                               statuses={"pending", "approved"},
+                               require_follow_up=isinstance(disposition, dict)
+                               and disposition.get("status") == "pending")
     for tid in owners:
         if tid not in audited:
             errs.append(f"targets: entry '{tid}' is not traced by any contract_audit requirement")
+    deferrals = doc.get("deferrals", [])
+    if not isinstance(deferrals, list):
+        errs.append("targets: 'deferrals' must be a list")
+        deferrals = []
+    seen_deferrals: set[str] = set()
+    for idx, record in enumerate(deferrals):
+        ctx = f"deferrals #{idx}"
+        if not isinstance(record, dict):
+            errs.append(f"{ctx}: must be an object")
+            continue
+        did = record.get("id")
+        if not isinstance(did, str) or not did.strip():
+            errs.append(f"{ctx}: 'id' must be a non-empty string")
+        elif did in seen_deferrals:
+            errs.append(f"{ctx}: duplicate 'id' '{did}'")
+        else:
+            seen_deferrals.add(did)
+        requirement = record.get("requirement")
+        if not isinstance(requirement, str) or not requirement.strip():
+            errs.append(f"{ctx}: 'requirement' must quote what is deferred")
+        _validate_decision({k: v for k, v in record.items() if k not in {"id", "requirement"}},
+                           ctx, errs, statuses={"pending", "approved"},
+                           require_follow_up=record.get("status") == "pending")
+        refs = record.get("audit")
+        if refs is not None:
+            if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+                errs.append(f"{ctx}: 'audit' must be a list of contract_audit ids")
+            else:
+                for ref in refs:
+                    if ref not in seen_audit_ids:
+                        errs.append(f"{ctx}: unknown contract_audit id '{ref}'")
     if errs:
         shown = errs[:12]
         more = "" if len(errs) <= 12 else f" (+{len(errs) - 12} more)"
@@ -3197,7 +3316,10 @@ def _evaluate_target_entries(
                 "phase": entry.get("phase", ""),
                 "reason": entry.get("reason", ""),
                 "approval": (
-                    "pending" if documented and entry.get("requires_approval") else "n/a"
+                    "pending" if documented and entry.get("requires_approval")
+                    else (f"approved {decision['decided_on']}"
+                          if isinstance((decision := entry.get("approval")), dict)
+                          and decision.get("status") == "approved" else "n/a")
                 ),
                 "closure": (entry.get("measured_at_closure", {}) or {}).get(bucket),
                 "where": where_metric,
@@ -3232,8 +3354,16 @@ def _audit_evidence(entry: dict[str, Any]) -> str:
             evidence = f"{guards} — {evidence}"
     elif status == "visual_rubric":
         evidence = f"§5.1 rubric axis {entry.get('rubric_axis')} (human review)"
+    elif status == "approved_deviation":
+        evidence = ", ".join(f"`{r}`" for r in entry.get("entries") or []) or "—"
     else:
         evidence = ", ".join(f"`{r}`" for r in entry.get("entries") or []) or "—"
+    disposition = entry.get("disposition")
+    if isinstance(disposition, dict) and disposition.get("status") == "approved":
+        evidence = (f"{evidence} — deferral approved {disposition.get('decided_on')} "
+                    f"({disposition.get('reference')})")
+    elif isinstance(disposition, dict):
+        evidence = f"{evidence} — deferral pending ({disposition.get('follow_up')})"
     note = entry.get("note")
     if isinstance(note, str) and note:
         evidence = f"{evidence} — {note}"
@@ -3308,7 +3438,8 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             "## Documented deviations",
             "",
             "Each row keeps the Phase A §4 objective, the value measured at closure and the "
-            "temporary non-regression band. A value that returns inside the original bar "
+            "temporary non-regression band. An approval is recorded on the row (date, scope, "
+            "reference) and never removes the original bar. A value that returns inside the bar "
             "passes as `PASS_ORIGINAL_TARGET`; `PASS_NON_REGRESSION` means the metric cannot "
             "express the objective at all and only the guard band is enforced.",
             "",
@@ -3323,7 +3454,7 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             if row["where"]:
                 measured += f" ({row['samples']} win)"
             closure = "—" if row["closure"] is None else f"{row['closure']:.4g}"
-            approval = "pending" if row["approval"] == "pending" else "n/a"
+            approval = row["approval"]
             lines.append(
                 f"| {row['label']} | `{row['bucket']}` | {measured} | {closure} | "
                 f"{row['original']} | {row['band']} | {row['verdict']} | {approval} | "
@@ -3341,7 +3472,8 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             "an automatically gated target, a documented deviation, an external test, a "
             "measurement that does not exist yet, a requirement whose objective cannot be "
             "demonstrated by the metric that guards it (`methodology_unresolved`, with the "
-            "missing measurement and its follow-up), or a deviation awaiting the maintainer.",
+            "missing measurement and its follow-up), a deviation awaiting the maintainer, or a "
+        "deviation the maintainer approved on a recorded date with a scope and a reference.",
             "",
             "| §4 requirement | Status | Evidence |",
             "| --- | --- | --- |",
@@ -3363,11 +3495,26 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
     doc_deviation = sum(1 for r in doc_rows if r["verdict"] == VERDICT_DEVIATION)
     doc_guard = sum(1 for r in doc_rows if r["verdict"] == VERDICT_NON_REGRESSION)
     doc_failed = sum(1 for r in doc_rows if r["verdict"] not in PASS_VERDICTS)
+    documented_entries = targets_doc.get("documented_changes", [])
+    approved_ids = sorted(
+        {
+            e["id"]
+            for e in documented_entries
+            if isinstance(e.get("approval"), dict) and e["approval"].get("status") == "approved"
+        }
+    )
+    approved_dates = sorted(
+        {
+            e["approval"]["decided_on"]
+            for e in documented_entries
+            if isinstance(e.get("approval"), dict) and e["approval"].get("status") == "approved"
+        }
+    )
     pending_ids = sorted(
         {
             e["id"]
-            for e in targets_doc.get("documented_changes", [])
-            if e.get("requires_approval")
+            for e in documented_entries
+            if e.get("requires_approval") and e["id"] not in approved_ids
         }
     )
     gate_ok = not failures
@@ -3376,13 +3523,51 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         for entry in audit
         if entry.get("status") == "methodology_unresolved"
     )
+
+    def _approved_disposition(entry: dict[str, Any]) -> bool:
+        disposition = entry.get("disposition")
+        return isinstance(disposition, dict) and disposition.get("status") == "approved"
+
+    gap_ids = sorted(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") in ("not_measured", "methodology_unresolved",
+                                   "external_validation")
+    )
+    open_gap_ids = sorted(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") in ("not_measured", "methodology_unresolved",
+                                   "external_validation")
+        and not _approved_disposition(entry)
+    )
+    deferred_gap_ids = sorted(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") in ("not_measured", "methodology_unresolved",
+                                   "external_validation")
+        and isinstance(entry.get("disposition"), dict)
+        and not _approved_disposition(entry)
+    )
+    visual_ids = sorted(
+        entry["id"] for entry in audit if entry.get("status") == "visual_rubric"
+    )
+    open_visual_ids = sorted(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") == "visual_rubric" and not _approved_disposition(entry)
+    )
+    deferrals = targets_doc.get("deferrals") or []
+    approved_deferrals = [d for d in deferrals if isinstance(d, dict)
+                          and d.get("status") == "approved"]
+    pending_deferrals = [d for d in deferrals if not (isinstance(d, dict)
+                                                      and d.get("status") == "approved")]
     contract_complete = (
         gate_ok
         and not pending_ids
-        and not unresolved_ids
-        and status_counts["not_measured"] == 0
-        and status_counts["external_validation"] == 0
-        and status_counts["visual_rubric"] == 0
+        and not open_gap_ids
+        and not open_visual_ids
+        and not pending_deferrals
     )
     lines.extend(
         [
@@ -3396,13 +3581,20 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             f"deviations, {doc_guard} non-regression guards, {doc_failed} failed).",
             "",
             f"**Closure contract:** {'satisfied' if contract_complete else 'NOT satisfied'} — "
-            f"{len(pending_ids)} relaxed threshold(s) await maintainer approval, "
+            f"{len(approved_ids) + len(pending_ids)} relaxed threshold(s), "
+            f"{len(approved_ids)} approved by the maintainer"
+            + (f" on {', '.join(approved_dates)}" if approved_dates else "")
+            + f", {len(pending_ids)} awaiting approval; "
             f"{len(unresolved_ids)} §4 requirement(s) cannot be demonstrated by the metric that "
             f"guards them (a passing guard is not a proof), "
-            f"{status_counts['not_measured']} have no measurement in the current protocol, "
-            f"{status_counts['external_validation']} rest on an external test and "
-            f"{status_counts['visual_rubric']} on the §5.1 visual rubric. The numeric gate alone "
-            "does not close Epic #338.",
+            f"{status_counts['not_measured']} have no measurement in the current protocol and "
+            f"{status_counts['external_validation']} rests on an external test — "
+            f"{len(deferred_gap_ids)} of those carry a tracked deferral, "
+            f"{len(gap_ids) - len(open_gap_ids)} approved; "
+            f"{len(open_visual_ids)} of {len(visual_ids)} rest on the §5.1 visual rubric with no "
+            f"human verdict recorded; deferrals outside the §4 audit: "
+            f"{len(approved_deferrals)} approved, {len(pending_deferrals)} pending. "
+            "The numeric gate alone does not close Epic #338.",
             "",
         ]
     )
@@ -3414,6 +3606,17 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             "Methodology unresolved (objective documented, not demonstrable with the current "
             f"metric): {', '.join(f'`{i}`' for i in unresolved_ids)}."
         )
+        lines.append("")
+    if deferrals:
+        approved_text = ", ".join(
+            f"{d.get('id')} ({d.get('decided_on')}, {d.get('reference')})"
+            for d in approved_deferrals
+        ) or "none"
+        pending_text = ", ".join(
+            f"{d.get('id')} ({d.get('follow_up')})" for d in pending_deferrals
+        ) or "none"
+        lines.append(f"Approved deferrals outside the §4 audit: {approved_text}.")
+        lines.append(f"Deferrals still pending approval: {pending_text}.")
         lines.append("")
     if failures:
         lines.append("Misread or drifted entries:")

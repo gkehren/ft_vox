@@ -29,8 +29,8 @@ evidence instead of being presented as equally fresh:
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
 | `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
-| `PENDING_APPROVAL` | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the settled-regime GPU and arena overruns (§7.2.2), the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), the visual sign-off (§6.2) and the deferrals (§10.2). |
-| `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved. **None is recorded in this report**: every open one stays `PENDING_APPROVAL` until the maintainer decides. |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: the four deferrals of §10.2, the settled-regime GPU and arena overruns (§7.2.2), the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), the visual sign-off (§6.2) and the 31 `VisualRegression` goldens (§6.4). The ten relaxed thresholds and the flythrough routes left this list on `2026-12-16`. |
+| `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved, with the date, the scope and the reference recorded in `tests/fixtures/worldgen-v4-targets.json` and in §10.1. **Ten are recorded**, all decided on `2026-12-16`; the three flythrough routes are an approved deferral (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)). An approval keeps the original bar and the measured value: it is a recorded decision, never a deletion, and the numeric gate is unchanged. |
 
 Environment for every number measured on this revision:
 
@@ -276,9 +276,12 @@ Current state of the committed reference summary (generator 11):
 - **36 required targets → 71 bucket evaluations, all `PASS_ORIGINAL_TARGET`.**
 - **12 documented changes → 23 evaluations:** 3 `PASS_ORIGINAL_TARGET`,
   16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`, 0 failed.
-- **10 relaxed thresholds await the maintainer** (listed in 4.2); the gate reports
-  `Closure contract: NOT satisfied` for exactly that reason. The numeric gate
-  passing is **not** an approval of any relaxation.
+- **10 relaxed thresholds were approved by the maintainer on `2026-12-16`** (4.2);
+  each keeps its original bar and measured value. The gate still reports
+  `Closure contract: NOT satisfied`, now for the four deferrals that remain
+  unapproved and the four visual-rubric requirements that need a human verdict —
+  not for the thresholds. The numeric gate passing never was an approval, and an
+  approval never rewrites a measurement.
 - The v3 reference fixture does **not** pass this gate: it predates the Phase E/J
   aggregates, so the gate refuses it (`exit 2`, incomplete summary) instead of
   pretending the historical baseline met the v4 agreement.
@@ -298,12 +301,14 @@ Current state of the committed reference summary (generator 11):
 | Ordinary biomes ≥ 1 % (20 biomes × 2 cohorts) | all pass | all pass |
 | Intentionally rare biomes 0.05–1.0 % (6 biomes × 2 cohorts) | all pass | all pass |
 
-### 4.2 Relaxed thresholds — awaiting maintainer approval
+### 4.2 Relaxed thresholds — approved on 2026-12-16
 
-`requires_approval: true` in the target document. Each row keeps the original §4
-bar, the value measured at closure and the band the gate enforces until the
-maintainer decides. They are **agent-recorded deviations, not approved derogations**;
-`docs/worldgen-v4-final.md` §10 tracks the follow-up that would close each one.
+Each row keeps the original §4 bar, the value measured at closure and the band the
+gate enforces. The ten relaxations are **approved by the maintainer on `2026-12-16`**,
+with the scope (keep the v4 band for generator 11) and the reference recorded on each
+`documented_changes` entry and audited as `approved_deviation`; §10.1 carries the
+decision sheet. The approvals do not restore the original objective, and the follow-up
+that would close each one is unchanged.
 
 | Id | Original bar | At closure (fixed / held-out) | Band | Why it moved |
 | --- | --- | --- | --- | --- |
@@ -343,7 +348,7 @@ document carries **32 requirements**:
 | Status | Count | Meaning |
 | --- | ---: | --- |
 | `required` | 12 | Gated automatically against the original bar |
-| `pending_approval` | 10 | Threshold relaxed at closure (4.2) |
+| `approved_deviation` | 10 | Threshold relaxed at closure and approved by the maintainer on `2026-12-16` (4.2, §10.1) |
 | `methodology_unresolved` | 2 | Objective documented, **not demonstrable** with the current metric (4.3, **WG-J4**) |
 | `external_validation` | 1 | Proven by another named test, not by this protocol |
 | `not_measured` | 3 | No measurement exists yet; follow-up recorded |
@@ -363,13 +368,14 @@ The two §4 requirements that earlier drafts silently dropped are back:
 - R3/R4 (basins ≥ 1.5 km, continents ≥ 2 km) → `not_measured`, follow-up **WG-J8**:
   only component *area* is emitted, not extent.
 
-`Closure contract: NOT satisfied` therefore reflects five independent facts: 10
-relaxations awaiting approval, 2 requirements whose objective cannot be demonstrated
-by the metric that guards them (a passing guard is not a proof — **WG-J4**), 3
-unmeasured requirements, 1 externally validated requirement and 4 requirements
-reserved to the human visual rubric. The gate prints the unresolved ids beside that
-verdict (`R9_PATCH_AREA_P50`, `R10_PATCH_AREA_P90`), so a passing numeric gate can
-never be read as closure.
+`Closure contract: NOT satisfied` therefore reflects the gaps that are still open, and
+nothing else: 2 requirements whose objective cannot be demonstrated by the metric that
+guards them (a passing guard is not a proof — **WG-J4**), 3 unmeasured requirements and
+1 externally validated requirement — the six carry a deferral that is tracked and **not
+yet approved** — plus 4 requirements reserved to the human visual rubric. The ten
+relaxed thresholds are recorded as approved and no longer appear in that list. The gate
+prints the unresolved ids beside the verdict (`R9_PATCH_AREA_P50`, `R10_PATCH_AREA_P90`),
+so a passing numeric gate can never be read as closure.
 
 ### 4.5 Calibration fixes made in this PR
 
@@ -788,20 +794,24 @@ re-run the suite in comparison mode. The 45 anchor captures and the 15 explorati
 captures are a different evidence set: approving them does **not** approve the goldens.
 No golden is modified in this PR.
 
-### 6.5 Official flythrough protocol — `NOT_EXECUTED`
+### 6.5 Official flythrough protocol — `APPROVED_DEFERRAL` (2026-12-16, [#381](https://github.com/gkehren/ft_vox/issues/381))
 
 Phase A §5.2 defines three routes that a continuous traversal must cover. They are
-**not executed**, and no substitute is presented in their place: the 15 exploration
-captures of §6.1 are independent spatial samples rebuilt around each waypoint, not a
-path. The distinction matters because continuity, bank sealing along a river and
-ground-level traversability cannot be observed on isolated frames.
+**not executed on this revision**, and no substitute is presented in their place: the 15
+exploration captures of §6.1 are independent spatial samples rebuilt around each waypoint,
+not a path. The distinction matters because continuity, bank sealing along a river and
+ground-level traversability cannot be observed on isolated frames. The maintainer
+**approved the deferral on `2026-12-16`** (scope: the routes are not executed, no
+traversability claim is made; reference PR #373, issue #348; tracked as
+[#381](https://github.com/gkehren/ft_vox/issues/381)), so the routes no longer block epic
+closure — they stay a recorded, dated deferral that the follow-up issue has to close.
 
 | Route | Seed | Waypoints | What it must show | Status |
 | --- | --- | --- | --- | --- |
-| 1 · Continental-to-highland transect | 1337 | `(-2750, 110, -7524)` → `(-1737, 160, -6598)` → `(4864, 260, 3840)` | continental coherence, coast → interior transition, horizon legibility, approach to the mountains | `NOT_EXECUTED` |
-| 2 · Source-to-outlet river descent | 1337 | `(-1737, -6598)` → `(-2750, -7524)` (from `hydrology.drainage_graph_exact.longest_chain.waypoints`) | water continuity, confluences, banks, waterfalls, no leak or artificial break | `NOT_EXECUTED` |
-| 2 · Source-to-outlet river descent | 202607 (held-out) | `(-7872, 1753)` → `(-10085, 3348)` | same, on a seed no tuning saw | `NOT_EXECUTED` |
-| 3 · Ground-level forest and valley walk | 42 | `(0, surface + 2, 0)` → `(896, surface + 2, -1088)` → `(800, surface + 2, -1756)` | traversability, stand composition, clearings, slope legibility, ecological transitions | `NOT_EXECUTED` |
+| 1 · Continental-to-highland transect | 1337 | `(-2750, 110, -7524)` → `(-1737, 160, -6598)` → `(4864, 260, 3840)` | continental coherence, coast → interior transition, horizon legibility, approach to the mountains | `NOT_EXECUTED` (`APPROVED_DEFERRAL`, #381) |
+| 2 · Source-to-outlet river descent | 1337 | `(-1737, -6598)` → `(-2750, -7524)` (from `hydrology.drainage_graph_exact.longest_chain.waypoints`) | water continuity, confluences, banks, waterfalls, no leak or artificial break | `NOT_EXECUTED` (`APPROVED_DEFERRAL`, #381) |
+| 2 · Source-to-outlet river descent | 202607 (held-out) | `(-7872, 1753)` → `(-10085, 3348)` | same, on a seed no tuning saw | `NOT_EXECUTED` (`APPROVED_DEFERRAL`, #381) |
+| 3 · Ground-level forest and valley walk | 42 | `(0, surface + 2, 0)` → `(896, surface + 2, -1088)` → `(800, surface + 2, -1756)` | traversability, stand composition, clearings, slope legibility, ecological transitions | `NOT_EXECUTED` (`APPROVED_DEFERRAL`, #381) |
 
 **Why it is not executed here.** The harness has no path mode: `--worldgen-*` rebuilds
 the world around a single camera per scene, and the flight path of `--benchmark` is a
@@ -843,9 +853,11 @@ PY
 ```
 
 Capture at 1920×1080, view 512, default resource pack, day time fixed as in §6.1, and
-record the frame coordinates with each image. **Route 1–3 remain blocking for epic
-closure (WG-J7)**: a `NOT_EXECUTED` flythrough is not a validated one, and no
-traversability claim is made anywhere in this report.
+record the frame coordinates with each image. The protocol above is what
+[#381](https://github.com/gkehren/ft_vox/issues/381) has to execute; **the deferral is
+approved (2026-12-16), so it does not block epic closure**, and a `NOT_EXECUTED`
+flythrough is still not a validated one: no traversability claim is made anywhere in this
+report.
 
 ## 7. Performance and resources against the Phase A budgets
 
@@ -886,6 +898,9 @@ block no longer matches a raw report, so no number in this section is transcribe
 | Worldgen caches per worker | 52 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 256 / 512 KiB | `PASS` | contract |
 | Dedicated dense map scratch cap | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | `PASS` | contract |
 | Analyzer process peak RSS | 15.56 MiB | 16.61 MiB | 16.66 MiB | 16.66 MiB | 16.66 MiB | — (informational) | `NOT_APPLICABLE` | reference |
+| Map fallback pixels (all map cases, total) | 0 | 0 | 0 | 0 | 0 | must stay 0 | `PASS` | contract |
+| Map dense tiles emitted (all map cases, total) | — | 34,640 | 34,640 | 34,640 | 34,640 | — (informational) | `NOT_APPLICABLE` | reference |
+| Peak map scratch (max over map cases) | — | 2.58 MiB | 2.58 MiB | 2.58 MiB | 2.58 MiB | — (informational) | `NOT_APPLICABLE` | reference |
 <!-- END GENERATED: cpu -->
 
 `contract` rows are rows the Phase A table names. The two `reference` rows carry the same caps
@@ -916,8 +931,11 @@ Phase A budget and stays informational.
 
 Eleven of the thirteen crossings are *soft*; two are *hard*, both on seed `42`: the reused-cache
 dispersed pass at 3.13 ms against a 3.10 ms hard cap, and the warm tiled map at 1,275.8 ms
-against 1,250 ms. Neither changes a contract verdict (the three-seed median stays inside the soft
-cap in both cases) and neither is a reason to change a threshold.
+against 1,250 ms. They are not the same kind of finding. The dispersed median (2.25 ms) stays inside
+its soft cap, so one seed alone leaves the band. The tiled map **already fails on the median**
+(1,030.8 ms warm / 1,053.5 ms cold against 950), so seed `42` is not an outlier there: it is the
+worst observation of a case that misses its soft cap on all three seeds. Neither crossing is a
+reason to change a threshold.
 
 What this re-measurement establishes, and what it does not:
 
@@ -940,12 +958,15 @@ What this re-measurement establishes, and what it does not:
   observation. The cost is measured in the biome-map CPU path of the analyzer
   (`map_biome_256_zoom0.10`, a `256×256` map at zoom `0.10`); how much of it is generator
   sampling and how much is map assembly has **not** been profiled here, so it is not attributed
-  to the generator. Every map case records `failed_calls = 0`: the map completes, so the overrun
-  costs headroom and responsiveness, not correctness. Follow-up and decision:
-  [#378](https://github.com/gkehren/ft_vox/issues/378) and §10, item 12.
+  to the generator. The completion conditions of the Phase A protocol are met: every map case reports
+  `failed_calls = 0` **and** `region_stats.fallback_pixels_total = 0`, with 34,640 dense tiles emitted
+  across the eight cases and a peak map scratch of 2.58 MiB against the 10.16 MiB retention cap. The
+  map completes and no pixel falls back, so the overrun costs headroom and responsiveness, not
+  correctness. Follow-up and decision: [#378](https://github.com/gkehren/ft_vox/issues/378) and §10, item 12.
 - **Memory is unchanged and inside its caps**: 78,604 B of worldgen caches per worker (76.8 KiB
   against a 256 KiB soft / 512 KiB hard cap) and the 10,650,240 B dense map scratch (10.16 MiB
-  against 14 / 16 MiB).
+  against 14 / 16 MiB). The map cases also report their own `peak_scratch_bytes` (2.58 MiB worst
+  case), which stays far below that retention cap.
 - **The two seed-42 hard crossings still need a reproducibility check.** They are one observation
   each on one machine; repeating seed `42` is the next measurement, and no optimization is
   committed before that repeat confirms the value. The seven generator rows seed `42` crosses are
@@ -1308,7 +1329,7 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 ## 9. Executed validation
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
-**82 passed, 2 skipped, 1 failed of 85** (147 s wall). One `ctest` entry was added by
+**82 passed, 2 skipped, 1 failed of 85** (127 s wall). One `ctest` entry was added by
 this PR series, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
 identity and population checks, the `§7.1` CPU rows and the `§7.1`–`§7.2` tables against the
 twelve raw reports and the three `--analyze-perf` reports (64 tests, including the generated-block
@@ -1343,14 +1364,14 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 
 | Command | Result |
 | --- | --- |
-| `python tests/test_worldgen_targets.py` | 65/65 OK |
+| `python tests/test_worldgen_targets.py` | 83/83 OK — the 18 new tests pin the approval records, the dispositions, the closure arithmetic and the approval column of the report |
 | `python tests/test_worldgen_contact_sheet.py` | 11/11 OK |
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 64/64 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity and sample populations, every published `§7.1` and `§7.2` block regenerated and verified |
+| `python tests/test_worldgen_benchmark_summary.py` | 80/80 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity, workload and population checks, the region counters, the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
 | `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 8 published block(s) match worldgen-v4-final.md`, exit 0 |
-| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
+| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` (10 deviations approved `2026-12-16`, 0 awaiting approval, 6 requirements on a pending deferral, 4 on the visual rubric, 1 approved deferral outside the audit) |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
 | `ctest --test-dir build -C Release -R Worldgen` | 9/9 passed |
@@ -1415,9 +1436,11 @@ here, and that is recorded as a limitation rather than claimed.
    the reviewer has version-11 evidence to score. The four `visual_rubric` requirements
    of §4.4 stay open until that review, and so does the `Closure contract` line.
    **WG-J7** also owns the 31 stale `VisualRegression` goldens (evidence published in
-   §6.4) and the three official flythrough routes (§6.5, `NOT_EXECUTED`); the goldens
-   are not regenerated here and must be regenerated with `--update-references` in one
-   reviewed commit **after** the human pass approves the images.
+   §6.4); they are not regenerated here and must be regenerated with
+   `--update-references` in one reviewed commit **after** the human pass approves the
+   images. The three official flythrough routes are a separate, **approved** deferral
+   (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)) and no longer block
+   closure.
 10. **Cross-platform execution** — Linux/macOS were not built or tested for this
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
@@ -1429,10 +1452,10 @@ here, and that is recorded as a limitation rather than claimed.
     seed 42 is the only seed above a cap on the seven generator rows (chunk cold/warm p50,
     both dispersed passes at p95/p99, dense map cold p95), including a 3.13 ms hard
     crossing in the reused-cache dispersed pass — a regime the Phase A table does not
-    name. `failed_calls = 0` on every map case; the share of generator sampling versus map
-    assembly in the tiled case has **not** been profiled, so the overrun is not attributed
-    to the generator, and `fallbackPixels` is not part of the v4 report schema
-    (`NOT_MEASURED` here). The next measurement is a repeat of seed 42, before any
+    name. `failed_calls = 0` and `region_stats.fallback_pixels_total = 0` on every map
+    case, so the Phase A completion conditions are met; the share of generator sampling
+    versus map assembly in the tiled case has **not** been profiled, so the overrun is not
+    attributed to the generator. The next measurement is a repeat of seed 42, before any
     optimization is committed. Tracked as
     [#378](https://github.com/gkehren/ft_vox/issues/378) (tiled map) and
     [#379](https://github.com/gkehren/ft_vox/issues/379) (per-seed generator crossings,
@@ -1443,9 +1466,11 @@ here, and that is recorded as a limitation rather than claimed.
 ### 10.1 The ten relaxed thresholds — decision sheet
 
 Each row quotes the Phase A §4 bar, the value measured at closure (fixed / held-out
-where both exist) and the band the gate enforces today. **None of them is approved**;
-the numeric gate passing is not an approval. Proposed wording, to be settled by the
-maintainer:
+where both exist) and the band the gate enforces today. **All ten are approved by the
+maintainer on `2026-12-16`**, with the scope "keep the v4 band for generator 11" and
+the reference PR #373 (review round 7), issue #348, recorded on each
+`documented_changes` entry and audited as `approved_deviation`. The original bars and
+the measured values are unchanged, and the numeric gate still applies the bands:
 
 | Entry | Original bar | Measured (fixed / ho) | Enforced band | Gap | Proposed |
 | --- | --- | --- | --- | --- | --- |
@@ -1461,25 +1486,26 @@ maintainer:
 | `desert_share` | 3–8 % | **3.69** / 2.83 % | 2.5–8.0 | 0 / −0.17 pp | accept (ho slightly low) |
 
 The two land/ocean rows are the ones that change the identity of the world rather
-than tune a metric: they are marked as decisions, not as small gaps. Every other row
-is a metric-level tradeoff whose follow-up would restore the original bar.
+than tune a metric: their approval keeps the v4 band, and the world-identity decision
+stays open in **WG-J2** ([#376](https://github.com/gkehren/ft_vox/issues/376)). Every
+other row is a metric-level tradeoff whose follow-up would restore the original bar.
 
-### 10.2 Four statuses for the §4 requirements
+### 10.2 The statuses of the §4 requirements and of the deferrals
 
 | Status | Requirements |
 | --- | --- |
-| **Demonstrated** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
-| **Deviation to accept or reject** | the 10 rows of §10.1 |
-| **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) |
-| **Blocking** | three closure conditions, none of which is a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**); (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4); (3) the three official flythrough routes of §6.5, `NOT_EXECUTED` as of this revision. The CPU micro-benchmark campaign that was the fourth condition is **done** (§7.1, re-measured on `a087248`); what it leaves — the tiled map median and the per-seed crossings — are decision items, not unmeasured requirements |
+| **`DEMONSTRATED`** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
+| **`APPROVED_DEVIATION`** | the 10 rows of §10.1, approved `2026-12-16` — the original bars are kept and the gate keeps enforcing the bands |
+| **`APPROVED_DEFERRAL`** | the three official flythrough routes of §6.5, approved `2026-12-16`, tracked as [#381](https://github.com/gkehren/ft_vox/issues/381) |
+| **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) — six requirements, four deferrals, all recorded as `pending` in the audit |
+| **Blocking** | two closure conditions, neither of them a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**), which also owns the four `visual_rubric` requirements; (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4). The CPU micro-benchmark campaign is **done** (§7.1); what it leaves — the tiled map median and the per-seed crossings — are decision items, not unmeasured requirements |
 
 The gate and this table must agree: `Numeric gate: PASS` with
-`Closure contract: NOT satisfied` is the expected state until the deviations and the
-deferrals are decided and the three blocking conditions above are met. They are
-**requirements**, not options: §10.4 asks the maintainer *who* runs the flythroughs and
-*when*, not whether they may be skipped. A waiver of any of them would have to be an
-explicit `APPROVED_DEVIATION`, recorded here, and none is recorded. Nothing in this report upgrades a
-deferral to a demonstration.
+`Closure contract: NOT satisfied` is the expected state until the four deferrals are
+approved and the two blocking conditions above are met. The ten deviations and the
+flythrough deferral are the decisions already recorded; nothing else is upgraded. A
+deferral stays a deferral after approval — it is a dated, scoped, referenced decision,
+not a measurement — and no requirement is ever deleted from the audit.
 
 ### 10.3 Phase G measurements deferred to Phase J
 
@@ -1493,13 +1519,15 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 
 ### 10.4 Decision requested from the maintainer
 
-One block, in this order: (1) accept or reject the ten thresholds of §10.1, naming
-the two identity rows separately; (2) approve or reject the four deferrals of §10.2,
-now tracked as #369 (WG-J4), #370 (WG-J5), #371 (WG-J8) and #372 (WG-J9) with their
-expected outcomes and acceptance criteria; (3) rule on the CPU crossings of §7.1 — fix the
-tiled biome map (#378) or re-base its 950 ms soft budget, say whether the reused-cache
-dispersed pass is in the Phase A contract or stays a reference comparison, and decide
-whether the seed-42 hard crossings wait for the repeat run of
+**Decided on 2026-12-16:** the ten thresholds of §10.1 are approved (scope: keep the v4
+band for generator 11; the identity rows keep their **WG-J2** follow-up) and the three
+flythrough routes are an approved deferral tracked as [#381](https://github.com/gkehren/ft_vox/issues/381). What remains, in this order:
+(1) approve or reject the four deferrals of §10.2, now tracked as #369 (WG-J4), #370
+(WG-J5), #371 (WG-J8) and #372 (WG-J9) with their expected outcomes and acceptance
+criteria; (2) rule on the CPU crossings of §7.1 — fix the tiled biome map (#378) or
+re-base its 950 ms soft budget, say whether the reused-cache dispersed pass is in the
+Phase A contract or stays a reference comparison, and decide whether the seed-42 hard
+crossings wait for the repeat run of
 [#379](https://github.com/gkehren/ft_vox/issues/379) before any engine work — and on the
 performance item of §7.2.2:
 the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms) and the
@@ -1508,13 +1536,13 @@ caps and only exceeds the 300 MB soft cap — choose between keeping the budgets
 scheduling the renderer work, or accepting a quantified derogation for seed 42 (no
 threshold is changed either way), and decide whether the multi-distance / LOD
 instrumentation of #374 is enough to close the Phase G item or needs its own round;
-(4) score the six axes of §6.2 on the v11 captures, name who runs the three official
-flythrough routes of §6.5 and when (they are required for closure, not optional), and
-decide whether the 31 stale `VisualRegression` goldens may be regenerated — including
-the re-anchoring of `cave_basin` — in which case that regeneration lands as its own
-commit after the approval; (5) confirm the validated SHA `a087248` is the one to close on. Until (1)–(4)
-are answered, #348 stays open and this report intentionally does not say the contract is
-satisfied.
+(3) score the six axes of §6.2 on the v11 captures — this is the remaining visual
+validation, and it also settles the four `visual_rubric` requirements — and decide
+whether the 31 stale `VisualRegression` goldens may be regenerated, including the
+re-anchoring of `cave_basin`, in which case that regeneration lands as its own commit
+after the approval; (4) confirm the validated SHA `a087248` is the one to close on.
+Until (1)–(3) are answered, #348 stays open and this report intentionally does not say
+the contract is satisfied.
 
 ---
 

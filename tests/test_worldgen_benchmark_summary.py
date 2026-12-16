@@ -20,6 +20,7 @@ tool has to fail loudly instead of inventing a number:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import re
 import shutil
@@ -566,7 +567,8 @@ class CpuReportRejectionTests(unittest.TestCase):
                 # the population is checked when a row is read for a verdict
                 bs.table_cpu(bs.load_cpu_reports(self._directory(tmp, zero)))
         message = str(context.exception)
-        self.assertIn("not a population", message)
+        self.assertIn("holds 0 sample(s)", message)
+        self.assertIn("the protocol fixes 100", message)
         self.assertIn("perf_seed_42.json", message)
 
     def test_wrong_generator_version_is_rejected(self) -> None:
@@ -596,6 +598,198 @@ class CpuReportRejectionTests(unittest.TestCase):
                 bs.load_cpu_reports(directory)
         self.assertIn("unregistered", str(context.exception))
 
+
+
+class CpuWorkloadTests(unittest.TestCase):
+    """A report measured with another workload is not the campaign."""
+
+    def _load(self, mutate, name: str = "perf_seed_42.json") -> dict[int, bs.CpuReport]:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for seed in bs.CPU_SEEDS:
+                source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+                (directory / source.name).write_bytes(source.read_bytes())
+            target = directory / name
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            mutate(data)
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+            return bs.load_cpu_reports(directory)
+
+    def _statistic(self, mutate, spec_key: str = "tiled_cold_p95") -> float:
+        reports = self._load(mutate)
+        spec = next(s for s in bs.CPU_CASES if s.key == spec_key)
+        return reports[42].statistic(spec)
+
+    def test_campaign_config_is_the_phase_a_workload(self) -> None:
+        self.assertEqual(bs.CPU_CONFIG["chunk_grid"], 16)
+        self.assertEqual(bs.CPU_CONFIG["dispersed_stride"], 31)
+        self.assertEqual(bs.CPU_CONFIG["micro_chunk_samples"], 100)
+        self.assertEqual(bs.CPU_CONFIG["point_samples"], 500)
+        self.assertEqual(bs.CPU_CONFIG["map_iterations"], 20)
+        self.assertEqual(bs.CPU_CONFIG["map_size"], 256)
+        for seed, report in bs.load_cpu_reports().items():
+            self.assertEqual(report.config, bs.CPU_CONFIG, seed)
+
+    def test_wrong_workload_is_rejected(self) -> None:
+        for key, value in (("chunk_grid", 8), ("map_iterations", 5), ("dispersed_stride", 30),
+                           ("map_size", 128), ("point_samples", 100),
+                           ("micro_chunk_samples", 50)):
+            with self.subTest(key=key):
+                with self.assertRaises(bs.ReportError) as ctx:
+                    self._load(lambda d, k=key, v=value: d["config"].__setitem__(k, v))
+                self.assertIn(key, str(ctx.exception))
+
+    def test_unknown_config_key_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            self._load(lambda d: d["config"].__setitem__("extra_sweep", 4))
+        self.assertIn("unknown config key", str(ctx.exception))
+
+    def test_missing_config_key_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            self._load(lambda d: d["config"].pop("map_size"))
+        self.assertIn("map_size", str(ctx.exception))
+
+
+class CpuPopulationTests(unittest.TestCase):
+    """A verdict may only rest on the population the protocol fixes."""
+
+    def _load(self, mutate) -> dict[int, bs.CpuReport]:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for seed in bs.CPU_SEEDS:
+                source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+                (directory / source.name).write_bytes(source.read_bytes())
+            target = directory / "perf_seed_42.json"
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            mutate(data["cases"])
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+            return bs.load_cpu_reports(directory)
+
+    def _spec(self, key: str) -> bs.CpuCase:
+        return next(s for s in bs.CPU_CASES if s.key == key)
+
+    def test_short_population_is_rejected(self) -> None:
+        for case, expected in (("micro_chunk_cold", 100), ("stream_chunk_dispersed_pass1_empty_cache", 256),
+                               ("map_biome_256_zoom0.10_tiled_cold", 20)):
+            with self.subTest(case=case):
+                with self.assertRaises(bs.ReportError) as ctx:
+                    bs.table_cpu(self._load(
+                        lambda cases, c=case: cases[c]["stats"].__setitem__(
+                            "count", cases[c]["stats"]["count"] - 1)))
+                self.assertIn(str(expected), str(ctx.exception))
+
+    def test_p99_from_a_small_population_is_rejected(self) -> None:
+        spec = dataclasses.replace(self._spec("tiled_cold_p95"), stat="p99")
+        with self.assertRaises(bs.ReportError):
+            self._load(lambda cases: None)[42].statistic(spec)
+
+    def test_missing_representativeness_flag_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(
+                lambda cases: cases["map_biome_256_zoom0.10_tiled_cold"].pop(
+                    "p95_representative")))
+        self.assertIn("p95_representative", str(ctx.exception))
+
+    def test_unrepresentative_percentile_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(
+                lambda cases: cases["map_biome_256_zoom0.10_tiled_cold"].__setitem__(
+                    "p95_representative", False)))
+        self.assertIn("not representative", str(ctx.exception))
+
+    def test_failed_calls_are_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(
+                lambda cases: cases["map_biome_256_zoom0.10_tiled_cold"].__setitem__(
+                    "failed_calls", 1)))
+        self.assertIn("failed_calls", str(ctx.exception))
+
+    def test_non_finite_and_negative_values_are_rejected(self) -> None:
+        for value in (float("nan"), float("inf"), -1.0, 0.0):
+            with self.subTest(value=value):
+                with self.assertRaises(bs.ReportError):
+                    bs.table_cpu(self._load(
+                        lambda cases, v=value: cases[
+                            "map_biome_256_zoom0.10_tiled_cold"]["stats"].__setitem__(
+                                "p95", v)))
+
+    def test_region_counters_come_from_region_stats(self) -> None:
+        fallback = self._spec("fallback_pixels")
+        dense = self._spec("dense_tiles")
+        scaffold = self._load(lambda cases: None)
+        self.assertEqual(scaffold[42].statistic(fallback), 0.0)
+        self.assertGreater(scaffold[42].statistic(dense), 0.0)
+        self.assertEqual(bs.classify(scaffold[42].statistic(fallback), fallback.soft, fallback.hard),
+                         bs.PASS)
+
+    def test_a_fallback_pixel_fails_the_row(self) -> None:
+        def leak(cases: dict) -> None:
+            cases["map_biome_256_zoom0.10_tiled_cold"]["region_stats"]["fallback_pixels_total"] = 3
+
+        spec = self._spec("fallback_pixels")
+        value = self._load(leak)[42].statistic(spec)
+        self.assertEqual(value, 3.0)
+        self.assertEqual(bs.classify(value, spec.soft, spec.hard), bs.HARD)
+
+    def test_empty_region_population_is_rejected(self) -> None:
+        def empty(cases: dict) -> None:
+            for case in cases.values():
+                if "region_stats" in case:
+                    case["region_stats"]["dense_tiles_total"] = 0
+
+        with self.assertRaises(bs.ReportError) as ctx:
+            self._load(empty)[42].statistic(self._spec("dense_tiles"))
+        self.assertIn("no dense tile", str(ctx.exception))
+
+
+class CliErrorTests(unittest.TestCase):
+    """Every mode reports a bad report the same way: `ERROR:`, exit 2, no traceback."""
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = bs.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def _broken_cpu_dir(self, tmp: str) -> Path:
+        directory = Path(tmp)
+        for seed in bs.CPU_SEEDS:
+            source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+            (directory / source.name).write_bytes(source.read_bytes())
+        target = directory / "perf_seed_42.json"
+        data = __import__("json").loads(target.read_text(encoding="utf-8"))
+        data["cases"]["micro_chunk_cold"]["stats"].pop("p50")
+        target.write_text(__import__("json").dumps(data), encoding="utf-8")
+        return directory
+
+    def test_every_mode_reports_a_bad_cpu_report_the_same_way(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cpu_dir = str(self._broken_cpu_dir(tmp))
+            for mode in (["--check"], ["--json"], ["--table", "cpu"]):
+                with self.subTest(mode=mode):
+                    code, out, err = self._run(["--cpu-dir", cpu_dir, *mode])
+                    self.assertEqual(code, 2)
+                    self.assertTrue(err.startswith("ERROR: "), err)
+                    self.assertNotIn("Traceback", err + out)
+                    self.assertNotIn("STALE", err)
+
+    def test_update_doc_writes_nothing_when_a_report_is_bad(self) -> None:
+        source = bs.DOC_PATH.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            cpu_dir = str(self._broken_cpu_dir(tmp))
+            target = Path(tmp) / "report.md"
+            target.write_text(source, encoding="utf-8")
+            before = target.read_text(encoding="utf-8")
+            code, _, err = self._run(["--cpu-dir", cpu_dir, "--update-doc", "--doc", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("nothing was written", err)
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
+
+    def test_missing_directory_is_reported_not_raised(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, err = self._run(["--dir", tmp, "--json"])
+        self.assertEqual(code, 2)
+        self.assertIn("ERROR: missing raw report", err)
 
 
 if __name__ == "__main__":

@@ -1446,7 +1446,8 @@ class ShippedTargetDocumentTests(unittest.TestCase):
         documented = sum(len(e["buckets"]) for e in self.doc["documented_changes"])
         self.assertIn(f"{required}/{required} required bucket evaluations", report)
         self.assertIn(f"/{documented} documented entries", report)
-        self.assertIn("10 relaxed threshold(s) await maintainer approval", report)
+        self.assertIn("10 relaxed threshold(s), 10 approved by the maintainer on 2026-12-16", report)
+        self.assertIn("0 awaiting approval", report)
 
     def test_committed_v4_fixture_is_structurally_valid(self) -> None:
         errs, completeness = wa._validate_summary(self.summary, "fixture")
@@ -1469,6 +1470,198 @@ class ShippedTargetDocumentTests(unittest.TestCase):
         self.assertIn("chain_ocean_or_lake_pct_median", str(ctx.exception))
         rc, _, messages = wa.compare_summaries(v3, self.summary, allow_partial=True)
         self.assertEqual(rc, 0, messages)
+
+
+def gap_doc(status: str = "not_measured", disposition: dict | None = None) -> dict:
+    """Minimal document carrying one unmeasured requirement."""
+    entry = {
+        "id": "R99_UNMEASURED",
+        "requirement": "A requirement with no measurement",
+        "status": status,
+    }
+    if status == "not_measured":
+        entry["follow_up"] = "WG-J4"
+        entry["missing_measurement"] = "no population is emitted today"
+    elif status == "external_validation":
+        entry["test"] = "TerrainGeneration::testReachConnectivity"
+    elif status == "visual_rubric":
+        entry["rubric_axis"] = 3
+    if disposition is not None:
+        entry["disposition"] = disposition
+    doc = make_targets()
+    doc["contract_audit"] = doc["contract_audit"] + [entry]
+    return doc
+
+
+APPROVED = {"status": "approved", "decided_on": "2026-12-16",
+            "scope": "carry the gap as a tracked deferral", "reference": "PR #373", "follow_up": 42}
+
+
+class ContractDecisionTests(unittest.TestCase):
+    """P2-01: approved deviations, approved deferrals and open gaps stay distinct."""
+
+    def setUp(self) -> None:
+        self.summary = json.loads(
+            (FIXTURES / "worldgen-v4-baseline.json").read_text(encoding="utf-8")
+        )
+        self.doc = json.loads((FIXTURES / "worldgen-v4-targets.json").read_text(encoding="utf-8"))
+
+    def _evaluate(self, doc: dict) -> tuple[int, str]:
+        rc, report, _ = wa.evaluate_targets(self.summary, doc)
+        return rc, report
+
+    # --- the shipped decisions -------------------------------------------
+    def test_every_relaxed_threshold_records_the_decision(self) -> None:
+        approved = [c for c in self.doc["documented_changes"] if "approval" in c]
+        self.assertEqual(len(approved), 10)
+        for change in approved:
+            with self.subTest(entry=change["id"]):
+                self.assertFalse(change["requires_approval"])
+                self.assertEqual(change["approval"]["status"], "approved")
+                self.assertEqual(change["approval"]["decided_on"], "2026-12-16")
+                self.assertTrue(change["approval"]["scope"].startswith("keep the v4 band"))
+                self.assertIn("#373", change["approval"]["reference"])
+                self.assertIn("original", change)  # the Phase A bar is kept
+        audit = [e for e in self.doc["contract_audit"] if e["status"] == "approved_deviation"]
+        self.assertEqual(len(audit), 10)
+        self.assertFalse([e for e in self.doc["contract_audit"] if e["status"] == "pending_approval"])
+
+    def test_shipped_flythrough_deferral_is_approved_and_tracked(self) -> None:
+        deferral = self.doc["deferrals"][0]
+        self.assertEqual(deferral["id"], "FLYTHROUGH_ROUTES")
+        self.assertEqual(deferral["status"], "approved")
+        self.assertEqual(deferral["decided_on"], "2026-12-16")
+        self.assertEqual(deferral["follow_up"], 381)
+        self.assertIn("not executed", deferral["scope"])
+
+    def test_the_report_names_the_approval_date_on_every_row(self) -> None:
+        _, report = self._evaluate(self.doc)
+        self.assertIn("| approved 2026-12-16 |", report)
+        self.assertNotIn("| pending |", report)
+
+    def test_shipped_report_shows_the_gap_and_the_deferral(self) -> None:
+        _, report = self._evaluate(self.doc)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("10 approved by the maintainer on 2026-12-16", report)
+        self.assertIn("Approved deferrals outside the §4 audit: FLYTHROUGH_ROUTES", report)
+        self.assertNotIn("Awaiting approval:", report)
+
+    # --- an approval must be complete ------------------------------------
+    def test_approval_needs_a_date_a_scope_and_a_reference(self) -> None:
+        for key in ("decided_on", "scope", "reference"):
+            with self.subTest(key=key):
+                doc = copy.deepcopy(self.doc)
+                doc["documented_changes"][0]["approval"].pop(key)
+                with self.assertRaises(wa.TargetError) as ctx:
+                    wa._validate_target_document(doc)
+                self.assertIn(key, str(ctx.exception))
+
+    def test_approval_date_must_be_iso(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        doc["documented_changes"][0]["approval"]["decided_on"] = "16/12/2026"
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("ISO date", str(ctx.exception))
+
+    def test_an_approval_and_a_pending_flag_cannot_coexist(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        doc["documented_changes"][0]["requires_approval"] = True
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("requires_approval", str(ctx.exception))
+
+    def test_approved_deviation_needs_the_record(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        doc["documented_changes"][0].pop("approval")
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("approved", str(ctx.exception))
+
+    def test_an_approved_row_cannot_be_audited_as_a_plain_change(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        entry = next(e for e in doc["contract_audit"] if e["status"] == "approved_deviation")
+        entry["status"] = "documented_change"
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("approved_deviation", str(ctx.exception))
+
+    # --- dispositions -----------------------------------------------------
+    def test_an_open_gap_keeps_the_contract_unsatisfied(self) -> None:
+        _, report = self._evaluate(gap_doc())
+        self.assertIn("Closure contract:** NOT satisfied", report)
+
+    def test_a_pending_deferral_keeps_the_contract_unsatisfied(self) -> None:
+        doc = gap_doc("not_measured", {"status": "pending", "follow_up": "WG-J4"})
+        _, report = self._evaluate(doc)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("deferral pending (WG-J4)", report)
+
+    def test_an_approved_deferral_releases_the_gap(self) -> None:
+        doc = gap_doc("not_measured", dict(APPROVED))
+        rc, report = self._evaluate(doc)
+        self.assertEqual(rc, 0)
+        self.assertIn("Closure contract:** satisfied", report)
+
+    def test_a_passing_guard_still_needs_a_decision(self) -> None:
+        change = make_change(role="regression_guard", metric="terrestrial_components_per_km2_median",
+                             original={"min": 1000.0}, requires_approval=False, min=20.0,
+                             measured_at_closure={"macro_fixed": 96.0})
+        change.pop("max", None)
+        doc = documented_doc(change)
+        _, report = self._evaluate(doc)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        approved = copy.deepcopy(doc)
+        approved["contract_audit"][1]["disposition"] = dict(APPROVED)
+        _, report = self._evaluate(approved)
+        self.assertIn("Closure contract:** satisfied", report)
+
+    def test_disposition_is_rejected_on_a_required_row(self) -> None:
+        doc = make_targets()
+        doc["contract_audit"][0]["disposition"] = dict(APPROVED)
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("disposition", str(ctx.exception))
+
+    def test_pending_disposition_needs_a_follow_up(self) -> None:
+        doc = gap_doc("not_measured", {"status": "pending"})
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("follow_up", str(ctx.exception))
+
+    # --- deferrals outside the audit -------------------------------------
+    def test_a_pending_deferral_blocks_closure(self) -> None:
+        doc = make_targets()
+        doc["deferrals"] = [{
+            "id": "FLYTHROUGH_ROUTES",
+            "requirement": "three traversals",
+            "status": "pending",
+            "follow_up": 381,
+        }]
+        _, report = self._evaluate(doc)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("Deferrals still pending approval: FLYTHROUGH_ROUTES (381)", report)
+
+    def test_an_approved_deferral_does_not_block_closure(self) -> None:
+        doc = make_targets()
+        doc["deferrals"] = [{
+            "id": "FLYTHROUGH_ROUTES",
+            "requirement": "three traversals",
+            "status": "approved",
+            "decided_on": "2026-12-16",
+            "scope": "not executed; no traversability claim",
+            "reference": "PR #373",
+            "follow_up": 381,
+        }]
+        _, report = self._evaluate(doc)
+        self.assertIn("Closure contract:** satisfied", report)
+        self.assertIn("Approved deferrals outside the §4 audit: FLYTHROUGH_ROUTES", report)
+
+    def test_a_deferral_needs_a_reference_to_a_real_issue(self) -> None:
+        doc = make_targets()
+        doc["deferrals"] = [{"id": "X", "requirement": "y", "status": "pending"}]
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("follow_up", str(ctx.exception))
 
 
 if __name__ == "__main__":

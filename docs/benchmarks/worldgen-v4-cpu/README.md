@@ -6,10 +6,10 @@ comes from. This replaces the Phase J numbers that were previously marked histor
 
 | File | Content |
 | --- | --- |
-| `perf_seed_1337.json`, `perf_seed_42.json`, `perf_seed_863251.json` | The machine-readable report of each seed: quantile method, configuration, per-case `stats` (nearest-rank percentiles), memory gauges and the per-chunk stage profile. |
+| `perf_seed_1337.json`, `perf_seed_42.json`, `perf_seed_863251.json` | The machine-readable report of each seed: quantile method, workload configuration, per-case `stats` (nearest-rank percentiles), `region_stats` counters, memory gauges and the per-chunk stage profile. |
 | `console_seed_<seed>.txt` | The console summary the binary printed for the same run. |
 
-Nothing here is edited by hand. The report's §7.1 tables are generated from these
+The audit tool pins the workload (`chunk_grid 16`, `dispersed_stride 31`, `micro_chunk_samples 100`, `point_samples 500`, `map_iterations 20`, `map_size 256`), the population of every case, the `p95`/`p99` representativeness flags, `failed_calls = 0` and finite positive values: a report produced with another workload, a short population or a `NaN` is refused instead of being compared with the budgets. Nothing here is edited by hand. The report's §7.1 tables are generated from these
 files by `python tests/worldgen_benchmark_summary.py --update-doc`, and
 `--check` fails when a published block stops matching a raw report. The median table
 uses the three-seed nearest-rank median; the second table lists every per-seed value
