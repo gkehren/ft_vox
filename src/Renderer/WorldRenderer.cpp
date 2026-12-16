@@ -313,8 +313,10 @@ void WorldRenderer::createPipelines()
 	auto vertexInput = makeVertexInput(binding, attrs);
 	const VkFormat colorFmt = m_post.hdrFormat();
 	const VkFormat depthFmt = m_post.depthFormat();
-	m_shadow.createPipeline(m_shadowPipelineLayout, vertexInput);
 	m_opaque.createPipeline(m_pipelineLayout, vertexInput, colorFmt, depthFmt);
+	vertexInput.vertexAttributeDescriptionCount = 3; // position, data and UV
+	m_shadow.createPipeline(m_shadowPipelineLayout, vertexInput);
+	vertexInput.vertexAttributeDescriptionCount = 2; // position and data
 	m_water.createPipeline(m_waterPipelineLayout, vertexInput, colorFmt, depthFmt);
 }
 
@@ -473,11 +475,14 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 		(2.f * halfExtents[1] / float(m_shadow.mapSize())) / depthSpans[1],
 		(2.f * halfExtents[2] / float(m_shadow.mapSize())) / depthSpans[2],
 		float(m_shadow.mapSize()));
+	const auto qualityTier = m_postSettings.qualityPreset;
+	const float receiverTaps = qualityTier == GraphicsQualityPreset::Low ? 4.f :
+		qualityTier == GraphicsQualityPreset::Medium ? 8.f : 12.f;
 	ubo.cascadeTexelWorldSizes = glm::vec4(
 		2.f * halfExtents[0] / float(m_shadow.mapSize()),
 		2.f * halfExtents[1] / float(m_shadow.mapSize()),
 		2.f * halfExtents[2] / float(m_shadow.mapSize()),
-		0.f);
+		receiverTaps);
 	// Absolute light-grid origins (issue #137): receivers add these to their
 	// local shadow-map texel so the Poisson rotation hash is world-stable
 	// across cascade recentering. Exact integers as floats (|offset| << 2^24).
@@ -492,11 +497,10 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.waterSurfaceParams = glm::vec4(glm::clamp(params.waterRoughness, 0.04f, 0.35f),
 									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), seabedRange);
 
-	const auto waterTier = m_postSettings.qualityPreset;
 	ubo.waterQuality = glm::vec4(
-		waterTier == GraphicsQualityPreset::Cinematic ? 48.f : waterTier == GraphicsQualityPreset::High ? 24.f : 0.f,
-		waterTier == GraphicsQualityPreset::Cinematic ? 64.f : 40.f, 0.35f,
-		waterTier == GraphicsQualityPreset::Low ? 0.f : 1.f);
+		qualityTier == GraphicsQualityPreset::Cinematic ? 48.f : qualityTier == GraphicsQualityPreset::High ? 24.f : 0.f,
+		qualityTier == GraphicsQualityPreset::Cinematic ? 64.f : 40.f, 0.35f,
+		qualityTier == GraphicsQualityPreset::Low ? 0.f : 1.f);
 
 	std::memcpy(m_frameUbos[frameIndex].uboMapped, &ubo, sizeof(FrameUBO));
 	// Explicit flush (review M16): VMA usually picks HOST_COHERENT memory for

@@ -1,0 +1,123 @@
+# Rendering V2 pass work
+
+The control for this Phase C comparison is the Phase B merge on main, `a17b41a`. [Rendering V2 #349](https://github.com/gkehren/ft_vox/issues/349) · [Phase B correctness campaign](rendering-correctness.md#isolated-performance-campaign)
+
+## Changes under test
+
+- The water pass gathers eligible committed draws in near-to-far distance buckets and applies the indirect limit before recording image commands. The first matching bucket has priority when the buffer fills. Water writes the composed color and depth with early fragment tests. Sky establishes attachment dependencies from whichever pass last wrote them. The sky-only capture checks for zero history copies at each tier, and water captures check for the HDR and depth copies.
+- SSR and refraction reuse already-fetched depth at the water pixel and the accepted hit. Refraction and SSR still validate the entire bilinear footprint. A wave experiment reused the four center cell hashes and evaluated two additional corners per crossed edge. In isolated shader swaps on the RTX 4070 Ti it failed strict image comparisons for `water_shallow_grazing` (mean absolute error 0.008434, RMS 0.023195) and `water_deep_horizon` (0.010454, 0.024340). Removing just the wave experiment restored both comparisons. The production variant retains the original hash and gradients.
+- Shadow receivers skip sampling when their light term is zero or the point is outside coverage. The per-cascade tap count is 4/8/12/12 across the four tiers. The original 12-tap order remains at High and Cinematic. The blend band, receiver bias, final fade, cascade matrices, and residency sweep follow Phase B. A second caster cull rejects clipped section ranges after the existing chunk test using a one-block margin for wind and precision. LOD ranges still use whole-chunk bounds. The benchmark reports candidate commands before section culling and submitted commands after it.
+- The sky shader evaluates lunar surface noise only inside the disc. The halo still contributes around the disc and the star washout keeps the original angular falloff. Water and shadow drop unused GLSL stage interfaces.
+
+## Attachment and pipeline audit
+
+| Area | Finding and decision |
+|---|---|
+| Live HDR and history | RGBA16F stores radiance and the opaque optical coefficient in alpha. The two water history targets remain allocated so captures can start or stop drawing water without reallocation or descriptor mutation. A skipped 1080p pass avoids copying 23.73 MiB of image payload, or 47.46 MiB of nominal read plus write traffic before compression. |
+| Bloom and god rays | The two half-size bloom targets, half-size ray target and full-size sky ray source use RGBA16F. Consumers read RGB. A 32-bit RGB float format could save 13.84 MiB at 1080p across these images. A format trial needs color-attachment, sampled-image and linear-filter support with RGBA16F fallback, as well as comparison of bright halos and low-intensity gradients. The current attachment formats and shader interfaces remain the tested path. |
+| Fullscreen geometry | Post uses six vertices from a shared immutable VBO. A fullscreen triangle would save one primitive per pass and remove its shared diagonal. The candidate retains the existing overscan and UV behavior while testing the water and shadow changes. |
+| SPIR-V | The configured Windows glslang 16.4 tool refuses `-Os` because its optimizer is absent. Applying the flag globally would break the configured Release build. An optimized artifact comparison needs an optimizer-enabled toolchain before changing Release defaults. |
+| Caster variants | The shadow fragment shader still alpha-tests the active atlas. A depth-only batch needs an opacity guarantee for every selected texture mip, including after a custom resource pack reload. A section can contain both kinds of faces, so partitioning could add indirect commands or require more mesh ranges. This change keeps the same uploaded mesh and front-face culling and measures conservative section rejection first. |
+| Frames in flight | Scene attachments, shadow maps and history are shared. Duplicating only the scene HDR, scene depth and both history targets costs another 47.46 MiB at 1080p per extra slot and leaves other shared producer/consumer hazards. The existing synchronization stays in place. A slot-local proposal needs measurements that isolate the remaining waits and budget the required images and descriptors. |
+
+## Reproduce the comparison
+
+Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.
+
+```powershell
+ft_vox.exe --seed 42 --benchmark 15 --benchmark-warmup 5 --vsync off
+ft_vox_visual_tests.exe --rendering-baseline --scene sky --scene mountains --scene water_shore --scene underwater_deep --out captures/1080
+ft_vox_visual_tests.exe --rendering-baseline --scene water_shore --audit-1440 --out captures/1440
+ft_vox_visual_tests.exe --rendering-baseline --scene water_shore --ultrawide --out captures/3440
+```
+
+The offscreen harness uses 30 warmup and 200 measured frames at each tier, and captures nine images over a fixed sub-block camera and animation sequence. It waits for readback between frames. Live and offscreen timings represent different workloads. GPU pass intervals can overlap.
+
+## Live seed-42 results
+
+Windows, RTX 4070 Ti, NVIDIA driver 621.47, 1920×1080 with immediate presentation. Each run warmed up for 5 seconds and sampled for 15 seconds. The table gives the median of three runs on each revision. Times are milliseconds. The candidate binaries were built from the working diff on `a17b41a`.
+
+| Metric | Phase B control | Candidate |
+|---|---:|---:|
+| Average FPS | 448.913 | 475.981 |
+| Frame p50 / p95 / p99 | 1.809 / 4.516 / 4.936 | 1.743 / 4.189 / 4.599 |
+| GPU mean / p95 / p99 | 1.817 / 2.204 / 2.378 | 1.718 / 2.082 / 2.279 |
+| Shadow GPU mean | 0.712 | 0.568 |
+| Opaque GPU mean | 0.680 | 0.746 |
+| Water GPU mean | 0.060 | 0.058 |
+| Sky GPU mean | 0.144 | 0.128 |
+| Post GPU mean | 0.211 | 0.210 |
+| CPU Streaming mean | 0.553 | 0.477 |
+| CPU Record mean | 0.312 | 0.334 |
+| Peak indirect commands, all passes | 17,784 | 16,023 |
+| Peak live GPU mesh bytes | 603,979,776 | 603,979,776 |
+
+| Cascade | Control submitted/frame | Candidate eligible/frame before section test | Candidate submitted/frame |
+|---|---:|---:|---:|
+| 0 | 1,049 | 1,049 | 129 |
+| 1 | 3,000 | 3,068 | 1,639 |
+| 2 | 5,571 | 5,769 | 5,762 |
+
+The section test removes 88% of cascade 0 candidates and 47% in cascade 1. Cascade 2 rejects about 6 draws per frame. The broader volume still dominates command demand, and the 0.568 ms Shadow result is above the historical 0.438 ms Phase A target. The current rerun control also differs from the older 0.789 ms Phase B report. Use the matched 0.712 ms control for this change. The increased Opaque and CPU Record times offset part of the Shadow and Sky savings. Separate CPU timings for caster selection are unavailable in the control. Live water was eligible every sampled frame and recorded two history copies per frame. All-pass indirect demand peaked below a single pass's 65,536-command limit.
+
+## Offscreen results
+
+The capture table contains median p50, p95 and p99 for each measured pass, GPU frame time, CPU recording and device-local bytes across all four tiers. The nine control/candidate pairs passed the existing manifest compatibility checks with local-build provenance. Allocation bytes were identical in every matched case, including 586,348,704 at 1080p, 667,203,744 at QHD and 732,133,536 at ultrawide on High. The section index grows each cached draw record by four CPU bytes, or 128 bytes across the two 16-entry caches per render chunk. [Capture table](../benchmarks/results/rendering-phase-c.csv)
+
+| High-tier fixture | GPU frame p50 / p95 / p99, control → candidate | Shadow p50 | Water p50 |
+|---|---|---|---|
+| 1080p mountains | 1.305 / 1.576 / 1.801 → 1.229 / 1.590 / 1.703 | 0.490 → 0.363 | 0.046 → 0.045 |
+| 1080p sky | 0.716 / 0.728 / 0.984 → 0.503 / 0.837 / 0.927 | 0.149 → 0.013 | 0.038 → 0.000 |
+| 1080p water shore | 1.234 / 1.500 / 1.752 → 1.238 / 1.635 / 1.793 | 0.281 → 0.274 | 0.168 → 0.178 |
+| 1080p underwater deep | 0.569 / 0.580 / 0.894 → 0.570 / 0.741 / 0.865 | 0.066 → 0.066 | 0.115 → 0.122 |
+| QHD water shore | 1.889 / 2.166 / 2.323 → 1.866 / 2.108 / 2.144 | 0.276 → 0.274 | 0.267 → 0.281 |
+| Ultrawide water shore | 2.463 / 2.793 / 3.048 → 2.439 / 3.137 / 5.683 | 0.265 → 0.263 | 0.425 → 0.450 |
+
+The sky fixture recorded zero history copies at every tier in all three candidate captures. The water fixtures recorded two. In the matched High runs, Water p50 increased by about 5–7% when water fills much of the view. Near-to-far order guarantees nearer bucket priority at capacity. The timings give no evidence of a general visible-water speedup from ordering and shader changes together. Ultrawide High water shore passed the frame p50 margin and crossed the frame p99 margin. Underwater deep at 1080p also crossed the p95 frame margin on Medium, High and Cinematic. There were 62 pass and frame interval crossings against this campaign's control, concentrated in tails. These measurements leave a visible-water and frame-tail follow-up.
+
+Across each nine-frame 1080p sequence and all four tiers, the largest mean RGB difference was 0.107% of full scale (Low mountains). The largest mean difference between corresponding frame-to-frame changes was 0.077% (Low water shore). High and Cinematic differences rounded to 0.000% on both measures. These short captures exercise a particular fixed path and phase of animation. [Four paired High-tier frames](../benchmarks/results/rendering-phase-c-pairs.jpg)
+
+### Phase B margin follow-up
+
+Of the 23 intervals flagged by Phase B, 20 are within the original Phase A margins in this campaign. The remaining three are High 1080p shore Opaque p95, and Cinematic ultrawide shore SSAO and Water p95. The final column below applies the #350 margin rule to the original Phase A measurement. The matched Phase B rerun is shown separately because the runs have different timing distributions.
+
+| Resolution and fixture | Tier | Metric | Phase A | Phase B original | Phase B rerun | Candidate | Margin |
+|---|---|---|---:|---:|---:|---:|---|
+| 1080p mountains | Medium | Shadow p95 | 0.436 | 0.643 | 0.468 | 0.284 | Within |
+| 1080p shore | High | Opaque p95 | 0.417 | 0.633 | 0.451 | 0.749 | Over |
+| QHD shore | Low | Sky p95 | 0.103 | 0.374 | 0.432 | 0.090 | Within |
+| QHD shore | Low | Sky p99 | 0.104 | 0.399 | 0.542 | 0.091 | Within |
+| QHD shore | Medium | Sky p95 | 0.099 | 0.494 | 0.517 | 0.086 | Within |
+| QHD shore | Medium | Sky p99 | 0.101 | 0.528 | 0.546 | 0.086 | Within |
+| QHD shore | High | Opaque p95 | 0.673 | 1.105 | 0.715 | 0.690 | Within |
+| QHD shore | High | Opaque p99 | 0.916 | 1.297 | 0.730 | 0.713 | Within |
+| QHD shore | High | Post p95 | 0.556 | 0.763 | 0.548 | 0.547 | Within |
+| QHD shore | High | SSAO p95 | 0.350 | 0.543 | 0.346 | 0.346 | Within |
+| QHD shore | High | SSAO p99 | 0.557 | 0.748 | 0.351 | 0.347 | Within |
+| QHD shore | High | Sky p99 | 0.100 | 0.528 | 0.365 | 0.087 | Within |
+| QHD shore | Cinematic | Sky p95 | 0.298 | 0.358 | 0.335 | 0.326 | Within |
+| Ultrawide shore | Low | CPU Record p99 | 0.141 | 0.196 | 0.109 | 0.120 | Within |
+| Ultrawide shore | Low | GPU Frame p95 | 1.583 | 1.939 | 1.949 | 1.757 | Within |
+| Ultrawide shore | Low | Opaque p95 | 0.893 | 1.281 | 1.265 | 0.758 | Within |
+| Ultrawide shore | Medium | CPU Record p99 | 0.160 | 0.250 | 0.185 | 0.138 | Within |
+| Ultrawide shore | Medium | Opaque p95 | 0.879 | 1.166 | 1.172 | 0.798 | Within |
+| Ultrawide shore | Medium | Opaque p99 | 0.887 | 1.207 | 1.223 | 0.803 | Within |
+| Ultrawide shore | High | Sky p99 | 0.137 | 0.353 | 0.138 | 0.120 | Within |
+| Ultrawide shore | Cinematic | SSAO p95 | 0.611 | 0.866 | 0.762 | 0.748 | Over |
+| Ultrawide shore | Cinematic | Sky p95 | 0.137 | 0.396 | 0.137 | 0.119 | Within |
+| Ultrawide shore | Cinematic | Water p95 | 0.598 | 0.772 | 0.703 | 0.708 | Over |
+
+## Isolated experiments
+
+The depth-only trial replaced the shadow fragment shader with an empty body. Both arms used the same mesh and draw selection at 1080p. Forest kept 1,274 opaque draws, 2,508,030 opaque indices and 361 broad-phase caster chunks. Sunset kept 369 opaque draws, 727,296 opaque indices and 169 caster chunks. Mesh generation and arena allocation were common to both arms. Three alternating pairs measured High Shadow p50/p95/p99 of 0.550/0.784/1.750 → 0.536/1.094/1.122 ms in forest, and 0.192/0.194/0.201 → 0.207/0.209/0.210 ms at sunset. The small forest median saving came with a higher p95. The depth-only shader failed `aa_closeup` on leaf silhouettes (mean absolute 0.008546, RMS 0.028797, hot pixel ratio 0.055938). Keep alpha testing. A real opaque/cutout mesh split remains unmeasured.
+
+An SDK SPIR-V Tools 1.4.309 `spirv-opt -O` pass reduced the working shader set from 363,268 to 260,052 bytes. Each module passed `spirv-val --target-env vulkan1.2`, and the optimized variant passed the same 35 strict scenes. This shows an artifact-size reduction. GPU benefit and cross-platform toolchain support remain unverified. Release uses the existing compiler flags.
+
+Removing only the explicit early-fragment-test qualifier left the water ordering and cached depth reads in place. Across three alternating ultrawide shore pairs, High Water p50/p95/p99 was 0.449/0.827/1.018 ms with the qualifier and 0.450/0.990/1.021 ms with implicit scheduling. Frame p50 was 2.437 versus 2.436 ms, with p99 at 4.952 versus 4.710 ms. The frame tail remained elevated in both arms. This isolated switch does not establish a general overdraw speedup or explain the ultrawide tail. Keep explicit early testing for the depth-writing water pass and near-first admission for the command budget.
+
+## Verification
+
+- Release game, visual harness, renderer helpers, mob rendering and post-resize targets compiled with MSVC.
+- All 35 strict scenes and standalone checks passed, including screen-space shadow cutoff, low-sun extrusion, cascade transitions, underwater optics and water continuity. The reference images and tolerances stayed as committed.
+- `CoreIncludeGuard`, `HeadlessDeps`, `RenderHelpers`, `MobVulkanRender` and `PostResizeFormats` passed. The post resize check exercised A→B→A output format/color-space changes, extent resize, and full post frames under Khronos synchronization validation.
+- The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)

@@ -127,6 +127,7 @@ void Chunk::rebuildIndirectDrawCache()
       d.vertexPage = m_lodOpaqueVertices.page;
       d.indexPage = m_lodOpaqueIndices.page;
       d.chunkOrigin = glm::ivec3(getPosition());
+      d.opaqueSection = kChunkSectionCount;
       m_cachedOpaqueDrawCount = 1;
     }
 
@@ -153,11 +154,13 @@ void Chunk::rebuildIndirectDrawCache()
   // destroyed geometry and missing faces.
   if (opaqueIndexCount > 0)
   {
-    for (const SectionGpuSlot &slot : m_sectionGpu)
+    for (uint32_t section = 0; section < m_sectionGpu.size(); ++section)
     {
+      const SectionGpuSlot &slot = m_sectionGpu[section];
       if (slot.indexCount == 0 || !slot.hasVertexRange() || !slot.hasIndexRange())
         continue;
       IndirectDraw &d = m_cachedOpaqueDraws[m_cachedOpaqueDrawCount++];
+      d.opaqueSection = section;
       d.cmd = {slot.indexCount, 1,
                static_cast<uint32_t>(slot.indexOffset / sizeof(uint32_t)),
                static_cast<int32_t>(slot.vertexBase), 0};

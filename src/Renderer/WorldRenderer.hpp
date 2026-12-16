@@ -149,6 +149,7 @@ public:
 	MeshArenas &arenas() { return m_arenas; }
 	/// Indirect commands demanded by the last recorded frame, all passes
 	/// summed (opaque + shadow cascades + water, pre-truncation).
+	uint32_t lastWaterHistoryCopies() const { return m_water.lastHistoryCopies(); }
 	uint32_t lastIndirectCommandCount() const { return m_lastIndirectCommands; }
 	/// Per-frame VoxelDrawData table layout (regions per pass, single source
 	/// of truth in VoxelDrawDataLayout.hpp).

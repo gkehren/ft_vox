@@ -272,6 +272,7 @@ public:
 		uint32_t vertexPage{MeshArena::kNoPage};
 		uint32_t indexPage{MeshArena::kNoPage};
 		glm::ivec3 chunkOrigin{0};
+		uint32_t opaqueSection{kChunkSectionCount}; // full-height LOD range by default
 	};
 	/// Appends one IndirectDraw per live opaque section (or the single LOD
 	/// range). Returns the number appended. Stale-until-replaced (issue

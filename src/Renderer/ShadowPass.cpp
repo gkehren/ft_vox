@@ -241,6 +241,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 
 		std::array<glm::vec3, 6> planeNormals;
 		std::array<float, 6> planeOffsets;
+		std::array<std::array<float, 6>, kChunkSectionCount> sectionOffsets;
 		for (size_t i = 0; i < 6; ++i)
 		{
 			auto &p = planes[i];
@@ -255,6 +256,15 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 				p.z >= 0.f ? static_cast<float>(CHUNK_SIZE) : 0.f
 			);
 			planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset);
+			// Full meshes are clipped to 16-block section bands by the mesher.
+			// Expand in every direction for foliage wind and raster precision.
+			const float windPad = glm::dot(glm::abs(planeNormals[i]), glm::vec3(1.f));
+			const float horizontal = glm::dot(planeNormals[i], glm::vec3(optOffset.x, 0.f, optOffset.z));
+			for (size_t section = 0; section < sectionOffsets.size(); ++section)
+			{
+				const float y = 16.f * static_cast<float>(section + (p.y >= 0.f ? 1 : 0));
+				sectionOffsets[section][i] = p.w + horizontal + p.y * y + windPad;
+			}
 		}
 
 		// Same cascade culling as before, but the visible chunks now
@@ -264,6 +274,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		if (m_scratch.size() < kMaxIndirectCommands)
 			m_scratch.resize(kMaxIndirectCommands);
 		size_t scratchCount = 0;      // commands actually emitted this cascade
+		size_t candidates = 0;
 		size_t cascadeDemanded = 0;   // commands requested (pre-truncation)
 		Chunk::IndirectDraw *outPtr = m_scratch.data();
 		for (Chunk *chunk : shadowChunks)
@@ -275,38 +286,54 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 				continue;
 
 			const glm::vec3 aabbMin = chunk->getPosition();
+			std::array<float, 6> originDistances;
+			for (size_t i = 0; i < originDistances.size(); ++i)
+				originDistances[i] = glm::dot(planeNormals[i], aabbMin);
 			bool visible = true;
-			for (size_t i = 0; i < 6; ++i)
+			for (size_t i = 0; i < originDistances.size(); ++i)
+				visible &= originDistances[i] + planeOffsets[i] >= 0.f;
+			if (!visible)
+				continue;
+
+			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
+			candidates += cCount;
+			const auto *draws = chunk->cachedOpaqueDraws();
+			const size_t remaining = kMaxIndirectCommands - scratchCount;
+			size_t retainedCount = 0;
+			for (uint32_t n = 0; n < cCount; ++n)
 			{
-				if (glm::dot(planeNormals[i], aabbMin) + planeOffsets[i] < 0.f)
+				const auto &draw = draws[n];
+				bool sectionVisible = true;
+				if (draw.opaqueSection < sectionOffsets.size())
 				{
-					visible = false;
-					break;
+					const auto &offsets = sectionOffsets[draw.opaqueSection];
+					for (size_t i = 0; i < offsets.size(); ++i)
+						sectionVisible &= originDistances[i] + offsets[i] >= 0.f;
+				}
+				if (sectionVisible)
+				{
+					if (retainedCount < remaining)
+						outPtr[scratchCount + retainedCount] = draw;
+					++retainedCount;
 				}
 			}
-			if (visible)
+			cascadeDemanded += retainedCount;
+			if (retainedCount <= remaining)
+				scratchCount += retainedCount;
+			else
 			{
-				const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
-				cascadeDemanded += cCount;
-				if (scratchCount + cCount <= kMaxIndirectCommands)
+				static bool warned = false;
+				if (!warned)
 				{
-					std::memcpy(outPtr + scratchCount, chunk->cachedOpaqueDraws(), cCount * sizeof(Chunk::IndirectDraw));
-					scratchCount += cCount;
-				}
-				else
-				{
-					static bool warned = false;
-					if (!warned)
-					{
-						warned = true;
-						std::cerr << "[indirect] shadow command capacity exceeded: demanded="
-						          << cascadeDemanded << " emitted=" << scratchCount
-						          << " capacity=" << kMaxIndirectCommands
-						          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
-					}
+					warned = true;
+					std::cerr << "[indirect] shadow command capacity exceeded: demanded="
+					          << cascadeDemanded << " emitted=" << scratchCount
+					          << " capacity=" << kMaxIndirectCommands
+					          << " chunkCommands=" << retainedCount << " - chunk skipped" << std::endl;
 				}
 			}
 		}
+		telemetry::registry().add(static_cast<telemetry::Event>(telemetry::ShadowCandidates0 + c), candidates);
 		m_lastCommands += static_cast<uint32_t>(std::min<size_t>(cascadeDemanded, UINT32_MAX));
 		if (scratchCount > 0)
 		{

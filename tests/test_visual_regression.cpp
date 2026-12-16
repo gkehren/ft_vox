@@ -4214,8 +4214,13 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 					throw std::runtime_error("missing eligible water commands in " + label);
 				if (name == "sky" && h.eligibleWaterDraws() != 0)
 					throw std::runtime_error("expected zero eligible water commands in " + label);
+				const uint32_t expectedCopies = h.eligibleWaterDraws() ? 2 : 0;
+				if (h.renderer().lastWaterHistoryCopies() != expectedCopies)
+					throw std::runtime_error("unexpected water history copies in " + label);
 				if (step == 0)
 				{
+					std::cout << label << ": water history copies="
+							  << h.renderer().lastWaterHistoryCopies() << '\n';
 					const auto repeated = h.renderFrame(time, run.mobs, run.items);
 					if (!repeated.valid() || h.lastNonFiniteSamples() ||
 						repeated.width != width || repeated.height != height)

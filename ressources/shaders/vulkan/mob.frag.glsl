@@ -34,14 +34,16 @@ void main() {
     // Local skylight describes enclosure.
     float sky = clamp(vSkyLight, 0.0, 1.0);
     float sunReach = smoothstep(0.05, 0.45, sky);
-    float viewDepth = -(frame.view * vec4(worldPosition, 1.0)).z;
-    float sunShadow = viewDepth < frame.cascadeSplits.z ? sampleDirectionalShadow(worldPosition, norm, lightDir, viewDepth) : 0.0;
-    float shadow = sunShadow * sunReach;
 
     vec3 lightTint = mix(vec3(1.06, 0.98, 0.88), vec3(1.12, 0.78, 0.48), sunsetFactor * 0.72);
     lightTint = mix(lightTint, vec3(0.55, 0.68, 1.0), nightFactor);
     float dayLightFactor = clamp(dayFactor + sunsetFactor * 0.3 + nightFactor * 0.20, 0.0, 1.0);
     float diff = max(dot(norm, lightDir), 0.0) * diffuseIntensity;
+    float shadow = 0.0;
+    if (diff * dayLightFactor * sunReach != 0.0) {
+        float viewDepth = -(frame.view * vec4(worldPosition, 1.0)).z;
+        shadow = sampleDirectionalShadow(worldPosition, norm, lightDir, viewDepth) * sunReach;
+    }
     vec3 ambient = surfaceAmbient(norm, sky);
     vec3 direct = lightTint * diff * dayLightFactor * sunReach * (1.0 - shadow);
 
