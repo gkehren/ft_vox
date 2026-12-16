@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "generator_version": 11,
+  "camera_mode": "fixed",
+  "width": 640,
+  "height": 360,
+  "views_total": 5,
+  "views_failed": 0,
+  "views": [
+    {"name":"forest_prairie","category":"forest_prairie","status":"success","error":null,"seed":-54321,"camera_mode":"fixed","requested_eye":[400,132,-468],"actual_eye":[400,132,-468],"camera_voxel":[400,132,-468],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-32,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":103,"anchor_biome":"Plains","gpu_frame_ms":0.576224},
+    {"name":"cold_temperate","category":"cold_temperate","status":"success","error":null,"seed":-54321,"camera_mode":"fixed","requested_eye":[496,116,-116],"actual_eye":[496,116,-116],"camera_voxel":[496,116,-116],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-34,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":81,"anchor_biome":"Forest","gpu_frame_ms":8.7175},
+    {"name":"dry_wet","category":"savanna_bamboo","status":"success","error":null,"seed":202607,"camera_mode":"fixed","requested_eye":[864,102,92],"actual_eye":[864,102,92],"camera_voxel":[864,102,92],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-33,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":67,"anchor_biome":"Bamboo Jungle","gpu_frame_ms":4.44701},
+    {"name":"mountain_lowland","category":"mountain_lowland","status":"success","error":null,"seed":-54321,"camera_mode":"fixed","requested_eye":[838,169,776],"actual_eye":[838,169,776],"camera_voxel":[838,169,776],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":180,"pitch":-19,"day_time":0.37,"radius_chunks":10,"anchor_ground_y":113,"anchor_biome":"Plains","gpu_frame_ms":15.155},
+    {"name":"riparian","category":"riparian","status":"success","error":null,"seed":202607,"camera_mode":"fixed","requested_eye":[400,114,348],"actual_eye":[400,114,348],"camera_voxel":[400,114,348],"below_terrain":false,"inside_solid_voxel":false,"voxel_occupancy_verified":true,"camera_medium":"air","yaw":90,"pitch":-35,"day_time":0.37,"radius_chunks":9,"anchor_ground_y":78,"anchor_biome":"Plains","gpu_frame_ms":6.39728}
+  ]
+}

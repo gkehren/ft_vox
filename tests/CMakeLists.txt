@@ -519,6 +519,15 @@ add_test(NAME WorldgenTargets
 # unchanged. Synthesises its own PNGs, so it needs no analyzer run.
 add_test(NAME WorldgenContactSheet
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_contact_sheet.py)
+# PR #373 reviews: the twelve WG-J6 raw reports and the three --analyze-perf CPU
+# reports are the source of truth for every performance number in
+# docs/worldgen-v4-final.md 7.1-7.2. This pins the parsers (a missing metric or an
+# empty population is an error, never a zero), the budget classifiers (contract
+# verdicts only for the protocol passes and the Phase A rows, NOT_APPLICABLE
+# elsewhere), the per-seed crossings, the LOD and geometry totals, and the
+# generated-block check over the published report.
+add_test(NAME WorldgenBenchmarkSummary
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_benchmark_summary.py)
 add_test(NAME WorldgenV4TargetReport
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/worldgen_analyzer.py targets
             ${CMAKE_SOURCE_DIR}/tests/fixtures/worldgen-v4-baseline.json

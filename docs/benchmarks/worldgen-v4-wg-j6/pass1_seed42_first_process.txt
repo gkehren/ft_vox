@@ -1,0 +1,177 @@
+Display refresh rate: 165 Hz
+Vulkan device: NVIDIA GeForce RTX 4070 Ti
+Vulkan API: 1.4.357
+  validation=no dynamicRendering=yes timelineSemaphores=yes multiDrawIndirect=yes drawIndirectFirstInstance=yes maxDrawIndirectCount=4294967295 portabilitySubset=no
+  VMA allocator: ready
+Swapchain present mode: FIFO (VSync on)
+Resource pack: C:\Projects\ft_vox\build\Release\ressources/default-resource-pack.zip
+Texture array: 107 layers (16x16, 5 mips, aniso 8x)
+WorldRenderer ready (Shadow/Opaque/Water/Sky + post)
+SDL version: 3004018
+ft_vox: Vulkan — streaming procedural world
+  WASD move · Space jump/swim up · Shift sprint/swim down · V flight
+  Mouse look · LMB/RMB break/place · 1-9 hotbar · Q drop · B borders
+  C free mouse · E inventory · F1 Developer UI · F5 developer controls · F6 HUD hints · F10 VSync
+  ThreadPool workers: 16
+ChunkPool: pre-allocated 8894 chunks
+Bootstrap: 25 chunks around spawn
+World seed: 42 chunks=25 view=512
+Swapchain present mode: IMMEDIATE (VSync off, uncapped)
+Bootstrap: 25 chunks around spawn
+[bench] World reloaded seed=42 chunks=25
+[stream] chunks=134 draw=54 shadow=46 q=3234/3/4/0
+[stream] chunks=987 draw=239 shadow=317 q=2390/1/1/0
+[stream] chunks=1717 draw=538 shadow=316 q=1957/1/1/0
+[stream] chunks=2018 draw=692 shadow=312 q=1857/1/1/1
+[stream] chunks=2126 draw=732 shadow=316 q=1816/1/1/0
+[stream] chunks=2209 draw=745 shadow=315 q=1769/2/2/0
+[stream] chunks=2244 draw=753 shadow=316 q=1749/2/2/0
+[stream] chunks=2295 draw=763 shadow=312 q=1758/1/2/0
+[stream] chunks=2297 draw=755 shadow=315 q=1759/3/3/1
+[stream] chunks=2302 draw=721 shadow=316 q=1759/1/2/0
+[stream] chunks=2321 draw=718 shadow=313 q=1744/2/1/0
+[stream] chunks=2334 draw=685 shadow=315 q=1718/1/1/0
+[stream] chunks=2413 draw=720 shadow=311 q=1670/1/1/0
+[stream] chunks=2467 draw=736 shadow=314 q=1611/2/1/1
+[stream] chunks=2517 draw=751 shadow=313 q=1556/1/1/0
+[stream] chunks=2527 draw=750 shadow=317 q=1566/1/1/0
+[stream] chunks=2531 draw=754 shadow=316 q=1583/1/2/0
+
+ft_vox Benchmark Report
+=======================
+Score: 9923 / 10000  Grade: S
+Revision: 658f948f3b70
+  git 658f948f3b70  branch worldgen/348-final-calibration  describe 658f948
+  build UTC 2026-12-15T23:07:02Z
+Seed: 42  Duration: 15s  Warmup: 2s  Measured: 15.0021s  Frames: 8152
+Device: NVIDIA GeForce RTX 4070 Ti
+Viewport: 1920x1080  ViewDist: 512  FrontBias: 0.3  VSync: off  PresentMode: IMMEDIATE
+Indirect: multiDrawIndirect=yes  maxDrawIndirectCount=4294967295
+Stream maintenance: zeroWork=6473 (79.4038% of calls)  incremental=1679  heading=0  full=0  queueSorts=1679  rowsVisited=132641  enter=19749  exit=19752  unloadScans=436
+
+Frame times (ms)
+  avg 1.83791  min 0.4559  max 4.6302
+  p50 1.5364  p95 3.7339  p99 4.0933
+  avg FPS 544.097  1% low FPS 244.302
+  frames >16.7ms: 0  >33.3ms: 0
+
+CPU scopes (avg ms)
+  Streaming 0.480746  Visibility 0.0321958
+  Acquire 1.0679  Record 0.221789  MeshUpload 0.0468686
+  Record p50 0.216  p95 0.3025  p99 0.3433
+  ImGui 0  Present 0.0475211
+
+Worker jobs
+  TerrainGen  n=9594  avgMs=1.95231  totalMs=18730.4
+  MeshBuild   n=8548  avgMs=1.96081  totalMs=16761
+  MeshLOD     n=0  avgMs=0  totalMs=0
+  LightCache  n=1440  avgMs=0.70301  totalMs=1012.34
+
+GPU timestamp queries: available
+  samples=8150 avgMs=1.49861
+  p95Ms=1.82115 p99Ms=2.03939
+  Uploads avgMs=0.00786258
+  Shadow avgMs=0.348964
+  Opaque avgMs=0.725845
+  Overlays avgMs=0.000108066
+  Water avgMs=0.0604137
+  Sky avgMs=0.155346
+  Post avgMs=0.199925
+  SSAO avgMs=0.0628583
+  Exposure avgMs=0.0293534
+  Mobs avgMs=4.02061e-06
+  Mob shadow 0 avgMs=3.51804e-06
+  Mob shadow 1 avgMs=3.1411e-06
+  Mob shadow 2 avgMs=3.64368e-06
+  Composite avgMs=0.0275889
+  AA (FXAA) avgMs=0.0290411
+  Delayed graphics-queue intervals; overlapping passes are not additive.
+Biome map: zoom=0 mode=scheduled (fixed center when enabled)
+  TerrainQueue n=9594 avgMs=0.00850573 totalMs=81.604
+  MeshQueue n=8547 avgMs=0.00758418 totalMs=64.822
+  LightCacheQueue n=1440 avgMs=0.00756736 totalMs=10.897
+  BiomeMap n=0 avgMs=0 totalMs=0
+Peaks: chunks=2561 draw=783 indirect.commands.peak=11900 qLoad/Gen/Mesh/Light=1997/3/4/1
+
+Memory / workload: enabled
+  Ownership bytes (not process RSS); current / peak at publication boundaries
+  voxel.bytes current=116916224 peak=121700352
+  shell.sizeBytes current=4264960 peak=4839424
+  shell.capacityBytes current=4264960 peak=4839424
+  cpu.opaque.vertex.sizeBytes current=174144 peak=758784
+  cpu.opaque.vertex.capacityBytes current=9859648 peak=9859648
+  cpu.opaque.index.sizeBytes current=65352 peak=287808
+  cpu.opaque.index.capacityBytes current=3759460 peak=3759460
+  cpu.water.vertex.sizeBytes current=1472 peak=9472
+  cpu.water.vertex.capacityBytes current=172256 peak=172256
+  cpu.water.index.sizeBytes current=552 peak=3552
+  cpu.water.index.capacityBytes current=62368 peak=62368
+  column.bytes current=36700160 peak=36700160
+  occupancy.bytes current=286720 peak=286720
+  gpu.opaque.vertex.bytes current=268435456 peak=268435456
+  gpu.opaque.index.bytes current=134217728 peak=134217728
+  gpu.water.vertex.bytes current=134217728 peak=134217728
+  gpu.water.index.bytes current=67108864 peak=67108864
+  gpu.retired.bytes current=0 peak=0
+  gpu.retired.buffers current=0 peak=0
+  pool.capacity current=8894 peak=8894
+  pool.acquired current=2513 peak=2565
+  pool.free current=6381 peak=7311
+  chunks.active current=2513 peak=2561
+  chunks.deferred current=0 peak=45
+  staging.slice.bytes current=207360 peak=640256
+  cpu.mesh.capacityBytes current=13853732 peak=13853732
+  gpu.live.bytes current=603979776 peak=603979776
+  voxel.pool.capacity current=1857 peak=1857
+  voxel.pool.active current=1784 peak=1857
+  voxel.pool.free current=73 peak=186
+  voxel.pool.capacityBytes current=121700352 peak=121700352
+  border.pool.capacity current=278 peak=278
+  border.pool.active current=245 peak=277
+  border.pool.free current=33 peak=57
+  border.pool.capacityBytes current=4839424 peak=4839424
+  mesh.pool.capacity current=25 peak=25
+  mesh.pool.active current=2 peak=6
+  mesh.pool.free current=23 peak=24
+  mesh.pool.capacityBytes current=13853732 peak=13853732
+  light.pool.capacity current=104 peak=105
+  light.pool.active current=42 peak=43
+  light.pool.free current=62 peak=65
+  light.pool.capacityBytes current=13631488 peak=13762560
+  arena.pages current=6 peak=6
+  arena.freeBytes current=295097160 peak=359686472
+  arena.highWaterBytes current=318197512 peak=318197512
+  mesh.allocations.created total=1 avgPerFrame=0.000122669
+  mesh.allocations.destroyed total=0 avgPerFrame=0
+  pool.rejected total=0 avgPerFrame=0
+  upload.chunks total=8442 avgPerFrame=1.03557
+  upload.vertexBytes total=1142032768 avgPerFrame=140092
+  upload.indexBytes total=434303616 avgPerFrame=53275.7
+  upload.deferred total=0 avgPerFrame=0
+  staging.failures total=0 avgPerFrame=0
+  draws.opaque total=41512008 avgPerFrame=5092.25
+  draws.water total=4348842 avgPerFrame=533.469
+  draws.shadow.0 total=8229537 avgPerFrame=1009.51
+  draws.shadow.1 total=16109835 avgPerFrame=1976.18
+  draws.shadow.2 total=17813514 avgPerFrame=2185.17
+  voxel.pool.growEvents total=458 avgPerFrame=0.0561825
+  border.pool.growEvents total=10 avgPerFrame=0.00122669
+  mesh.pool.growEvents total=0 avgPerFrame=0
+  arena.binds total=129100 avgPerFrame=15.8366
+  arena.growEvents total=1 avgPerFrame=0.000122669
+  draws.shadow.total=42152886 avgPerFrame=5170.86
+  mesh.skylight n=8547 totalMs=2027.63 avgMs=0.237233 p95Ms=0.1978
+  mesh.blocklight n=8547 totalMs=3528.05 avgMs=0.412783 p95Ms=0.7925
+  mesh.occupancy n=8547 totalMs=10.0004 avgMs=0.00117005 p95Ms=0.001
+  mesh.facesGreedyAO n=8547 totalMs=11162.6 avgMs=1.30603 p95Ms=1.1476
+  mesh.LOD n=0 totalMs=0
+  mesh.haloFill n=8547 totalMs=2176.71 avgMs=0.254675 p95Ms=0.3038
+  mesh.build(sample-sum) n=8547 avgMs=1.95605 p95Ms=2.1379
+  lightCache.skylight n=1440 totalMs=348.424 avgMs=0.241961 p95Ms=0.2726
+  lightCache.blocklight n=1440 totalMs=661.614 avgMs=0.459454 p95Ms=0.4734
+  lightCache.haloFill n=1440 totalMs=367.596 avgMs=0.255275 p95Ms=0.2547
+  lightCache.build(sample-sum) n=1440 avgMs=0.701415 p95Ms=0.746
+  mesh.maskCells=8629846272 aoVertices=71002904 opaqueVertices=72020072 opaqueIndices=109555860 waterVertices=286732 waterIndices=430098
+Score: 45% avgFPS@60 + 15% headroom + 30% 1%low@60 + 10% stability;
+       -15% max penalty for fraction of frames >33ms.
+Benchmark saved: benchmark-results/bench_20261215_231332_658f948f3b70_s42_sc9923.txt

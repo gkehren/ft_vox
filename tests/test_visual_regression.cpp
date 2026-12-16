@@ -175,6 +175,32 @@ glm::ivec2 findDeepWaterColumn(TerrainGenerator &gen, int laneZ)
 	return {0, laneZ};
 }
 
+/// Shallow submerged shelf: seabed 6-10 blocks under the waterline on the
+/// lane and still shelf-like a few samples toward -X, so a submerged camera
+/// frames the vegetated floor, the water column and the surface above at
+/// once (the underwater scene's flooded-forest framing).
+glm::ivec2 findSeabedShelf(TerrainGenerator &gen, int laneZ, int &outDepth)
+{
+	for (int x = 64; x <= 16384; x += 8)
+	{
+		const int h = gen.getTerrainSample(x, laneZ).postErosionHeight;
+		if (h > TerrainGenerator::SEA_LEVEL - 6 || h < TerrainGenerator::SEA_LEVEL - 10)
+			continue;
+		bool shelf = true;
+		for (int step = 1; step <= 3 && shelf; ++step)
+		{
+			const int ahead = gen.getTerrainSample(x - 8 * step, laneZ).postErosionHeight;
+			shelf = ahead <= TerrainGenerator::SEA_LEVEL - 5 && ahead >= TerrainGenerator::SEA_LEVEL - 11;
+		}
+		if (!shelf)
+			continue;
+		outDepth = TerrainGenerator::SEA_LEVEL - h;
+		return {x, laneZ};
+	}
+	outDepth = 0;
+	return {0, laneZ};
+}
+
 /// Chunk-aligned anchor for the sealed cave room (cave_emissive and the
 /// auto_exposure scenes): thick rock so the carved room stays sealed; the
 /// room is centered inside one chunk (local 8, 38, 8) so light BFS never
@@ -929,13 +955,36 @@ std::vector<SceneSpec> buildSceneTable()
 	underwater.underwater = true;
 	underwater.spot = [](SceneRun &run) {
 		VisualHarness &h = run.harness;
-		const glm::ivec2 col = findDeepWaterColumn(h.terrain(), 40);
-		h.camera().setPosition(glm::vec3(float(col.x), float(TerrainGenerator::SEA_LEVEL) - 4.f, float(col.y)));
-		h.camera().setYawPitch(180.f, 18.f); // back toward land, slightly up
+		int depth = 0;
+		const glm::ivec2 col = findSeabedShelf(h.terrain(), 40, depth);
+		if (col.x == 0)
+			throw std::runtime_error("no vegetated seabed shelf found on lane 40 for seed");
+		run.anchor = glm::vec3(float(col.x), float(TerrainGenerator::SEA_LEVEL) - 4.f, float(col.y));
+		h.camera().setPosition(run.anchor);
+		h.camera().setYawPitch(180.f, 6.f); // along the shelf, surface filling the top
 		h.shader().fogStart = 20.f;
 		h.shader().fogEnd = 70.f;
 		if (const char *ssaoDbg = std::getenv("FT_VOX_SSAO_DEBUG"))
 			h.post().ssaoDebugView = int(atoi(ssaoDbg));
+	};
+	underwater.fixture = [](SceneRun &run) {
+		WorldCollisionView world(run.harness.world());
+		const glm::ivec3 eye(int(run.anchor.x), int(run.anchor.y), int(run.anchor.z));
+		if (world.sample(eye).solid || world.sample(eye + glm::ivec3(0, 1, 0)).solid)
+			throw std::runtime_error("underwater anchor is no longer submerged air");
+		int plants = 0;
+		for (int dz = -14; dz <= 14; ++dz)
+			for (int dx = -14; dx <= 14; ++dx)
+				for (int dy = -10; dy <= 2; ++dy)
+				{
+					TextureType type = STONE;
+					const auto c = world.sampleWithType(eye + glm::ivec3(dx, dy, dz), &type);
+					if (!c.solid && (type == KELP || type == KELP_TOP || type == SEAGRASS))
+						++plants;
+				}
+		if (plants == 0)
+			throw std::runtime_error(
+				"underwater lost its vegetated seabed: the scene must stay a flooded forest");
 	};
 	underwater.invariants = [](const RgbaImage &actual, const RgbaImage &) {
 		std::vector<std::string> errors;
@@ -1416,19 +1465,50 @@ std::vector<SceneSpec> buildSceneTable()
 		run.harness.post().qualityPreset = GraphicsQualityPreset::High;
 	};
 
-	// Natural v2 basin with walkable banks. Fixed exposure reveals the
-	// shoreline without editing terrain or placing artificial lights.
+	// Natural underground basin with walkable banks, framed from the western
+	// bank of the hidden cavern system. Fixed exposure reveals the shoreline
+	// without editing terrain or placing artificial lights. The v2 anchor
+	// (504.5, 36.5, 14.5) is open to the sky since generator 11, so the scene
+	// anchors on a sealed pocket instead, and it refuses to run if that roof
+	// opens: a cave scene that can see the sky is not a cave scene.
 	scenes.push_back({});
 	auto &basin = scenes.back();
 	basin.name = "cave_basin";
 	basin.seed = 863251;
 	basin.dayTime = 0.5f;
 	basin.time = 11.f;
-	basin.areaRadiusChunks = 4;
+	basin.areaRadiusChunks = 5;
+	constexpr int basinX = -1654, basinY = 22, basinZ = -1082;
 	basin.spot = [](SceneRun &run) {
-		run.harness.camera().setPosition({504.5f, 36.5f, 14.5f});
-		run.harness.camera().setYawPitch(-90.f, -13.f);
+		run.harness.camera().setPosition({float(basinX) + 0.5f, float(basinY) + 0.2f,
+										  float(basinZ) + 0.5f});
+		run.harness.camera().setYawPitch(180.f, -10.f);
 		run.harness.post().exposure = 6.f;
+	};
+	basin.fixture = [](SceneRun &run) {
+		WorldCollisionView world(run.harness.world());
+		auto cell = [&](int x, int y, int z) { return world.sample(glm::ivec3(x, y, z)); };
+		// The anchor must stay swimmable air above a floor, the cavern must keep a
+		// roof over the camera and the pocket must keep its water. A cave scene
+		// that can see the sky, or that lost its basin, no longer tests anything.
+		if (cell(basinX, basinY, basinZ).solid || cell(basinX, basinY + 1, basinZ).solid)
+			throw std::runtime_error("cave_basin anchor is no longer air");
+		if (!cell(basinX, basinY - 1, basinZ).solid)
+			throw std::runtime_error("cave_basin lost its floor");
+		bool roof = true;
+		for (int dy = 2; dy <= 9 && roof; ++dy)
+			roof = cell(basinX, basinY + dy, basinZ).solid;
+		if (!roof)
+			throw std::runtime_error("cave_basin lost its roof: the scene must stay enclosed");
+		int water = 0;
+		for (int dz = -7; dz <= 7; ++dz)
+			for (int dx = -7; dx <= 7; ++dx)
+				for (int dy = -2; dy <= 3; ++dy)
+					if (cell(basinX + dx, basinY + dy, basinZ + dz).medium
+							== physics::Medium::Water)
+						++water;
+		if (water == 0)
+			throw std::runtime_error("cave_basin no longer frames its flooded basin");
 	};
 
 	// Automatic fog at a short view distance, using the same view scaling
@@ -3514,7 +3594,7 @@ std::string jsonEscapeVisual(const std::string &s)
 }
 
 int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
-							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks, bool underground)
+							   WorldgenCameraMode cameraMode, bool ecology, bool hydrology, bool geology, bool vegetation, bool landmarks, bool underground, bool exploration)
 {
 	struct BaselineView
 	{
@@ -3596,8 +3676,43 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"transition", 42, {715.5f, 31.5f, -1691.5f}, 0.f, -6.f, 0.37f, 5, "bedding_transition"},
 		{"gallery", 1337, {-70.5f, 37.5f, 49.5f}, 12.f, -4.f, 0.37f, 5, "gallery_junction"},
 	};
+	// P2-03 (PR #373): ordinary-landscape / exploration samples. Every position
+	// is derived from the seed alone, before any observation: the same four
+	// independent spatial samples on four Epic #338 seeds the phase galleries
+	// never used - three fixed seeds (4217, 863251, 9001) and one held-out seed
+	// (733199). Official classification: fixed = 1337, 42, 4217, 863251, 9001;
+	// held-out = 202607, 733199, -54321.
+	//   W0 (0,0) geographic origin, yaw 0   W1 (+512,0) east, yaw 90
+	//   W2 (0,+1024) north, yaw 180         W3 (-1088,-1088) south-west, yaw 0
+	// (0,0) is where generation starts, not a verified spawn point.
+	// Each view requests y = 0 so the adaptive camera lifts it to the sampled
+	// surface + 8 blocks with a -8 deg pitch: a raised vantage point chosen so
+	// the camera is not buried in terrain, not a standing eye height. The samples
+	// are separate scenes rebuilt around each waypoint, so they say nothing about
+	// continuity: the three official flythrough routes (issue #348) are NOT
+	// executed by this path. Capture with `--camera-mode adaptive` (fixed mode
+	// would put the camera underground).
+	const BaselineView explorationViews[] = {
+		{"s4217_spawn_origin", 4217, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_east512", 4217, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_north1024", 4217, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s4217_transect_sw1536", 4217, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_spawn_origin", 863251, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_east512", 863251, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_north1024", 863251, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s863251_transect_sw1536", 863251, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_spawn_origin", 9001, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_east512", 9001, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_north1024", 9001, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s9001_transect_sw1536", 9001, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_spawn_origin", 733199, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_east512", 733199, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_north1024", 733199, {0.f, 0.f, 1024.f}, 180.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+		{"s733199_transect_sw1536", 733199, {-1088.f, 0.f, -1088.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
+	};
 	const std::span<const BaselineView> kViews = underground
-		? std::span<const BaselineView>(undergroundViews) : landmarks
+		? std::span<const BaselineView>(undergroundViews) : exploration
+		? std::span<const BaselineView>(explorationViews) : landmarks
 		? std::span<const BaselineView>(landmarkViews) : vegetation
 		? std::span<const BaselineView>(vegetationViews) : geology
 		? std::span<const BaselineView>(geologyViews) : hydrology
@@ -3825,7 +3940,7 @@ int main(int argc, char **argv)
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
-	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false, underground = false;
+	bool ecology = false, hydrology = false, geology = false, vegetation = false, landmarks = false, underground = false, exploration = false;
 	WorldgenCameraMode worldgenCameraMode = WorldgenCameraMode::Fixed;
 	uint32_t auditHeight = 1080;
 	bool strict = false;
@@ -3854,6 +3969,8 @@ int main(int argc, char **argv)
 			hydrology = true;
 		else if (arg == "--worldgen-ecology")
 			ecology = true;
+		else if (arg == "--worldgen-exploration")
+			exploration = true;
 		else if (arg == "--worldgen-baseline")
 			worldgenBaseline = true;
 		else if (arg == "--camera-mode" && i + 1 < argc)
@@ -3952,9 +4069,9 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground) {
+	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration) {
 		int result = 1;
-		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground); }
+		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground, exploration); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		return result;

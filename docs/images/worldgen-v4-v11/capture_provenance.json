@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "generator_version": 11,
+  "validated_revision": "a0872488c4988b50d6ebf32ec5da704bd874b9e6",
+  "validated_revision_branch": "main",
+  "captured_from_worktree_sha": "a0872488c4988b50d6ebf32ec5da704bd874b9e6",
+  "tree_sha": "a380c4e6975cec32c17b9dbeb6c89a1bc1de72ba",
+  "tree_sha_matches_validated_revision": true,
+  "build": "Release (MSVC 19.52.37029.0, Visual Studio 18 2026)",
+  "os": "Windows 11 Pro 10.0.26300",
+  "cpu": "AMD Ryzen 7 9800X3D (8C/16T)",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti, driver 621.47 (Vulkan 1.4.357)",
+  "captured_at_utc": "2026-12-15T23:16:52Z",
+  "capture_command": "build/tests/Release/ft_vox_visual_tests.exe --worldgen-<series> --camera-mode fixed --out <dir>",
+  "harness_source": "tests/test_visual_regression.cpp (runWorldgenBaselineCapture)",
+  "generator_version_source": "src/Chunk/TerrainGenerator.hpp (kGeneratorVersion = 11)",
+  "series": {
+    "baseline": {
+      "generator_version": 11,
+      "views_total": 8,
+      "views_failed": 0,
+      "views": [
+        "s1337_glacier_torrent",
+        "s1337_river_junction",
+        "s42_regional_lake",
+        "s202607_estuary",
+        "s42_badlands_cliff",
+        "s42_snowy_forest",
+        "s42_volcanic_region",
+        "s1337_rocky_coast"
+      ],
+      "seeds": [
+        42,
+        1337,
+        202607
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 8,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.644416,
+      "gpu_frame_ms_max": 25.1236,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 8,
+      "manifest_sha256": "787dead0b652aa2bdfd9fc1104a33ac33399f41f51f1939b3e7ed5d9358e237b"
+    },
+    "hydrology": {
+      "generator_version": 11,
+      "views_total": 12,
+      "views_failed": 0,
+      "views": [
+        "alpine_source",
+        "estuary",
+        "regional_lake",
+        "tributaries",
+        "frozen_falls",
+        "torrent",
+        "meanders",
+        "closed_basin",
+        "rocky_coast",
+        "reef",
+        "deep_ocean",
+        "ice"
+      ],
+      "seeds": [
+        -54321,
+        42,
+        1337,
+        202607
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 12,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.67344,
+      "gpu_frame_ms_max": 25.9129,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 12,
+      "manifest_sha256": "69a720bdef6b6c5010e364b5d92b146a6aff50b8d5f49a39d789bb7664eafed1"
+    },
+    "vegetation": {
+      "generator_version": 11,
+      "views_total": 6,
+      "views_failed": 0,
+      "views": [
+        "mixed_forest_clearing",
+        "old_growth_stands",
+        "forest_edge_meadow",
+        "dryland_savanna",
+        "riparian_wetland",
+        "mangrove_roots"
+      ],
+      "seeds": [
+        -54321,
+        42,
+        1337,
+        202607
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 6,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.621024,
+      "gpu_frame_ms_max": 11.5954,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 6,
+      "manifest_sha256": "27387166c631d9a6805e1a1e2352e1292cf21db8fe6b525b7fe49891e9d94a0c"
+    },
+    "ecology": {
+      "generator_version": 11,
+      "views_total": 5,
+      "views_failed": 0,
+      "views": [
+        "forest_prairie",
+        "cold_temperate",
+        "dry_wet",
+        "mountain_lowland",
+        "riparian"
+      ],
+      "seeds": [
+        -54321,
+        202607
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 5,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.576224,
+      "gpu_frame_ms_max": 15.155,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 5,
+      "manifest_sha256": "903ae8760ac4aa0b2a325e44f40a826c09ca074f7f9cb7dfa46ad69105b4cb5e"
+    },
+    "geology": {
+      "generator_version": 11,
+      "views_total": 4,
+      "views_failed": 0,
+      "views": [
+        "badlands_cliff",
+        "mountain_rock_face",
+        "volcanic_region",
+        "province_transition"
+      ],
+      "seeds": [
+        42
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 4,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.539168,
+      "gpu_frame_ms_max": 18.5927,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 4,
+      "manifest_sha256": "f9a078df7a4babdf6d1e3f94e697bf1cdf74996555ff86e9a74a94baaf2f7a43"
+    },
+    "landmarks": {
+      "generator_version": 11,
+      "views_total": 4,
+      "views_failed": 0,
+      "views": [
+        "arch_valley",
+        "arch_window",
+        "basalt_ridge",
+        "granite_tor"
+      ],
+      "seeds": [
+        -54321,
+        1337,
+        202607
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 4,
+      "views_below_terrain": 0,
+      "gpu_frame_ms_min": 0.498784,
+      "gpu_frame_ms_max": 22.9975,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 4,
+      "manifest_sha256": "4eeaeaeabf4285ac751687972e71b6c803b3eedc61f386efe558e39c981419f2"
+    },
+    "underground": {
+      "generator_version": 11,
+      "views_total": 6,
+      "views_failed": 0,
+      "views": [
+        "chamber",
+        "lake",
+        "vein",
+        "entrance",
+        "transition",
+        "gallery"
+      ],
+      "seeds": [
+        42,
+        1337
+      ],
+      "views_inside_solid_voxel": 0,
+      "views_occupancy_verified": 6,
+      "views_below_terrain": 6,
+      "gpu_frame_ms_min": 0.215264,
+      "gpu_frame_ms_max": 0.711456,
+      "width": 640,
+      "height": 360,
+      "camera_mode": "fixed",
+      "png_count": 6,
+      "manifest_sha256": "1e5b0cc9295657be788927572732fe6da129f4de0a8d6d5cbfd2eca45f06f9e4"
+    }
+  },
+  "totals": {
+    "views": 45,
+    "pngs": 45,
+    "failed": 0,
+    "inside_solid_voxel": 0
+  },
+  "review_sheet": "v11_recapture_sheet.png",
+  "note": "The per-series views_manifest.json files are written by the capture binary itself, so their generator_version is the constant compiled into the binary that rendered the neighbouring PNGs. The historical galleries under docs/images/worldgen-v4-<phase>/ were captured on generator 6-10 and are kept unchanged for the record; they are not evidence for generator 11."
+}

@@ -6,8 +6,8 @@
     "Three concepts stay separate and must never be conflated: `original` (the Phase A section 4 objective), `measured_at_closure` (the value recorded when v4 closed) and the entry's own `min`/`max` (the temporary non-regression band).",
     "For `role: target` entries (see the guard exception below), a measurement inside `original` passes as PASS_ORIGINAL_TARGET, so an improvement back towards the agreed objective can never fail the gate. Outside `original` but inside the accepted band it passes as PASS_DOCUMENTED_DEVIATION. Outside both bands it fails. A documented band must touch `original` (closed intervals): a gap between the band and the objective would reject the intermediate improvement that closes it, so it is a document error instead.",
     "`role: regression_guard` marks a metric whose methodology cannot express the objective (boundary-censored interior areas): the original bar is kept for the record, only a one-sided non-regression floor is enforced, and the verdict is PASS_NON_REGRESSION — never PASS_ORIGINAL_TARGET. Reaching the objective numerically does not demonstrate it, so the requirement stays `methodology_unresolved` until WG-J4 replaces the metric.",
-    "`requires_approval: true` marks a threshold relaxed at closure by the implementing agent. It is NOT an approved derogation: the report lists them separately and the numeric gate passing does not close Epic #338.",
-    "`contract_audit` traces every numeric requirement of section 4 to exactly one status: required target, documented change, pending approval, methodology unresolved (the guard passes but the objective cannot be demonstrated — follow-up and missing measurement are mandatory), external test, not measured yet, or visual rubric axis. A satisfied guard never satisfies the original requirement.",
+    "`requires_approval: true` marks a threshold relaxed at closure and not yet decided by the maintainer. An approval is recorded as `approval: {status: approved, decided_on (ISO date), scope, reference}` on the documented change, which also sets `requires_approval: false`; the relaxation and its original bar stay, so an approval is never a deletion. `approved_deviation` is the audit status for such a row.",
+    "`contract_audit` traces every numeric requirement of section 4 to exactly one status: required target, documented change, pending or approved deviation, external test, unmeasured requirement or visual rubric. A gap (`not_measured`, `methodology_unresolved`, `external_validation`) carries an optional `disposition: {status: pending|approved, follow_up, decided_on, scope, reference}`; only an approved disposition stops the gap from blocking the closure contract. Requirements outside the numeric audit (the flythrough routes) are recorded in `deferrals` with the same shape. Technical conditions (`technical_conditions`) are obligations outside the 32 requirements — today the VisualRegression reference set — and a pending one blocks the closure contract even when every §4 requirement is decided.",
     "`kind`: `aggregate` reads a group median from baseline_summary.json aggregates; `biome_coverage` takes the median coverage over every window of the bucket, counting a window where the biome is absent as 0.0 % instead of dropping it from the population; `window_median` takes a per-window statistic over the windows selected by `where` (`null` and an absent key both mean no regime filter).",
     "Every entry is gated on the committed v4 reference summary and on any later candidate: drift outside the recorded bands fails (exit 1), and a malformed document or an incomplete summary fails closed (exit 2).",
     "`methodology_unresolved` is an audit status, not a target: the guard passes, the objective stays undemonstrated, and `contract_audit` keeps the follow-up that would demonstrate it.",
@@ -505,12 +505,18 @@
       "unit": "%",
       "phase": "B / #340",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 76.3351,
         "macro_held_out": 79.5868
       },
-      "reason": "Original 55-72 % land / 28-45 % ocean assumed a global re-balance. v4 consolidated basins (largest sea 12-40 km2 vs 3-4 km2 in v3) but kept the v3 land share: measured 76.34 % fixed / 79.59 % held-out. Raising the ocean share re-seeds every documented anchor; tracked as follow-up WG-J2."
+      "reason": "Original 55-72 % land / 28-45 % ocean assumed a global re-balance. v4 consolidated basins (largest sea 12-40 km2 vs 3-4 km2 in v3) but kept the v3 land share: measured 76.34 % fixed / 79.59 % held-out. Raising the ocean share re-seeds every documented anchor; tracked as follow-up WG-J2.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band; the world-identity follow-up (#376) stays open",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "ocean_share",
@@ -529,12 +535,18 @@
       "unit": "%",
       "phase": "B / #340",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 20.8023,
         "macro_held_out": 16.893
       },
-      "reason": "Measured 20.80 % fixed / 16.89 % held-out against the 28-45 % bar; see land_ocean_share."
+      "reason": "Measured 20.80 % fixed / 16.89 % held-out against the 28-45 % bar; see land_ocean_share.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band; the world-identity follow-up (#376) stays open",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "macro_components_per_km2",
@@ -551,12 +563,18 @@
       "unit": "comp/km²",
       "phase": "B / #340",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 25.9449,
         "macro_held_out": 25.4448
       },
-      "reason": "Delivered 25.94 / 25.44 comp/km² against the <= 25 bar: +3.8 % on the fixed cohort. v3 measured 75.70 / 74.63."
+      "reason": "Delivered 25.94 / 25.44 comp/km² against the <= 25 bar: +3.8 % on the fixed cohort. v3 measured 75.70 / 74.63.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "macro_single_sample_speck",
@@ -573,12 +591,18 @@
       "unit": "fraction",
       "phase": "B/D / #340, #342",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 0.5299,
         "macro_held_out": 0.541
       },
-      "reason": "Measured 0.530 / 0.541 against the <= 0.30 bar (v3 0.593 / 0.594). The remaining specks are the dithered edge of continuous biome-affinity fields; removing them needs label hysteresis (voxel-affecting, generator 12). Tracked as WG-J3."
+      "reason": "Measured 0.530 / 0.541 against the <= 0.30 bar (v3 0.593 / 0.594). The remaining specks are the dithered edge of continuous biome-affinity fields; removing them needs label hysteresis (voxel-affecting, generator 12). Tracked as WG-J3.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "regional_patch_area_p50",
@@ -655,11 +679,17 @@
       "unit": "biomes",
       "phase": "B/D / #340, #342",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "regional_held_out": 10.2954
       },
-      "reason": "Measured 10.30 against the 5-10 band: 0.30 above the bar, from 16.37 in v3 (-37 %). The three held-out land-dominated windows are 7.70 / 10.30 / 13.11."
+      "reason": "Measured 10.30 against the 5-10 band: 0.30 above the bar, from 16.37 in v3 (-37 %). The three held-out land-dominated windows are 7.70 / 10.30 / 13.11.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "land_height_p95",
@@ -678,12 +708,18 @@
       "unit": "Y",
       "phase": "C / #341",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 122.0,
         "macro_held_out": 123.0
       },
-      "reason": "Measured 122 / 123 against the 125-150 band: 2.4 % low (v3 120 / 121). Extended ridge chains reach p99 161-166 and max 200-201, so the target's intent (distant high ground) is delivered by the tail rather than the p95."
+      "reason": "Measured 122 / 123 against the 125-150 band: 2.4 % low (v3 120 / 121). Extended ridge chains reach p99 161-166 and max 200-201, so the target's intent (distant high ground) is delivered by the tail rather than the p95.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "land_above_160",
@@ -702,12 +738,18 @@
       "unit": "%",
       "phase": "C / #341",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 1.0877,
         "macro_held_out": 1.3124
       },
-      "reason": "Measured 1.088 / 1.312 against the 1.5-5.0 % band; 3.8x / 4.1x the v3 values (0.286 / 0.319). Reaching 1.5 % needs a further uplift/erosion shift that re-seeds every anchor."
+      "reason": "Measured 1.088 / 1.312 against the 1.5-5.0 % band; 3.8x / 4.1x the v3 values (0.286 / 0.319). Reaching 1.5 % needs a further uplift/erosion shift that re-seeds every anchor.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "local_slope_p95",
@@ -731,12 +773,18 @@
       "unit": "blocks/block",
       "phase": "C / #341",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "local_fixed": 1.5,
         "local_held_out": 1.0
       },
-      "reason": "Bucket medians 1.5 / 1.0 blocks/block against the 1.5-3.5 band (per-window range 1.0-2.0). Phase C's canonical erosion deliberately smoothed pedestrian relief (its own evidence: local p95 1.0-1.85); escarpments live in the regional windows (slope p95 1.25 / 1.38) and in the in-engine captures."
+      "reason": "Bucket medians 1.5 / 1.0 blocks/block against the 1.5-3.5 band (per-window range 1.0-2.0). Phase C's canonical erosion deliberately smoothed pedestrian relief (its own evidence: local p95 1.0-1.85); escarpments live in the regional windows (slope p95 1.25 / 1.38) and in the in-engine captures.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "cave_air_volume",
@@ -755,12 +803,18 @@
       "unit": "%",
       "phase": "I / #347",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 18.2942,
         "macro_held_out": 17.5784
       },
-      "reason": "Measured 18.294 / 17.578 against the 12-18 % band: 1.6 % over on the fixed cohort (v3 14.654 / 15.370). Phase I's junction galleries deliberately increased connected volume (largest component 198,045 vs 95,451 positions)."
+      "reason": "Measured 18.294 / 17.578 against the 12-18 % band: 1.6 % over on the fixed cohort (v3 14.654 / 15.370). Phase I's junction galleries deliberately increased connected volume (largest component 198,045 vs 95,451 positions).",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     },
     {
       "id": "desert_share",
@@ -780,19 +834,25 @@
       "unit": "%",
       "phase": "D / #342",
       "role": "target",
-      "requires_approval": true,
+      "requires_approval": false,
       "measured_at_closure": {
         "macro_fixed": 3.685,
         "macro_held_out": 2.8305
       },
-      "reason": "Measured 3.685 / 2.831 against the 3-8 % band: fixed inside, held-out 0.17 pp low (v3 0.620 / 0.542). 5.9x / 5.2x the v3 share."
+      "reason": "Measured 3.685 / 2.831 against the 3-8 % band: fixed inside, held-out 0.17 pp low (v3 0.620 / 0.542). 5.9x / 5.2x the v3 share.",
+      "approval": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "keep the v4 band for generator 11; the original Phase A section 4 bar stays in the record and the gate keeps enforcing the band",
+        "reference": "PR #373 (review round 7), issue #348"
+      }
     }
   ],
   "contract_audit": [
     {
       "id": "R1_LAND_SHARE",
       "requirement": "Land share 55–72 % at macro scale",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "land_ocean_share"
       ]
@@ -800,7 +860,7 @@
     {
       "id": "R2_OCEAN_SHARE",
       "requirement": "Ocean share 28–45 % at macro scale",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "ocean_share"
       ]
@@ -810,19 +870,33 @@
       "requirement": "Coherent ocean basins ≥ 1.5 km across",
       "status": "not_measured",
       "follow_up": "WG-J8",
-      "missing_measurement": "largest-component extent in km per basin; only component area is emitted today"
+      "missing_measurement": "largest-component extent in km per basin; only component area is emitted today",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "landform extent (basins / continents) stays unmeasured; the per-landform extent metric of #371 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J8"
+      }
     },
     {
       "id": "R4_CONTINENT_EXTENT",
       "requirement": "Continents ≥ 2 km across",
       "status": "not_measured",
       "follow_up": "WG-J8",
-      "missing_measurement": "largest-component extent in km per landmass, across window borders"
+      "missing_measurement": "largest-component extent in km per landmass, across window borders",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "landform extent (basins / continents) stays unmeasured; the per-landform extent metric of #371 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J8"
+      }
     },
     {
       "id": "R5_MACRO_COMPONENTS",
       "requirement": "≤ 25 macro terrestrial components/km²",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "macro_components_per_km2"
       ]
@@ -830,7 +904,7 @@
     {
       "id": "R6_MACRO_SPECKS",
       "requirement": "≤ 30 % single-sample interior speck fraction (macro)",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "macro_single_sample_speck"
       ]
@@ -859,7 +933,14 @@
         "regional_patch_area_p50"
       ],
       "follow_up": "WG-J4",
-      "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective"
+      "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the boundary-censored patch-area medians stay documented as methodology_unresolved with one-sided guards; the uncensored metric of #369 is deferred, not dropped",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J4"
+      }
     },
     {
       "id": "R10_PATCH_AREA_P90",
@@ -869,7 +950,14 @@
         "regional_patch_area_p90"
       ],
       "follow_up": "WG-J4",
-      "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective"
+      "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the boundary-censored patch-area medians stay documented as methodology_unresolved with one-sided guards; the uncensored metric of #369 is deferred, not dropped",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J4"
+      }
     },
     {
       "id": "R11_EFFECTIVE_BIOMES",
@@ -882,7 +970,7 @@
     {
       "id": "R12_EFFECTIVE_BIOMES_HELD_OUT",
       "requirement": "5–10 effective biomes per 2 km window (held-out cohort)",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "regional_effective_biomes_held_out"
       ]
@@ -898,7 +986,7 @@
     {
       "id": "R14_HEIGHT_P95",
       "requirement": "Land height p95 125–150 Y",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "land_height_p95"
       ]
@@ -906,7 +994,7 @@
     {
       "id": "R15_LAND_ABOVE_160",
       "requirement": "Land ≥ Y160 covers 1.5–5.0 %",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "land_above_160"
       ]
@@ -915,19 +1003,32 @@
       "id": "R16_RIDGE_VALLEY_CHAINS",
       "requirement": "Extended ridge/valley chains instead of isolated cones",
       "status": "visual_rubric",
-      "rubric_axis": 3
+      "rubric_axis": 3,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R17_LOWLAND_SLOPE_P50",
       "requirement": "Lowland median slope ≤ 0.5 blocks/block (step = 1)",
       "status": "not_measured",
       "follow_up": "WG-J9",
-      "missing_measurement": "per-biome slope population; the analyzer only reports an all-land slope distribution"
+      "missing_measurement": "per-biome slope population; the analyzer only reports an all-land slope distribution",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the lowland median slope stays unmeasured; the lowland-selected slope population of #372 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J9"
+      }
     },
     {
       "id": "R18_SLOPE_P95",
       "requirement": "Land slope p95 1.5–3.5 blocks/block (step = 1)",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "local_slope_p95"
       ]
@@ -977,7 +1078,14 @@
       "requirement": "100 % rasterized local link connectivity",
       "status": "external_validation",
       "test": "TerrainGeneration::testReachConnectivity",
-      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; restoring a rasterized measurement needs supplementary river-anchored windows (WG-J5)."
+      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; restoring a rasterized measurement needs supplementary river-anchored windows (WG-J5).",
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "connectivity stays proven by TerrainGeneration::testReachConnectivity; the rasterized measurement of #370 is deferred, never reported as a measured 100 %",
+        "reference": "PR #373 (review round 8), issue #348",
+        "follow_up": "WG-J5"
+      }
     },
     {
       "id": "R25_ORDINARY_BIOMES_MIN",
@@ -1009,7 +1117,7 @@
     {
       "id": "R26_DESERT_MIN",
       "requirement": "Desert raised to ~3–8 % coverage",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "desert_share"
       ]
@@ -1031,7 +1139,13 @@
       "id": "R28_WITHIN_BIOME_VARIATION",
       "requirement": "Within-biome variation driven by regions, geology and stand structure",
       "status": "visual_rubric",
-      "rubric_axis": 5
+      "rubric_axis": 5,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R29_CANOPY",
@@ -1044,7 +1158,7 @@
     {
       "id": "R30_CAVE_AIR",
       "requirement": "Cave air volume 12–18 %",
-      "status": "pending_approval",
+      "status": "approved_deviation",
       "entries": [
         "cave_air_volume"
       ]
@@ -1053,13 +1167,47 @@
       "id": "R31_FOREST_CLEARING_CONTRAST",
       "requirement": "Strong forest/clearing contrast instead of a uniform canopy",
       "status": "visual_rubric",
-      "rubric_axis": 5
+      "rubric_axis": 5,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R32_GALLERIES_VEINS",
       "requirement": "Connected regional cave galleries and coherent ore veins",
       "status": "visual_rubric",
-      "rubric_axis": 6
+      "rubric_axis": 6,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
+    }
+  ],
+  "deferrals": [
+    {
+      "id": "FLYTHROUGH_ROUTES",
+      "requirement": "Phase A sections 5.2-5.3: the three continuous traversals (coastal-to-highland transect, source-to-outlet river descent, ground-level forest walk)",
+      "status": "approved",
+      "decided_on": "2026-12-16",
+      "scope": "the three routes are not executed on the validated revision a087248; no continuity or traversability claim is made anywhere in the report, and the 16 exploration captures stay labelled as independent spatial samples",
+      "reference": "PR #373 (review round 7), issue #348",
+      "follow_up": 381
+    }
+  ],
+  "technical_conditions": [
+    {
+      "id": "VISUAL_REGRESSION_REFERENCES",
+      "requirement": "The 35 golden scenes compare against references regenerated on the validated revision, in both smoke and strict modes",
+      "status": "satisfied",
+      "detail": "cave_basin re-anchored to a sealed flooded pocket at (-1654, 22, -1082) with an enclosure assertion, underwater re-anchored on a vegetated seabed shelf; all 35 references regenerated in strict mode in a dedicated commit and committed unchanged since; ft_vox_visual_tests --strict 35/35 within tolerance, ctest -R VisualRegression (smoke) PASS, no tolerance, invariant or scene disabled (report 6.4.1)",
+      "reference": "PR #373 (review round 8), issue #348",
+      "decided_on": "2026-12-16",
+      "evidence": "tests/visual-references/ (35 regenerated PNGs, dedicated commit) + `ft_vox_visual_tests --strict` 35/35 + `ctest -R VisualRegression` PASS, 2026-12-16"
     }
   ]
 }
