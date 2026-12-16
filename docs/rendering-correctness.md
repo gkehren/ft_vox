@@ -6,7 +6,7 @@ The game and streamer keep the existing Camera position. In perspective that is 
 
 The camera uses right-handed view space, forward along −Z, and Vulkan depth in [0,1]. Scene passes use negative viewport height. Top-down UV maps to NDC as (2u−1, 1−2v). The positive-height shadow map keeps its own direct mapping. The near clip plane is row 2 in both cases. `depth.inc.glsl` owns the shader conversions and clear test. D32 clear is exactly 1.0. Orthographic depth is affine and the clip W for projecting distances is one. The sky and material view vectors are parallel in overview.
 
-The overview intentionally uses analytic water reflections, flat sky direction, no perspective cascades, no observer fog, no underwater camera composite, no god rays and no SSAO. The long eye arm would otherwise drive haze and the focal voxel would classify an entire parallel projection as submerged. Settings remain intact when returning to perspective. Overview still uses projected water footprints, refraction and optical thickness. The shadow attachments retain their normal layout transitions.
+The overview intentionally uses analytic water reflections, flat sky direction, no perspective cascades, no observer fog, no underwater camera composite, no god rays and no SSAO. The long eye arm would otherwise drive haze and the focal voxel would classify an entire parallel projection as submerged. Settings remain intact when returning to perspective. Overview still uses projected water footprints, refraction and optical thickness. The shadow attachments retain their normal layout transitions. The overview skips the shadow draws for both terrain and mobs and bypasses volumetric cloud traversal.
 
 ## Corrections and bounds
 
@@ -40,23 +40,91 @@ Only [sunset](../tests/visual-references/sunset.png) changed reference. [The pre
 
 Khronos synchronization validation found four clear-after-transition hazards in the standalone resize fixture before its barrier fix. The A→B→A format and extent test then passed cleanly. The strict run reported the [known RTSS startup errors](vulkan-validation.md) (seven reports across two VUIDs) and no validation errors after device/swapchain setup. No overlay configuration was changed. Linux and MoltenVK were not exercised.
 
-## Cost and review decision
+## Phase B review retest
 
-These are **experimental** paired measurements for #351, outside the official #350 references. Same Windows host and driver 2605432832, default pack CRC32 3008251139, generation 11, validation off. The initial 1080p control was built from clean ba9872f. Repeats used the preceding #350 build labeled 25a9269 dirty. Its tracked source, shaders and tests at that revision match ba9872f. Candidate builds report ba9872f dirty. The control binaries and their manifests were retained locally. Some samples overlapped CPU compilation. Tail measurements vary across unrelated passes and cannot establish the cause of an individual spike.
+The overview water filter now uses world units per output pixel. The small wave octaves retain their existing footprint limits. The base swell fades between 1.25 and 2.5 blocks per pixel and the specular lobe broadens between 0.25 and 2.5 blocks per pixel. The overview skips the perspective distance-based offshore transition. Valid opaque floors still provide optical thickness. Clear depth already gives the deep-water column and no floor color. This keeps the transition tied to the available seabed geometry instead of the artificial eye position.
 
-The offscreen runs used 30 warmup and 200 measured frames per preset, alternating control/candidate order across three pairs. Values below are medians of the three per-run percentiles in milliseconds. Each cell gives before → after. Width 1920 means 1080p, widths 2560 and 3440 mean 1440p. The shore rows use the dedicated shore-only repeats. Mountains and underwater use the three-scene repeats. No median per-view device-local allocation increase. The mountain caster list grew from 305 to 361 resident chunks.
+The overview sky uses analytic radiance and writes a zero god-ray source. It bypasses cloud traversal, stars and discs. Parallel views of the same direction and time produced identical sky bytes when the artificial eye crossed the cloud layer. Full per-pixel orthographic cloud origins are tracked in #355. Perspective cloud traversal retains its existing path.
 
-No offscreen median p50 crosses the #350 review margins. Several p95 and p99 values do. In particular the 1080p High shore frame p99 rose from 2.579 to 5.132 ms. The tables retain the flags even when a neighboring scope or run moved in the opposite direction. These results call for reviewer assessment before merge. The visible benefit is shadow coverage past the previous cap and at low sun, plus safe filtering at silhouettes. Reducing Cascade far limits the main extra work. Track caster efficiency and isolated timing retests under Rendering V2 #352, with final budget review in #358. No performance exception is assumed.
+WorldRenderer builds cascades and prepares shadow instances only when perspective directional shadows are active. It keeps the shadow-map clear and layout transitions through all modes. The test switched perspective → isometric twice in a scene with water and a mob. It observed opaque mob visibility, zero terrain and mob shadow commands in the overview, and restored mob shadow commands upon returning to perspective. Overview water and sky captures were inspected at zoom 8, 64 and 512.
 
-The live seed-42 flight at 1920×1080 with distance 512, VSync off, 5 s warmup and 15 s measured was repeated in three alternating pairs. Median average FPS fell from 520.3 to 446.3 (−14.2%). The wider caster volume costs measurable time in a streamed world. The fixed-area captures alone understate that cost.
+### Semantic tests on the production Vulkan pipeline
 
-| Live metric, ms | Control | Candidate |
+| Check | Result |
+|---|---|
+| Caustics at a fixed High preset | The floor changes when caustics alone are enabled. The middle of the submerged wall stays within one red code value. A 1×1 floor projection with no compatible derivative stays bit-identical. Temporarily skipping normal gating in a separately compiled SPIR-V copy failed both the wall and degenerate probes. |
+| Water color footprints at 640×360 and 641×359 | HDR diagnostics observe successful SSR, analytic fallback, excluded roughness taps, successful refraction and exact undistorted fallback. Clear, foreground and excessive depth step reasons all occur. Temporarily disabling the common footprint guard in a separate SPIR-V copy failed at both extents. |
+| Low sun caster extrusion | At cascade distance 280, sun direction proportional to (−1, 0.08, 0), changing extra reach from 0/16 to 160 blocks changed center red from 94/94 to 58. The candidate is resident beyond the padded receiver disk. A separate 160/280 cutoff probe and a crossing of the first cascade boundary passed. |
+| Regression suite | All 35 strict reference scenes, SSAO motion, water surface terms, god-ray alignment and ten targeted CTests passed. The strict run and extent/format resize used Khronos synchronization validation. Windows and RTX 4070 Ti only. Linux and MoltenVK were unavailable. |
+
+The only strict-run Vulkan reports were the RTSS startup VUIDs 01778 and 02275. They describe transfer/storage usage inherited by the injected sRGB swapchain and image views, and occur before the renderer is initialized. No synchronization hazard was reported. The stand-alone A→B→A format and extent resize test passed without these startup reports.
+
+### Isolated performance campaign
+
+Release builds from clean `ba9872f358a8` (control) and `0fc45c5070f3` (candidate). The earlier experimental campaign included concurrent compilation. This retest supersedes it for the merge decision. The host, pack, GPU, driver, quality settings and capture protocol were held fixed. Runs started after compilation and validation finished. Each workload used three pairs in AB, BA, AB order. The live flight uses seed 42, 512-block distance, 1920×1080, VSync off, 5 s warmup and 15 s sampled. Offscreen numbers use 30 warmup and 200 measured frames per preset. Timings are in milliseconds unless marked as FPS.
+
+The live report gives full Streaming and Record CPU scopes and submitted commands by cascade. Separate selection time and unique retained chunk counts per cascade are unavailable in the shared baseline counters. The offscreen candidate counts measure the broad phase. Live total indirect peak bounds the per-cascade command count and runtime logs were checked for truncation against the 65,536-command shadow limit.
+
+### Live medians
+
+| Metric | Baseline | Candidate |
 |---|---:|---:|
-| Frame p50 / p95 / p99 | 1.625 / 3.917 / 4.229 | 1.803 / 4.513 / 4.942 |
-| GPU mean | 1.576 | 1.818 |
-| Shadow mean | 0.368 | 0.711 |
-| Streaming CPU mean | 0.454 | 0.574 |
-| Record CPU mean | 0.269 | 0.312 |
+| FPS | 466.161 | 412.662 |
+| FPS 1% | 199.525 | 183.891 |
+| Frame | 1.545 / 4.481 / 5.012 | 1.769 / 4.990 / 5.438 |
+| GPU | 1.629 | 1.852 |
+| Shadow | 0.438 | 0.789 |
+| Streaming | 0.782 | 0.839 |
+| Record | 0.306 | 0.361 |
+| Record percentiles | 0.299 / 0.400 / 0.444 | 0.356 / 0.465 / 0.514 |
+| Indirect peak | 12194.000 | 16764.000 |
+| Cascade 0 commands | 1046.500 | 1048.940 |
+| Cascade 1 commands | 1999.560 | 2836.560 |
+| Cascade 2 commands | 2205.040 | 5125.780 |
+
+The live slowdown was present in all three pairs. Average FPS by pair was 497.659 → 412.662, 466.161 → 412.648 and 465.047 → 412.968. The median fell 11.5%. Shadow mean increased 0.351 ms. Cascade 2 rose by about 2,921 submitted indirect commands per frame, while cascade 0 stayed effectively flat. Maximum combined indirect demand across all candidate live runs was 16,772. No run logged capacity truncation.
+
+The original 1080p High Water Shore p99 shift of 2.579 → 5.132 ms did not reproduce. The isolated retest measured 1.488 → 1.722 ms, within the #350 margin. The nine offscreen comparisons passed the manifest compatibility checks. The table below lists the 23 intervals that still crossed review margins when comparing the median of three runs. Long-tail flags span several passes. They should be investigated independently from the confirmed cost of extra live shadow work.
+
+The corrected coverage remains in place. The residual live regression and the remaining offscreen threshold crossings require explicit maintainer acceptance before merge. Caster efficiency and timing targets are tracked in #352. The static overview captures check appearance at the three requested zooms. Temporal validation of the overview is limited to fixed poses and camera transitions.
+
+### Offscreen High tier
+
+| Resolution | Scene | High GPU frame p50 / p95 / p99 | High Shadow p50 | Candidate chunks |
+|---|---|---|---|---|
+| 1920×1080 | mountains | 1.288 / 1.679 / 1.779 → 1.301 / 1.478 / 1.776 | 0.492 → 0.486 | 305 → 361 |
+| 1920×1080 | underwater_deep | 0.559 / 0.563 / 0.771 → 0.566 / 0.570 / 0.786 | 0.066 → 0.066 | 81 → 81 |
+| 1920×1080 | water_shore | 1.215 / 1.439 / 1.488 → 1.239 / 1.498 / 1.722 | 0.266 → 0.282 | 169 → 169 |
+| 2560×1440 | water_shore | 1.863 / 2.151 / 2.382 → 1.892 / 2.387 / 2.613 | 0.262 → 0.276 | 169 → 169 |
+| 3440×1440 | water_shore | 2.430 / 3.026 / 3.320 → 2.461 / 2.926 / 3.059 | 0.247 → 0.263 | 169 → 169 |
+
+### Offscreen review flags across all tiers
+
+| Resolution | Scene | Tier | Metric | Percentile | Before → after (ms) |
+|---|---|---|---|---|---|
+| 1920×1080 | mountains | Medium | Shadow | p95 | 0.436 → 0.643 |
+| 1920×1080 | water_shore | High | Opaque | p95 | 0.417 → 0.633 |
+| 2560×1440 | water_shore | Low | Sky | p95 | 0.103 → 0.374 |
+| 2560×1440 | water_shore | Low | Sky | p99 | 0.104 → 0.399 |
+| 2560×1440 | water_shore | Medium | Sky | p95 | 0.099 → 0.494 |
+| 2560×1440 | water_shore | Medium | Sky | p99 | 0.101 → 0.528 |
+| 2560×1440 | water_shore | High | Opaque | p95 | 0.673 → 1.105 |
+| 2560×1440 | water_shore | High | Opaque | p99 | 0.916 → 1.297 |
+| 2560×1440 | water_shore | High | Post | p95 | 0.556 → 0.763 |
+| 2560×1440 | water_shore | High | SSAO | p95 | 0.350 → 0.543 |
+| 2560×1440 | water_shore | High | SSAO | p99 | 0.557 → 0.748 |
+| 2560×1440 | water_shore | High | Sky | p99 | 0.100 → 0.528 |
+| 2560×1440 | water_shore | Cinematic | Sky | p95 | 0.298 → 0.358 |
+| 3440×1440 | water_shore | Low | CPU Record | p99 | 0.141 → 0.196 |
+| 3440×1440 | water_shore | Low | GPU Frame | p95 | 1.583 → 1.939 |
+| 3440×1440 | water_shore | Low | Opaque | p95 | 0.893 → 1.281 |
+| 3440×1440 | water_shore | Medium | CPU Record | p99 | 0.160 → 0.250 |
+| 3440×1440 | water_shore | Medium | Opaque | p95 | 0.879 → 1.166 |
+| 3440×1440 | water_shore | Medium | Opaque | p99 | 0.887 → 1.207 |
+| 3440×1440 | water_shore | High | Sky | p99 | 0.137 → 0.353 |
+| 3440×1440 | water_shore | Cinematic | SSAO | p95 | 0.611 → 0.866 |
+| 3440×1440 | water_shore | Cinematic | Sky | p95 | 0.137 → 0.396 |
+| 3440×1440 | water_shore | Cinematic | Water | p95 | 0.598 → 0.772 |
 
 ### Reproduction
 
@@ -65,7 +133,7 @@ Build Release targets ft_vox, ft_vox_visual_tests, test_render_helpers and test_
 ```powershell
 $visual = "build/tests/Release/ft_vox_visual_tests.exe"
 $env:FT_VOX_VALIDATION = "1"
-$env:VK_LAYER_ENABLES = "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT"
+$env:VK_LAYER_VALIDATE_SYNC = "1"
 & $visual --strict --out build/strict
 & $visual --strict --scene screen_space --scene water_surface_terms
 ctest --test-dir build -C Release -R "RenderHelpers|PostResizeFormats" --output-on-failure
@@ -78,99 +146,3 @@ $env:FT_VOX_GPU_PROFILING = "1"
 & $visual --rendering-baseline --no-png --scene water_shore --ultrawide --out build/shoreWide
 & build/Release/ft_vox.exe --seed 42 --benchmark 15 --benchmark-warmup 5 --vsync off
 ```
-
-### Offscreen medians
-
-| Scene and width | Tier | GPU frame p50 | p95 | p99 | Shadow p50 | Water p50 | SSAO p50 | CPU record p50 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| mountains 1920 | Low | 1.073→1.135 | 1.938→2.706 | 2.393→3.276 | 0.415→0.458 | 0.048→0.047 | off | 0.109→0.132 |
-| mountains 1920 | Medium | 1.161→1.220 | 1.465→1.772 | 1.524→2.254 | 0.417→0.460 | 0.046→0.046 | 0.062→0.062 | 0.124→0.142 |
-| mountains 1920 | High | 1.286→1.300 | 1.576→2.070 | 1.708→2.202 | 0.491→0.486 | 0.047→0.046 | 0.093→0.092 | 0.129→0.148 |
-| mountains 1920 | Cinematic | 1.323→1.331 | 1.581→2.168 | 1.612→2.365 | 0.491→0.487 | 0.047→0.046 | 0.116→0.114 | 0.136→0.146 |
-| underwater_deep 1920 | Low | 0.302→0.302 | 0.307→0.313 | 0.315→0.329 | 0.033→0.032 | 0.098→0.094 | off | 0.085→0.085 |
-| underwater_deep 1920 | Medium | 0.461→0.464 | 0.465→0.719 | 0.468→1.064 | 0.034→0.034 | 0.116→0.112 | 0.085→0.085 | 0.109→0.121 |
-| underwater_deep 1920 | High | 0.556→0.565 | 0.563→0.880 | 0.566→1.123 | 0.066→0.066 | 0.117→0.114 | 0.130→0.130 | 0.111→0.125 |
-| underwater_deep 1920 | Cinematic | 0.609→0.616 | 0.615→0.884 | 0.621→0.999 | 0.067→0.067 | 0.117→0.114 | 0.165→0.164 | 0.113→0.131 |
-| water_shore 1920 | Low | 0.736→0.768 | 0.746→0.777 | 0.757→0.787 | 0.144→0.152 | 0.086→0.086 | off | 0.088→0.089 |
-| water_shore 1920 | Medium | 0.914→0.946 | 0.922→0.955 | 0.939→0.958 | 0.145→0.152 | 0.093→0.095 | 0.106→0.109 | 0.108→0.108 |
-| water_shore 1920 | High | 1.367→1.224 | 2.398→2.412 | 2.579→5.132 | 0.262→0.277 | 0.183→0.161 | 0.178→0.177 | 0.111→0.113 |
-| water_shore 1920 | Cinematic | 1.333→1.326 | 5.748→5.532 | 6.251→6.097 | 0.261→0.276 | 0.242→0.200 | 0.231→0.228 | 0.126→0.123 |
-| water_shore 2560 | Low | 1.129→1.228 | 2.315→2.366 | 2.496→2.434 | 0.144→0.153 | 0.142→0.146 | off | 0.090→0.091 |
-| water_shore 2560 | Medium | 1.446→1.495 | 2.635→2.687 | 2.809→2.691 | 0.144→0.151 | 0.156→0.160 | 0.207→0.207 | 0.108→0.109 |
-| water_shore 2560 | High | 1.867→1.886 | 3.883→4.012 | 4.137→4.334 | 0.261→0.276 | 0.289→0.259 | 0.348→0.344 | 0.128→0.117 |
-| water_shore 2560 | Cinematic | 2.081→2.063 | 4.201→4.190 | 4.395→4.482 | 0.261→0.276 | 0.379→0.321 | 0.452→0.443 | 0.128→0.132 |
-| water_shore 3440 | Low | 1.552→1.560 | 1.895→1.967 | 2.160→2.085 | 0.142→0.149 | 0.253→0.255 | off | 0.090→0.091 |
-| water_shore 3440 | Medium | 1.913→1.978 | 2.285→2.403 | 2.425→2.518 | 0.142→0.149 | 0.267→0.275 | 0.268→0.270 | 0.109→0.109 |
-| water_shore 3440 | High | 2.427→2.451 | 3.298→3.381 | 3.448→3.621 | 0.247→0.264 | 0.450→0.412 | 0.458→0.456 | 0.121→0.119 |
-| water_shore 3440 | Cinematic | 2.711→2.712 | 3.787→3.775 | 3.903→3.877 | 0.247→0.264 | 0.570→0.499 | 0.594→0.588 | 0.123→0.127 |
-
-### Review flags after repeats
-
-| Scene and width | Tier | Interval | Percentile | Before → after (ms) |
-|---|---|---|---|---:|
-| mountains 1920 | Low | CPU Record | p99 | 0.166→0.225 |
-| mountains 1920 | Low | GPU Frame | p95 | 1.938→2.706 |
-| mountains 1920 | Low | GPU Frame | p99 | 2.393→3.276 |
-| mountains 1920 | Low | Opaque | p95 | 0.745→0.902 |
-| mountains 1920 | Low | Shadow | p99 | 0.875→1.382 |
-| mountains 1920 | Low | Sky | p95 | 0.132→0.270 |
-| mountains 1920 | Low | Sky | p99 | 0.136→0.419 |
-| mountains 1920 | Medium | CPU Record | p99 | 0.197→0.270 |
-| mountains 1920 | Medium | GPU Frame | p95 | 1.465→1.772 |
-| mountains 1920 | Medium | GPU Frame | p99 | 1.524→2.254 |
-| mountains 1920 | Medium | Opaque | p95 | 0.426→0.724 |
-| mountains 1920 | Medium | Opaque | p99 | 0.428→1.004 |
-| mountains 1920 | Medium | Shadow | p95 | 0.424→0.769 |
-| mountains 1920 | Medium | Shadow | p99 | 0.439→0.973 |
-| mountains 1920 | High | Composite | p95 | 0.028→0.339 |
-| mountains 1920 | High | Composite | p99 | 0.028→0.687 |
-| mountains 1920 | High | GPU Frame | p95 | 1.576→2.070 |
-| mountains 1920 | High | GPU Frame | p99 | 1.708→2.202 |
-| mountains 1920 | High | Opaque | p95 | 0.433→0.884 |
-| mountains 1920 | High | Opaque | p99 | 0.461→1.036 |
-| mountains 1920 | High | Post | p95 | 0.218→0.554 |
-| mountains 1920 | High | Post | p99 | 0.526→0.862 |
-| mountains 1920 | High | Shadow | p95 | 0.499→0.896 |
-| mountains 1920 | High | Shadow | p99 | 0.521→1.046 |
-| mountains 1920 | Cinematic | GPU Frame | p95 | 1.581→2.168 |
-| mountains 1920 | Cinematic | GPU Frame | p99 | 1.612→2.365 |
-| mountains 1920 | Cinematic | Opaque | p95 | 0.433→0.910 |
-| mountains 1920 | Cinematic | Opaque | p99 | 0.447→1.103 |
-| mountains 1920 | Cinematic | Post | p95 | 0.251→0.520 |
-| mountains 1920 | Cinematic | Post | p99 | 0.523→0.973 |
-| mountains 1920 | Cinematic | Shadow | p95 | 0.501→0.971 |
-| mountains 1920 | Cinematic | Shadow | p99 | 0.510→1.150 |
-| underwater_deep 1920 | Medium | Composite | p95 | 0.051→0.104 |
-| underwater_deep 1920 | Medium | Composite | p99 | 0.052→0.105 |
-| underwater_deep 1920 | Medium | GPU Frame | p95 | 0.465→0.719 |
-| underwater_deep 1920 | Medium | GPU Frame | p99 | 0.468→1.064 |
-| underwater_deep 1920 | Medium | Post | p95 | 0.207→0.466 |
-| underwater_deep 1920 | Medium | Post | p99 | 0.210→0.808 |
-| underwater_deep 1920 | High | GPU Frame | p95 | 0.563→0.880 |
-| underwater_deep 1920 | High | GPU Frame | p99 | 0.566→1.123 |
-| underwater_deep 1920 | High | Post | p95 | 0.269→0.588 |
-| underwater_deep 1920 | High | Post | p99 | 0.271→0.827 |
-| underwater_deep 1920 | High | SSAO | p95 | 0.133→0.438 |
-| underwater_deep 1920 | High | SSAO | p99 | 0.134→0.673 |
-| underwater_deep 1920 | Cinematic | GPU Frame | p95 | 0.615→0.884 |
-| underwater_deep 1920 | Cinematic | GPU Frame | p99 | 0.621→0.999 |
-| underwater_deep 1920 | Cinematic | Post | p95 | 0.322→0.591 |
-| underwater_deep 1920 | Cinematic | Post | p99 | 0.326→0.706 |
-| underwater_deep 1920 | Cinematic | SSAO | p95 | 0.168→0.431 |
-| underwater_deep 1920 | Cinematic | SSAO | p99 | 0.169→0.546 |
-| water_shore 1920 | High | GPU Frame | p99 | 2.579→5.132 |
-| water_shore 1920 | High | Opaque | p95 | 0.411→0.719 |
-| water_shore 1920 | High | Opaque | p99 | 0.417→1.246 |
-| water_shore 1920 | High | Sky | p99 | 0.061→0.432 |
-| water_shore 1920 | Cinematic | Post | p95 | 0.830→1.229 |
-| water_shore 2560 | Low | Sky | p95 | 0.102→0.383 |
-| water_shore 2560 | Low | Sky | p99 | 0.103→1.280 |
-| water_shore 2560 | Medium | Sky | p95 | 0.099→1.272 |
-| water_shore 2560 | Medium | Sky | p99 | 0.100→1.276 |
-| water_shore 2560 | High | Sky | p95 | 0.099→0.361 |
-| water_shore 2560 | High | Sky | p99 | 0.100→1.493 |
-| water_shore 2560 | High | Water | p95 | 0.294→0.531 |
-| water_shore 2560 | High | Water | p99 | 0.298→1.433 |
-| water_shore 3440 | Medium | Opaque | p95 | 0.866→1.327 |
-| water_shore 3440 | Medium | Opaque | p99 | 0.870→1.436 |
-| water_shore 3440 | Cinematic | Sky | p99 | 0.502→0.640 |
