@@ -100,6 +100,10 @@ public:
 
 	/// VMA allocation bytes in device-local heaps, including harness resources.
 	uint64_t localBytes() const;
+	uint64_t eligibleWaterDraws() const;
+	const VkPhysicalDeviceProperties &deviceProperties() const { return m_context.getDeviceProperties(); }
+	VkFormat targetFormat() const { return m_targetFormat; }
+	ShaderParameters effectiveShader() const;
 	/// Frame-in-flight slot (0/1) used by the next renderFrame calls. The
 	/// runtime alternates slots every frame; tests can drive the same
 	/// alternation to exercise per-slot state handling.

@@ -232,6 +232,23 @@ void VisualHarness::remeshEditedChunks()
 	}
 }
 
+ShaderParameters VisualHarness::effectiveShader() const
+{
+	auto shader = m_shader;
+	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
+	return shader;
+}
+
+uint64_t VisualHarness::eligibleWaterDraws() const
+{
+	// Mirror WaterPass::record before capacity truncation, using its actual input list.
+	uint64_t count = 0;
+	for (const auto *chunk : m_drawList)
+		if (chunk && chunk->hasRenderableWaterDraws())
+			count += chunk->getCachedWaterDrawCount();
+	return count;
+}
+
 uint64_t VisualHarness::localBytes() const
 {
 	const auto allocator = m_context.getAllocator();
@@ -293,8 +310,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 		m_renderer.postSettings().underwaterSurfaceY =
 			world.waterSurfaceAbove(glm::ivec3(glm::floor(m_camera.getPosition())));
 	}
-	auto shader = m_shader;
-	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
+	const auto shader = effectiveShader();
 	m_renderer.updateFrameUBO(m_frameSlot, m_camera, static_cast<float>(m_extent.width),
 							  static_cast<float>(m_extent.height), farPlane, time, shader,
 							  m_renderSettings.shadowCascadeFar, underwater,

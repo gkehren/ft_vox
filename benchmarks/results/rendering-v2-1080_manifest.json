@@ -1,0 +1,75 @@
+{
+  "schema": 0,
+  "intervals": 1,
+  "matrix": 1,
+  "engine": "a087248",
+  "harness": null,
+  "campaign": "published-1080",
+  "extent": [
+    1920,
+    1080
+  ],
+  "csv_crc32": 3840329762,
+  "sources": {
+    "meadow": {
+      "run": "final1080",
+      "scene": "meadow"
+    },
+    "mountains": {
+      "run": "final1080",
+      "scene": "mountains"
+    },
+    "forest": {
+      "run": "final1080",
+      "scene": "forest"
+    },
+    "dry": {
+      "run": "final1080",
+      "scene": "dry"
+    },
+    "sky": {
+      "run": "final1080",
+      "scene": "sky"
+    },
+    "fog_frost_dawn": {
+      "run": "final1080",
+      "scene": "fog_frost_dawn"
+    },
+    "sunset": {
+      "run": "final1080",
+      "scene": "sunset"
+    },
+    "midnight": {
+      "run": "final1080",
+      "scene": "midnight"
+    },
+    "water_shore": {
+      "run": "final1080",
+      "scene": "water_shore"
+    },
+    "river_lake": {
+      "run": "final1080",
+      "scene": "river_lake"
+    },
+    "water_cave_lava": {
+      "run": "final1080",
+      "scene": "water_cave_lava"
+    },
+    "underwater_deep": {
+      "run": "final1080",
+      "scene": "underwater_deep"
+    },
+    "water_shallow_top": {
+      "run": "final1080",
+      "scene": "water_shallow_top"
+    },
+    "cave_emissive": {
+      "run": "final1080",
+      "scene": "cave_emissive"
+    },
+    "plains": {
+      "run": "final1080",
+      "scene": "plains"
+    }
+  }
+}

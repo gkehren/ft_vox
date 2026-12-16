@@ -1,0 +1,3 @@
+rendering-v2-*.csv text eol=lf
+rendering-history/*.csv text eol=lf
+repeat/**/baseline.csv text eol=lf

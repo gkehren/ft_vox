@@ -1,77 +1,174 @@
-"""Check one opt-in Rendering V2 CSV and optionally compare a matched run."""
-
+"""Validate and compare opt-in rendering captures. Python standard library only."""
 import argparse
 import csv
+import json
 import math
+import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
-SCENES = """meadow plains mountains forest dry sky fog_frost_dawn sunset midnight water_shore
-river_lake water_cave_lava underwater_deep water_shallow_top cave_emissive""".split()
-PASSES = ("GPU Frame", "Shadow", "Opaque", "Water", "Sky", "Post", "Composite", "CPU Record")
+SCENES = """meadow mountains forest dry sky fog_frost_dawn sunset midnight water_shore
+river_lake water_cave_lava underwater_deep water_shallow_top cave_emissive plains""".split()
+MATRICES = {1: SCENES, 2: SCENES + ["sunset_open"]}
+COMMON = ("GPU Frame", "Uploads", "Shadow", "Opaque", "Overlays", "Water", "Sky",
+          "Post", "Exposure", "Mobs", "Mob shadow 0", "Mob shadow 1", "Mob shadow 2",
+          "Composite", "CPU Record")
+INTERVALS = {1: {tier: COMMON + (("SSAO", "AA (FXAA)") if tier else ()) for tier in range(4)}}
+HEADER = "width,height,scene,tier,local_bytes,metric,n,p50,p95,p99".split(",")
+PCTS = ("p50", "p95", "p99")
+MARGINS = (0.10, 0.15, 0.25)
+MEMORY = 16 * 1024**2
+PROVENANCE = {"engine", "harness", "built", "dirty", "campaign", "csv_crc32"}
+REQUIRED = """schema intervals matrix campaign engine harness dirty built build os gpu driver vendor
+device format extent validation generator pack pack_crc32 profiling submission present frames_in_flight
+warmup samples percentile readback save_images partial tiers views csv_crc32""".split()
+VIEW = """scene tier fixture seed radius eye yaw pitch fov time day water_draws distance fog exposure
+underwater graphics""".split()
 
 
-def load(path):
-    rows = {}
-    memory = {}
-    sizes = set()
+@dataclass
+class Campaign:
+    meta: dict
+    rows: dict
+    memory: dict
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def metadata(path, partial):
+    manifest = path.with_name(path.stem + "_manifest.json")
+    require(manifest.is_file(), f"missing manifest {manifest}")
+    m = json.loads(manifest.read_text(encoding="utf-8"))
+    require(m["schema"] in (0, 1), "unknown manifest schema")
+    require(m["intervals"] in INTERVALS, "unknown interval schema")
+    require(m["matrix"] in MATRICES, "unknown scene matrix")
+    require(m["csv_crc32"] == zlib.crc32(path.read_bytes()), f"{path}: CSV fingerprint mismatch")
+    require(m["extent"] in ([1920, 1080], [2560, 1440], [3440, 1440]), "invalid extent")
+    if m["schema"] == 0:
+        require(m["matrix"] == 1 and m["intervals"] == 1, "invalid historical contract")
+        return m, SCENES
+    require(set(m) == set(REQUIRED), f"manifest fields changed: {set(m) ^ set(REQUIRED)}")
+    require(m["matrix"] == 2 and m["samples"] == 200 and m["warmup"] == 30, "invalid protocol")
+    require(m["tiers"] in ([0, 1, 2, 3], [3, 2, 1, 0]), "invalid preset order")
+    require(not m["partial"] or partial, "targeted campaign requires --partial")
+    require(m["campaign"] and m["views"], "empty campaign")
+    names = []
+    for view in m["views"]:
+        require(set(view) == set(VIEW), f"missing or unknown view field in {view.get('scene')}")
+        require(len(view["eye"]) == 3 and len(view["fog"]) == 8 and len(view["distance"]) == 4,
+                f"{view['scene']}: malformed workload")
+        require(isinstance(view["graphics"], dict) and view["graphics"], "missing graphics settings")
+        if view["scene"] not in names:
+            names.append(view["scene"])
+    expected = [s for s in MATRICES[2] if not m["partial"] or s in names]
+    require(names == expected, "incomplete or unknown scene order")
+    require([(v["scene"], v["tier"]) for v in m["views"]] ==
+            [(s, t) for s in names for t in m["tiers"]], "invalid view coverage or order")
+    return m, names
+
+
+def load(path, partial=False):
+    path = Path(path)
+    meta, scenes = metadata(path, partial)
+    tiers = INTERVALS[meta["intervals"]]
+    rows, memory = {}, {}
     with path.open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream):
-            sizes.add((int(row["width"]), int(row["height"])))
-            view = row["scene"], int(row["tier"])
-            key = (*view, row["metric"])
-            values = tuple(float(row[p]) for p in ("p50", "p95", "p99"))
-            if key in rows or int(row["n"]) != 200:
-                raise ValueError(f"{path}: duplicate or incomplete {key}")
-            if not (0 <= values[0] <= values[1] <= values[2] < math.inf):
-                raise ValueError(f"{path}: invalid percentiles {key}")
-            size = int(row["local_bytes"])
-            if size <= 0 or memory.setdefault(view, size) != size:
-                raise ValueError(f"{path}: inconsistent allocations {view}")
-            rows[key] = values
-    if len(sizes) != 1 or next(iter(sizes)) not in {(1920, 1080), (2560, 1440), (3440, 1440)}:
-        raise ValueError(f"{path}: invalid extent")
-    if set(memory) != {(s, t) for s in SCENES for t in range(4)}:
-        raise ValueError(f"{path}: wrong scene or tier coverage")
-    for scene, tier in memory:
-        required = PASSES + (("SSAO", "AA (FXAA)") if tier else ())
-        for metric in required:
-            if (scene, tier, metric) not in rows:
-                raise ValueError(f"{path}: missing {scene}/{tier}/{metric}")
-    return next(iter(sizes)), rows, memory
+        reader = csv.reader(stream, strict=True)
+        require(next(reader, None) == HEADER, "invalid CSV header")
+        for line, row in enumerate(reader, 2):
+            require(len(row) == len(HEADER), f"line {line}: malformed column count")
+            width, height, scene, tier, size, metric, n, *values = row
+            where = f"{scene}/{tier}/{metric}"
+            require([width, height] == list(map(str, meta["extent"])), f"{where}: wrong extent")
+            require(scene in scenes, f"{where}: unknown scene")
+            require(tier in ("0", "1", "2", "3"), f"{where}: unknown tier")
+            view = scene, int(tier)
+            key = (*view, metric)
+            require(metric in tiers[int(tier)], f"{where}: unknown or forbidden metric")
+            require(key not in rows, f"{where}: duplicate interval")
+            require(n == "200", f"{where}: incomplete samples")
+            require(size.isascii() and size.isdigit() and 0 < int(size) < 2**64,
+                    f"{where}: invalid allocation")
+            require(memory.setdefault(view, int(size)) == int(size), f"{where}: inconsistent allocation")
+            try:
+                times = tuple(map(float, values))
+            except ValueError as exc:
+                raise ValueError(f"{where}: malformed time") from exc
+            require(0 <= times[0] <= times[1] <= times[2] < math.inf, f"{where}: invalid percentiles")
+            require(metric != "GPU Frame" or times[2] > 0, f"{where}: zero GPU Frame")
+            rows[key] = times
+    for scene in scenes:
+        for tier, metrics in tiers.items():
+            for metric in metrics:
+                require((scene, tier, metric) in rows, f"{scene}/{tier}/{metric}: missing interval")
+    return Campaign(meta, rows, memory)
+
+
+def compatible(a, b, reason="", allow_order=False):
+    """Only repeatability analysis may deliberately alternate preset order."""
+    require(a.meta["schema"] == b.meta["schema"] == 1,
+            "historical provenance incomplete; use two manifested runs")
+    ignore = PROVENANCE | {"views"}
+    if allow_order:
+        ignore.add("tiers")
+    for field in sorted(set(a.meta) - ignore):
+        require(a.meta[field] == b.meta[field], f"incompatible {field}")
+    changes = set()
+    other = {(v["scene"], v["tier"]): v for v in b.meta["views"]}
+    require(a.rows.keys() == b.rows.keys(), "incompatible interval coverage")
+    for v in a.meta["views"]:
+        w = other[v["scene"], v["tier"]]
+        for field in sorted(set(v) - {"graphics"}):
+            require(v[field] == w[field], f"{v['scene']}/{v['tier']}: incompatible {field}")
+        for field in v["graphics"].keys() | w["graphics"].keys():
+            if v["graphics"].get(field) != w["graphics"].get(field):
+                changes.add(f"{v['scene']}/{v['tier']}/{field}")
+    if changes:
+        require(reason.strip(), f"graphics changed ({min(changes)}); supply --quality-reason")
+    return sorted(changes)
+
+
+def limit(metric, value, index):
+    return value + max(0.10 if metric == "GPU Frame" else 0.05, MARGINS[index] * value)
+
+
+def flags(a, b):
+    for key, before in a.rows.items():
+        for i, value in enumerate(b.rows[key]):
+            bound = limit(key[2], before[i], i)
+            if value > bound:
+                yield f"{key} {PCTS[i]}: {value:.6g} ms exceeds {bound:.6g} ms"
+    for view, ref in a.memory.items():
+        if b.memory[view] > ref + MEMORY:
+            yield f"{view}: device-local allocations grew by more than 16 MiB"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("--partial", action="store_true", help="accept explicit targeted selections")
+    parser.add_argument("--quality-reason", default="", help="justify a deliberate graphics change")
     args = parser.parse_args()
     try:
-        size, base, memory = load(args.baseline)
-        if args.candidate:
-            other_size, candidate, allocations = load(args.candidate)
+        base = load(args.baseline, args.partial)
+        print(f"{args.baseline}: {len(base.memory)} views, {len(base.rows)} complete intervals")
+        if not args.candidate:
+            return 0
+        candidate = load(args.candidate, args.partial)
+        changes = compatible(base, candidate, args.quality_reason)
+        if changes:
+            print("Quality tradeoff:", args.quality_reason, *changes, sep="\n")
+        warnings = list(flags(base, candidate))
     except (OSError, KeyError, TypeError, ValueError, csv.Error) as error:
         parser.error(str(error))
-    if not args.candidate:
-        print(f"{args.baseline}: 60 views, {len(base)} complete intervals")
-        return 0
-    if size != other_size or base.keys() != candidate.keys():
-        parser.error("extent or recorded intervals changed, review comparability")
-    flags = 0
-    for key, before in base.items():
-        for label, ref, value, fraction in zip(
-            ("p50", "p95", "p99"), before, candidate[key], (0.10, 0.15, 0.25)
-        ):
-            floor = 0.10 if key[2] == "GPU Frame" else 0.05
-            limit = ref + max(floor, fraction * ref)
-            if value > limit:
-                print(f"{key} {label}: {value:.4f} ms exceeds {limit:.4f} ms")
-                flags += 1
-    for view, ref in memory.items():
-        if allocations[view] > ref + 16 * 1024**2:
-            print(f"{view}: device-local allocations grew by more than 16 MiB")
-            flags += 1
-    print(f"{flags} review flags")
-    return int(bool(flags))
+    for warning in warnings:
+        print(warning)
+    print(f"{len(warnings)} review flags")
+    return int(bool(warnings))
 
 
 if __name__ == "__main__":

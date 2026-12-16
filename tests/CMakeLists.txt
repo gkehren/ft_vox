@@ -1268,7 +1268,10 @@ add_executable(ft_vox_visual_tests
     ${CMAKE_SOURCE_DIR}/src/Engine/Profiler.cpp
     ${CMAKE_SOURCE_DIR}/src/Camera/Camera.cpp)
 
+add_dependencies(ft_vox_visual_tests ft_vox_build_info)
+target_compile_definitions(ft_vox_visual_tests PRIVATE FT_CAPTURE_CONFIG="$<CONFIG>")
 target_include_directories(ft_vox_visual_tests PRIVATE
+    ${FT_VOX_GENERATED_DIR}
     ${CMAKE_SOURCE_DIR}/src
     ${Vulkan_INCLUDE_DIRS}
 )
