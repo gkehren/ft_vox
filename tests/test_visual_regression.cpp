@@ -4227,7 +4227,7 @@ int main(int argc, char **argv)
 		{
 			std::cout << "--rendering-baseline [--audit-1440 | --ultrawide] [--scene NAME ...] "
 						 "[--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
-						 "--water-audit | --capture-pan | --worldgen-baseline [--camera-mode fixed|adaptive]\n"
+						 "--water-audit | --capture-pan | --worldgen-baseline | --worldgen-exploration [--camera-mode fixed|adaptive]\n"
 						 "Regression: [--strict|--smoke] [--scene NAME] [--refs DIR] [--out DIR] [--update-references]\n";
 			return 0;
 		}
@@ -4294,7 +4294,7 @@ int main(int argc, char **argv)
 		else
 			positional.push_back(arg);
 	}
-	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground;
+	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration;
 	if ((!renderingBaseline && (reverse || !saveImages || ultrawide)) ||
 		(renderingBaseline && (waterAudit || panCapture || worldgen || cameraOption || comparison ||
 							   !positional.empty() || (ultrawide && auditHeight == 1440))))
@@ -4384,7 +4384,7 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration) {
+	if (worldgen) {
 		int result = 1;
 		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground, exploration); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }

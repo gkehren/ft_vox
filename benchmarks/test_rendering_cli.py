@@ -30,7 +30,11 @@ class CliTests(unittest.TestCase):
                 result = subprocess.run([self.exe, *case.split()], text=True, capture_output=True)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
-                self.assertRegex(result.stderr, "incompatible|unknown|missing")
+                if "--worldgen-" in case:
+                    self.assertIn("incompatible --rendering-baseline", result.stderr)
+                    self.assertNotIn("unknown", result.stderr)
+                else:
+                    self.assertRegex(result.stderr, "incompatible|unknown|missing")
 
 
 if __name__ == "__main__":
