@@ -1,0 +1,17 @@
+[Vulkan] Layer name GalaxyOverlayVkLayer does not conform to naming standard (Policy #LLP_LAYER_3)
+[Vulkan] Layer name GalaxyOverlayVkLayer_VERBOSE does not conform to naming standard (Policy #LLP_LAYER_3)
+[Vulkan] Layer name GalaxyOverlayVkLayer_DEBUG does not conform to naming standard (Policy #LLP_LAYER_3)
+Vulkan device: NVIDIA GeForce RTX 4070 Ti
+Vulkan API: 1.4.357
+  validation=yes dynamicRendering=yes timelineSemaphores=yes multiDrawIndirect=yes drawIndirectFirstInstance=yes maxDrawIndirectCount=4294967295 portabilitySubset=no
+  VMA allocator: ready
+Swapchain present mode: FIFO (VSync on)
+VisualHarness device ready: 1920x1080 format=50 device=NVIDIA GeForce RTX 4070 Ti
+ChunkPool: pre-allocated 8894 chunks
+Texture array: 107 layers (16x16, 5 mips, aniso 8x)
+WorldRenderer ready (Shadow/Opaque/Water/Sky + post)
+VisualHarness renderer ready (Shadow/Opaque/Water/Sky + post)
+[baseline] sky
+Bootstrap: 361 chunks around spawn
+[baseline] water_shallow_top
+Bootstrap: 81 chunks around spawn

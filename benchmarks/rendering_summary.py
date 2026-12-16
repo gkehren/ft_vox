@@ -43,6 +43,42 @@ def detail(campaign):
                  for scene in check.SCENES])
 
 
+def official(directory):
+    """Check that the three reference files represent one clean build and matrix."""
+    campaigns = []
+    ids = set()
+    for size, extent in zip(SIZES, ([1920, 1080], [2560, 1440], [3440, 1440])):
+        run = check.load(directory / str(size) / "baseline.csv")
+        m = run.meta
+        check.require(m["schema"] == 2 and m["extent"] == extent, f"{size}: wrong reference schema or size")
+        check.provenance(m)
+        check.require(m["build"] == "Release" and not m["validation"] and not m["save_images"]
+                      and m["tiers"] == [0, 1, 2, 3], f"{size}: unexpected reference protocol")
+        check.require(m["campaign"] not in ids, "reused campaign ID")
+        ids.add(m["campaign"])
+        if campaigns:
+            first = campaigns[0].meta
+            for key in sorted(set(m) - {"campaign", "csv_crc32", "extent", "views"}):
+                check.require(m[key] == first[key], f"{size}: reference differs in {key}")
+            for a, b in zip(first["views"], m["views"]):
+                for key in sorted(set(a) - check.DRAW_FIELDS - {"water_draws"}):
+                    check.require(a[key] == b[key], f"{size}/{a['scene']}: reference differs in {key}")
+        campaigns.append(run)
+    return campaigns
+
+
+def pass_costs(campaigns):
+    rows = []
+    for c in campaigns:
+        for tier, name in enumerate(TIERS):
+            row = [c.meta["extent"][0], name]
+            for metric in METRICS[1:]:
+                values = [v[0] for (_, t, m), v in c.rows.items() if t == tier and m == metric]
+                row.append(f"{statistics.median(values):.3f}" if values else "off")
+            rows.append(row)
+    return grid(["Width", "Preset", *METRICS[1:]], rows)
+
+
 def spread(values, floor):
     # Report the full range, including spikes, even with zero median.
     mid = statistics.median(values)
@@ -185,7 +221,9 @@ def main():
         SPREAD.write_bytes(data.encode("utf-8"))
         return
     check.require(SPREAD.read_text(encoding="utf-8") == data, "variation CSV drifted; run --write-data")
-    sync_doc(DOC, {"overview": overview(historical), "detail": detail(historical[-1]),
+    controls = official(RESULTS / "reference")
+    sync_doc(DOC, {"reference": overview(controls), "passes": pass_costs(controls),
+                   "overview": overview(historical), "detail": detail(historical[-1]),
                    "repeats": table}, args.update_doc)
 
 

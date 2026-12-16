@@ -38,6 +38,14 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("Low | 0.991 | 1.739 | 4.212 | mountains 5.391 | 600.3", summary.overview([c]))
         self.assertIn("water_shallow_top | 1.578", summary.detail(c))
 
+    def test_official_controls(self):
+        controls = summary.official(summary.RESULTS / "reference")
+        self.assertEqual(len(controls), 3)
+        self.assertIn("3440×1440 | Cinematic | 2.104 | 2.527 | 2.555 | water_shore 3.170",
+                      summary.overview(controls))
+        self.assertIn("1920 | Low | 0.245 | 0.292 | 0.051 | 0.057 | 0.049 | off | 0.096",
+                      summary.pass_costs(controls))
+
     def test_final1080_source_mapping(self):
         c = summary.check.load(summary.RESULTS / "rendering-v2-1080.csv")
         summary.check_sources(c, summary.RESULTS)
