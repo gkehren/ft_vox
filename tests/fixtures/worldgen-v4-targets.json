@@ -7,7 +7,7 @@
     "For `role: target` entries (see the guard exception below), a measurement inside `original` passes as PASS_ORIGINAL_TARGET, so an improvement back towards the agreed objective can never fail the gate. Outside `original` but inside the accepted band it passes as PASS_DOCUMENTED_DEVIATION. Outside both bands it fails. A documented band must touch `original` (closed intervals): a gap between the band and the objective would reject the intermediate improvement that closes it, so it is a document error instead.",
     "`role: regression_guard` marks a metric whose methodology cannot express the objective (boundary-censored interior areas): the original bar is kept for the record, only a one-sided non-regression floor is enforced, and the verdict is PASS_NON_REGRESSION — never PASS_ORIGINAL_TARGET. Reaching the objective numerically does not demonstrate it, so the requirement stays `methodology_unresolved` until WG-J4 replaces the metric.",
     "`requires_approval: true` marks a threshold relaxed at closure and not yet decided by the maintainer. An approval is recorded as `approval: {status: approved, decided_on (ISO date), scope, reference}` on the documented change, which also sets `requires_approval: false`; the relaxation and its original bar stay, so an approval is never a deletion. `approved_deviation` is the audit status for such a row.",
-    "`contract_audit` traces every numeric requirement of section 4 to exactly one status: required target, documented change, pending or approved deviation, external test, unmeasured requirement or visual rubric. A gap (`not_measured`, `methodology_unresolved`, `external_validation`) carries an optional `disposition: {status: pending|approved, follow_up, decided_on, scope, reference}`; only an approved disposition stops the gap from blocking the closure contract. Requirements outside the numeric audit (the flythrough routes) are recorded in `deferrals` with the same shape.",
+    "`contract_audit` traces every numeric requirement of section 4 to exactly one status: required target, documented change, pending or approved deviation, external test, unmeasured requirement or visual rubric. A gap (`not_measured`, `methodology_unresolved`, `external_validation`) carries an optional `disposition: {status: pending|approved, follow_up, decided_on, scope, reference}`; only an approved disposition stops the gap from blocking the closure contract. Requirements outside the numeric audit (the flythrough routes) are recorded in `deferrals` with the same shape. Technical conditions (`technical_conditions`) are obligations outside the 32 requirements — today the VisualRegression reference set — and a pending one blocks the closure contract even when every §4 requirement is decided.",
     "`kind`: `aggregate` reads a group median from baseline_summary.json aggregates; `biome_coverage` takes the median coverage over every window of the bucket, counting a window where the biome is absent as 0.0 % instead of dropping it from the population; `window_median` takes a per-window statistic over the windows selected by `where` (`null` and an absent key both mean no regime filter).",
     "Every entry is gated on the committed v4 reference summary and on any later candidate: drift outside the recorded bands fails (exit 1), and a malformed document or an incomplete summary fails closed (exit 2).",
     "`methodology_unresolved` is an audit status, not a target: the guard passes, the objective stays undemonstrated, and `contract_audit` keeps the follow-up that would demonstrate it.",
@@ -872,7 +872,10 @@
       "follow_up": "WG-J8",
       "missing_measurement": "largest-component extent in km per basin; only component area is emitted today",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "landform extent (basins / continents) stays unmeasured; the per-landform extent metric of #371 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J8"
       }
     },
@@ -883,7 +886,10 @@
       "follow_up": "WG-J8",
       "missing_measurement": "largest-component extent in km per landmass, across window borders",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "landform extent (basins / continents) stays unmeasured; the per-landform extent metric of #371 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J8"
       }
     },
@@ -929,7 +935,10 @@
       "follow_up": "WG-J4",
       "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the boundary-censored patch-area medians stay documented as methodology_unresolved with one-sided guards; the uncensored metric of #369 is deferred, not dropped",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J4"
       }
     },
@@ -943,7 +952,10 @@
       "follow_up": "WG-J4",
       "missing_measurement": "area-weighted, uncensored patch-area distribution: boundary-censored interiors cannot demonstrate a >= 1,000 / >= 15,000 b² objective",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the boundary-censored patch-area medians stay documented as methodology_unresolved with one-sided guards; the uncensored metric of #369 is deferred, not dropped",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J4"
       }
     },
@@ -991,7 +1003,13 @@
       "id": "R16_RIDGE_VALLEY_CHAINS",
       "requirement": "Extended ridge/valley chains instead of isolated cones",
       "status": "visual_rubric",
-      "rubric_axis": 3
+      "rubric_axis": 3,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R17_LOWLAND_SLOPE_P50",
@@ -1000,7 +1018,10 @@
       "follow_up": "WG-J9",
       "missing_measurement": "per-biome slope population; the analyzer only reports an all-land slope distribution",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "the lowland median slope stays unmeasured; the lowland-selected slope population of #372 is deferred",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J9"
       }
     },
@@ -1059,7 +1080,10 @@
       "test": "TerrainGeneration::testReachConnectivity",
       "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; restoring a rasterized measurement needs supplementary river-anchored windows (WG-J5).",
       "disposition": {
-        "status": "pending",
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "connectivity stays proven by TerrainGeneration::testReachConnectivity; the rasterized measurement of #370 is deferred, never reported as a measured 100 %",
+        "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J5"
       }
     },
@@ -1115,7 +1139,13 @@
       "id": "R28_WITHIN_BIOME_VARIATION",
       "requirement": "Within-biome variation driven by regions, geology and stand structure",
       "status": "visual_rubric",
-      "rubric_axis": 5
+      "rubric_axis": 5,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R29_CANOPY",
@@ -1137,13 +1167,25 @@
       "id": "R31_FOREST_CLEARING_CONTRAST",
       "requirement": "Strong forest/clearing contrast instead of a uniform canopy",
       "status": "visual_rubric",
-      "rubric_axis": 5
+      "rubric_axis": 5,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     },
     {
       "id": "R32_GALLERIES_VEINS",
       "requirement": "Connected regional cave galleries and coherent ore veins",
       "status": "visual_rubric",
-      "rubric_axis": 6
+      "rubric_axis": 6,
+      "disposition": {
+        "status": "approved",
+        "decided_on": "2026-12-16",
+        "scope": "human six-axis review of 2026-12-16 — silhouettes/horizons 4.5, regional identity and transitions 4.0, mountains/valleys/cliffs 4.5, hydrology and coasts 4.0, flora/geology/surfaces 4.0, exploration 4.0: mean 4.17/5, minimum 4.0/5, no disqualifying defect recorded; the known finishing defects (#375) are accepted, and this is not presented as an exhaustive check of every disqualifying case",
+        "reference": "PR #373 (review round 8), issue #348"
+      }
     }
   ],
   "deferrals": [
@@ -1155,6 +1197,17 @@
       "scope": "the three routes are not executed on the validated revision a087248; no continuity or traversability claim is made anywhere in the report, and the 16 exploration captures stay labelled as independent spatial samples",
       "reference": "PR #373 (review round 7), issue #348",
       "follow_up": 381
+    }
+  ],
+  "technical_conditions": [
+    {
+      "id": "VISUAL_REGRESSION_REFERENCES",
+      "requirement": "The 35 golden scenes compare against references regenerated on the validated revision, in both smoke and strict modes",
+      "status": "satisfied",
+      "detail": "cave_basin re-anchored to a sealed flooded pocket at (-1654, 22, -1082) with an enclosure assertion, underwater re-anchored on a vegetated seabed shelf; all 35 references regenerated in strict mode in a dedicated commit and committed unchanged since; ft_vox_visual_tests --strict 35/35 within tolerance, ctest -R VisualRegression (smoke) PASS, no tolerance, invariant or scene disabled (report 6.4.1)",
+      "reference": "PR #373 (review round 8), issue #348",
+      "decided_on": "2026-12-16",
+      "evidence": "tests/visual-references/ (35 regenerated PNGs, dedicated commit) + `ft_vox_visual_tests --strict` 35/35 + `ctest -R VisualRegression` PASS, 2026-12-16"
     }
   ]
 }

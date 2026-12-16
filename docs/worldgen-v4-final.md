@@ -29,7 +29,7 @@ evidence instead of being presented as equally fresh:
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
 | `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
-| `PENDING_APPROVAL` | Measured and argued, never self-approved: the four deferrals of §10.2, the settled-regime GPU and arena overruns (§7.2.2), the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), the visual sign-off (§6.2) and the 31 `VisualRegression` goldens (§6.4). The ten relaxed thresholds and the flythrough routes left this list on `2026-12-16`. |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: the settled-regime GPU and arena overruns (§7.2.2) and the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), both **temporarily accepted** on `2026-12-16` with their follow-ups. The ten relaxed thresholds, the four methodological deferrals, the flythrough routes, the human visual sign-off and the `VisualRegression` reference set all left this list on `2026-12-16` (§10.5). |
 | `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved, with the date, the scope and the reference recorded in `tests/fixtures/worldgen-v4-targets.json` and in §10.1. **Ten are recorded**, all decided on `2026-12-16`; the three flythrough routes are an approved deferral (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)). An approval keeps the original bar and the measured value: it is a recorded decision, never a deletion, and the numeric gate is unchanged. |
 
 Environment for every number measured on this revision:
@@ -48,7 +48,10 @@ Environment for every number measured on this revision:
 If generation **or** rendering changes after `a087248`, every row tagged "measured on
 the validated revision" must be replayed: the fixtures, the v11 captures and the
 benchmark reports are all stamped with that revision. A doc-only or test-only change
-does not invalidate them.
+does not invalidate them. The one case where that distinction matters is the
+`VisualRegression` reference set: it was regenerated on `a087248` **with** a harness-only
+edit (the two re-anchored scenes of §6.4.1), so the frames come from the same engine
+sources, and the harness change is committed next to them.
 
 **Capture harness provenance — engine revision and harness revision are different
 commits.** The exploration series was captured from the `a01b051` worktree (tree
@@ -277,11 +280,12 @@ Current state of the committed reference summary (generator 11):
 - **12 documented changes → 23 evaluations:** 3 `PASS_ORIGINAL_TARGET`,
   16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`, 0 failed.
 - **10 relaxed thresholds were approved by the maintainer on `2026-12-16`** (4.2);
-  each keeps its original bar and measured value. The gate still reports
-  `Closure contract: NOT satisfied`, now for the four deferrals that remain
-  unapproved and the four visual-rubric requirements that need a human verdict —
-  not for the thresholds. The numeric gate passing never was an approval, and an
-  approval never rewrites a measurement.
+  each keeps its original bar and measured value. At that point the gate still reported
+  `Closure contract: NOT satisfied`, for the four deferrals that were then unapproved and
+  the four visual-rubric requirements that still needed a human verdict — not for the
+  thresholds. Both are decided now (§6.2, §10.5), so the line reads `satisfied`
+  (§10.2). The numeric gate passing never was an approval, and an approval never
+  rewrites a measurement.
 - The v3 reference fixture does **not** pass this gate: it predates the Phase E/J
   aggregates, so the gate refuses it (`exit 2`, incomplete summary) instead of
   pretending the historical baseline met the v4 agreement.
@@ -368,14 +372,16 @@ The two §4 requirements that earlier drafts silently dropped are back:
 - R3/R4 (basins ≥ 1.5 km, continents ≥ 2 km) → `not_measured`, follow-up **WG-J8**:
   only component *area* is emitted, not extent.
 
-`Closure contract: NOT satisfied` therefore reflects the gaps that are still open, and
+`Closure contract: NOT satisfied` therefore reflected the gaps that were open, and
 nothing else: 2 requirements whose objective cannot be demonstrated by the metric that
 guards them (a passing guard is not a proof — **WG-J4**), 3 unmeasured requirements and
-1 externally validated requirement — the six carry a deferral that is tracked and **not
-yet approved** — plus 4 requirements reserved to the human visual rubric. The ten
-relaxed thresholds are recorded as approved and no longer appear in that list. The gate
-prints the unresolved ids beside the verdict (`R9_PATCH_AREA_P50`, `R10_PATCH_AREA_P90`),
-so a passing numeric gate can never be read as closure.
+1 externally validated requirement — the six carry a tracked deferral, approved on
+`2026-12-16` — plus 4 requirements reserved to the human visual rubric, which now carry
+the maintainer's official verdict (§6.2). The ten relaxed thresholds are recorded as
+approved and never appeared in that list. With those decisions recorded, and with the one
+technical condition met (§6.4.1), the line reads `satisfied`; the gate still prints the
+unresolved ids beside the verdict (`R9_PATCH_AREA_P50`, `R10_PATCH_AREA_P90`), so a passing
+numeric gate can never be read as closure.
 
 ### 4.5 Calibration fixes made in this PR
 
@@ -452,8 +458,8 @@ Second review hardening pass on the `targets` gate (same PR, tooling only):
     truncated, so a `10**400` bound prints a bounded message instead of 400 digits.
 16. **A satisfied guard cannot close a requirement.** The audit of 4.4 gained the
     `methodology_unresolved` status (follow-up id + missing measurement mandatory);
-    it makes `Closure contract` unsatisfied while leaving the numeric gate
-    independent. The two patch-area requirements are the only users.
+    it makes `Closure contract` unsatisfied until a disposition is recorded,
+    while leaving the numeric gate independent. The two patch-area requirements are the only users.
 
 None of this moved a measured value: the gate still reports 71/71 required and
 23/23 documented evaluations, the three §4.2 values that sit back on the original bar
@@ -673,13 +679,36 @@ these cameras look at changed with the generator.
 CPU atlases for the record: [macro 268 km²](images/worldgen-v4-final/macro_s1337_origin.png),
 [regional coast](images/worldgen-v4-final/regional_s1337_coast.png).
 
-### 6.2 Rubric (Phase A §5.1, 1–5)
+### 6.2 Rubric (Phase A §5.1, 1–5) — human evaluation of 2026-12-16
 
-> **Status: agent self-assessment, not a human verdict.** The scores below were
-> produced by the implementing agent from the committed captures. The Phase A
-> closure bar requires a human reviewer; until that review happens the six-axis
-> score is a *proposal*, the four `visual_rubric` requirements of §4.4 stay open and
-> the closure contract stays unsatisfied. **Blocking for closure (WG-J7).**
+> **Status: official human evaluation.** The maintainer reviewed the version-11
+> captures and the running world in game on 2026-12-16 and scored the six axes below.
+> The result closes the aesthetic bar of Phase A §5.1 (**mean 4.17/5, minimum 4/5**)
+> and the four `visual_rubric` requirements of §4.4 are recorded as approved. The
+> known finishing defects of §6.3 are accepted; this is **not** presented as an
+> exhaustive check of every possible disqualifying case.
+
+**Official human scores (maintainer, 2026-12-16)**
+
+| Axis | Score |
+| --- | ---: |
+| 1 · Silhouettes and horizons | **4.5** |
+| 2 · Regional identity and transitions | **4.0** |
+| 3 · Mountains, valleys and cliffs | **4.5** |
+| 4 · Hydrology and coasts | **4.0** |
+| 5 · Flora, geology and surfaces | **4.0** |
+| 6 · Exploration and wonder | **4.0** |
+| **Mean** | **4.17 / 5** |
+| **Minimum** | **4.0 / 5** |
+
+The maintainer also ran the world directly in game and considers the overall result
+satisfactory (decision G1–G4, §10.5). The in-game run is what turns the galleries
+into a functional acceptance of the world; it is not a scripted protocol, so no
+measurement is derived from it (§6.5).
+
+**Agent self-assessment, kept as a historical record only** — the scores below were
+the proposal that preceded the human review, and they are no longer a status of this
+dossier:
 
 | Axis | Score | Evidence for the score |
 | --- | ---: | --- |
@@ -690,16 +719,21 @@ CPU atlases for the record: [macro 268 km²](images/worldgen-v4-final/macro_s133
 | 5 · Flora, geology & surface | **3.5** | Composed stands with clearings, age/species variation and mangroves; coherent terracotta strata and five rock provinces. Penalised by **uniformly scattered rock/soil props** on snow and sand (they read as sprinkles) and by sharp snow↔volcanic/desert boundaries. |
 | 6 · Exploration & wonder | **4** | Arches with continuous strata (`landmarks/arch_window`), basalt ridges, granite tors, giant lava chambers, cave lakes and ore veins; rare by construction (10.28 % of 4,096 regions carry a landmark). Not 5: the arch's banding reads slightly constructed and the underground evidence rests on six anchors. |
 
-**Mean 4.0, minimum 3.5 on the agent's reading** — at the edge, not comfortably.
-It is not a human verdict (§6.2 banner) and it does not close the aesthetic goal.
-On the regenerated v11 evidence the agent observes no chunk/region seam, no grid
-pattern and no generation-induced water leak in the 45 anchor views or the 15
-exploration captures. Two claims that an earlier draft made are **withdrawn as
+**Historical agent reading: mean 4.0, minimum 3.5.** It was the proposal, not the
+verdict; the human scores above supersede it and are the ones recorded in the
+contract. On the regenerated v11 evidence the agent observes no chunk/region seam, no
+grid pattern and no generation-induced water leak in the 45 anchor views or the 15
+exploration captures. Two claims that an earlier draft made stay **withdrawn as
 unproven**: "no cliff-locked spawn" (camera occupancy is not traversability — nothing
-here walks a player) and "no red-flag disqualifier" as a verdict (only the human
-reviewer can rule that out). The artefacts to watch — contour terracing, prop
-speckle, snow ↔ volcanic/desert transitions (§6.3) — remain, and the reviewer decides
-whether they are disqualifying or a v4.x polish item.
+here walks a player) and "no red-flag disqualifier" as a verdict. The artefacts to
+watch — contour terracing, prop speckle, snow ↔ volcanic/desert transitions (§6.3) —
+are **accepted as known finishing defects** (decision E1) and remain tracked in
+[#375](https://github.com/gkehren/ft_vox/issues/375) for a v4.x polish pass.
+
+**What the human review does not establish.** No one walked the three official
+traversals of §6.5, no one scored every one of the 31 stale `VisualRegression` frames
+against a specification, and the in-game session was not a scripted protocol. Those
+limits are recorded as decisions G1–G4 and D7 (§10.5), not presented as evidence.
 
 ### 6.3 Artifacts worth fixing in a v4.x polish pass
 
@@ -717,9 +751,12 @@ whether one is a blocking defect. Item 1 is the one with the most visible eviden
 
 ---
 
-### 6.4 `VisualRegression` — 31 mismatches prepared for review
+### 6.4 `VisualRegression` — 31 mismatches investigated, references regenerated
 
-The suite fails on 31 of 35 scenes. The committed goldens were last refreshed in
+The suite failed on 31 of 35 scenes **before the references were regenerated** (the
+resolution is in §6.4.1). This section is the investigation that failure was made of, and
+it stays as the record of what the old references showed. The committed goldens were last
+refreshed in
 `6db6387` (2026-12-12 04:11), so they predate the v9, v10 and v11 generator bumps — but
 also **two renderer commits** made the same day: `d7682d9` (water optics: the
 transmitted-radiance alpha moves to a single-texel fetch; `composite.frag.glsl`
@@ -759,9 +796,9 @@ stronger than "unverified".
 | Axis | Result | Meaning |
 | --- | --- | --- |
 | Cause of the mismatch | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` — **31 / 31** | The reference predates two renderer commits, so neither terrain nor renderer can be excluded. `scenes.csv` records this token for every row, with a `cause_note` where a mechanism is plausible (the two underwater anchors, the `cave_basin` cavity). |
-| Scene function | `PRESERVED` 2 · `PRESERVED_PROVISIONAL` 28 · `LOST` 1 (`cave_basin`) | Whether the frame still exercises what the scene exists to test. Only the three scenes re-run and inspected at full resolution this round carry a settled value (`underwater`, `underwater_deep`, `cave_basin`); the other 28 rest on a reading of the 640×360 sheets and stay `PRESERVED_PROVISIONAL` until someone inspects them the same way. `cave_basin` is `LOST`: an open cavity plus a fixed exposure of 6.0 saturates the frame. |
+| Scene function | `PRESERVED` 2 · `PRESERVED_PROVISIONAL` 28 · `LOST` 1 (`cave_basin`) | Whether the frame still exercises what the scene exists to test. Only the three scenes re-run and inspected at full resolution this round carry a settled value (`underwater`, `underwater_deep`, `cave_basin`); the other 28 rest on a reading of the 640×360 sheets and stay `PRESERVED_PROVISIONAL` until someone inspects them the same way. `cave_basin` is `LOST`: an open cavity plus a fixed exposure of 6.0 saturates the frame. This axis is the state **at capture time**; both open scenes were re-anchored afterwards (§6.4.1). |
 | Scene invariants | `PASS` 31 · `FAIL` 0 | Every `errors.txt` holds one `reference mismatch` line and nothing else: no functional invariant fired, and the non-golden checks of the run all pass. |
-| Approval | `PENDING_APPROVAL` — **31 / 31** | No reference is approved, regenerated or blessed by this report. |
+| Approval (at capture time) | `PENDING_APPROVAL` — **31 / 31** | This classification approves nothing. The maintainer then took decisions F1/F2 (§10.5); §6.4.1 records the regeneration and its result. |
 
 `POTENTIAL_RENDERING_REGRESSION` is **not** claimed to be zero as a finding: no
 rendering artefact is *visible* in the 31 frames, which is weaker than a clearance.
@@ -772,9 +809,19 @@ full resolution:
 
 | Scene | Finding (observation) | Function | Cause |
 | --- | --- | --- | --- |
-| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, the surface visible from below, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the frame was built on, so the trees left the frame; the red-channel loss (mean R 86.7 → 38.1) follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `PRESERVED` — surface from below still visible; the anchor should be re-chosen. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (anchor geometry and water optics both changed) |
+| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, the surface visible from below, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the frame was built on, so the trees left the frame; the red-channel loss (mean R 86.7 → 38.1) follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `PRESERVED` — surface from below still visible, but the flooded forest the frame was built on had left it; re-anchored on a vegetated shelf (§6.4.1). | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (anchor geometry and water optics both changed) |
 | `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function is still exercised. | `PRESERVED` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
-| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` — re-anchor before any regeneration. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (cavity geometry and the `ChunkLighting` skylight fix are both in the window) |
+| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` at that anchor — re-anchored to a sealed flooded pocket before regeneration (§6.4.1). | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` (cavity geometry and the `ChunkLighting` skylight fix are both in the window) |
+
+**An independent harness reproduced the same divergences (PR #380).** Rendering V2's
+baseline PR rebuilt this harness from `a087248` and re-ran it: **31 of 35 scenes mismatch in
+smoke mode and 34 in strict mode, and every `actual.png` is pixel-identical to the control
+harness** it was compared against. Two conclusions follow, and one does not. The mismatch
+predates PR #380 and is not introduced by it; the frames are deterministic across two
+independent builds; but identical images do not tell us whether a reference is *acceptable* —
+only that both harnesses see the same world. That is why the classification above stays
+`TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` and why the references are regenerated rather than
+declared correct.
 
 **What this section does not say.** It does not clear the renderer, and it does not
 certify a terrain change. Regenerating the references would **not** settle it either:
@@ -782,17 +829,51 @@ rendering the current revision and comparing it against a reference taken from t
 revision measures reproducibility, not causality. Separating terrain from shading needs a controlled experiment — old geometry
 through new shaders, or a per-commit shader A/B on a fixed terrain fixture — which the
 harness does not offer today. Until such a run exists, every row stays "terrain
-change and/or renderer change". It does not accept any of the 31 scenes: the
-visual judgement behind each row is a reading of a 640×360 composite, and the maintainer
-decides whether the scene is acceptable, needs re-anchoring, or hides a renderer defect.
+change and/or renderer change". Nor did it accept any of the 31 scenes by itself: the
+visual judgement behind each row is a reading of a 640×360 composite, so the maintainer
+decided — re-anchor the two scenes that had lost their function and regenerate, rather
+than bless the old frames (§6.4.1).
 
-**Regeneration procedure, once approved** (not executed here): re-anchor `cave_basin`
-(and ideally `underwater`) so the scene exercises its feature again, then run
-`ft_vox_visual_tests --update-references tests/visual-references <artifacts>` on the
-validated revision, commit only the approved references in a dedicated commit, and
-re-run the suite in comparison mode. The 45 anchor captures and the 15 exploration
-captures are a different evidence set: approving them does **not** approve the goldens.
-No golden is modified in this PR.
+#### 6.4.1 Resolution — re-anchored, regenerated, green (2026-12-16)
+
+The maintainer reviewed the published frames and took two decisions (§10.5): **F1**, the
+affected scenes may be re-anchored, and **F2**, the stale references may then be
+regenerated. Only the **test harness** was touched — `TerrainGenerator::kGeneratorVersion`
+stays 11, and no shader, production renderer file, tolerance, invariant or scene
+registration changed.
+
+| Scene | Change (harness only) | Why |
+| --- | --- | --- |
+| `cave_basin` | New anchor `(-1654, 22, -1082)`, seed 863251: a sealed flooded pocket picked by a `WorldCollisionView` scan of the same cavern system. The fixture now **throws** when the anchor stops being swimmable air, loses its floor, opens its roof or loses its water. | The v2 anchor `(504.5, 36.5, 14.5)` is open to the sky since generator 11; with the scene's fixed `post().exposure = 6.0` the frame saturated (19.5 % of pixels above luma 252, mean 41.7 → 158.2) and showed no cave. |
+| `underwater` | New anchor on a shallow vegetated shelf resolved by a new `findSeabedShelf()` (seed 4217, lane 40, `x = 2256`, seabed 9 blocks under the waterline). The fixture now **throws** when the anchor is no longer submerged air or when the surrounding kelp/seagrass disappears. | The old `findDeepWaterColumn(gen, 40)` column is deep open water under generator 11: the flooded forest had left the frame, which kept a near-uniform cyan band and a distant floor corner. |
+| `underwater_deep` | None — its finder still resolves a column where the scene exercises per-pixel extinction, caustics and the surface from below. | The function is preserved at the anchor the finder resolves. |
+
+The other 32 scenes keep their cameras. All 35 references were then regenerated in
+**strict** mode on the validated revision plus these harness edits, committed in a
+dedicated commit that contains nothing else:
+
+| Check | Result |
+| --- | --- |
+| `ft_vox_visual_tests --strict --update-references` | 35 / 35 scenes rendered and written |
+| `ft_vox_visual_tests --strict` against the new references | **35 / 35 within tolerance** — the references are reproduced bit for bit by the same revision |
+| `ctest --test-dir build -C Release -R VisualRegression` (smoke mode, what CI runs) | **PASS** — 35 / 35 |
+| Reference churn | 35 files of `tests/visual-references/` rewritten, nothing else in that directory |
+
+**What the green suite proves, and what it does not.** It proves that every committed
+reference is reproduced by this revision and that all 35 scenes still pass their functional
+invariants (blue-shift and luma band for the underwater pair, fog and aperture bands, AA
+edge metrics, auto-exposure meter bounds, and the non-golden checks of the same run). It
+does **not** attribute the 31 historical divergences to terrain or to the two renderer
+commits: the old frames stay published in
+[`docs/images/worldgen-v4-vr/`](images/worldgen-v4-vr/) exactly as they were measured
+against the references of `6db6387`, and separating terrain from shading would still need a
+fixed-geometry shader A/B that the harness does not offer. Regeneration is a dated
+re-baseline decision, not a measurement of causality — the honest reading is "the frames
+are the accepted baseline of generator 11 on this renderer", not "the renderer is cleared".
+
+The 45 anchor captures and the 15 exploration captures of §6.1 are a different evidence
+set: approving them never approved the goldens, and regenerating the goldens does not
+validate them.
 
 ### 6.5 Official flythrough protocol — `APPROVED_DEFERRAL` (2026-12-16, [#381](https://github.com/gkehren/ft_vox/issues/381))
 
@@ -853,11 +934,17 @@ PY
 ```
 
 Capture at 1920×1080, view 512, default resource pack, day time fixed as in §6.1, and
-record the frame coordinates with each image. The protocol above is what
-[#381](https://github.com/gkehren/ft_vox/issues/381) has to execute; **the deferral is
-approved (2026-12-16), so it does not block epic closure**, and a `NOT_EXECUTED`
-flythrough is still not a validated one: no traversability claim is made anywhere in this
-report.
+record the frame coordinates with each image.
+
+**In-game session versus formal routes — the distinction that matters.** The maintainer
+ran the world directly in game on `2026-12-16` and accepted the result as the **functional
+human validation** of the world (decisions G1–G4). That is the acceptance this dossier
+records, and it is enough to close the epic. It is **not** the protocol above: nobody walked
+the three routes in order with the documented waypoints, so this report does not claim that
+route 1, 2 or 3 was executed, measured or is reproducible frame-for-frame. The formal
+traversals remain `NOT_EXECUTED`, their deferral is approved, and
+[#381](https://github.com/gkehren/ft_vox/issues/381) keeps them as an **optional**
+reproducibility follow-up — not a closure condition and not a claim that they happened.
 
 ## 7. Performance and resources against the Phase A budgets
 
@@ -898,7 +985,7 @@ block no longer matches a raw report, so no number in this section is transcribe
 | Worldgen caches per worker | 52 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 256 / 512 KiB | `PASS` | contract |
 | Dedicated dense map scratch cap | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | `PASS` | contract |
 | Analyzer process peak RSS | 15.56 MiB | 16.61 MiB | 16.66 MiB | 16.66 MiB | 16.66 MiB | — (informational) | `NOT_APPLICABLE` | reference |
-| Map fallback pixels (all map cases, total) | 0 | 0 | 0 | 0 | 0 | must stay 0 | `PASS` | contract |
+| Map fallback pixels (all map cases, total) | 0 | 0 | 0 | 0 | 0 (sum) | must stay 0 | `PASS` | contract |
 | Map dense tiles emitted (all map cases, total) | — | 34,640 | 34,640 | 34,640 | 34,640 | — (informational) | `NOT_APPLICABLE` | reference |
 | Peak map scratch (max over map cases) | — | 2.58 MiB | 2.58 MiB | 2.58 MiB | 2.58 MiB | — (informational) | `NOT_APPLICABLE` | reference |
 <!-- END GENERATED: cpu -->
@@ -1321,7 +1408,7 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 | Headless digests | `FTVHDIG2` hashes the generator version; `ft_vox_headless` prints `generator=11`; save/reload round-trips reproduce the digest (`HeadlessRunner`, `HeadlessSmoke`, `HeadlessMultiplayer`). |
 | Ordinals | `BiomeType`, `TextureType`, `items::ItemId` remain append-only and unchanged in v4 (`COUNT == 107`); no save, wire or item layout change in Phases B–I. |
 | Node/world sizes | `CHUNK_SIZE = 16`, `WORLD_HEIGHT = 256` unchanged. |
-| Visual goldens | `VisualRegression` runs against the committed references; no golden image changed in this PR (the worldgen gallery is opt-in and writes to a caller-chosen directory). |
+| Visual goldens | `VisualRegression` runs against the committed references. They were regenerated on `a087248` in a **dedicated commit** after the human review (§6.4.1, decisions E2/F2), together with the harness-only re-anchoring of two scenes; no scene, tolerance or invariant changed, and the pre-existing frames stay published in `docs/images/worldgen-v4-vr/`. The worldgen gallery stays opt-in and writes to a caller-chosen directory. |
 | Baseline fixtures | The v4 summary is committed **new**; the v3 fixture is untouched, so the A/B stays reproducible. |
 
 ---
@@ -1329,20 +1416,19 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 ## 9. Executed validation
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
-**82 passed, 2 skipped, 1 failed of 85** (127 s wall). One `ctest` entry was added by
+**83 passed, 2 skipped, 0 failed of 85** (128 s wall). One `ctest` entry was added by
 this PR series, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
 identity and population checks, the `§7.1` CPU rows and the `§7.1`–`§7.2` tables against the
-twelve raw reports and the three `--analyze-perf` reports (64 tests, including the generated-block
+twelve raw reports and the three `--analyze-perf` reports (90 tests, including the generated-block
 check over this document).
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
-- **Failed:** `VisualRegression` — 31 of 35 scenes mismatch. This is **pre-existing at
-  HEAD, not caused by this PR**: the committed goldens were last refreshed in
-  `6db6387` (14 commits back), before the v9, v10 and v11 generator bumps, so they
-  cannot match terrain generated by version 11. The PR touches neither the goldens
-  nor the `VisualRegression` scene path — only the opt-in `--worldgen-*` view arrays.
-  Refreshing 31 goldens is a separate, explicitly approved visual pass (WG-J7).
+- **No failure.** `VisualRegression` was the one red entry of every previous round
+  (31 of 35 scenes against goldens last refreshed in `6db6387`); after the two scenes
+  were re-anchored and the 35 references regenerated (§6.4.1) it passes in 70.5 s, in
+  smoke mode, exactly as CI runs it. Nothing else changed in the suite: same scenes,
+  same tolerances, same invariants.
 
 The suites that matter for this phase are:
 
@@ -1364,19 +1450,20 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 
 | Command | Result |
 | --- | --- |
-| `python tests/test_worldgen_targets.py` | 83/83 OK — the 18 new tests pin the approval records, the dispositions, the closure arithmetic and the approval column of the report |
+| `python tests/test_worldgen_targets.py` | 89/89 OK — the 24 new tests pin the approval records, the dispositions, the technical conditions (pending blocks closure, satisfied needs `decided_on` + `evidence`), the closure arithmetic and the approval column of the report |
 | `python tests/test_worldgen_contact_sheet.py` | 11/11 OK |
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 80/80 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity, workload and population checks, the region counters, the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
+| `python tests/test_worldgen_benchmark_summary.py` | 90/90 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity, workload and population checks, the region counters (including the `fallbackPixels` **sum** aggregation), the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
 | `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 8 published block(s) match worldgen-v4-final.md`, exit 0 |
-| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` (10 deviations approved `2026-12-16`, 0 awaiting approval, 6 requirements on a pending deferral, 4 on the visual rubric, 1 approved deferral outside the audit) |
+| `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: satisfied` (10 deviations approved `2026-12-16`, 0 awaiting approval, 6 requirements on an approved deferral, 4 on the approved visual rubric, 1 approved deferral outside the audit, `technical conditions: 1 satisfied, 0 pending`) |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
 | `ctest --test-dir build -C Release -R Worldgen` | 9/9 passed |
+| `ctest --test-dir build -C Release -R VisualRegression` | passed (35/35 scenes, smoke mode, 70.5 s) |
 | `ctest --test-dir build -C Release -R "Worldgen|TerrainGeneration|CoreIncludeGuard"` | 11/11 passed |
-| `ctest --test-dir build -C Release -j 4` | 82 passed, 2 skipped, 1 failed of 85 — the failure is `VisualRegression` (31/35 scenes, stale goldens, §6.4 and §10.2) |
+| `ctest --test-dir build -C Release -j 4` | **83 passed, 2 skipped, 0 failed of 85** — `VisualRegression` is green on the regenerated references (§6.4.1) |
 
 Linux and macOS were **not** exercised for this revision.
 
@@ -1384,8 +1471,9 @@ Linux and macOS were **not** exercised for this revision.
 
 The gate itself is exercised by `python tests/worldgen_analyzer.py targets` on the
 committed reference summary (`exit 0`) and on the v3 summary (`exit 2`, incomplete),
-by `python tests/test_worldgen_targets.py` (65 tests: protocol completeness, biome
-coverage validation, objective/band semantics, guard/audit mapping, document
+by `python tests/test_worldgen_targets.py` (89 tests: protocol completeness, biome
+coverage validation, objective/band semantics, guard/audit mapping, approval and
+disposition records, the technical conditions of the closure contract, document
 validation, exit codes) and
 by `python tests/test_worldgen_contact_sheet.py` (11 tests: 7–12 layer packing). The
 v3→v4 A/B run stays available and partial, and a regression test pins that partial
@@ -1430,17 +1518,15 @@ here, and that is recorded as a limitation rather than claimed.
    (walkability); only an all-land slope distribution is emitted, and land-dominated
    windows are not a plains proxy. Needs a per-biome (or explicitly lowland-selected)
    slope population. **WG-J9**.
-9. **Human visual sign-off (WG-J7)** — the rubric in §6.2 is an agent
-   self-assessment, not a human verdict. All 45 views have now been recaptured on
-   version 11 (§6.1) with machine-written manifests, plus 15 exploration samples, so
-   the reviewer has version-11 evidence to score. The four `visual_rubric` requirements
-   of §4.4 stay open until that review, and so does the `Closure contract` line.
-   **WG-J7** also owns the 31 stale `VisualRegression` goldens (evidence published in
-   §6.4); they are not regenerated here and must be regenerated with
-   `--update-references` in one reviewed commit **after** the human pass approves the
-   images. The three official flythrough routes are a separate, **approved** deferral
-   (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)) and no longer block
-   closure.
+9. **Human visual sign-off (WG-J7)** — **resolved on `2026-12-16`.** The maintainer
+   scored the six axes of §6.2 on the version-11 evidence (mean **4.17/5**, minimum
+   **4/5**) and accepted the finishing defects of §6.3, so the four `visual_rubric`
+   requirements of §4.4 carry an approved verdict instead of the agent
+   self-assessment. The stale `VisualRegression` goldens were re-anchored and regenerated
+   in their own commit **after** that review (§6.4.1); no other evidence was
+   recaptured. The three official flythrough routes remain a separate, **approved**
+   deferral (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)) and do not
+   block closure.
 10. **Cross-platform execution** — Linux/macOS were not built or tested for this
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
@@ -1497,15 +1583,20 @@ other row is a metric-level tradeoff whose follow-up would restore the original 
 | **`DEMONSTRATED`** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
 | **`APPROVED_DEVIATION`** | the 10 rows of §10.1, approved `2026-12-16` — the original bars are kept and the gate keeps enforcing the bands |
 | **`APPROVED_DEFERRAL`** | the three official flythrough routes of §6.5, approved `2026-12-16`, tracked as [#381](https://github.com/gkehren/ft_vox/issues/381) |
-| **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) — six requirements, four deferrals, all recorded as `pending` in the audit |
-| **Blocking** | two closure conditions, neither of them a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**), which also owns the four `visual_rubric` requirements; (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4). The CPU micro-benchmark campaign is **done** (§7.1); what it leaves — the tiled map median and the per-seed crossings — are decision items, not unmeasured requirements |
+| **`APPROVED_DEFERRAL`** (methodological) | R3/R4 landform extent, R17 lowland slope p50, R9/R10 patch areas, R24 rasterized connectivity — six requirements carried by four deferrals, approved `2026-12-16`: the gaps stay visible in the audit and stay tracked as [#371](https://github.com/gkehren/ft_vox/issues/371) (WG-J8), [#372](https://github.com/gkehren/ft_vox/issues/372) (WG-J9), [#369](https://github.com/gkehren/ft_vox/issues/369) (WG-J4) and [#370](https://github.com/gkehren/ft_vox/issues/370) (WG-J5) |
+| **Approved human validation** | the four `visual_rubric` requirements (R16, R28, R31, R32), scored by the maintainer on `2026-12-16` — mean **4.17/5**, minimum **4/5** (§6.2), with the finishing defects of §6.3 accepted |
+| **`VALIDATED`** (technical condition) | the `VisualRegression` reference set (§6.4.1, `VISUAL_REGRESSION_REFERENCES`): `cave_basin` and `underwater` re-anchored, all 35 references regenerated on the validated revision in a dedicated commit, strict **35/35** and ctest smoke **PASS**, green since `2026-12-16`. It is a **technical condition outside the 32 §4 requirements**, recorded as such so that no reading of this dossier can call closure satisfied while a mandatory visual-regression check is red |
 
-The gate and this table must agree: `Numeric gate: PASS` with
-`Closure contract: NOT satisfied` is the expected state until the four deferrals are
-approved and the two blocking conditions above are met. The ten deviations and the
-flythrough deferral are the decisions already recorded; nothing else is upgraded. A
-deferral stays a deferral after approval — it is a dated, scoped, referenced decision,
-not a measurement — and no requirement is ever deleted from the audit.
+**The numeric gate and the closure contract are two different verdicts.** The gate asks
+whether the measured buckets meet their bars, and it passes. The closure contract asks
+whether every requirement is either demonstrated or covered by a dated decision *and*
+every technical condition is green. Since `2026-12-16` it is **`satisfied`**: the single
+open technical condition (`VISUAL_REGRESSION_REFERENCES`) recorded its evidence — the
+regenerated references and the two green suite runs of §6.4.1. Recording that evidence
+changed no bucket, band or tolerance: the gate's verdict would read the same with the
+condition open. A deferral stays a deferral after approval: it is a dated, scoped,
+referenced decision, never a measurement, and no requirement is ever deleted from the
+audit.
 
 ### 10.3 Phase G measurements deferred to Phase J
 
@@ -1517,32 +1608,65 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 | Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) is measurable, and 512 is only available as the engine default: there is no `--view-distance` flag, so pinning 512 explicitly and running 256 or 1024 statically would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, 0–10 pending loads at the end rather than a fully drained queue): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
 | Full cross-version comparative visual calibration across the integrated biome suites | **partially covered** | The v11 recapture (§6.1) gives the integrated suites on the final generator; the cross-version comparison exists only as the historical galleries, labelled by landscape type, and needs the human pass (§6.2) to be scored. |
 
-### 10.4 Decision requested from the maintainer
+### 10.4 Decisions — all taken on 2026-12-16
 
-**Decided on 2026-12-16:** the ten thresholds of §10.1 are approved (scope: keep the v4
-band for generator 11; the identity rows keep their **WG-J2** follow-up) and the three
-flythrough routes are an approved deferral tracked as [#381](https://github.com/gkehren/ft_vox/issues/381). What remains, in this order:
-(1) approve or reject the four deferrals of §10.2, now tracked as #369 (WG-J4), #370
-(WG-J5), #371 (WG-J8) and #372 (WG-J9) with their expected outcomes and acceptance
-criteria; (2) rule on the CPU crossings of §7.1 — fix the tiled biome map (#378) or
-re-base its 950 ms soft budget, say whether the reused-cache dispersed pass is in the
-Phase A contract or stays a reference comparison, and decide whether the seed-42 hard
-crossings wait for the repeat run of
-[#379](https://github.com/gkehren/ft_vox/issues/379) before any engine work — and on the
-performance item of §7.2.2:
-the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms) and the
-arena hard cap (754 vs 400 MB) while the contract-regime window stays inside the GPU
-caps and only exceeds the 300 MB soft cap — choose between keeping the budgets and
-scheduling the renderer work, or accepting a quantified derogation for seed 42 (no
-threshold is changed either way), and decide whether the multi-distance / LOD
-instrumentation of #374 is enough to close the Phase G item or needs its own round;
-(3) score the six axes of §6.2 on the v11 captures — this is the remaining visual
-validation, and it also settles the four `visual_rubric` requirements — and decide
-whether the 31 stale `VisualRegression` goldens may be regenerated, including the
-re-anchoring of `cave_basin`, in which case that regeneration lands as its own commit
-after the approval; (4) confirm the validated SHA `a087248` is the one to close on.
-Until (1)–(3) are answered, #348 stays open and this report intentionally does not say
-the contract is satisfied.
+**Nothing is requested from the maintainer any more.** Every item that was open in the
+previous round is decided and recorded in §10.5, so none of it is asked again:
+
+| Was open | Decision | Consequence |
+| --- | --- | --- |
+| The ten relaxed thresholds of §10.1 | **A1–A10**, approved | The v4 band stays for generator 11; the identity rows keep their WG-J2 follow-up. |
+| The four methodological deferrals | **B1–B4**, approved | #369, #370, #371 and #372 carry the gaps without blocking the epic. |
+| CPU crossings of §7.1 and the §7.2.2 GPU / arena overruns | **C1–C4**, temporarily accepted | No budget, band or threshold moves; #374, #378 and #379 keep the work. |
+| The six-axis visual scoring | **E2**, official | Mean **4.17/5**, minimum **4/5** (§6.2); the agent's self-assessment stays history. |
+| Regenerating the 31 stale goldens, including re-anchoring `cave_basin` | **F1** then **F2**, authorised | Executed and green in §6.4.1, dedicated commit, harness only. |
+| The three official flythrough routes | **G1–G4** plus #381 | The in-game session is the functional acceptance; the formal routes stay `NOT_EXECUTED` and tracked. |
+| The engine revision to close on | **H1**, `a087248` | Every number is stamped with it (§0). |
+
+What remains between this revision and closure is therefore not a decision but the act of
+closing: merging the PR, then #348 and #338 (§10.6, condition 6 now met). The optional
+follow-ups (#369–#379, #381) stay open by design and belong to later cycles —
+Worldgen v4.x, Worldgen instrumentation, Rendering V2 and the UI optimisation work.
+
+### 10.5 Decisions register — 2026-12-16
+
+Every decision below was taken by the maintainer on `2026-12-16` and is recorded here with
+its scope. **None of them is requested again**, and none of them rewrites a measurement or
+deletes a requirement. The machine-readable half lives in
+`tests/fixtures/worldgen-v4-targets.json` (`approval`, `disposition`, `deferrals`,
+`technical_conditions`); this table is the human-readable index.
+
+| Id | Decision | Scope and where it lives |
+| --- | --- | --- |
+| **A1–A10** | The ten relaxed thresholds are **approved** | §10.1, one `approval` record per `documented_changes` entry; original bars and measured values unchanged |
+| **B1–B4** | The four methodological deferrals are **approved** (WG-J4, WG-J5, WG-J8, WG-J9) | §10.2; the six gap requirements keep their audit status and carry an approved `disposition`; follow-ups #369, #370, #371, #372 stay open |
+| **C1–C4** | The performance and memory overruns are **temporarily accepted** | §7.1 (tiled map median, seed-42 crossings) and §7.2.2 (settled GPU / arena). No budget, band or threshold moves; #374, #378 and #379 keep the work |
+| **D1** | The v8/v9 historical comparison is **abandoned** | §10.3, first row: no v8/v9 binary exists and the absolute v11 cost is the measurement that can inform a decision |
+| **D2–D5** | LOD instrumentation and multi-distance validation are **deferred** | §10.3, second row; activity and CPU cost are measured (118,041 jobs), the triangle reduction / isolated GPU impact / transition quality stay `NOT_MEASURED`, tracked as #374 |
+| **D6** | **Windows-only coverage** is accepted for this campaign | §9 and §10 item 10: Linux/macOS were not built or tested; the CPU-only boundary is exercised by CI |
+| **D7** | The **capture harness provenance limitation** is accepted | §0: the exploration series was captured from `a01b051` plus an uncommitted edit that landed as `ab437c8`; byte-equality is not claimed |
+| **E1** | The **known finishing defects are accepted** | §6.3 (contour terracing, prop speckle, snow ↔ volcanic/desert transitions); they stay a v4.x polish item in #375 |
+| **E2** | The **human six-axis evaluation is official** | §6.2: mean **4.17/5**, minimum **4/5**; the agent self-assessment is kept as history only |
+| **F1** | **Re-anchoring** the affected `VisualRegression` scenes is authorised | §6.4; harness only, no terrain-generation change |
+| **F2** | **Regeneration** of the stale references is authorised after the new images are reviewed | §6.4; both modes, tolerances and invariants unchanged, dedicated commit |
+| **G1–G4** | The **global in-game validation** is the functional human acceptance of the world; the exact protocol is **not attested** | §6.2 and §6.5: the session is not a scripted traversal, so no measurement or traversability claim is derived from it |
+| **H1** | `a087248` is confirmed as the **engine revision of reference** | §0; every number is stamped with it |
+| **H2** | The epic **closes after this finalisation** | §10.6 |
+
+### 10.6 Closing conditions
+
+The dossier closes when the six conditions below hold. **All six hold** since
+`2026-12-16`; the sixth was the last one, and it is a technical condition rather than a new
+requirement:
+
+| # | Condition | State |
+| ---: | --- | --- |
+| 1 | Every decision of §10.5 is recorded with its date, scope and reference | **met** — fixture + §10.5 |
+| 2 | The five findings of the final review are fixed without widening the scope | **met** — CPU parser, fallback aggregation, technical-condition states, documentation, and the goldens re-anchored then regenerated (§6.4.1) |
+| 3 | `Numeric gate: PASS` with the buckets, bands and tolerances unchanged | **met** |
+| 4 | The human six-axis evaluation is official (≥ 4.0 mean, no axis < 3.5) | **met** — 4.17 / 4.0 |
+| 5 | Every deferred item is tracked in its own issue and none blocks the epic | **met** — #369–#372, #374–#379, #381 |
+| 6 | The `VisualRegression` reference set is green, or its deferral is an explicit recorded derogation | **met** — §6.4.1: two scenes re-anchored, 35 references regenerated on the validated revision in a dedicated commit, strict **35/35**, ctest smoke **PASS**; no tolerance, invariant or scene disabled |
 
 ---
 
@@ -1562,6 +1686,6 @@ the contract is satisfied.
 | WG-J6 benchmark campaign (12 raw reports, unchanged) | `docs/benchmarks/worldgen-v4-wg-j6/` |
 | CPU campaign (§7.1: 3 JSON reports + 3 console captures) | `docs/benchmarks/worldgen-v4-cpu/` |
 | Benchmark audit tool + tests (every §7.1 and §7.2 table is generated; `--check` fails on a stale block) | `tests/worldgen_benchmark_summary.py`, `tests/test_worldgen_benchmark_summary.py` |
-| `VisualRegression` evidence (4 sheets, `scenes.csv`, provenance) | `docs/images/worldgen-v4-vr/` |
+| `VisualRegression` evidence (4 sheets, `scenes.csv`, provenance, resolution of §6.4.1) and the live reference set | `docs/images/worldgen-v4-vr/`, `tests/visual-references/` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |

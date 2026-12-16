@@ -1416,7 +1416,8 @@ class ShippedTargetDocumentTests(unittest.TestCase):
         rc, report, failures = wa.evaluate_targets(self.summary, self.doc)
         self.assertEqual(rc, 0, "\n".join(failures))
         self.assertIn("Numeric gate:** PASS", report)
-        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("Closure contract:** satisfied", report)
+        self.assertIn("Technical condition met: VISUAL_REGRESSION_REFERENCES", report)
 
     def test_committed_fixture_reports_every_methodology_gap(self) -> None:
         """R9/R10 must say which guard carries them and what is still missing."""
@@ -1534,17 +1535,84 @@ class ContractDecisionTests(unittest.TestCase):
         self.assertEqual(deferral["follow_up"], 381)
         self.assertIn("not executed", deferral["scope"])
 
+    def test_the_human_evaluation_is_recorded(self) -> None:
+        visual = [e for e in self.doc["contract_audit"] if e["status"] == "visual_rubric"]
+        self.assertEqual(len(visual), 4)
+        for entry in visual:
+            with self.subTest(entry=entry["id"]):
+                disposition = entry["disposition"]
+                self.assertEqual(disposition["status"], "approved")
+                self.assertEqual(disposition["decided_on"], "2026-12-16")
+                self.assertIn("4.17/5", disposition["scope"])
+
+    def test_the_four_methodological_deferrals_are_approved(self) -> None:
+        gaps = [e for e in self.doc["contract_audit"]
+                if e["status"] in ("not_measured", "methodology_unresolved",
+                                   "external_validation")]
+        self.assertEqual(len(gaps), 6)
+        for entry in gaps:
+            with self.subTest(entry=entry["id"]):
+                self.assertEqual(entry["disposition"]["status"], "approved")
+                self.assertEqual(entry["disposition"]["decided_on"], "2026-12-16")
+                self.assertTrue(entry["disposition"]["scope"])
+
+    def test_a_pending_technical_condition_blocks_closure(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        condition = doc["technical_conditions"][0]
+        condition["status"] = "pending"
+        condition["detail"] = "the references went stale again"
+        condition.pop("decided_on", None)
+        condition.pop("evidence", None)
+        _, report = self._evaluate(doc)
+        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("Technical condition still pending: VISUAL_REGRESSION_REFERENCES", report)
+        self.assertIn("technical conditions: 0 satisfied, 1 pending", report)
+
+    def test_the_shipped_technical_condition_records_its_evidence(self) -> None:
+        condition = self.doc["technical_conditions"][0]
+        self.assertEqual(condition["id"], "VISUAL_REGRESSION_REFERENCES")
+        self.assertEqual(condition["status"], "satisfied")
+        self.assertEqual(condition["decided_on"], "2026-12-16")
+        self.assertIn("VisualRegression", condition["evidence"])
+        self.assertIn("regenerated", condition["detail"])
+        _, report = self._evaluate(self.doc)
+        self.assertIn("technical conditions: 1 satisfied, 0 pending", report)
+        self.assertIn("Technical condition met: VISUAL_REGRESSION_REFERENCES", report)
+
+    def test_a_satisfied_technical_condition_unblocks_closure(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        doc["technical_conditions"][0].update({
+            "status": "satisfied",
+            "decided_on": "2026-12-16",
+            "evidence": "ctest -R VisualRegression: 35/35 scenes pass in smoke and strict",
+        })
+        rc, report = self._evaluate(doc)
+        self.assertEqual(rc, 0)
+        self.assertIn("Numeric gate:** PASS", report)
+        self.assertIn("Closure contract:** satisfied", report)
+        self.assertIn("Technical condition met: VISUAL_REGRESSION_REFERENCES", report)
+
+    def test_a_satisfied_condition_needs_evidence(self) -> None:
+        doc = copy.deepcopy(self.doc)
+        doc["technical_conditions"][0]["status"] = "satisfied"
+        doc["technical_conditions"][0]["decided_on"] = "2026-12-16"
+        doc["technical_conditions"][0].pop("evidence", None)
+        with self.assertRaises(wa.TargetError) as ctx:
+            wa._validate_target_document(doc)
+        self.assertIn("evidence", str(ctx.exception))
+
     def test_the_report_names_the_approval_date_on_every_row(self) -> None:
         _, report = self._evaluate(self.doc)
         self.assertIn("| approved 2026-12-16 |", report)
         self.assertNotIn("| pending |", report)
 
-    def test_shipped_report_shows_the_gap_and_the_deferral(self) -> None:
+    def test_shipped_report_shows_the_decisions_and_the_met_condition(self) -> None:
         _, report = self._evaluate(self.doc)
-        self.assertIn("Closure contract:** NOT satisfied", report)
+        self.assertIn("Closure contract:** satisfied", report)
         self.assertIn("10 approved by the maintainer on 2026-12-16", report)
         self.assertIn("Approved deferrals outside the §4 audit: FLYTHROUGH_ROUTES", report)
         self.assertNotIn("Awaiting approval:", report)
+        self.assertNotIn("Technical condition still pending:", report)
 
     # --- an approval must be complete ------------------------------------
     def test_approval_needs_a_date_a_scope_and_a_reference(self) -> None:

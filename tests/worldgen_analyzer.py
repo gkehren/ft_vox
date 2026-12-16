@@ -3093,6 +3093,42 @@ def _validate_target_document(doc: Any) -> None:
     for tid in owners:
         if tid not in audited:
             errs.append(f"targets: entry '{tid}' is not traced by any contract_audit requirement")
+    conditions = doc.get("technical_conditions", [])
+    if not isinstance(conditions, list):
+        errs.append("targets: 'technical_conditions' must be a list")
+        conditions = []
+    seen_conditions: set[str] = set()
+    for idx, record in enumerate(conditions):
+        ctx = f"technical_conditions #{idx}"
+        if not isinstance(record, dict):
+            errs.append(f"{ctx}: must be an object")
+            continue
+        cid = record.get("id")
+        if not isinstance(cid, str) or not cid.strip():
+            errs.append(f"{ctx}: 'id' must be a non-empty string")
+        elif cid in seen_conditions:
+            errs.append(f"{ctx}: duplicate 'id' '{cid}'")
+        else:
+            seen_conditions.add(cid)
+        requirement = record.get("requirement")
+        if not isinstance(requirement, str) or not requirement.strip():
+            errs.append(f"{ctx}: 'requirement' must name the condition")
+        status = record.get("status")
+        if status not in {"pending", "satisfied"}:
+            errs.append(f"{ctx}: unknown status {_short_repr(status)} "
+                        "(expected 'pending' or 'satisfied')")
+            continue
+        detail = record.get("detail")
+        if not isinstance(detail, str) or not detail.strip():
+            errs.append(f"{ctx}: 'detail' must say what the condition is")
+        if status == "satisfied":
+            for key in ("decided_on", "evidence"):
+                value = record.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    errs.append(f"{ctx}: a satisfied condition needs '{key}'")
+            decided = record.get("decided_on")
+            if isinstance(decided, str) and decided.strip() and _iso_date(decided) is None:
+                errs.append(f"{ctx}: 'decided_on' must be an ISO date (YYYY-MM-DD)")
     deferrals = doc.get("deferrals", [])
     if not isinstance(deferrals, list):
         errs.append("targets: 'deferrals' must be a list")
@@ -3547,8 +3583,14 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         if entry.get("status") in ("not_measured", "methodology_unresolved",
                                    "external_validation")
         and isinstance(entry.get("disposition"), dict)
-        and not _approved_disposition(entry)
     )
+    approved_gap_ids = sorted(set(deferred_gap_ids) - set(
+        entry["id"]
+        for entry in audit
+        if entry.get("status") in ("not_measured", "methodology_unresolved",
+                                   "external_validation")
+        and not _approved_disposition(entry)
+    ))
     visual_ids = sorted(
         entry["id"] for entry in audit if entry.get("status") == "visual_rubric"
     )
@@ -3556,6 +3598,11 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         entry["id"]
         for entry in audit
         if entry.get("status") == "visual_rubric" and not _approved_disposition(entry)
+    )
+    conditions = targets_doc.get("technical_conditions") or []
+    open_condition_ids = sorted(
+        str(c.get("id")) for c in conditions
+        if isinstance(c, dict) and c.get("status") != "satisfied"
     )
     deferrals = targets_doc.get("deferrals") or []
     approved_deferrals = [d for d in deferrals if isinstance(d, dict)
@@ -3568,6 +3615,7 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         and not open_gap_ids
         and not open_visual_ids
         and not pending_deferrals
+        and not open_condition_ids
     )
     lines.extend(
         [
@@ -3590,10 +3638,12 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
             f"{status_counts['not_measured']} have no measurement in the current protocol and "
             f"{status_counts['external_validation']} rests on an external test — "
             f"{len(deferred_gap_ids)} of those carry a tracked deferral, "
-            f"{len(gap_ids) - len(open_gap_ids)} approved; "
+            f"{len(approved_gap_ids)} approved; "
             f"{len(open_visual_ids)} of {len(visual_ids)} rest on the §5.1 visual rubric with no "
             f"human verdict recorded; deferrals outside the §4 audit: "
-            f"{len(approved_deferrals)} approved, {len(pending_deferrals)} pending. "
+            f"{len(approved_deferrals)} approved, {len(pending_deferrals)} pending; "
+            f"technical conditions: {len(conditions) - len(open_condition_ids)} satisfied, "
+            f"{len(open_condition_ids)} pending. "
             "The numeric gate alone does not close Epic #338.",
             "",
         ]
@@ -3617,6 +3667,17 @@ def evaluate_targets(summary: Any, targets_doc: Any) -> tuple[int, str, list[str
         ) or "none"
         lines.append(f"Approved deferrals outside the §4 audit: {approved_text}.")
         lines.append(f"Deferrals still pending approval: {pending_text}.")
+        lines.append("")
+    if conditions:
+        for condition in conditions:
+            if not isinstance(condition, dict):
+                continue
+            if condition.get("status") == "satisfied":
+                lines.append(f"Technical condition met: {condition.get('id')} — "
+                             f"{condition.get('evidence')}.")
+            else:
+                lines.append(f"**Technical condition still pending: {condition.get('id')}** — "
+                             f"{condition.get('detail')}.")
         lines.append("")
     if failures:
         lines.append("Misread or drifted entries:")

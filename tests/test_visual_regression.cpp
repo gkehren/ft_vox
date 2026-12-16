@@ -175,6 +175,32 @@ glm::ivec2 findDeepWaterColumn(TerrainGenerator &gen, int laneZ)
 	return {0, laneZ};
 }
 
+/// Shallow submerged shelf: seabed 6-10 blocks under the waterline on the
+/// lane and still shelf-like a few samples toward -X, so a submerged camera
+/// frames the vegetated floor, the water column and the surface above at
+/// once (the underwater scene's flooded-forest framing).
+glm::ivec2 findSeabedShelf(TerrainGenerator &gen, int laneZ, int &outDepth)
+{
+	for (int x = 64; x <= 16384; x += 8)
+	{
+		const int h = gen.getTerrainSample(x, laneZ).postErosionHeight;
+		if (h > TerrainGenerator::SEA_LEVEL - 6 || h < TerrainGenerator::SEA_LEVEL - 10)
+			continue;
+		bool shelf = true;
+		for (int step = 1; step <= 3 && shelf; ++step)
+		{
+			const int ahead = gen.getTerrainSample(x - 8 * step, laneZ).postErosionHeight;
+			shelf = ahead <= TerrainGenerator::SEA_LEVEL - 5 && ahead >= TerrainGenerator::SEA_LEVEL - 11;
+		}
+		if (!shelf)
+			continue;
+		outDepth = TerrainGenerator::SEA_LEVEL - h;
+		return {x, laneZ};
+	}
+	outDepth = 0;
+	return {0, laneZ};
+}
+
 /// Chunk-aligned anchor for the sealed cave room (cave_emissive and the
 /// auto_exposure scenes): thick rock so the carved room stays sealed; the
 /// room is centered inside one chunk (local 8, 38, 8) so light BFS never
@@ -929,13 +955,36 @@ std::vector<SceneSpec> buildSceneTable()
 	underwater.underwater = true;
 	underwater.spot = [](SceneRun &run) {
 		VisualHarness &h = run.harness;
-		const glm::ivec2 col = findDeepWaterColumn(h.terrain(), 40);
-		h.camera().setPosition(glm::vec3(float(col.x), float(TerrainGenerator::SEA_LEVEL) - 4.f, float(col.y)));
-		h.camera().setYawPitch(180.f, 18.f); // back toward land, slightly up
+		int depth = 0;
+		const glm::ivec2 col = findSeabedShelf(h.terrain(), 40, depth);
+		if (col.x == 0)
+			throw std::runtime_error("no vegetated seabed shelf found on lane 40 for seed");
+		run.anchor = glm::vec3(float(col.x), float(TerrainGenerator::SEA_LEVEL) - 4.f, float(col.y));
+		h.camera().setPosition(run.anchor);
+		h.camera().setYawPitch(180.f, 6.f); // along the shelf, surface filling the top
 		h.shader().fogStart = 20.f;
 		h.shader().fogEnd = 70.f;
 		if (const char *ssaoDbg = std::getenv("FT_VOX_SSAO_DEBUG"))
 			h.post().ssaoDebugView = int(atoi(ssaoDbg));
+	};
+	underwater.fixture = [](SceneRun &run) {
+		WorldCollisionView world(run.harness.world());
+		const glm::ivec3 eye(int(run.anchor.x), int(run.anchor.y), int(run.anchor.z));
+		if (world.sample(eye).solid || world.sample(eye + glm::ivec3(0, 1, 0)).solid)
+			throw std::runtime_error("underwater anchor is no longer submerged air");
+		int plants = 0;
+		for (int dz = -14; dz <= 14; ++dz)
+			for (int dx = -14; dx <= 14; ++dx)
+				for (int dy = -10; dy <= 2; ++dy)
+				{
+					TextureType type = STONE;
+					const auto c = world.sampleWithType(eye + glm::ivec3(dx, dy, dz), &type);
+					if (!c.solid && (type == KELP || type == KELP_TOP || type == SEAGRASS))
+						++plants;
+				}
+		if (plants == 0)
+			throw std::runtime_error(
+				"underwater lost its vegetated seabed: the scene must stay a flooded forest");
 	};
 	underwater.invariants = [](const RgbaImage &actual, const RgbaImage &) {
 		std::vector<std::string> errors;
@@ -1416,19 +1465,50 @@ std::vector<SceneSpec> buildSceneTable()
 		run.harness.post().qualityPreset = GraphicsQualityPreset::High;
 	};
 
-	// Natural v2 basin with walkable banks. Fixed exposure reveals the
-	// shoreline without editing terrain or placing artificial lights.
+	// Natural underground basin with walkable banks, framed from the western
+	// bank of the hidden cavern system. Fixed exposure reveals the shoreline
+	// without editing terrain or placing artificial lights. The v2 anchor
+	// (504.5, 36.5, 14.5) is open to the sky since generator 11, so the scene
+	// anchors on a sealed pocket instead, and it refuses to run if that roof
+	// opens: a cave scene that can see the sky is not a cave scene.
 	scenes.push_back({});
 	auto &basin = scenes.back();
 	basin.name = "cave_basin";
 	basin.seed = 863251;
 	basin.dayTime = 0.5f;
 	basin.time = 11.f;
-	basin.areaRadiusChunks = 4;
+	basin.areaRadiusChunks = 5;
+	constexpr int basinX = -1654, basinY = 22, basinZ = -1082;
 	basin.spot = [](SceneRun &run) {
-		run.harness.camera().setPosition({504.5f, 36.5f, 14.5f});
-		run.harness.camera().setYawPitch(-90.f, -13.f);
+		run.harness.camera().setPosition({float(basinX) + 0.5f, float(basinY) + 0.2f,
+										  float(basinZ) + 0.5f});
+		run.harness.camera().setYawPitch(180.f, -10.f);
 		run.harness.post().exposure = 6.f;
+	};
+	basin.fixture = [](SceneRun &run) {
+		WorldCollisionView world(run.harness.world());
+		auto cell = [&](int x, int y, int z) { return world.sample(glm::ivec3(x, y, z)); };
+		// The anchor must stay swimmable air above a floor, the cavern must keep a
+		// roof over the camera and the pocket must keep its water. A cave scene
+		// that can see the sky, or that lost its basin, no longer tests anything.
+		if (cell(basinX, basinY, basinZ).solid || cell(basinX, basinY + 1, basinZ).solid)
+			throw std::runtime_error("cave_basin anchor is no longer air");
+		if (!cell(basinX, basinY - 1, basinZ).solid)
+			throw std::runtime_error("cave_basin lost its floor");
+		bool roof = true;
+		for (int dy = 2; dy <= 9 && roof; ++dy)
+			roof = cell(basinX, basinY + dy, basinZ).solid;
+		if (!roof)
+			throw std::runtime_error("cave_basin lost its roof: the scene must stay enclosed");
+		int water = 0;
+		for (int dz = -7; dz <= 7; ++dz)
+			for (int dx = -7; dx <= 7; ++dx)
+				for (int dy = -2; dy <= 3; ++dy)
+					if (cell(basinX + dx, basinY + dy, basinZ + dz).medium
+							== physics::Medium::Water)
+						++water;
+		if (water == 0)
+			throw std::runtime_error("cave_basin no longer frames its flooded basin");
 	};
 
 	// Automatic fog at a short view distance, using the same view scaling

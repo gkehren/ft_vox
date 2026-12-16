@@ -532,9 +532,13 @@ class CpuCase:
     unit: str              # ms/chunk, us/query, ms/map, KiB, MiB
     soft: float | None
     hard: float | None
-    source: str            # a JSON case id, or "memory:<key>"
+    source: str            # a JSON case id, "memory:<key>" or "region:<key>:<agg>"
     stat: str = "p95"
     scope: str = CPU_CONTRACT
+    #: `median` takes the middle seed (the Phase A convention); `sum` is for a
+    #: failure counter, where one non-zero seed must fail the whole row and a
+    #: median would hide it.
+    aggregate: str = "median"
 
 
 #: Phase A caps, unchanged (docs/benchmarks/issue-339-worldgen-v3-baseline.md §4).
@@ -578,7 +582,7 @@ CPU_CASES: tuple[CpuCase, ...] = (
     # `region_stats` is where the Phase A §2.3 map protocol aggregates `denseTiles`,
     # `fallbackPixels` and `peakScratchBytes`; all eight map cases carry them.
     CpuCase("fallback_pixels", "Map fallback pixels (all map cases, total)", "0", "count",
-            0.0, 0.0, "region:fallback_pixels_total:sum"),
+            0.0, 0.0, "region:fallback_pixels_total:sum", aggregate="sum"),
     CpuCase("dense_tiles", "Map dense tiles emitted (all map cases, total)", "—", "count",
             None, None, "region:dense_tiles_total:sum", scope=CPU_REFERENCE),
     CpuCase("peak_scratch", "Peak map scratch (max over map cases)", "—", "MiB",
@@ -663,14 +667,22 @@ class CpuReport:
             raise ReportError(f"{spec.source}: unknown region counter or aggregation")
         values: list[float] = []
         for case_id, case in self.cases.items():
+            if not isinstance(case, dict):
+                raise ReportError(f"{self.path.name}: case '{case_id}' is not an object")
             if _case_family(case_id) != "map":
                 continue
             stats = case.get("region_stats")
             if not isinstance(stats, dict) or key not in stats:
                 raise ReportError(f"{self.path.name}: map case '{case_id}' has no "
                                   f"'region_stats.{key}'")
-            values.append(_finite(stats[key], f"region_stats.{key} of '{case_id}'",
-                                  self.path.name))
+            raw_value = stats[key]
+            if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+                raise ReportError(f"{self.path.name}: 'region_stats.{key}' of '{case_id}' "
+                                  f"is {raw_value!r}, expected an integer counter")
+            if raw_value < 0:
+                raise ReportError(f"{self.path.name}: 'region_stats.{key}' of '{case_id}' "
+                                  f"is negative ({raw_value})")
+            values.append(float(raw_value))
             if not case.get("failed_calls") == 0:
                 raise ReportError(f"{self.path.name}: map case '{case_id}' reports "
                                   f"failed_calls={case.get('failed_calls')}")
@@ -690,6 +702,8 @@ class CpuReport:
         case = self.cases.get(spec.source)
         if case is None:
             raise ReportError(f"{self.path.name}: case '{spec.source}' is missing")
+        if not isinstance(case, dict):
+            raise ReportError(f"{self.path.name}: case '{spec.source}' is not an object")
         unit = case.get("unit", "")
         if unit != spec.unit:
             raise ReportError(f"{self.path.name}: case '{spec.source}' reports {unit!r}, "
@@ -698,8 +712,17 @@ class CpuReport:
         if failed != 0:
             raise ReportError(f"{self.path.name}: case '{spec.source}' reports "
                               f"failed_calls={failed!r}, expected 0")
-        stats = case.get("stats") or {}
-        count = int(stats.get("count", 0))
+        stats = case.get("stats")
+        if not isinstance(stats, dict):
+            raise ReportError(f"{self.path.name}: case '{spec.source}' has no 'stats' object")
+        raw_count = stats.get("count")
+        if isinstance(raw_count, bool) or not isinstance(raw_count, int):
+            raise ReportError(f"{self.path.name}: case '{spec.source}' has count={raw_count!r}, "
+                              f"expected an integer sample count")
+        if raw_count < 0:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' has a negative sample "
+                              f"count ({raw_count})")
+        count = raw_count
         family = _case_family(spec.source)
         expected = CPU_EXPECTED_SAMPLES[family].get(spec.stat)
         if expected is not None and count != expected:
@@ -785,6 +808,12 @@ def cpu_median(cpu: dict[int, CpuReport], spec: CpuCase) -> float:
     return statistics.median([cpu[seed].statistic(spec) for seed in CPU_SEEDS])
 
 
+def cpu_aggregate(cpu: dict[int, CpuReport], spec: CpuCase) -> float:
+    """The value a row is judged on: the middle seed, or the sum for a counter."""
+    values = [cpu[seed].statistic(spec) for seed in CPU_SEEDS]
+    return float(sum(values)) if spec.aggregate == "sum" else statistics.median(values)
+
+
 def classify(value: float, soft: float | None, hard: float | None) -> str:
     """One shared budget classifier for every campaign."""
     if hard is not None and value > hard:
@@ -843,12 +872,16 @@ def table_cpu(cpu: dict[int, CpuReport]) -> str:
     rows = []
     for spec in CPU_CASES:
         median = cpu_median(cpu, spec)
-        verdict = classify(median, spec.soft, spec.hard)
+        aggregate = cpu_aggregate(cpu, spec)
+        verdict = classify(aggregate, spec.soft, spec.hard)
+        judged = cpu_value_label(aggregate, spec.unit)
+        if spec.aggregate != "median":
+            judged += f" ({spec.aggregate})"
         rows.append([
             spec.label,
             spec.baseline,
             *[cpu_seed_cell(cpu, spec, seed) for seed in CPU_SEEDS],
-            cpu_value_label(median, spec.unit),
+            judged,
             cpu_budget_label(spec),
             f"`{verdict}`",
             "contract" if spec.scope == CPU_CONTRACT else "reference",
@@ -1013,9 +1046,10 @@ def summarize(reports: list[PassReport],
             "seeds": list(CPU_SEEDS),
             "medians": {
                 spec.key: {
-                    "value": round(cpu_median(cpu, spec), 4),
+                    "value": round(cpu_aggregate(cpu, spec), 4),
+                    "aggregate": spec.aggregate,
                     "unit": spec.unit,
-                    "verdict": classify(cpu_median(cpu, spec), spec.soft, spec.hard),
+                    "verdict": classify(cpu_aggregate(cpu, spec), spec.soft, spec.hard),
                     "scope": spec.scope,
                 }
                 for spec in CPU_CASES

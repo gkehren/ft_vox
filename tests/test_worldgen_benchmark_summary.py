@@ -792,5 +792,115 @@ class CliErrorTests(unittest.TestCase):
         self.assertIn("ERROR: missing raw report", err)
 
 
+class FallbackAggregationTests(unittest.TestCase):
+    """A failure counter must never be judged on the median of three seeds."""
+
+    def _spec(self, key: str) -> bs.CpuCase:
+        return next(s for s in bs.CPU_CASES if s.key == key)
+
+    def _with_one_seed(self, seed: int, value: int) -> dict[int, bs.CpuReport]:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for other in bs.CPU_SEEDS:
+                source = bs.CPU_DIR / f"perf_seed_{other}.json"
+                (directory / source.name).write_bytes(source.read_bytes())
+            target = directory / f"perf_seed_{seed}.json"
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            data["cases"]["map_biome_256_zoom0.10_tiled_cold"]["region_stats"][
+                "fallback_pixels_total"] = value
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+            return bs.load_cpu_reports(directory)
+
+    def test_zero_on_every_seed_passes(self) -> None:
+        spec = self._spec("fallback_pixels")
+        cpu = bs.load_cpu_reports()
+        self.assertEqual(spec.aggregate, "sum")
+        self.assertEqual(bs.cpu_aggregate(cpu, spec), 0.0)
+        self.assertEqual(bs.classify(0.0, spec.soft, spec.hard), bs.PASS)
+
+    def test_one_seed_with_a_fallback_pixel_fails_the_row(self) -> None:
+        spec = self._spec("fallback_pixels")
+        cpu = self._with_one_seed(42, 2)
+        self.assertEqual([cpu[s].statistic(spec) for s in bs.CPU_SEEDS][1], 2.0)
+        # the median of (0, 2, 0) is 0: that is exactly why the row must sum
+        self.assertEqual(bs.cpu_median(cpu, spec), 0.0)
+        self.assertEqual(bs.cpu_aggregate(cpu, spec), 2.0)
+        self.assertEqual(bs.classify(bs.cpu_aggregate(cpu, spec), spec.soft, spec.hard), bs.HARD)
+        row = next(line for line in bs.table_cpu(cpu).splitlines() if "fallback" in line)
+        self.assertIn("2 (sum)", row)
+        self.assertIn("`HARD_CAP_EXCEEDED`", row)
+
+    def test_latency_verdicts_are_unchanged_by_the_aggregation(self) -> None:
+        cpu = bs.load_cpu_reports()
+        for key, verdict in (("tiled_cold_p95", bs.SOFT), ("tiled_warm_p95", bs.SOFT),
+                             ("chunk_cold", bs.PASS), ("dispersed_warm_p95", bs.PASS)):
+            with self.subTest(key=key):
+                spec = self._spec(key)
+                self.assertEqual(spec.aggregate, "median")
+                self.assertEqual(bs.classify(bs.cpu_aggregate(cpu, spec), spec.soft, spec.hard),
+                                 verdict)
+
+
+class ParserShapeTests(unittest.TestCase):
+    """Malformed shapes are a ReportError, never a traceback or a silent zero."""
+
+    def _load(self, mutate_cases=None, mutate_document=None) -> dict[int, bs.CpuReport]:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for seed in bs.CPU_SEEDS:
+                source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+                (directory / source.name).write_bytes(source.read_bytes())
+            target = directory / "perf_seed_42.json"
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            if mutate_document is not None:
+                mutate_document(data)
+            if mutate_cases is not None:
+                mutate_cases(data["cases"])
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+            return bs.load_cpu_reports(directory)
+
+    def _spec(self, key: str = "chunk_cold") -> bs.CpuCase:
+        return next(s for s in bs.CPU_CASES if s.key == key)
+
+    def test_non_integer_population_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases["micro_chunk_cold"]["stats"].__setitem__(
+                "count", 20.5)))
+        self.assertIn("integer sample count", str(ctx.exception))
+
+    def test_negative_population_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases["micro_chunk_cold"]["stats"].__setitem__(
+                "count", -3)))
+        self.assertIn("negative sample count", str(ctx.exception))
+
+    def test_case_that_is_not_an_object_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases.__setitem__("micro_chunk_cold", "nope")))
+        self.assertIn("not an object", str(ctx.exception))
+
+    def test_case_without_stats_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases["micro_chunk_cold"].pop("stats")))
+        self.assertIn("stats", str(ctx.exception))
+
+    def test_negative_region_counter_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases["map_biome_256_zoom0.10_tiled_cold"][
+                "region_stats"].__setitem__("fallback_pixels_total", -1)))
+        self.assertIn("negative", str(ctx.exception))
+
+    def test_non_integer_region_counter_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            bs.table_cpu(self._load(lambda cases: cases["map_biome_256_zoom0.10_tiled_cold"][
+                "region_stats"].__setitem__("dense_tiles_total", 8000.5)))
+        self.assertIn("integer counter", str(ctx.exception))
+
+    def test_cases_field_that_is_not_an_object_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError) as ctx:
+            self._load(mutate_document=lambda data: data.__setitem__("cases", []))
+        self.assertIn("no cases", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

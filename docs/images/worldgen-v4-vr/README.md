@@ -1,12 +1,15 @@
 # `VisualRegression` — 31 mismatches, reviewable evidence
 
 This directory publishes the original evidence behind §6.4 of
-[`docs/worldgen-v4-final.md`](../../worldgen-v4-final.md#64-visualregression--31-mismatches-prepared-for-review),
+[`docs/worldgen-v4-final.md`](../../worldgen-v4-final.md#64-visualregression--31-mismatches-investigated-references-regenerated),
 so the classification can be checked without a Vulkan machine and without rebuilding
 anything.
 
-**No golden image is changed by publishing this.** `tests/visual-references/` is
-untouched; the references here are the ones committed at `6db6387`.
+**No golden image is changed by publishing this.** The copies inside this directory are
+the historical ones: every `expected.png` is byte-identical to the reference committed at
+`6db6387`. The *live* reference set was later regenerated under decision F2, in a separate
+commit and after these frames were reviewed — see *Resolution* at the end of this file for
+what changed and what it does not prove.
 
 ## What is here
 
@@ -97,9 +100,9 @@ prove.
 | --- | --- | --- |
 | `observed` | `reference_mismatch` × 31 | What the run reported. |
 | `cause` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` × 31 | The reference predates `d7682d9` and `07c6063`, so neither terrain nor renderer can be excluded. `cause_note` records a plausible mechanism where one exists. |
-| `function` | `PRESERVED` × 2, `PRESERVED_PROVISIONAL` × 28, `LOST` × 1 | Whether the frame still exercises the feature the scene exists for. Only `underwater`, `underwater_deep` and `cave_basin` were re-run and inspected at full resolution; the other 28 are judged from the composite sheets and stay `PRESERVED_PROVISIONAL`. `cave_basin` no longer exercises its feature. |
+| `function` | `PRESERVED` × 2, `PRESERVED_PROVISIONAL` × 28, `LOST` × 1 | Whether the frame still exercises the feature the scene exists for, **at capture time**. Only `underwater`, `underwater_deep` and `cave_basin` were re-run and inspected at full resolution; the other 28 are judged from the composite sheets and stay `PRESERVED_PROVISIONAL`. `cave_basin` no longer exercised its feature there, which is exactly why the scene was re-anchored (see *Resolution*). |
 | `invariants` / `invariant_errors` | `PASS` × 31 / `0` × 31 | No functional invariant fired; `errors.txt` holds one `reference mismatch` line per scene and nothing else. |
-| `approval` | `PENDING_APPROVAL` × 31 | No reference is approved, regenerated or blessed here. |
+| `approval` | `PENDING_APPROVAL` × 31 | No reference was approved, regenerated or blessed when this evidence was collected. The maintainer then authorised re-anchoring (F1) and regeneration (F2) on 2026-12-16 — see *Resolution*. |
 
 No scene is called a rendering regression — nothing broken is visible in the 31 frames —
 and no scene is called a terrain change either, for the same reason. Both statements
@@ -111,17 +114,43 @@ would need the controlled experiment described above.
 | --- | --- | --- | --- |
 | `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, faint surface line above, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the scene was framed on, so the trees left the frame; the red-channel loss follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `PRESERVED` (surface from below still visible) | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
 | `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function the scene exists for is still exercised. | `PRESERVED` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
-| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0` any sky-lit surface saturates: 19.5 % of pixels are above luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` — a new golden would bless a frame that no longer tests the feature; re-anchor first. | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
+| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0` any sky-lit surface saturates: 19.5 % of pixels are above luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `LOST` at that anchor — a new golden there would bless a frame that no longer tests the feature; the scene was re-anchored first (see *Resolution*). | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` |
 
-## Regenerating the references (not done, needs approval)
+## Resolution — re-anchored and regenerated (2026-12-16)
 
-WG-J7 remains blocking for epic closure. The sequence is: maintainer reviews `sheets/`
-and `scenes/`; re-anchors `cave_basin` (and ideally `underwater`); only then
+The maintainer authorised re-anchoring the affected scenes (decision **F1**) and
+regenerating the stale references afterwards (decision **F2**), both recorded in §10.5 of
+[`docs/worldgen-v4-final.md`](../../worldgen-v4-final.md#105-decisions-register--2026-12-16).
+What changed is the **test harness only**: the generator
+(`TerrainGenerator::kGeneratorVersion = 11`), the shaders, the production renderer, the
+tolerances and every scene invariant are untouched, and no scene is disabled.
 
-```bash
-build/tests/Release/ft_vox_visual_tests --update-references --scene <name>
-ctest --test-dir build -C Release -R VisualRegression --output-on-failure
-```
+| Scene | Change | Why |
+| --- | --- | --- |
+| `cave_basin` | New anchor `(-1654, 22, -1082)`, seed 863251: a sealed, flooded pocket picked by a `WorldCollisionView` scan over the same cavern system. The scene now **throws** if the anchor stops being swimmable air, if its floor disappears, if the roof over the camera opens, or if the pocket loses its water. | The v2 anchor `(504.5, 36.5, 14.5)` is open to the sky since generator 11: with the scene's fixed `post().exposure = 6.0` the frame saturated (19.5 % of pixels above luma 252, mean 41.7 → 158.2) and showed no cave at all. |
+| `underwater` | New anchor on a shallow vegetated shelf found by `findSeabedShelf()` (seed 4217, lane 40, `x = 2256`, seabed 9 blocks under the waterline). The fixture now **throws** if the anchor is no longer submerged air or if the surrounding kelp/seagrass is gone. | The old `findDeepWaterColumn(gen, 40)` column is now deep open water: the flooded forest had left the frame, which kept only a near-uniform cyan band and a distant floor corner. |
+| `underwater_deep` | None. | Its function — per-pixel extinction over a sloping lit floor, caustics, surface from below — is still exercised at the anchor its finder resolves. |
 
-in a dedicated commit. `--update-references` must never be run to make an unexplained
-failure disappear.
+The other 32 scenes keep their cameras. The references were then regenerated in
+**strict** mode (`--strict --update-references`) on the validated revision plus these
+harness edits, and committed on their own with no other change:
+
+| Check | Result |
+| --- | --- |
+| `ft_vox_visual_tests --strict` against the new references | **35/35 scenes PASS** |
+| `ctest -R VisualRegression` (smoke mode, what CI runs) | **PASS**, 35/35 |
+| Reference churn | 35 `tests/visual-references/*.png` rewritten; no other file of that directory touched |
+
+**What the green suite does and does not prove.** It proves that each committed reference
+is reproduced by this revision, and that the 35 scenes still pass their functional
+invariants (blue-shift and luma band for the underwater pair, fog/aperture bands, AA edge
+metrics, auto-exposure meter bounds, the non-golden checks …). It does **not** attribute
+the 31 historical divergences to terrain or to the renderer: the old frames stay published
+above exactly as they were measured against the references of `6db6387`, and separating
+terrain from shading would still need a fixed-geometry shader A/B that the harness does not
+offer. Regeneration is a dated re-baseline decision by the maintainer, not a measurement of
+causality.
+
+`--update-references` must never be run to make an unexplained failure disappear: the
+sequence is review, re-anchor if the scene lost its function, then regenerate in its own
+commit and re-run the suite in comparison mode.
