@@ -325,6 +325,7 @@ struct PostProcessSettings
 	// Underwater look (set by engine when camera is submerged)
 	bool underwater{false};
 	float underwaterStrength{1.0f};
+	bool underwaterCaustics{true}; // Independent diagnostic toggle.
 	/// Local water-surface world Y for the submersion blend (issue #144):
 	/// the engine scans up from the camera voxel each frame; the sentinel
 	/// means "unknown surface" and renders fully submerged (debug toggle,

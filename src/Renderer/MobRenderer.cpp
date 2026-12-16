@@ -351,7 +351,7 @@ bool visible(const glm::mat4 &matrix, glm::vec3 position)
 }
 } // namespace
 void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
-                          const std::vector<entities::MobRenderState> &mobs)
+                          const std::vector<entities::MobRenderState> &mobs, bool directionalShadows)
 {
     PROFILE_SCOPE("MobPrepare");
     // Clamp + one-shot log instead of a frame-aborting throw (review §4.6):
@@ -372,6 +372,9 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         mobCount = entities::kMaxMobCount;
     }
     m_visible = 0;
+    const uint32_t passCount = directionalShadows ? kMobPassCount : 1;
+    m_stats[frame] = {};
+    m_passBase[frame] = {};
     auto &matrices = m_matrices[frame];
     matrices = {ubo.projection * ubo.view, ubo.cascadeMatrix0, ubo.cascadeMatrix1, ubo.cascadeMatrix2};
     auto &passDraws = m_draws[frame];
@@ -386,7 +389,7 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
     {
         const auto &mob = mobs[i];
         uint8_t mask = 0;
-        for (uint32_t pass = 0; pass < kMobPassCount; ++pass)
+        for (uint32_t pass = 0; pass < passCount; ++pass)
             if (visible(matrices[pass], mob.position))
                 mask |= uint8_t(1 << pass);
         m_masks[i] = mask;
@@ -397,7 +400,7 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         const uint32_t begin = m_batchBegin[size_t(mob.species)];
         const uint32_t end = begin + m_batchPartCount[size_t(mob.species)];
         for (uint32_t batch = begin; batch < end; ++batch)
-            for (uint32_t pass = 0; pass < kMobPassCount; ++pass)
+            for (uint32_t pass = 0; pass < passCount; ++pass)
                 if (mask & (1 << pass))
                     ++m_counts[pass][batch];
     }
@@ -408,7 +411,7 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
     // kMaxParts-per-pass budget.
     auto *instances = static_cast<Instance *>(m_instances[frame].info.pMappedData);
     uint32_t passBase = 0;
-    for (uint32_t pass = 0; pass < kMobPassCount; ++pass)
+    for (uint32_t pass = 0; pass < passCount; ++pass)
     {
         m_passBase[frame][pass] = passBase;
         uint32_t running = 0;
@@ -451,7 +454,7 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         {
             const Instance instance{entities::mobPartTransform(mob, part), m_uvScales[batch],
                                     {sky, mob.localBlockRgb.r, mob.localBlockRgb.g, mob.localBlockRgb.b}};
-            for (uint32_t pass = 0; pass < kMobPassCount; ++pass)
+            for (uint32_t pass = 0; pass < passCount; ++pass)
                 if (mask & (1 << pass))
                     instances[m_passBase[frame][pass] + m_cursor[pass][batch]++] = instance;
             ++batch;

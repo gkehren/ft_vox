@@ -74,6 +74,7 @@ public:
 	bool isValidationEnabled() const { return m_context.isValidationEnabled(); }
 	/// Center RGB after a synchronous frame with HDR readback.
 	glm::vec3 centerHdr() const;
+	std::array<unsigned, 4> waterDiagnostics() const;
 	/// Non-finite fp16 samples found in the HDR target during the last
 	/// renderFrame (NaN/Inf must be checked pre-tonemap: compositing
 	/// quantizes them into undefined bytes).

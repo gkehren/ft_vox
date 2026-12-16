@@ -229,6 +229,22 @@ glm::vec3 VisualHarness::centerHdr() const
 	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
+std::array<unsigned, 4> VisualHarness::waterDiagnostics() const
+{
+	std::array<unsigned, 4> counts{};
+	const auto *rgba = static_cast<const uint16_t *>(m_hdrReadback.info.pMappedData);
+	for (size_t i = 0; i < size_t(m_extent.width) * m_extent.height; ++i, rgba += 4)
+	{
+		const float red = glm::unpackHalf1x16(rgba[0]);
+		if (red != 8.f && red != 9.f) continue;
+		++counts[3];
+		counts[0] += red == 9.f;
+		counts[1] += glm::unpackHalf1x16(rgba[1]) == 1.f;
+		counts[2] += glm::unpackHalf1x16(rgba[2]) == 1.f;
+	}
+	return counts;
+}
+
 void VisualHarness::beginScene(int seed)
 {
 	if (m_deviceReady)

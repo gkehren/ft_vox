@@ -3253,13 +3253,75 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	harness.camera().setPosition({12.5f, 102.f, -8.5f});
 	harness.camera().setYawPitch(180.f, -80.f);
 	harness.post().underwater = true;
-	harness.post().qualityPreset = GraphicsQualityPreset::Low;
-	const auto plain = harness.renderFrame(kTime, {});
 	harness.post().qualityPreset = GraphicsQualityPreset::High;
+	harness.post().fxaaEnabled = false;
+	harness.post().underwaterCaustics = false;
+	const auto plain = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
 	const auto floor = harness.renderFrame(kTime, {});
 	need(floor.valid() && !harness.lastNonFiniteSamples() &&
 		 visual::compareImages(plain, floor, 1).hotPixels > 10, errors,
 		 "normal-gated caustics missing on submerged floor");
+
+	const auto originalExtent = harness.extent();
+	harness.resizeOutput({1, 1});
+	harness.post().underwaterCaustics = false;
+	const auto noCaustic = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
+	const auto degenerate = harness.renderFrame(kTime, {});
+	need(degenerate.valid() && !harness.lastNonFiniteSamples() &&
+		 noCaustic.pixels == degenerate.pixels, errors, "caustics leaked through a missing depth derivative");
+	harness.resizeOutput(originalExtent);
+
+	// Isolate the middle of a submerged vertical wall from its floor and
+	// silhouette. Only the caustic term varies between the two frames.
+	for (int z = -12; z <= -5; ++z)
+		for (int y = 99; y <= 104; ++y)
+		{
+			harness.chunks().placeVoxel({13, y, z}, AIR);
+			harness.chunks().placeVoxel({13, y, z}, STONE);
+		}
+	harness.remeshEditedChunks();
+	harness.camera().setPosition({18.f, 102.f, -8.5f});
+	harness.camera().setYawPitch(180.f, 0.f);
+	harness.post().underwaterCaustics = false;
+	const auto wallOff = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
+	const auto wallOn = harness.renderFrame(kTime, {});
+	int wallDelta = 0;
+	for (unsigned y = wallOn.height / 2 - 8; y <= wallOn.height / 2 + 8; ++y)
+		for (unsigned x = wallOn.width / 2 - 8; x <= wallOn.width / 2 + 8; ++x)
+		{
+			const auto i = 4 * (size_t(y) * wallOn.width + x);
+			wallDelta = std::max(wallDelta, std::abs(int(wallOn.pixels[i]) - int(wallOff.pixels[i])));
+		}
+	std::cout << "[caustics] wall max red delta " << wallDelta << std::endl;
+	need(wallOn.valid() && !harness.lastNonFiniteSamples() && wallDelta <= 1, errors,
+		 "caustics leaked onto a vertical wall");
+
+	// Follow actual SSR/refraction branches through the production water
+	// pipeline. The HDR marker identifies water independently of tonemapping.
+	for (const auto extent : {originalExtent, VkExtent2D{641, 359}})
+	{
+		harness.resizeOutput(extent);
+		harness.post().underwater = false;
+		harness.shader().waterWaveStrength = 0.25f;
+		harness.shader().waterRefraction = 0.1f;
+		harness.camera().setPosition({20.f, 108.f, 0.f});
+		harness.camera().setYawPitch(180.f, -12.f);
+		for (int mode : {5, 6, 7})
+		{
+			harness.shader().waterDebugView = float(mode);
+			const auto image = harness.renderFrame(kTime, {});
+			const auto counts = harness.waterDiagnostics();
+			std::cout << "[water footprints] " << extent.width << "x" << extent.height << " mode "
+					  << mode << " counts " << counts[0] << "/" << counts[1] << "/" << counts[2] << std::endl;
+			need(image.valid() && !harness.lastNonFiniteSamples() &&
+				 counts[0] && counts[1] && (mode == 6 || counts[2]), errors,
+				 "water footprint fixture did not exercise a required branch");
+		}
+	}
+	harness.resizeOutput(originalExtent);
 
 	// --- underside transmitted-sky direction ---------------------------------
 	// Camera just below the surface, underwater composite OFF so the raw
@@ -4213,7 +4275,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 
 // Production passes, deterministic voxel geometry and fixed exposure. Run last
 // so resizing the offscreen output cannot affect golden-image comparisons.
-void checkScreenSpace(VisualHarness &h)
+void checkScreenSpace(VisualHarness &h, const fs::path &out)
 {
 	h.beginScene(4217);
 	h.shader() = ShaderParameters{};
@@ -4297,8 +4359,68 @@ void checkScreenSpace(VisualHarness &h)
 	std::cout << "[screen-space] far shadow red delta " << delta << std::endl;
 	if (delta < 81) throw std::runtime_error("missing 200-block shadow or far cutoff");
 
+	// At fixed cascade distance, this resident caster sits outside the
+	// receiver disk and its broad-phase padding. Sunward reach alone admits it.
+	h.buildArea({-330.f, 237.f, 0.f}, 1);
+	for (int y = 235; y <= 247; ++y)
+		for (int z = -15; z <= 15; ++z)
+			h.chunks().placeVoxel({-330, y, z}, STONE);
+	h.remeshEditedChunks();
+	cam.setPosition({0.f, 210.f, 0.f});
+	h.shader().lightDirection = glm::normalize(glm::vec3(-1.f, 0.08f, 0.f));
+	h.renderSettings().shadowCascadeFar = 280.f;
+	h.renderSettings().shadowDistance = 0.f;
+	const auto outside = frame();
+	const auto outsideCount = h.renderer().terrainShadowCommands();
+	h.renderSettings().shadowDistance = 16.f;
+	const auto beyond = frame();
+	h.renderSettings().shadowDistance = 160.f;
+	const auto inside = frame();
+	const auto center = 4 * (size_t(inside.height / 2) * inside.width + inside.width / 2);
+	std::cout << "[sunward] center red " << int(outside.pixels[center]) << "/"
+			  << int(beyond.pixels[center]) << "/" << int(inside.pixels[center]) << std::endl;
+	if (outside.pixels[center] != beyond.pixels[center] || outside.pixels[center] <= inside.pixels[center] ||
+		h.renderer().terrainShadowCommands() <= outsideCount)
+		throw std::runtime_error("sunward caster selection at fixed cascade distance");
+
+	for (int z = -4; z <= 4; ++z)
+		for (int x = 4; x <= 8; ++x)
+			h.chunks().placeVoxel({x, 201, z}, WATER);
+	h.remeshEditedChunks();
+	entities::MobRenderState mob{};
+	mob.position = {3.f, 201.f, 0.5f};
+	for (int cycle = 0; cycle < 2; ++cycle)
+	{
+		cam.setMode(CameraMode::PERSPECTIVE);
+		cam.setPosition({0.f, 206.f, 0.f});
+		cam.setYawPitch(0.f, -30.f);
+		h.renderFrame(11.f, {mob});
+		if (!h.renderer().mobShadowCommands(0) || !h.renderer().visibleMobs())
+			throw std::runtime_error("perspective mob shadows missing after mode switch");
+		cam.setMode(CameraMode::ISOMETRIC);
+		cam.setPosition({0.f, 201.f, 0.f});
+		h.renderFrame(11.f, {mob});
+		if (h.renderer().mobShadowCommands(0) || h.renderer().terrainShadowCommands() ||
+			!h.renderer().visibleMobs() || !h.eligibleWaterDraws())
+			throw std::runtime_error("overview drew shadow commands or lost visible mob");
+	}
+
+	// Traverse the first cascade boundary with unchanged world geometry.
+	// Keep the low-sun caster active and sample the same point on the wall.
+	const float split = shadow::computeCascadeSplits(0.1f, 280.f)[0];
+	cam.setMode(CameraMode::PERSPECTIVE);
+	cam.setYawPitch(0.f, 0.f);
+	h.renderSettings().shadowDistance = 320.f;
+	cam.setPosition({10.f - split + 0.1f, 210.f, 0.f});
+	const auto preSplit = frame();
+	cam.setPosition({10.f - split - 0.1f, 210.f, 0.f});
+	const auto postSplit = frame();
+	if (std::abs(int(preSplit.pixels[center]) - int(postSplit.pixels[center])) > 5)
+		throw std::runtime_error("visible discontinuity at the first cascade split");
+
 	cam.setMode(CameraMode::ISOMETRIC);
 	cam.setPosition({0.f, 201.f, 0.f});
+	fs::create_directories(out);
 	for (float zoom : {8.f, 64.f, 512.f})
 	{
 		cam.setIsometricZoom(zoom);
@@ -4310,6 +4432,8 @@ void checkScreenSpace(VisualHarness &h)
 		post.ssaoEnabled = post.underwater = post.godRaysEnabled = true;
 		post.ssaoDebugView = 3;
 		const auto overview = frame();
+		if (!visual::writePng((out / ("overview-" + std::to_string(int(zoom)) + ".png")).string(), overview))
+			throw std::runtime_error("could not write overview capture");
 		post.ssaoEnabled = post.underwater = post.godRaysEnabled = false;
 		post.ssaoDebugView = 0;
 		if (overview.pixels != frame().pixels || h.drawWork().shadowChunks || !h.drawWork().opaqueChunks)
@@ -4319,6 +4443,12 @@ void checkScreenSpace(VisualHarness &h)
 	// An empty parallel view gives a constant HDR sky, so blur cannot
 	// smooth away a discontinuity in the production extract shader.
 	cam.setPosition({1500.f, 100.f, 1500.f});
+	cam.setIsometricZoom(8.f);
+	const auto sky = frame();
+	cam.setPosition({1500.f, 300.f, 1500.f});
+	cam.setIsometricZoom(512.f);
+	if (sky.pixels != frame().pixels)
+		throw std::runtime_error("parallel sky changed with cloud-layer crossing");
 	cam.setIsometricZoom(8.f);
 	h.shader().fogColor = glm::vec3(2.f);
 	h.shader().dayFactor = 1.f;
@@ -4958,7 +5088,7 @@ int main(int argc, char **argv)
 
 	if (onlyScenes.empty() || screenRequested)
 	{
-		try { checkScreenSpace(harness); }
+		try { checkScreenSpace(harness, outDir); }
 		catch (const std::exception &e)
 		{
 			std::cerr << "FAIL screen-space: " << e.what() << std::endl;

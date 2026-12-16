@@ -126,7 +126,7 @@ float opaqueViewDepth(vec2 uv)
 }
 
 // Clamp-to-edge, level zero, same four texels as the color sampler.
-bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance)
+bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance, inout uint rejected)
 {
     ivec2 size = textureSize(sceneDepth, 0);
     ivec2 base = ivec2(floor(uv * vec2(size) - 0.5));
@@ -135,9 +135,19 @@ bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance)
         {
             ivec2 pixel = clamp(base + ivec2(x, y), ivec2(0), size - 1);
             float raw = texelFetch(sceneDepth, pixel, 0).r;
-            if (isSkyDepth(raw)) return false;
-            float d = viewDepth(raw, frame.projection);
-            if (d <= surface + 0.02 || abs(d - expected) >= tolerance) return false;
+            uint reason = 0u;
+            if (isSkyDepth(raw)) reason = 1u;
+            else
+            {
+                float d = viewDepth(raw, frame.projection);
+                if (d <= surface + 0.02) reason = 2u;
+                else if (abs(d - expected) >= tolerance) reason = 4u;
+            }
+            if (reason != 0u)
+            {
+                rejected |= reason;
+                return false;
+            }
         }
     return true;
 }
@@ -160,9 +170,11 @@ bool projectWaterRay(vec3 p, out vec2 uv)
 // follows the wave normal (optical direction). Returns the reflected color
 // and its 0..1 confidence so failures can fade to the sky fallback without
 // black bands or hard switches.
-vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback, out float confidence)
+vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback, out float confidence, out uint rejected, out bool roughTapRejected)
 {
     confidence = 0.0;
+    rejected = 0u;
+    roughTapRejected = false;
     int steps = int(frame.waterQuality.x);
     // A top surface cannot reflect the submerged floor. Below-horizon rays
     // retain the unmodified direction and use the horizon fallback.
@@ -213,7 +225,7 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                 // hit (object edge crossing the reflection) smears the
                 // reflected content — reject the hit.
                 float tolerance = clamp(thickness, 0.1, 0.5);
-                if (!colorFootprintSafe(uv, surfaceDepth, hitDepth, tolerance)) return fallback;
+                if (!colorFootprintSafe(uv, surfaceDepth, hitDepth, tolerance, rejected)) return fallback;
 
                 // Roughness-scaled 4-tap blur: only depth-validated neighbors
                 // join the average, so the blur never leaks foreground content.
@@ -230,7 +242,11 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                 for (int k = 0; k < 4; ++k)
                 {
                     vec2 tuv = clamp(uv + dirs[k] * radius, vec2(0.0), vec2(1.0));
-                    if (!colorFootprintSafe(tuv, surfaceDepth, hitDepth, tolerance)) continue;
+                    if (!colorFootprintSafe(tuv, surfaceDepth, hitDepth, tolerance, rejected))
+                    {
+                        roughTapRejected = true;
+                        continue;
+                    }
                     result += textureLod(sceneColor, tuv, 0.0).rgb;
                     weight += 1.0;
                 }
@@ -288,7 +304,8 @@ void main()
     // and shadow reception on true horizontal faces.
     vec3 geoN = normalize(vGeoNormal);
     vec3 V = towardEye(vFragPos, frame.viewPos.xyz, frame.view, frame.projection);
-    float dist = length(vFragPos - frame.viewPos.xyz);
+    bool overview = orthographic(frame.projection);
+    float dist = overview ? 0.0 : length(vFragPos - frame.viewPos.xyz);
 
     // Fragment-level wave normals on top faces only (sides stay voxel-flat).
     // The pixel-footprint fade removes the fine octaves before they can alias
@@ -320,7 +337,10 @@ void main()
         // distortion than open water. Keep the wave-strength control active.
         float shelter = mix(0.45, 1.0, smoothstep(0.0, 0.5, vSkyLight));
         N = waveSurface(vFragPos.xz, time, waveStr * shelter, foot, waveH);
-        float farFlatten = 0.85 * smoothstep(40.0, 200.0, dist);
+        // Overview filtering uses the projected footprint. Fade the base
+        // swell as it approaches its shortest wavelength (2*pi/1.25).
+        float farFlatten = overview ? smoothstep(1.25, 2.5, foot)
+                                    : 0.85 * smoothstep(40.0, 200.0, dist);
         N = normalize(mix(N, geoN, farFlatten));
     }
 
@@ -356,12 +376,13 @@ void main()
     distort *= smoothstep(vec2(0.0), max(3.0 * abs(distort), 2.0 * pc.invScreen), room);
     vec2 refrUV = screenUV;
     bool filtered = false;
+    uint refractionRejected = 0u;
     bool canDistort = any(notEqual(distort, vec2(0.0))) && !isSkyDepth(rawOpaqueDepth(screenUV));
     // Reject foreground and disocclusion jumps. A bounded backoff preserves shorelines.
     for (int i = 0; canDistort && i < 4; ++i)
     {
         vec2 candidate = clamp(screenUV + distort, margin, 1.0 - margin);
-        if (colorFootprintSafe(candidate, surfaceDepth, linOpaque, clamp(columnGate * 0.25, 0.1, 0.5)))
+        if (colorFootprintSafe(candidate, surfaceDepth, linOpaque, clamp(columnGate * 0.25, 0.1, 0.5), refractionRejected))
         {
             refrUV = candidate;
             filtered = true;
@@ -380,6 +401,7 @@ void main()
     float depthBelow;
     vec3 scene = filtered ? textureLod(sceneColor, refrUV, 0.0).rgb
                           : texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
+    vec3 sampledScene = scene;
     if (underside)
     {
         // Seen from below, the boundary background must NOT come from the
@@ -455,14 +477,18 @@ void main()
     float skyView = smoothstep(0.15, 0.96, vSkyLight);
     refl = mix(caveReflection, refl, skyView);
 
+    vec3 analyticReflection = refl;
     float ssrConfidence = 0.0;
+    uint reflectionRejected = 0u;
+    bool roughTapRejected = false;
     if (topMask > 0.95 && !underside && frame.lightingParams.w < 0.5)
-        refl = sceneReflection(R, surfaceDepth, roughness, refl, ssrConfidence);
+        refl = sceneReflection(R, surfaceDepth, roughness, refl, ssrConfidence, reflectionRejected, roughTapRejected);
     vec3 color = mix(waterBody, refl, fres);
 
     // Sun glitter: one roughness-controlled GGX lobe (distance-filtered
     // roughness keeps the far-field highlight from breaking up per pixel).
-    float roughEff = min(roughness + 0.30 * smoothstep(40.0, 260.0, dist), 0.6);
+    float broaden = overview ? smoothstep(0.25, 2.5, foot) : smoothstep(40.0, 260.0, dist);
+    float roughEff = min(roughness + 0.30 * broaden, 0.6);
     float sunVis = smoothstep(-0.04, 0.08, frame.sunDir.y);
     float sunLow = 1.0 - smoothstep(0.0, 0.35, frame.sunDir.y);
     vec3 sunTint = mix(vec3(1.0, 0.96, 0.72), vec3(1.0, 0.45, 0.12), sunLow * sunLow);
@@ -525,8 +551,23 @@ void main()
                        clamp(depthBelow / 8.0, 0.0, 1.0));   // vertical separation
         else if (debugView < 3.5)
             dbg = vec3(fres);                             // Fresnel
-        else
+        else if (debugView < 4.5)
             dbg = mix(vec3(1.0, 0.1, 0.1), vec3(0.1, 1.0, 0.1), ssrConfidence); // SSR confidence
+        else if (debugView < 5.5)
+            dbg = vec3(reflectionRejected != 0u && ssrConfidence == 0.0 &&
+                       all(equal(refl, analyticReflection)), ssrConfidence > 0.0, roughTapRejected);
+        else if (debugView < 6.5)
+            dbg = vec3(canDistort && !filtered &&
+                       all(equal(sampledScene, texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0).rgb)),
+                       filtered, !canDistort);
+        else
+        {
+            uint reasons = reflectionRejected | refractionRejected;
+            dbg = vec3((reasons & 1u) != 0u, (reasons & 2u) != 0u, (reasons & 4u) != 0u);
+        }
+        // Values above scene white allow GPU tests to identify water pixels
+        // in HDR readback without classifying the surrounding opaque colors.
+        if (debugView >= 4.5) dbg += vec3(8.0, 0.0, 0.0);
         outColor = vec4(dbg, 1.0);
         return;
     }

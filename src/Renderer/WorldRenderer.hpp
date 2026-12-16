@@ -90,6 +90,14 @@ public:
 								const std::function<void(VkCommandBuffer)> &devUiDraw = {});
 
 	void setMobs(const std::vector<entities::MobRenderState> &states) { m_mobStates = states; }
+	uint32_t terrainShadowCommands() const { return m_shadow.lastCommands(); }
+	uint32_t mobShadowCommands(uint32_t frame) const
+	{
+		uint32_t draws = 0;
+		for (uint32_t cascade = 0; cascade < shadow::kCascadeCount; ++cascade)
+			draws += m_mobs.passStats(frame, cascade + 1).draws;
+		return draws;
+	}
     size_t visibleMobs() const { return m_mobs.visibleCount(); }
     MobTextureReport mobTextureReport() const { return m_mobs.textureReport(); }
 	/// Derived dropped-item presentation (issue #229, the setMobs pattern):

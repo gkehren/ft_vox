@@ -68,6 +68,13 @@ void main()
 
     vec3 skyColor = analyticSkyRadiance(V, day, sunset, night);
 
+    if (frame.projection[3][3] == 1.0)
+    {
+        FragColor = vec4(skyColor, 1.0);
+        GodRaysSource = vec4(0.0);
+        return;
+    }
+
     float sunGlow = max(dot(V, sunDir), 0.0);
     float moonGlow = max(dot(V, moonDir), 0.0);
 

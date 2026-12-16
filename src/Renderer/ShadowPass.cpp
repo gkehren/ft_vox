@@ -171,7 +171,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 						const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-						MobRenderer *mobs, VkGpuProfiler *gpu)
+						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows)
 {
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
@@ -223,6 +223,11 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		ShadowPC pc{};
 		pc.lightSpace = cascades[static_cast<size_t>(c)];
 		pc.time = time;
+		if (!directionalShadows)
+		{
+			endRendering(cmd);
+			continue;
+		}
 		vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPC), &pc);
 
 		std::array<glm::vec4, 6> planes{};

@@ -889,7 +889,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	// for the submersion blend, and the caustic quality tier from the preset
 	// (Low off / Medium simple / High normal-gated / Cinematic finer).
 	cpc.p6 = glm::vec4(settings.underwaterSurfaceY,
-					   static_cast<float>(static_cast<int>(settings.qualityPreset)), 0.f, 0.f);
+					   settings.underwaterCaustics ? static_cast<float>(settings.qualityPreset) : 0.f, 0.f, 0.f);
 	// Composite is timed as its own nested GpuPass inside Post (SSAO pattern)
 	// so the underwater/composite cost is measurable separately. Set order:
 	// frame set (FrameUBO) first, composite sources second.

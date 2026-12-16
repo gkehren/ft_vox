@@ -48,7 +48,7 @@ public:
 				const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr);
+				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true);
 
 	// Indirect commands demanded by the last record, summed over cascades
 	// (pre-truncation); WorldRenderer aggregates for the benchmark's peak.
