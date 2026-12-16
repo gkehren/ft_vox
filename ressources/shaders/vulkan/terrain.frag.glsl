@@ -128,8 +128,6 @@ void main()
     // Only direct celestial light uses the CSM; sky bounce remains in shade.
     float sky = clamp(vSkyLight, 0.0, 1.0);
     float sunReach = smoothstep(0.05, 0.45, sky);
-    float sunShadow = sampleDirectionalShadow(vFragPos, norm, lightDir, vViewDepth);
-    float shadow = sunShadow * sunReach;
 
     // Shadow debug visualization (issue #137): frame.visualParams.w selects
     // the mode. 1 = cascade index color, 2 = cascade blend band (only
@@ -207,6 +205,12 @@ void main()
         color *= vec3(1.0) + vec3(0.22, 0.09, -0.07) * canopyTone * surface.w;
     }
     float diff = max(dot(shadingNormal, lightDir), 0.0) * diffuseIntensity;
+    float shadow = 0.0;
+    // Backlit foliage still receives shadows through its transmission lobe.
+    if (sunReach > 0.0 && diffuseIntensity != 0.0 &&
+        ((dayLightFactor > 0.0 && dot(shadingNormal, lightDir) > 0.0) ||
+         (surface.w > 0.0 && dayFactor + sunsetFactor * 0.65 > 0.0)))
+        shadow = sampleDirectionalShadow(vFragPos, norm, lightDir, vViewDepth) * sunReach;
     vec3 ambient = surfaceAmbient(norm, sky);
     vec3 direct = lightTint * diff * dayLightFactor * sunReach * (1.0 - shadow);
     if (surface.w > 0.0) {

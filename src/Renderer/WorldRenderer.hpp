@@ -147,8 +147,12 @@ public:
 	TextureManager &getTextureManager() { return m_textures; }
 	/// Shared device-local mesh arenas every chunk suballocates from (issue #109).
 	MeshArenas &arenas() { return m_arenas; }
-	/// Indirect commands demanded by the last recorded frame, all passes
-	/// summed (opaque + shadow cascades + water, pre-truncation).
+	/// Full-image water history copies recorded in the last frame (zero or two).
+	uint32_t lastWaterHistoryCopies() const { return m_water.lastHistoryCopies(); }
+	/// Water indirect commands recorded in the last frame after capacity checks.
+	uint32_t lastEmittedWaterCommands() const { return m_water.lastEmittedCommands(); }
+	/// Indirect demand after render eligibility and shadow section culling,
+	/// before capacity truncation, summed over opaque, shadow cascades and water.
 	uint32_t lastIndirectCommandCount() const { return m_lastIndirectCommands; }
 	/// Per-frame VoxelDrawData table layout (regions per pass, single source
 	/// of truth in VoxelDrawDataLayout.hpp).

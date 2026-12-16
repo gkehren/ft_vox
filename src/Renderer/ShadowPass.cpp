@@ -10,7 +10,6 @@
 #include "Vulkan/GraphicsPipelineBuilder.hpp"
 #include "Vulkan/VkShader.hpp"
 #include "utils.hpp"
-#include <glm/gtc/matrix_access.hpp>
 
 #include <stdexcept>
 
@@ -230,40 +229,13 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		}
 		vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPC), &pc);
 
-		std::array<glm::vec4, 6> planes{};
-		const glm::mat4 &mat = pc.lightSpace;
-		planes[0] = glm::row(mat, 3) + glm::row(mat, 0);
-		planes[1] = glm::row(mat, 3) - glm::row(mat, 0);
-		planes[2] = glm::row(mat, 3) + glm::row(mat, 1);
-		planes[3] = glm::row(mat, 3) - glm::row(mat, 1);
-		planes[4] = glm::row(mat, 2);
-		planes[5] = glm::row(mat, 3) - glm::row(mat, 2);
+		const shadow::CascadeCasterCull<Chunk::kOccupancySections> casterCull(
+			pc.lightSpace, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
-		std::array<glm::vec3, 6> planeNormals;
-		std::array<float, 6> planeOffsets;
-		for (size_t i = 0; i < 6; ++i)
-		{
-			auto &p = planes[i];
-			const float len = glm::length(glm::vec3(p));
-			if (len > 1e-6f)
-				p /= len;
-
-			planeNormals[i] = glm::vec3(p);
-			const glm::vec3 optOffset(
-				p.x >= 0.f ? static_cast<float>(CHUNK_SIZE) : 0.f,
-				p.y >= 0.f ? static_cast<float>(CHUNK_HEIGHT) : 0.f,
-				p.z >= 0.f ? static_cast<float>(CHUNK_SIZE) : 0.f
-			);
-			planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset);
-		}
-
-		// Same cascade culling as before, but the visible chunks now
-		// contribute indirect commands into the shared arenas (issue #109):
-		// the cascade binds the arena pages once per page pair instead of
-		// rebinding per-chunk buffers.
 		if (m_scratch.size() < kMaxIndirectCommands)
 			m_scratch.resize(kMaxIndirectCommands);
 		size_t scratchCount = 0;      // commands actually emitted this cascade
+		size_t candidates = 0;       // committed draws in intersecting chunks, before section culling
 		size_t cascadeDemanded = 0;   // commands requested (pre-truncation)
 		Chunk::IndirectDraw *outPtr = m_scratch.data();
 		for (Chunk *chunk : shadowChunks)
@@ -274,39 +246,42 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			if (!chunk || !chunk->hasRenderableOpaqueDraws())
 				continue;
 
-			const glm::vec3 aabbMin = chunk->getPosition();
-			bool visible = true;
-			for (size_t i = 0; i < 6; ++i)
+			const auto distances = casterCull.planeDistances(chunk->getPosition());
+			if (!casterCull.intersectsChunk(distances))
+				continue;
+
+			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
+			candidates += cCount;
+			const auto *draws = chunk->cachedOpaqueDraws();
+			const size_t remaining = kMaxIndirectCommands - scratchCount;
+			size_t retainedCount = 0;
+			for (uint32_t n = 0; n < cCount; ++n)
 			{
-				if (glm::dot(planeNormals[i], aabbMin) + planeOffsets[i] < 0.f)
+				const auto &draw = draws[n];
+				if (casterCull.intersectsSection(distances, draw.opaqueSection))
 				{
-					visible = false;
-					break;
+					if (retainedCount < remaining)
+						outPtr[scratchCount + retainedCount] = draw;
+					++retainedCount;
 				}
 			}
-			if (visible)
+			cascadeDemanded += retainedCount;
+			if (retainedCount <= remaining)
+				scratchCount += retainedCount;
+			else
 			{
-				const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
-				cascadeDemanded += cCount;
-				if (scratchCount + cCount <= kMaxIndirectCommands)
+				static bool warned = false;
+				if (!warned)
 				{
-					std::memcpy(outPtr + scratchCount, chunk->cachedOpaqueDraws(), cCount * sizeof(Chunk::IndirectDraw));
-					scratchCount += cCount;
-				}
-				else
-				{
-					static bool warned = false;
-					if (!warned)
-					{
-						warned = true;
-						std::cerr << "[indirect] shadow command capacity exceeded: demanded="
-						          << cascadeDemanded << " emitted=" << scratchCount
-						          << " capacity=" << kMaxIndirectCommands
-						          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
-					}
+					warned = true;
+					std::cerr << "[indirect] shadow command capacity exceeded: demanded="
+					          << cascadeDemanded << " emitted=" << scratchCount
+					          << " capacity=" << kMaxIndirectCommands
+					          << " chunkCommands=" << retainedCount << " - chunk skipped" << std::endl;
 				}
 			}
 		}
+		telemetry::registry().add(static_cast<telemetry::Event>(telemetry::ShadowCandidates0 + c), candidates);
 		m_lastCommands += static_cast<uint32_t>(std::min<size_t>(cascadeDemanded, UINT32_MAX));
 		if (scratchCount > 0)
 		{

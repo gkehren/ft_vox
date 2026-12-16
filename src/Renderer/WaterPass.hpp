@@ -31,6 +31,8 @@ public:
 				const std::vector<Chunk *> &chunks, const glm::vec3 &camPos,
 				const MeshArenas &arenas, VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer);
 
+	uint32_t lastHistoryCopies() const { return m_lastHistoryCopies; }
+	uint32_t lastEmittedCommands() const { return static_cast<uint32_t>(m_scratch.size()); }
 	VkSampler sceneSampler() const { return m_sceneSampler; }
 
 	// Indirect commands demanded by the last record (pre-truncation);
@@ -59,19 +61,10 @@ private:
 	std::array<IndirectBatch, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 
 	std::vector<Chunk::IndirectDraw> m_scratch{};
-	struct WaterEntry
-	{
-		Chunk *chunk;
-		float dist2;
-	};
-	std::vector<WaterEntry> m_waterChunks{};
-	// Coarse far->near distance buckets (review §4.6): an O(n) counting
-	// order replaces the per-frame O(n log n) sort. With depth write + no
-	// blending the exact order is visually irrelevant; the buckets keep the
-	// historical back-to-front intent for a future transparency mode.
-	// Capacity is retained across frames (the scratch discipline).
+	// Near-to-far distance buckets retain their capacity across frames.
 	static constexpr uint32_t kWaterBucketCount = 32;
 	static constexpr float kWaterBucketWidth = 64.f; // blocks per bucket
-	std::array<std::vector<WaterEntry>, kWaterBucketCount> m_waterBuckets{};
+	std::array<std::vector<Chunk *>, kWaterBucketCount> m_waterBuckets{};
 	uint32_t m_lastCommands{0};
+	uint32_t m_lastHistoryCopies{0};
 };

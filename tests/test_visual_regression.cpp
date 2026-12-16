@@ -4212,10 +4212,18 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 				if ((name == "water_shore" || name == "river_lake" || name == "water_shallow_top" ||
 					 name == "water_cave_lava") && !h.eligibleWaterDraws())
 					throw std::runtime_error("missing eligible water commands in " + label);
-				if (name == "sky" && h.eligibleWaterDraws() != 0)
-					throw std::runtime_error("expected zero eligible water commands in " + label);
+				const auto waterCommands = h.renderer().lastEmittedWaterCommands();
+				if (name == "sky" && waterCommands != 0)
+					throw std::runtime_error("expected zero emitted water commands in " + label);
+				if (name == "water_shore" && waterCommands == 0)
+					throw std::runtime_error("expected emitted water commands in " + label);
+				const uint32_t expectedCopies = waterCommands ? 2 : 0;
+				if (h.renderer().lastWaterHistoryCopies() != expectedCopies)
+					throw std::runtime_error("unexpected water history copies in " + label);
 				if (step == 0)
 				{
+					std::cout << label << ": water history copies="
+							  << h.renderer().lastWaterHistoryCopies() << '\n';
 					const auto repeated = h.renderFrame(time, run.mobs, run.items);
 					if (!repeated.valid() || h.lastNonFiniteSamples() ||
 						repeated.width != width || repeated.height != height)

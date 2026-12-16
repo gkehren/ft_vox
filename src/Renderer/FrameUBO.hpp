@@ -27,7 +27,7 @@ struct FrameUBO
 	glm::vec4 lightingParams;	 // blockLightScale, emissiveScale, fogBaseY, underwater
 	glm::vec4 waterParams;	 // wave, refraction, specular, foam
 	glm::vec4 cascadeBiasScales; // xyz = normalized-depth units per world texel (worldUnitsPerTexel/depthSpan), w = map resolution
-	glm::vec4 cascadeTexelWorldSizes; // xyz = world units per texel XY per cascade (debug density), w unused
+	glm::vec4 cascadeTexelWorldSizes; // xyz = world units per texel XY per cascade (debug density), w = receiver PCF taps
 	glm::vec4 cascadeGridOffsets01;   // xy = cascade0 absolute grid offset, zw = cascade1 (ints as floats)
 	glm::vec4 cascadeGridOffsets2;	  // xy = cascade2 absolute grid offset, zw unused
 	glm::vec4 waterQuality; // SSR steps, range, view thickness, directional shadows

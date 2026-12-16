@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+layout(early_fragment_tests) in;
+
 layout(location = 0) in vec3 vFragPos;
 layout(location = 5) flat in vec3 vGeoNormal;
 layout(location = 6) in float vSkyLight;
@@ -209,8 +211,9 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
             }
             ray = origin + direction * hi;
             if (!projectWaterRay(ray, uv)) return fallback;
-            if (isSkyDepth(rawOpaqueDepth(uv))) return fallback;
-            float hitDepth = opaqueViewDepth(uv);
+            float hitRaw = rawOpaqueDepth(uv);
+            if (isSkyDepth(hitRaw)) return fallback;
+            float hitDepth = viewDepth(hitRaw, frame.projection);
             delta = -ray.z - hitDepth;
             if (delta >= 0.0 && delta < thickness)
             {
@@ -366,7 +369,8 @@ void main()
     // view-space normal would shift the whole seabed and bend it back at
     // the edge of the viewport. Project a bounded lateral displacement
     // with the same pixel scale on both axes (negative-height viewport).
-    float linOpaque = opaqueViewDepth(screenUV);
+    float rawOpaque = texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+    float linOpaque = viewDepth(rawOpaque, frame.projection);
     float columnGate = clamp(linOpaque - surfaceDepth, 0.0, 64.0);
     vec3 slope = mat3(frame.view) * (N - geoN);
     vec2 projectionScale = vec2(frame.projection[0][0], -frame.projection[1][1]);
@@ -377,7 +381,7 @@ void main()
     vec2 refrUV = screenUV;
     bool filtered = false;
     uint refractionRejected = 0u;
-    bool canDistort = any(notEqual(distort, vec2(0.0))) && !isSkyDepth(rawOpaqueDepth(screenUV));
+    bool canDistort = any(notEqual(distort, vec2(0.0))) && !isSkyDepth(rawOpaque);
     // Reject foreground and disocclusion jumps. A bounded backoff preserves shorelines.
     for (int i = 0; canDistort && i < 4; ++i)
     {
@@ -396,7 +400,8 @@ void main()
     // axis depth difference. Pixels with no geometry behind them (sky through
     // the history) get the shared sky column cap so the deep-water body stays
     // stable instead of dividing by garbage.
-    bool bgSky = isSkyDepth(rawOpaqueDepth(refrUV));
+    float bgRaw = filtered ? rawOpaqueDepth(refrUV) : rawOpaque;
+    bool bgSky = isSkyDepth(bgRaw);
     float column;
     float depthBelow;
     vec3 scene = filtered ? textureLod(sceneColor, refrUV, 0.0).rgb
@@ -430,7 +435,8 @@ void main()
     }
     else
     {
-        vec3 backgroundView = viewPosAt(refrUV, opaqueViewDepth(refrUV), frame.projection);
+        float backgroundDepth = filtered ? viewDepth(bgRaw, frame.projection) : linOpaque;
+        vec3 backgroundView = viewPosAt(refrUV, backgroundDepth, frame.projection);
         column = clamp(length(backgroundView - surfaceView), 0.0, 64.0);
         // Vertical surface->floor separation (world space) drives the shoreline
         // foam band; the optical path above drives absorption only.
@@ -439,7 +445,7 @@ void main()
     }
     float skyReach = smoothstep(0.05, 0.45, vSkyLight);
     float directVisibility = 1.0;
-    if (topMask > 0.001 && frame.waterQuality.w > 0.5)
+    if (topMask > 0.001 && frame.waterQuality.w > 0.5 && skyReach > 0.0)
         directVisibility -= sampleDirectionalShadow(vFragPos, geoN,
                             normalize(frame.lightDirection.xyz), surfaceDepth);
     directVisibility *= skyReach;

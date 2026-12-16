@@ -3,8 +3,6 @@
 
 layout(location = 0) in uint aPackedPos;
 layout(location = 1) in uint aPackedData;
-layout(location = 2) in uvec2 aTexCoord;
-layout(location = 3) in uint aPackedBiomeColor;
 
 #include "frame_ubo.inc.glsl"
 
@@ -18,7 +16,6 @@ layout(std430, set = 0, binding = 2) readonly buffer DrawDataTable {
 };
 
 layout(location = 0) out vec3 vFragPos;
-layout(location = 2) out vec2 vTexCoord;
 layout(location = 5) flat out vec3 vGeoNormal;
 layout(location = 6) out float vSkyLight;
 layout(location = 7) out vec3 vBlockLightRGB;
@@ -41,7 +38,6 @@ void main()
                          float((aPackedData >> 26u) & 0xFu)) / 15.0;
     vec3 baseN = NORMALS[normalIdx];
 
-    vec2 texCoord = vec2(aTexCoord);
     // instanceCount=1 per draw: gl_InstanceIndex == firstInstance (see terrain.vert).
     ivec3 chunkOrigin = drawData[gl_InstanceIndex].worldOrigin;
     vec3 localPos = vec3(
@@ -59,7 +55,6 @@ void main()
     vec3 worldPos = vec3(chunkOrigin) + localPos;
     vFragPos = worldPos;
     vGeoNormal = baseN;
-    vTexCoord = texCoord;
 
     gl_Position = frame.projection * frame.view * vec4(worldPos, 1.0);
 }

@@ -2,6 +2,7 @@
 // Cascade path exercises the same frustum-slice builders WorldRenderer packs into FrameUBO.
 
 #include <Renderer/ShadowCascades.hpp>
+#include <Chunk/ChunkMeshResult.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/BiomeFog.hpp>
 #include <Renderer/FrameUBO.hpp>
@@ -61,6 +62,26 @@ bool isFiniteMat(const glm::mat4 &m)
 int main()
 {
 	bool ok = true;
+	using CasterCull = shadow::CascadeCasterCull<kChunkSectionCount>;
+	constexpr float bandHeight = static_cast<float>(CHUNK_HEIGHT / kChunkSectionCount);
+	{
+		// The lower cascade plane cuts through section 0. The upper plane
+		// lies half a block below section 1, within its foliage margin.
+		const auto clip = glm::ortho(-32.f, 32.f, bandHeight * 0.5f, bandHeight - 0.5f, -32.f, 32.f);
+		const CasterCull cull(clip, CHUNK_SIZE, CHUNK_HEIGHT, bandHeight);
+		const auto distances = cull.planeDistances({0.f, 0.f, -16.f});
+		if (!cull.intersectsChunk(distances) || !cull.intersectsSection(distances, 0))
+			ok = fail("partially intersecting shadow section must be retained");
+		if (!cull.intersectsSection(distances, 1))
+			ok = fail("shadow section within the foliage margin must be retained");
+		if (cull.intersectsSection(distances, 2))
+			ok = fail("wholly clipped shadow section must be rejected");
+		if (!cull.intersectsSection(distances, kChunkSectionCount))
+			ok = fail("full-height LOD shadow draw must survive the section test");
+		if (cull.intersectsChunk(cull.planeDistances({64.f, 0.f, -16.f})))
+			ok = fail("chunk outside the cascade volume must be rejected");
+	}
+
 	// RH_ZO round trips, including negative view depths in the overview.
 	for (const float aspect : {1.f, 16.f / 9.f, 21.f / 9.f, 641.f / 359.f})
 	{
@@ -107,9 +128,21 @@ int main()
 				for (int layer = c; layer <= c + 1 && layer < shadow::kCascadeCount; ++layer)
 				{
 					const auto a = matrices[layer] * glm::vec4(receiver, 1);
-					const auto b = matrices[layer] * glm::vec4(receiver + light * (elevation > 1.f ? 250.f : 155.f), 1);
+					const auto caster = receiver + light * (elevation > 1.f ? 250.f : 155.f);
+					const auto b = matrices[layer] * glm::vec4(caster, 1);
 					if (!(b.z >= 0 && b.z < a.z && a.z <= 1 && std::abs(b.x) < 1 && std::abs(b.y) < 1))
 						ok = fail("overlap must contain receiver and sunward caster");
+					// Move the low-sun scene higher in the same world to exercise
+					// a tall, distant caster through the production section rule.
+					const float lift = elevation < 1.f ? 192.f : 0.f;
+					const auto clip = matrices[layer] * glm::translate(glm::mat4(1.f), {0.f, -lift, 0.f});
+					const glm::vec2 chunkXZ = glm::floor(glm::vec2(caster.x, caster.z) / float(CHUNK_SIZE)) * float(CHUNK_SIZE);
+					const auto section = static_cast<std::size_t>((caster.y + lift) / bandHeight);
+					const CasterCull cull(clip, CHUNK_SIZE, CHUNK_HEIGHT, bandHeight);
+					const auto distances = cull.planeDistances({chunkXZ.x, 0.f, chunkXZ.y});
+					if (section >= kChunkSectionCount ||
+						!cull.intersectsChunk(distances) || !cull.intersectsSection(distances, section))
+						ok = fail("caster cull must retain tall and distant sunward sections across cascade overlap");
 				}
 			}
 		}

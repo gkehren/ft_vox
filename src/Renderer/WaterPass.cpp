@@ -186,6 +186,62 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 					   AllocatedImage &liveDepth, const std::vector<Chunk *> &chunks, const glm::vec3 &camPos,
 					   const MeshArenas &arenas, VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer)
 {
+	// Opaque composition writes depth. Coarse near-to-far order gives early
+	// depth testing a chance to reject overdraw and prioritizes nearby draws
+	// when the indirect buffer fills. Equal buckets keep residency order.
+	for (auto &bucket : m_waterBuckets)
+		bucket.clear();
+	const float camOffsetX = camPos.x - CHUNK_SIZE * 0.5f;
+	const float camOffsetZ = camPos.z - CHUNK_SIZE * 0.5f;
+	const float camOffsetY = camPos.y;
+	for (Chunk *chunk : chunks)
+	{
+		if (chunk && chunk->hasRenderableWaterDraws())
+		{
+			const glm::vec3 p = chunk->getPosition();
+			const glm::vec3 d(p.x - camOffsetX, p.y - camOffsetY, p.z - camOffsetZ);
+			const float dist2 = glm::dot(d, d);
+			uint32_t bucket = static_cast<uint32_t>(std::sqrt(dist2) / kWaterBucketWidth);
+			if (bucket >= kWaterBucketCount)
+				bucket = kWaterBucketCount - 1; // far tail shares the last bucket
+			m_waterBuckets[bucket].push_back(chunk);
+		}
+	}
+	m_scratch.clear();
+	m_scratch.reserve(kMaxIndirectCommands);
+	size_t demandedCount = 0;
+	for (const auto &bucket : m_waterBuckets)
+	{
+		for (const Chunk *chunk : bucket)
+		{
+			const uint32_t cCount = chunk->getCachedWaterDrawCount();
+			demandedCount += cCount;
+			if (m_scratch.size() + cCount <= kMaxIndirectCommands)
+			{
+				const auto *draws = chunk->cachedWaterDraws();
+				m_scratch.insert(m_scratch.end(), draws, draws + cCount);
+			}
+			else
+			{
+				static bool warned = false;
+				if (!warned)
+				{
+					warned = true;
+					std::cerr << "[indirect] water command capacity exceeded: demanded=" << demandedCount
+					          << " emitted=" << m_scratch.size() << " capacity=" << kMaxIndirectCommands
+					          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
+				}
+			}
+		}
+	}
+	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
+	m_lastHistoryCopies = 0;
+	if (m_scratch.empty())
+		return;
+
+	m_lastHistoryCopies = 2;
+	telemetry::registry().add(telemetry::WaterHistoryCopies, m_lastHistoryCopies);
+
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
 
@@ -272,144 +328,53 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 								1.f / static_cast<float>(std::max(1u, extent.height)), 0.f, 0.f};
 	vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(invScreen), invScreen);
 
-	// Water draws are emitted coarse back-to-front and must not be reordered
-	// by page pair (unlike opaque / shadow): with depth write + no blending
-	// the depth test alone decides visibility, so exact ordering is visually
-	// irrelevant — but keeping the far->near intent lets a future
-	// transparency mode re-enable strict ordering. Distance bucketing
-	// (review §4.6) gives that order in O(n) instead of a full per-frame
-	// sort; within a bucket the residency order is kept. Only contiguous
-	// same-page-pair runs are split out for binding.
-	for (auto &bucket : m_waterBuckets)
-		bucket.clear();
-	const float camOffsetX = camPos.x - CHUNK_SIZE * 0.5f;
-	const float camOffsetZ = camPos.z - CHUNK_SIZE * 0.5f;
-	const float camOffsetY = camPos.y;
-	for (Chunk *chunk : chunks)
+	const size_t count = m_scratch.size();
+	// Computed once per record: batches obey multiDrawIndirect and
+	// maxDrawIndirectCount (see IndirectDrawUtils.hpp).
+	const uint32_t batchLimit = indirectBatchLimit(
+		m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
+	const uint32_t baseInstance = voxel_draw::kWaterBase;
+	assert(baseInstance + count <= voxel_draw::kEntryCount);
+	auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
+	for (size_t i = 0; i < count; ++i)
 	{
-		if (chunk && chunk->hasRenderableWaterDraws())
-		{
-			const glm::vec3 p = chunk->getPosition();
-			const glm::vec3 d(p.x - camOffsetX, p.y - camOffsetY, p.z - camOffsetZ);
-			const float dist2 = glm::dot(d, d);
-			uint32_t bucket = static_cast<uint32_t>(std::sqrt(dist2) / kWaterBucketWidth);
-			if (bucket >= kWaterBucketCount)
-				bucket = kWaterBucketCount - 1; // far tail shares the last bucket
-			m_waterBuckets[bucket].push_back({chunk, dist2});
-		}
-	}
-	m_waterChunks.clear();
-	for (uint32_t b = kWaterBucketCount; b-- > 0;)
-		m_waterChunks.insert(m_waterChunks.end(), m_waterBuckets[b].begin(), m_waterBuckets[b].end());
-
-	if (m_scratch.size() < kMaxIndirectCommands)
-		m_scratch.resize(kMaxIndirectCommands);
-	size_t demandedCount = 0;  // commands requested (pre-truncation)
-	size_t scratchCount = 0;   // commands actually emitted this frame
-	Chunk::IndirectDraw *outPtr = m_scratch.data();
-	for (const auto &e : m_waterChunks)
-	{
-		const uint32_t cCount = e.chunk->getCachedWaterDrawCount();
-		demandedCount += cCount;
-		if (scratchCount + cCount <= kMaxIndirectCommands)
-		{
-			std::memcpy(outPtr + scratchCount, e.chunk->cachedWaterDraws(), cCount * sizeof(Chunk::IndirectDraw));
-			scratchCount += cCount;
-		}
-		else
-		{
-			static bool warned = false;
-			if (!warned)
-			{
-				warned = true;
-				std::cerr << "[indirect] water command capacity exceeded: demanded=" << demandedCount
-				          << " emitted=" << scratchCount << " capacity=" << kMaxIndirectCommands
-				          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
-			}
-		}
-	}
-	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
-	if (scratchCount > 0)
-	{
-		const size_t count = scratchCount;
-		// Computed once per record: batches obey multiDrawIndirect and
-		// maxDrawIndirectCount (see IndirectDrawUtils.hpp).
-		const uint32_t batchLimit = indirectBatchLimit(
-			m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
-		const uint32_t baseInstance = voxel_draw::kWaterBase;
-		assert(baseInstance + count <= voxel_draw::kEntryCount);
-		auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
-		for (size_t i = 0; i < count; ++i)
-		{
-			dst[i] = m_scratch[i].cmd;
-			dst[i].firstInstance = static_cast<uint32_t>(baseInstance + i);
-			if (drawDataOut)
-			{
-				drawDataOut[baseInstance + i].worldOrigin = m_scratch[i].chunkOrigin;
-				drawDataOut[baseInstance + i].flags = 0;
-			}
-		}
-		vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
-						   count * sizeof(VkDrawIndexedIndirectCommand));
+		dst[i] = m_scratch[i].cmd;
+		dst[i].firstInstance = static_cast<uint32_t>(baseInstance + i);
 		if (drawDataOut)
 		{
-			vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
-							   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
+			drawDataOut[baseInstance + i].worldOrigin = m_scratch[i].chunkOrigin;
+			drawDataOut[baseInstance + i].flags = 0;
 		}
-
-		size_t i = 0;
-		uint32_t first = 0;
-		while (i < count)
-		{
-			const uint64_t key = (uint64_t(m_scratch[i].vertexPage) << 32) | m_scratch[i].indexPage;
-			size_t j = i;
-			while (j < count &&
-				   (uint64_t(m_scratch[j].vertexPage) << 32 | m_scratch[j].indexPage) == key)
-				++j;
-			VkBuffer vb = arenas.waterVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-			VkBuffer ib = arenas.waterIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-			VkDeviceSize voff = 0;
-			vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-			vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-			// One call per batch inside the contiguous run: the back-to-front
-			// order is untouched, the run is only split because of the
-			// hardware batch ceiling (or per command without
-			// multiDrawIndirect).
-			issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, j - i,
-							   batchLimit);
-			telemetry::registry().add(telemetry::ArenaBinds);
-			first += static_cast<uint32_t>(j - i);
-			i = j;
-		}
-		telemetry::registry().add(telemetry::WaterDraws, count);
+	}
+	vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
+					   count * sizeof(VkDrawIndexedIndirectCommand));
+	if (drawDataOut)
+	{
+		vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
+						   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
 	}
 
-	// The dynamic rendering scope is ALWAYS closed, even when no water
-	// commands were collected: leaving it open corrupts every subsequent
-	// pass in the frame graph (missing faces across the world).
+	size_t i = 0;
+	uint32_t first = 0;
+	while (i < count)
+	{
+		const uint64_t key = (uint64_t(m_scratch[i].vertexPage) << 32) | m_scratch[i].indexPage;
+		size_t j = i;
+		while (j < count &&
+			   (uint64_t(m_scratch[j].vertexPage) << 32 | m_scratch[j].indexPage) == key)
+			++j;
+		VkBuffer vb = arenas.waterVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
+		VkBuffer ib = arenas.waterIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
+		VkDeviceSize voff = 0;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
+		vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+		// Preserve near-to-far order across page runs and hardware batches.
+		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, j - i,
+						   batchLimit);
+		telemetry::registry().add(telemetry::ArenaBinds);
+		first += static_cast<uint32_t>(j - i);
+		i = j;
+	}
+	telemetry::registry().add(telemetry::WaterDraws, count);
 	endRendering(cmd);
-
-	// Water -> Sky handoff. Separate dynamic-rendering instances have no
-	// implicit ordering (vkCmdEndRendering only ends the scope), and the sky
-	// pass re-uses this same depth attachment with LESS_OR_EQUAL + loadOp
-	// LOAD — it must observe the depth the water pass just wrote, or distant
-	// water gets overwritten by sky again. Same-class hazard on the color
-	// attachment the sky keeps rendering into.
-	VkImageMemoryBarrier handoff[2] = {
-		vkbar::makeBarrier(hdr.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-						   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-						   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-						   VK_IMAGE_ASPECT_COLOR_BIT),
-		vkbar::makeBarrier(liveDepth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-						   VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-						   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-						   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_IMAGE_ASPECT_DEPTH_BIT),
-	};
-	vkbar::cmdBarriers(cmd, handoff, 2,
-					   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-						   VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-						   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-					   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-						   VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-						   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
 }

@@ -126,20 +126,27 @@ void main()
     vec3 sunComposite = (sunColor * sunDisc + sunGlowColor * (1.0 - sunDisc)) * smoothstep(-0.04, 0.08, sunHeight);
 
     // 6. Moon: HDR disc with procedural maria/craters + tight halo (cinematic night)
-    float moonDisc = smoothstep(0.99966, 0.99982, moonGlow);
-    vec3 moonUpRef = abs(moonDir.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-    vec3 mRight = normalize(cross(moonDir, moonUpRef));
-    vec3 mUp = normalize(cross(mRight, moonDir));
-    vec2 mUV = vec2(dot(V, mRight), dot(V, mUp)) / 0.019; // ~[-1,1] across the disc
-    float maria = fbm(mUV * 2.5 + vec2(41.0, 17.0));
-    float craters = fbm(mUV * 6.0 + vec2(13.7, 5.2));
-    vec3 moonAlbedo = vec3(0.86, 0.90, 0.98);
-    moonAlbedo *= 0.72 + 0.28 * smoothstep(0.30, 0.62, maria);   // large dark seas
-    moonAlbedo *= 0.80 + 0.20 * smoothstep(0.35, 0.65, craters); // fine detail
-    moonAlbedo *= 1.0 - 0.25 * smoothstep(0.55, 1.0, dot(mUV, mUV)); // limb darkening
-    vec3 moonHalo = vec3(0.35, 0.45, 0.70) * pow(moonGlow, 600.0) * 0.35
-                  + vec3(0.10, 0.14, 0.28) * pow(moonGlow, 48.0) * 0.05;
-    vec3 moonComposite = (moonAlbedo * 3.0 * moonDisc + moonHalo) * smoothstep(0.02, 0.28, moonDir.y);
+    vec3 moonComposite = vec3(0.0);
+    if (moonDir.y > 0.02) {
+        vec3 moonHalo = vec3(0.35, 0.45, 0.70) * pow(moonGlow, 600.0) * 0.35
+                      + vec3(0.10, 0.14, 0.28) * pow(moonGlow, 48.0) * 0.05;
+        vec3 moonDiscColor = vec3(0.0);
+        if (moonGlow > 0.99966) {
+            float moonDisc = smoothstep(0.99966, 0.99982, moonGlow);
+            vec3 moonUpRef = abs(moonDir.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+            vec3 mRight = normalize(cross(moonDir, moonUpRef));
+            vec3 mUp = normalize(cross(mRight, moonDir));
+            vec2 mUV = vec2(dot(V, mRight), dot(V, mUp)) / 0.019; // ~[-1,1] across the disc
+            float maria = fbm(mUV * 2.5 + vec2(41.0, 17.0));
+            float craters = fbm(mUV * 6.0 + vec2(13.7, 5.2));
+            vec3 moonAlbedo = vec3(0.86, 0.90, 0.98);
+            moonAlbedo *= 0.72 + 0.28 * smoothstep(0.30, 0.62, maria);   // large dark seas
+            moonAlbedo *= 0.80 + 0.20 * smoothstep(0.35, 0.65, craters); // fine detail
+            moonAlbedo *= 1.0 - 0.25 * smoothstep(0.55, 1.0, dot(mUV, mUV)); // limb darkening
+            moonDiscColor = moonAlbedo * 3.0 * moonDisc;
+        }
+        moonComposite = (moonDiscColor + moonHalo) * smoothstep(0.02, 0.28, moonDir.y);
+    }
 
     // Celestial bodies are part of the sky so clouds can occlude them.
     vec3 baseSky = skyColor + starsColor + sunComposite + moonComposite;

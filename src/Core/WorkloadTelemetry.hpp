@@ -54,7 +54,8 @@ enum Event : size_t {
     AllocCreated, AllocDestroyed, PoolRejected, UploadChunks, UploadVertexBytes,
     UploadIndexBytes, UploadDeferred, StagingFailures, OpaqueDraws, WaterDraws,
     Shadow0, Shadow1, Shadow2, VoxelPoolGrow, BorderPoolGrow, MeshPoolGrow,
-    ArenaBinds, ArenaGrow, EventCount
+    ArenaBinds, ArenaGrow, WaterHistoryCopies,
+    ShadowCandidates0, ShadowCandidates1, ShadowCandidates2, EventCount
 };
 inline constexpr const char* eventNames[] = {
     "mesh.allocations.created", "mesh.allocations.destroyed", "pool.rejected",
@@ -62,7 +63,8 @@ inline constexpr const char* eventNames[] = {
     "staging.failures", "draws.opaque", "draws.water", "draws.shadow.0",
     "draws.shadow.1", "draws.shadow.2", "voxel.pool.growEvents",
     "border.pool.growEvents", "mesh.pool.growEvents", "arena.binds",
-    "arena.growEvents"
+    "arena.growEvents", "water.historyCopies",
+    "shadow.commandCandidates.0", "shadow.commandCandidates.1", "shadow.commandCandidates.2"
 };
 enum Stage : size_t { Skylight, Blocklight, Occupancy, FacesGreedyAO, Lod, HaloFill, StageCount };
 inline constexpr const char* stageNames[] = {"skylight", "blocklight", "occupancy", "facesGreedyAO", "LOD", "haloFill"};

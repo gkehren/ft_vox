@@ -5,7 +5,6 @@
 layout(location = 0) in uint aPackedPos;
 layout(location = 1) in uint aPackedData;
 layout(location = 2) in uvec2 aTexCoord;
-layout(location = 3) in uint aPackedBiomeColor;
 
 layout(push_constant) uniform PC {
     mat4 lightSpace;

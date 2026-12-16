@@ -4,6 +4,7 @@
 /// Used by WorldRenderer / ShadowPass and unit tests.
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_access.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -20,6 +21,76 @@ inline constexpr int kCascadeCount = 3;
 // to the UI limit horizontally. Budget the diagonal plus filtering room.
 inline constexpr float kMaxCasterReach = 320.f;
 inline constexpr float kLightDepthPad = 424.f;
+
+/// Conservative chunk and section tests against one Vulkan clip volume.
+/// Project the chunk origin to per-plane distances once, then reuse them for
+/// all its committed draws.
+template <std::size_t SectionCount>
+class CascadeCasterCull
+{
+public:
+	using PlaneValues = std::array<float, 6>;
+
+	CascadeCasterCull(const glm::mat4 &clip, float width, float height, float sectionHeight)
+	{
+		const auto w = glm::row(clip, 3);
+		const auto z = glm::row(clip, 2);
+		const std::array planes{w + glm::row(clip, 0), w - glm::row(clip, 0),
+		                        w + glm::row(clip, 1), w - glm::row(clip, 1), z, w - z};
+		for (std::size_t i = 0; i < planes.size(); ++i)
+		{
+			auto p = planes[i];
+			const float length = glm::length(glm::vec3(p));
+			if (length > 1e-6f)
+				p /= length;
+
+			m_normals[i] = glm::vec3(p);
+			const glm::vec3 support(p.x >= 0.f ? width : 0.f, p.y >= 0.f ? height : 0.f,
+			                        p.z >= 0.f ? width : 0.f);
+			m_chunkOffsets[i] = p.w + glm::dot(m_normals[i], support);
+			// A one-block expansion in each axis covers foliage wind and raster precision.
+			const float padding = glm::dot(glm::abs(m_normals[i]), glm::vec3(1.f));
+			const float horizontal = glm::dot(m_normals[i], glm::vec3(support.x, 0.f, support.z));
+			for (std::size_t section = 0; section < SectionCount; ++section)
+			{
+				const float y = sectionHeight * static_cast<float>(section + (p.y >= 0.f ? 1 : 0));
+				m_sectionOffsets[section][i] = p.w + horizontal + p.y * y + padding;
+			}
+		}
+	}
+
+	/// Signed distance from the chunk origin to each cascade plane. Project
+	/// once per chunk: every committed draw of that chunk reuses the result.
+	PlaneValues planeDistances(const glm::vec3 &origin) const
+	{
+		PlaneValues distances;
+		for (std::size_t i = 0; i < distances.size(); ++i)
+			distances[i] = glm::dot(m_normals[i], origin);
+		return distances;
+	}
+
+	bool intersectsChunk(const PlaneValues &distances) const { return intersects(distances, m_chunkOffsets); }
+
+	/// Requires intersectsChunk(distances). LOD ranges carry the sentinel
+	/// section index and cover the full height, so they are chunk-culled only.
+	bool intersectsSection(const PlaneValues &distances, std::size_t section) const
+	{
+		return section >= SectionCount || intersects(distances, m_sectionOffsets[section]);
+	}
+
+private:
+	static bool intersects(const PlaneValues &distances, const PlaneValues &offsets)
+	{
+		bool inside = true;
+		for (std::size_t i = 0; i < distances.size(); ++i)
+			inside &= distances[i] + offsets[i] >= 0.f;
+		return inside;
+	}
+
+	std::array<glm::vec3, 6> m_normals;
+	PlaneValues m_chunkOffsets;
+	std::array<PlaneValues, SectionCount> m_sectionOffsets;
+};
 
 // Minkowski sum of the receiver disk and a bounded segment toward the sun.
 // Include the chunk circumradius plus a PCF margin in the broad phase.

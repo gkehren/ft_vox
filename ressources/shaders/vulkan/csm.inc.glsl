@@ -82,7 +82,8 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     float bias = max(CSM_BIAS_SLOPE * (1.0 - nDotL), CSM_BIAS_BASE)
                * frame.cascadeBiasScales[cascade];
 
-    // Radius in UV from the real shadow map resolution (no hardcoded size).
+    // cascadeBiasScales.w reports the map resolution used to pack the bias.
+    // Use the bound image dimensions for the filter radius and texel grid.
     vec2 shadowMapSize = vec2(textureSize(shadowMap, 0).xy);
     vec2 radius = (1.5 + float(cascade)) / shadowMapSize;
 
@@ -101,12 +102,19 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     // lit fraction — accumulate directly (review P1: < 0.5 re-binarization
     // would discard it).
     float lit = 0.0;
-    for (int i = 0; i < 12; ++i)
+    // Unset counts use the original filter. Cap before conversion so the
+    // loop and divisor stay valid even with malformed frame data.
+    float requestedTaps = frame.cascadeTexelWorldSizes.w;
+    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
+    // Keep each prefix distributed across the disk at lower tiers.
+    const int tapOrder[12] = int[](1, 3, 4, 7, 2, 5, 6, 10, 0, 8, 9, 11);
+    for (int i = 0; i < taps; ++i)
     {
-        vec2 uv = projCoords.xy + rot * (CSM_POISSON[i] * radius * 2.5);
+        int tap = taps == 12 ? i : tapOrder[i];
+        vec2 uv = projCoords.xy + rot * (CSM_POISSON[tap] * radius * 2.5);
         lit += texture(shadowMap, vec4(uv, float(cascade), currentDepth - bias));
     }
-    return lit / 12.0;
+    return lit / float(taps);
 }
 
 // SHADOW amount (0.0 = fully lit, 1.0 = fully shadowed) — same semantics as
@@ -121,8 +129,10 @@ float receiverRange(vec3 worldPos, float viewDepth)
 
 float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float viewDepth)
 {
+    if (frame.cascadeSplits.w <= 0.0 || frame.projection[3][3] == 1.0 ||
+        viewDepth >= frame.cascadeSplits.z) return 0.0;
     float reach = receiverRange(worldPos, viewDepth);
-    if (frame.projection[3][3] == 1.0 || reach >= frame.cascadeSplits.z) return 0.0;
+    if (reach >= frame.cascadeSplits.z) return 0.0;
     float s0 = frame.cascadeSplits.x;
     float s1 = frame.cascadeSplits.y;
     float s2 = frame.cascadeSplits.z;
