@@ -35,7 +35,7 @@ The offscreen harness uses 30 warmup and 200 measured frames at each tier, and c
 
 ## Live seed-42 results
 
-Windows, RTX 4070 Ti, NVIDIA driver 621.47, 1920×1080 with immediate presentation. Each run warmed up for 5 seconds and sampled for 15 seconds. The table gives the median of three runs on each revision. Times are milliseconds. The candidate binaries were built from the working diff on `a17b41a`.
+Windows, RTX 4070 Ti, NVIDIA driver 621.47, 1920×1080 with immediate presentation. Each run warmed up for 5 seconds and sampled for 15 seconds. The table gives the median of three runs on each revision. Times are milliseconds. The candidate binaries were built from the implementation diff published as `b8eb84c`, before review changes.
 
 | Metric | Phase B control | Candidate |
 |---|---:|---:|
@@ -49,7 +49,7 @@ Windows, RTX 4070 Ti, NVIDIA driver 621.47, 1920×1080 with immediate presentati
 | Post GPU mean | 0.211 | 0.210 |
 | CPU Streaming mean | 0.553 | 0.477 |
 | CPU Record mean | 0.312 | 0.334 |
-| Peak indirect commands, all passes | 17,784 | 16,023 |
+| Peak indirect demand after culling, all passes | 17,784 | 16,023 |
 | Peak live GPU mesh bytes | 603,979,776 | 603,979,776 |
 
 | Cascade | Control submitted/frame | Candidate eligible/frame before section test | Candidate submitted/frame |
@@ -58,7 +58,18 @@ Windows, RTX 4070 Ti, NVIDIA driver 621.47, 1920×1080 with immediate presentati
 | 1 | 3,000 | 3,068 | 1,639 |
 | 2 | 5,571 | 5,769 | 5,762 |
 
-The section test removes 88% of cascade 0 candidates and 47% in cascade 1. Cascade 2 rejects about 6 draws per frame. The broader volume still dominates command demand, and the 0.568 ms Shadow result is above the historical 0.438 ms Phase A target. The current rerun control also differs from the older 0.789 ms Phase B report. Use the matched 0.712 ms control for this change. The increased Opaque and CPU Record times offset part of the Shadow and Sky savings. Separate CPU timings for caster selection are unavailable in the control. Live water was eligible every sampled frame and recorded two history copies per frame. All-pass indirect demand peaked below a single pass's 65,536-command limit.
+The section test removes 88% of cascade 0 candidates and 47% in cascade 1. Cascade 2 rejects about 6 draws per frame. The broader volume still dominates command demand, and the 0.568 ms Shadow result is above the historical 0.438 ms Phase A target. The current rerun control also differs from the older 0.789 ms Phase B report. Use the matched 0.712 ms control for this change. The increased Opaque and CPU Record times offset part of the Shadow and Sky savings. Separate CPU timings for caster selection are unavailable in the control. Live water was eligible every sampled frame and recorded two history copies per frame. All-pass indirect demand peaked below a single pass's 65,536-command limit. The benchmark counts demand before capacity truncation. For the control, that was after chunk culling. For the candidate, it is after chunk and section culling. The peak values describe each renderer's remaining demand and do not compare pre-section pressure.
+
+The three live Opaque means were 0.680836, 0.678854 and 0.680077 ms in the control, and 0.747305, 0.743260 and 0.746074 ms in the original candidate. The +0.066 ms median difference exceeds the within-arm spreads of 0.002 and 0.004 ms. Its magnitude is roughly 46% of the Shadow interval reduction. The independently measured GPU frame interval fell by 0.099 ms.
+
+The review rerun used the revised candidate executable and the same live workload in both arms. One arm substituted only the Phase B `terrain.frag.spv`. The table lists the three runs per arm in pair order, using AB, BA, AB execution order.
+
+| Terrain fragment shader | Opaque GPU mean by run (ms) | Median Opaque GPU (ms) | Median GPU frame mean (ms) |
+|---|---|---:|---:|
+| Revised Phase C | 0.716432 / 0.733424 / 0.736002 | 0.733424 | 1.69391 |
+| Phase B substitution | 0.698573 / 0.693760 / 0.693226 | 0.693760 | 1.65861 |
+
+The Phase B substitution lowered Opaque GPU time in all three pairs, by 0.018–0.043 ms. That attributes a reproducible part of the live cost to the terrain fragment changes as a group. The experiment leaves the contributions of receiver gating and tiered PCF unresolved, as well as the separate ultrawide tail. The shipped shader keeps the tier budgets and receiver guards.
 
 ## Offscreen results
 
@@ -74,6 +85,8 @@ The capture table contains median p50, p95 and p99 for each measured pass, GPU f
 | Ultrawide water shore | 2.463 / 2.793 / 3.048 → 2.439 / 3.137 / 5.683 | 0.265 → 0.263 | 0.425 → 0.450 |
 
 The sky fixture recorded zero history copies at every tier in all three candidate captures. The water fixtures recorded two. In the matched High runs, Water p50 increased by about 5–7% when water fills much of the view. Near-to-far order guarantees nearer bucket priority at capacity. The timings give no evidence of a general visible-water speedup from ordering and shader changes together. Ultrawide High water shore passed the frame p50 margin and crossed the frame p99 margin. Underwater deep at 1080p also crossed the p95 frame margin on Medium, High and Cinematic. There were 62 pass and frame interval crossings against this campaign's control, concentrated in tails. These measurements leave a visible-water and frame-tail follow-up.
+
+Across the 24 offscreen scene/tier combinations, the median of Opaque p50 values was 0.433 → 0.435 ms. The ratio of their sums was 0.935. Ultrawide High shore Opaque p99 had the largest measured pass-tail increase in that fixture (1.241 → 3.640 ms). Water p99 moved from 0.677 to 0.873 ms. Pass percentiles refer to separate distributions and cannot apportion the frame p99 by subtraction.
 
 Across each nine-frame 1080p sequence and all four tiers, the largest mean RGB difference was 0.107% of full scale (Low mountains). The largest mean difference between corresponding frame-to-frame changes was 0.077% (Low water shore). High and Cinematic differences rounded to 0.000% on both measures. These short captures exercise a particular fixed path and phase of animation. [Four paired High-tier frames](../benchmarks/results/rendering-phase-c-pairs.jpg)
 
@@ -120,4 +133,5 @@ Removing only the explicit early-fragment-test qualifier left the water ordering
 - Release game, visual harness, renderer helpers, mob rendering and post-resize targets compiled with MSVC.
 - All 35 strict scenes and standalone checks passed, including screen-space shadow cutoff, low-sun extrusion, cascade transitions, underwater optics and water continuity. The reference images and tolerances stayed as committed.
 - `CoreIncludeGuard`, `HeadlessDeps`, `RenderHelpers`, `MobVulkanRender` and `PostResizeFormats` passed. The post resize check exercised A→B→A output format/color-space changes, extent resize, and full post frames under Khronos synchronization validation.
+- `RenderHelpers` exercises the production caster cull for partial and fully clipped sections, the foliage margin, full-height LOD, and tall sunward casters across cascade overlaps. `MobVulkanRender` uses an unset receiver tap budget. The rendering capture derives expected water history copies from the renderer's emitted command count.
 - The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)

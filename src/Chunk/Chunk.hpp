@@ -272,7 +272,9 @@ public:
 		uint32_t vertexPage{MeshArena::kNoPage};
 		uint32_t indexPage{MeshArena::kNoPage};
 		glm::ivec3 chunkOrigin{0};
-		uint32_t opaqueSection{kChunkSectionCount}; // full-height LOD range by default
+		// Y-band index for opaque caster culling. The section count denotes a
+		// full-height LOD range. Water draws do not use this field.
+		uint32_t opaqueSection{kChunkSectionCount};
 	};
 	/// Appends one IndirectDraw per live opaque section (or the single LOD
 	/// range). Returns the number appended. Stale-until-replaced (issue
@@ -355,6 +357,9 @@ public:
 	// Vertical occupancy granularity (issue #105) — forwarded constants.
 	static constexpr int kOccupancySectionSize = WorldChunk::kOccupancySectionSize;
 	static constexpr int kOccupancySections = WorldChunk::kOccupancySections;
+	static_assert(kChunkSectionCount == kOccupancySections &&
+				  kChunkSectionCount * kOccupancySectionSize == CHUNK_HEIGHT,
+				  "Mesh and occupancy sections must tile the same Y bands");
 	bool hasWaterMesh() const { return waterIndexCount > 0; }
 	bool isLODMesh() const { return m_isLODMesh; }
 	bool needsGPUUpload() const { return meshNeedsUpdate.load(); }

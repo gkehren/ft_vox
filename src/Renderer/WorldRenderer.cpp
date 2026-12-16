@@ -310,14 +310,16 @@ void WorldRenderer::createPipelines()
 {
 	VkVertexInputBindingDescription binding{};
 	std::array<VkVertexInputAttributeDescription, 4> attrs{};
-	auto vertexInput = makeVertexInput(binding, attrs);
+	const auto opaqueInput = makeVertexInput(binding, attrs);
+	auto shadowInput = opaqueInput;
+	shadowInput.vertexAttributeDescriptionCount = 3; // position, data and UV
+	auto waterInput = opaqueInput;
+	waterInput.vertexAttributeDescriptionCount = 2; // position and data
 	const VkFormat colorFmt = m_post.hdrFormat();
 	const VkFormat depthFmt = m_post.depthFormat();
-	m_opaque.createPipeline(m_pipelineLayout, vertexInput, colorFmt, depthFmt);
-	vertexInput.vertexAttributeDescriptionCount = 3; // position, data and UV
-	m_shadow.createPipeline(m_shadowPipelineLayout, vertexInput);
-	vertexInput.vertexAttributeDescriptionCount = 2; // position and data
-	m_water.createPipeline(m_waterPipelineLayout, vertexInput, colorFmt, depthFmt);
+	m_opaque.createPipeline(m_pipelineLayout, opaqueInput, colorFmt, depthFmt);
+	m_shadow.createPipeline(m_shadowPipelineLayout, shadowInput);
+	m_water.createPipeline(m_waterPipelineLayout, waterInput, colorFmt, depthFmt);
 }
 
 void WorldRenderer::destroyPipelines()

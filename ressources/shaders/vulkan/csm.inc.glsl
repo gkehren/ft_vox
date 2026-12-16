@@ -82,8 +82,9 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     float bias = max(CSM_BIAS_SLOPE * (1.0 - nDotL), CSM_BIAS_BASE)
                * frame.cascadeBiasScales[cascade];
 
-    // Radius in UV from the real shadow map resolution (no hardcoded size).
-    vec2 shadowMapSize = vec2(frame.cascadeBiasScales.w);
+    // cascadeBiasScales.w reports the map resolution used to pack the bias.
+    // Use the bound image dimensions for the filter radius and texel grid.
+    vec2 shadowMapSize = vec2(textureSize(shadowMap, 0).xy);
     vec2 radius = (1.5 + float(cascade)) / shadowMapSize;
 
     // Rotation keyed on the WORLD-STABLE ABSOLUTE texel: local shadow-map
@@ -101,7 +102,10 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     // lit fraction — accumulate directly (review P1: < 0.5 re-binarization
     // would discard it).
     float lit = 0.0;
-    int taps = int(frame.cascadeTexelWorldSizes.w);
+    // Unset counts use the original filter. Cap before conversion so the
+    // loop and divisor stay valid even with malformed frame data.
+    float requestedTaps = frame.cascadeTexelWorldSizes.w;
+    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
     // Keep each prefix distributed across the disk at lower tiers.
     const int tapOrder[12] = int[](1, 3, 4, 7, 2, 5, 6, 10, 0, 8, 9, 11);
     for (int i = 0; i < taps; ++i)

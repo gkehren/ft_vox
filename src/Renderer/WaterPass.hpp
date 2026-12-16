@@ -32,6 +32,7 @@ public:
 				const MeshArenas &arenas, VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer);
 
 	uint32_t lastHistoryCopies() const { return m_lastHistoryCopies; }
+	uint32_t lastEmittedCommands() const { return static_cast<uint32_t>(m_scratch.size()); }
 	VkSampler sceneSampler() const { return m_sceneSampler; }
 
 	// Indirect commands demanded by the last record (pre-truncation);
