@@ -1308,8 +1308,8 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 ## 9. Executed validation
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
-**82 passed, 2 skipped, 1 failed of 85** (143 s wall). One test was added by this
-review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
+**82 passed, 2 skipped, 1 failed of 85** (147 s wall). One `ctest` entry was added by
+this PR series, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
 identity and population checks, the `§7.1` CPU rows and the `§7.1`–`§7.2` tables against the
 twelve raw reports and the three `--analyze-perf` reports (64 tests, including the generated-block
 check over this document).
