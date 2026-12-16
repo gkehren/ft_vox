@@ -1,3 +1,6 @@
+#ifndef FT_VOX_ATMOSPHERE_FOG_INC
+#define FT_VOX_ATMOSPHERE_FOG_INC
+
 // Shared camera-to-surface aerial perspective / air-fog contract (issue #159).
 //
 // One documented source for the AIR medium between the camera and any
@@ -127,3 +130,5 @@ vec3 applyAtmosphereFog(vec3 color, AtmosphereFog fog)
 {
     return airTransmittedContribution(color, fog) + fog.color * (fog.amount * (1.0 - kAtmosphereSelfRetention));
 }
+
+#endif

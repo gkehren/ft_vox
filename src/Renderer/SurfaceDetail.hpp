@@ -22,9 +22,16 @@ inline uint32_t packSurfaceDetail(uint8_t u, uint8_t v, uint8_t roughness, uint8
 
 // Area-average authored linear bytes. Integer overlap weights include partial
 // source texels when the authored and destination grids do not divide evenly.
+// Cost is O(sourceSide^2) per layer, not O(targetSide^2): a 4096-square
+// companion is integrated in full. Block averages would need an integral image
+// if that ceiling ever becomes a real authoring target.
 inline void boxFilterSurfaceDetail(std::span<const uint8_t> source, uint32_t sourceSide,
                                    std::span<uint8_t> target, uint32_t targetSide)
 {
+    if (sourceSide == 0 || targetSide == 0 ||
+        source.size() < size_t(sourceSide) * sourceSide * 4 ||
+        target.size() < size_t(targetSide) * targetSide * 4)
+        return;
     const uint64_t area = uint64_t(sourceSide) * sourceSide;
     for (uint32_t y = 0; y < targetSide; ++y)
         for (uint32_t x = 0; x < targetSide; ++x)

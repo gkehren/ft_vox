@@ -7,6 +7,8 @@
 **Architecture docs (authoritative):**
 
 - [`docs/vulkan-graphics.md`](docs/vulkan-graphics.md) — Vulkan device path, pass graph, shaders, post
+- [`docs/rendering-v2.md`](docs/rendering-v2.md) — Rendering V2 contract (epic #349): art direction, measurement rules, review budgets, per-phase evidence
+- [`docs/rendering-materials.md`](docs/rendering-materials.md) — Material System V2 (issue #353): shared surface radiance, AO/SSAO ownership, surface tags, pack authoring, accepted allocation overrun
 - [`docs/engine-architecture.md`](docs/engine-architecture.md) — Engine loop, chunks, streaming, terrain gen
 - [`docs/simulation-render-contracts.md`](docs/simulation-render-contracts.md) — authoritative CPU world vs derived render boundary (Epic #204), ownership, migration checkpoints
 - [`docs/headless-runner.md`](docs/headless-runner.md) — `ft_vox_headless` standalone CPU simulation runner: CLI, scripts, canonical digest, CPU-only build (issue #210)

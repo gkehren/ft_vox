@@ -58,9 +58,15 @@ data bytes and ignore embedded color transfer metadata.
 The runtime grid uses the albedo atlas resolution capped at 32² per layer.
 Authored channels are averaged by texel coverage when resampled to that grid.
 Large maps contribute their area averages, including fractional texels at
-footprint edges. The fallback derived from albedo retains nearest sampling to
-preserve pixel-art edges. At runtime, nearest lookup selects a cell of the
-bounded detail grid and its strength fades as fragments span multiple cells. Lava and the separate water pass use their optical models.
+footprint edges. The fallback derived from albedo instead retains nearest
+sampling to preserve pixel-art edges, which means the fallback grid is only
+identical to the albedo grid at or below 32². An albedo above 32² is point
+sampled down to 32², so the derived gradient follows a coarser grid than the
+authored pixels. A pack in that range that wants faithful relief should ship
+`*_surface.png` companions rather than rely on the fallback. At runtime, nearest
+lookup selects a cell of the bounded detail grid and its strength fades as
+fragments span multiple cells. Lava and the separate water pass use their
+optical models.
 Missing or invalid companions use a deterministic wrapped gradient built once
 from the resolved albedo in linear light. The gradient discounts strong chroma
 changes and transparent neighbors. Painted slopes supply explicit cues where
@@ -197,7 +203,7 @@ not a passing gate.
 | Visible benefit | Exact separation of vertex and screen-space occlusion on sky and ground diffuse, with direct light, specular, emission and air in-scatter excluded from both masks; borne out by the matched gallery comparison and the tagged AO probe |
 | Fallback | Phase C at `2c417ae`: negative HDR alpha for lava, vertex AO folded into albedo, SSAO on all composed HDR |
 | Owner | @gkehren |
-| Follow-up | Half-resolution RGBA16F diffuse-plus-visibility attachment with a bilateral upsample; to be filed before merge |
+| Follow-up | #385 — half-resolution RGBA16F diffuse-plus-visibility attachment with a bilateral upsample |
 
 Render targets, summed from the formats in `PostStack::createTargets`:
 
