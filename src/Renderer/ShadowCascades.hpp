@@ -23,7 +23,8 @@ inline constexpr float kMaxCasterReach = 320.f;
 inline constexpr float kLightDepthPad = 424.f;
 
 /// Conservative chunk and section tests against one Vulkan clip volume.
-/// Project the chunk origin once, then reuse it for all its committed draws.
+/// Project the chunk origin to per-plane distances once, then reuse them for
+/// all its committed draws.
 template <std::size_t SectionCount>
 class CascadeCasterCull
 {
@@ -58,7 +59,9 @@ public:
 		}
 	}
 
-	PlaneValues projectOrigin(const glm::vec3 &origin) const
+	/// Signed distance from the chunk origin to each cascade plane. Project
+	/// once per chunk: every committed draw of that chunk reuses the result.
+	PlaneValues planeDistances(const glm::vec3 &origin) const
 	{
 		PlaneValues distances;
 		for (std::size_t i = 0; i < distances.size(); ++i)
@@ -66,20 +69,21 @@ public:
 		return distances;
 	}
 
-	bool intersectsChunk(const PlaneValues &origin) const { return intersects(origin, m_chunkOffsets); }
+	bool intersectsChunk(const PlaneValues &distances) const { return intersects(distances, m_chunkOffsets); }
 
-	// LOD ranges already passed the chunk test and cover the full height.
-	bool intersectsSection(const PlaneValues &origin, std::size_t section) const
+	/// Requires intersectsChunk(distances). LOD ranges carry the sentinel
+	/// section index and cover the full height, so they are chunk-culled only.
+	bool intersectsSection(const PlaneValues &distances, std::size_t section) const
 	{
-		return section >= SectionCount || intersects(origin, m_sectionOffsets[section]);
+		return section >= SectionCount || intersects(distances, m_sectionOffsets[section]);
 	}
 
 private:
-	static bool intersects(const PlaneValues &origin, const PlaneValues &offsets)
+	static bool intersects(const PlaneValues &distances, const PlaneValues &offsets)
 	{
 		bool inside = true;
-		for (std::size_t i = 0; i < origin.size(); ++i)
-			inside &= origin[i] + offsets[i] >= 0.f;
+		for (std::size_t i = 0; i < distances.size(); ++i)
+			inside &= distances[i] + offsets[i] >= 0.f;
 		return inside;
 	}
 

@@ -88,6 +88,17 @@ The sky fixture recorded zero history copies at every tier in all three candidat
 
 Across the 24 offscreen scene/tier combinations, the median of Opaque p50 values was 0.433 → 0.435 ms. The ratio of their sums was 0.935. Ultrawide High shore Opaque p99 had the largest measured pass-tail increase in that fixture (1.241 → 3.640 ms). Water p99 moved from 0.677 to 0.873 ms. Pass percentiles refer to separate distributions and cannot apportion the frame p99 by subtraction.
 
+The receiver tap tier is visible in the same capture table. Each entry divides the sum of candidate p50 values by the sum of control p50 values over that tier's six offscreen captures:
+
+| Tier | Receiver taps | Shadow | Opaque | GPU frame |
+|---|---:|---:|---:|---:|
+| Low | 4 | 0.622 | 0.805 | 0.796 |
+| Medium | 8 | 0.690 | 0.904 | 0.897 |
+| High | 12 | 0.821 | 1.015 | 0.960 |
+| Cinematic | 12 | 0.818 | 1.015 | 0.965 |
+
+Shadow and frame savings grow as the tap budget falls, and the Opaque ratio moves from 0.805 at Low to 1.015 at High. The tiers also change the shadow map resolution and the post chain, so this table does not isolate the tap count.
+
 Across each nine-frame 1080p sequence and all four tiers, the largest mean RGB difference was 0.107% of full scale (Low mountains). The largest mean difference between corresponding frame-to-frame changes was 0.077% (Low water shore). High and Cinematic differences rounded to 0.000% on both measures. These short captures exercise a particular fixed path and phase of animation. [Four paired High-tier frames](../benchmarks/results/rendering-phase-c-pairs.jpg)
 
 ### Phase B margin follow-up

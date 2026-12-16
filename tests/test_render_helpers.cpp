@@ -69,17 +69,17 @@ int main()
 		// lies half a block below section 1, within its foliage margin.
 		const auto clip = glm::ortho(-32.f, 32.f, bandHeight * 0.5f, bandHeight - 0.5f, -32.f, 32.f);
 		const CasterCull cull(clip, CHUNK_SIZE, CHUNK_HEIGHT, bandHeight);
-		const auto origin = cull.projectOrigin({0.f, 0.f, -16.f});
-		if (!cull.intersectsChunk(origin) || !cull.intersectsSection(origin, 0))
+		const auto distances = cull.planeDistances({0.f, 0.f, -16.f});
+		if (!cull.intersectsChunk(distances) || !cull.intersectsSection(distances, 0))
 			ok = fail("partially intersecting shadow section must be retained");
-		if (!cull.intersectsSection(origin, 1))
+		if (!cull.intersectsSection(distances, 1))
 			ok = fail("shadow section within the foliage margin must be retained");
-		if (cull.intersectsSection(origin, 2))
+		if (cull.intersectsSection(distances, 2))
 			ok = fail("wholly clipped shadow section must be rejected");
-		if (!cull.intersectsSection(origin, kChunkSectionCount))
+		if (!cull.intersectsSection(distances, kChunkSectionCount))
 			ok = fail("full-height LOD shadow draw must survive the section test");
-		if (cull.intersectsChunk(cull.projectOrigin({64.f, 0.f, -16.f})))
-			ok = fail("shadow command candidates must pass the chunk test");
+		if (cull.intersectsChunk(cull.planeDistances({64.f, 0.f, -16.f})))
+			ok = fail("chunk outside the cascade volume must be rejected");
 	}
 
 	// RH_ZO round trips, including negative view depths in the overview.
@@ -139,9 +139,9 @@ int main()
 					const glm::vec2 chunkXZ = glm::floor(glm::vec2(caster.x, caster.z) / float(CHUNK_SIZE)) * float(CHUNK_SIZE);
 					const auto section = static_cast<std::size_t>((caster.y + lift) / bandHeight);
 					const CasterCull cull(clip, CHUNK_SIZE, CHUNK_HEIGHT, bandHeight);
-					const auto origin = cull.projectOrigin({chunkXZ.x, 0.f, chunkXZ.y});
+					const auto distances = cull.planeDistances({chunkXZ.x, 0.f, chunkXZ.y});
 					if (section >= kChunkSectionCount ||
-						!cull.intersectsChunk(origin) || !cull.intersectsSection(origin, section))
+						!cull.intersectsChunk(distances) || !cull.intersectsSection(distances, section))
 						ok = fail("caster cull must retain tall and distant sunward sections across cascade overlap");
 				}
 			}

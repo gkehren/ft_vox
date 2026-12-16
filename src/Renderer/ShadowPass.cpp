@@ -246,8 +246,8 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			if (!chunk || !chunk->hasRenderableOpaqueDraws())
 				continue;
 
-			const auto origin = casterCull.projectOrigin(chunk->getPosition());
-			if (!casterCull.intersectsChunk(origin))
+			const auto distances = casterCull.planeDistances(chunk->getPosition());
+			if (!casterCull.intersectsChunk(distances))
 				continue;
 
 			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
@@ -258,7 +258,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			for (uint32_t n = 0; n < cCount; ++n)
 			{
 				const auto &draw = draws[n];
-				if (casterCull.intersectsSection(origin, draw.opaqueSection))
+				if (casterCull.intersectsSection(distances, draw.opaqueSection))
 				{
 					if (retainedCount < remaining)
 						outPtr[scratchCount + retainedCount] = draw;
