@@ -75,6 +75,19 @@ BUDGETS: dict[str, tuple[float | None, float | None]] = {
     "pool_rejected": (None, 0),
 }
 
+#: Settings the Phase A protocol fixes; a report that disagrees is not the same campaign.
+CONTRACT_VIEWPORT = (1920, 1080)
+CONTRACT_VIEW_DIST = 512
+CONTRACT_FRONT_BIAS = 0.3
+CONTRACT_VSYNC = "off"
+CONTRACT_PRESENT_MODE = "IMMEDIATE"
+VIEW_SWITCH_TARGET = 1024
+VIEW_SWITCH_PERCENT = 25
+#: `Measured:` may differ from `Duration:` by the frame that closes the window.
+MEASURED_TOLERANCE_S = 0.5
+#: The reports print the pre-squash SHA; both commits carry the same tree.
+REPORT_REVISIONS = {"658f948f3b70", "a087248"}
+
 PASS = "PASS"
 SOFT = "SOFT_CAP_EXCEEDED"
 HARD = "HARD_CAP_EXCEEDED"
@@ -84,6 +97,17 @@ NOT_MEASURED = "NOT_MEASURED"
 
 class ReportError(RuntimeError):
     """A required metric is missing or malformed in a raw report."""
+
+
+def derive_scenario(duration_s: int, warmup_s: int, switch_blocks: int | None) -> str:
+    """Classify a pass from what the report says it did, not from its file name."""
+    if switch_blocks is not None:
+        return SWITCH_1024
+    if warmup_s == 0:
+        return INITIAL_LOAD
+    if duration_s >= 60:
+        return EXTENDED
+    return CONTRACT
 
 
 @dataclass
@@ -98,6 +122,9 @@ class PassReport:
     lod_jobs: int = 0
     lod_avg_ms: float = 0.0
     lod_total_ms: float = 0.0
+    measured_s: float = 0.0
+    view_switch_blocks: int | None = None
+    revision: str = ""
 
     def __getitem__(self, key: str) -> float:
         if key not in self.metrics:
@@ -110,6 +137,14 @@ def _search(pattern: str, text: str, label: str, stem: str, flags: int = re.MULT
     if match is None:
         raise ReportError(f"{stem}: cannot find '{label}' (pattern {pattern!r})")
     return match.group(1)
+
+
+def _match(pattern: str, text: str, label: str, stem: str,
+           flags: int = re.MULTILINE) -> re.Match[str]:
+    match = re.search(pattern, text, flags)
+    if match is None:
+        raise ReportError(f"{stem}: cannot find '{label}' (pattern {pattern!r})")
+    return match
 
 
 def _float(pattern: str, text: str, label: str, stem: str) -> float:
@@ -130,6 +165,63 @@ def parse_report(path: Path) -> PassReport:
 
     report = PassReport(stem, pass_id, seed, duration, warmup, scenario)
     m = report.metrics
+
+    # --- identity: what the report says it did must match the registry ---------
+    head = _match(r"^Seed: (\d+)  Duration: (\d+)s  Warmup: (\d+)s  "
+                  r"Measured: ([\d.]+)s?  Frames: (\d+)$",
+                  text, "Seed/Duration/Warmup line", stem)
+    report_seed, report_duration, report_warmup, measured, _frames = head.groups()
+    report_seed, report_duration, report_warmup = (int(report_seed), int(report_duration),
+                                                   int(report_warmup))
+    report.measured_s = float(measured)
+
+    view = _match(r"^Viewport: (\d+)x(\d+)  ViewDist: (\d+)  FrontBias: ([\d.]+)  "
+                  r"VSync: (\w+)  PresentMode: (\w+)$",
+                  text, "Viewport line", stem)
+    viewport_w, viewport_h, view_dist, front_bias, vsync, present = view.groups()
+
+    switch = re.search(r"^  View switch -> (\d+) blocks at (\d+)% of measurement$",
+                       text, re.MULTILINE)
+    switch_blocks = int(switch.group(1)) if switch else None
+    switch_percent = int(switch.group(2)) if switch else None
+    report.view_switch_blocks = switch_blocks
+
+    revision = _match(r"^Revision: ([0-9a-f]{7,40})$", text, "Revision line", stem).group(1)
+    report.revision = revision
+
+    if report_seed != seed:
+        raise ReportError(f"{stem}: report says Seed {report_seed}, registry says {seed}")
+    if report_duration != duration:
+        raise ReportError(f"{stem}: report says Duration {report_duration}s, "
+                          f"registry says {duration}s")
+    if report_warmup != warmup:
+        raise ReportError(f"{stem}: report says Warmup {report_warmup}s, "
+                          f"registry says {warmup}s")
+    derived = derive_scenario(report_duration, report_warmup, switch_blocks)
+    if derived != scenario:
+        raise ReportError(f"{stem}: content is a {derived} pass, registry says {scenario}")
+    if abs(report.measured_s - duration) > MEASURED_TOLERANCE_S:
+        raise ReportError(f"{stem}: measured {report.measured_s}s for a {duration}s request")
+    if (int(viewport_w), int(viewport_h)) != CONTRACT_VIEWPORT:
+        raise ReportError(f"{stem}: viewport {viewport_w}x{viewport_h}, "
+                          f"expected {CONTRACT_VIEWPORT[0]}x{CONTRACT_VIEWPORT[1]}")
+    if int(view_dist) != CONTRACT_VIEW_DIST:
+        raise ReportError(f"{stem}: initial ViewDist {view_dist}, "
+                          f"expected {CONTRACT_VIEW_DIST}")
+    if abs(float(front_bias) - CONTRACT_FRONT_BIAS) > 1e-6:
+        raise ReportError(f"{stem}: FrontBias {front_bias}, expected {CONTRACT_FRONT_BIAS}")
+    if vsync != CONTRACT_VSYNC or present != CONTRACT_PRESENT_MODE:
+        raise ReportError(f"{stem}: VSync {vsync} / {present}, "
+                          f"expected {CONTRACT_VSYNC} / {CONTRACT_PRESENT_MODE}")
+    if scenario == SWITCH_1024:
+        if switch_blocks != VIEW_SWITCH_TARGET or switch_percent != VIEW_SWITCH_PERCENT:
+            raise ReportError(f"{stem}: view switch {switch_blocks} at {switch_percent}%, "
+                              f"expected {VIEW_SWITCH_TARGET} at {VIEW_SWITCH_PERCENT}%")
+    elif switch is not None:
+        raise ReportError(f"{stem}: contains a view switch but is registered as {scenario}")
+    if revision not in REPORT_REVISIONS:
+        raise ReportError(f"{stem}: revision {revision} is not the validated tree")
+
 
     m["frames"] = _int(r"Frames: (\d+)", text, "Frames", stem)
     m["frame_avg"] = _float(r"^  avg ([\d.]+)  min", text, "frame avg", stem)
@@ -353,11 +445,9 @@ def table_reference_gaps(reports: list[PassReport]) -> str:
             value = r[metric]
             soft, hard = BUDGETS[metric]
             if hard is not None and value > hard:
-                lines.append(f"- P{r.pass_id} {metric} = {value:g} > hard cap {hard:g} "
-                             f"({NOT_APPLICABLE} for the Phase A contract)")
+                lines.append(f"- P{r.pass_id} `{metric}` = {value:g} > hard cap {hard:g}")
             elif soft is not None and value > soft:
-                lines.append(f"- P{r.pass_id} {metric} = {value:g} > soft cap {soft:g} "
-                             f"({NOT_APPLICABLE} for the Phase A contract)")
+                lines.append(f"- P{r.pass_id} `{metric}` = {value:g} > soft cap {soft:g}")
     return "\n".join(lines) if lines else "No non-protocol metric exceeds a reference threshold."
 
 
@@ -365,7 +455,7 @@ def table_lod(reports: list[PassReport]) -> str:
     rows = []
     for r in reports:
         rows.append([
-            str(r.pass_id), str(r.seed), SCENARIO_LABEL[r.scenario], str(r.lod_jobs),
+            str(r.pass_id), str(r.seed), SCENARIO_LABEL[r.scenario], f"{r.lod_jobs:,}",
             f"{r.lod_avg_ms:.7f}" if r.lod_jobs else "—",
             f"{r.lod_total_ms:.3f}" if r.lod_jobs else "—",
             f"{r.metrics['mesh_lod_stage_total_ms']:.3f}" if r.lod_jobs else "—",
@@ -373,7 +463,7 @@ def table_lod(reports: list[PassReport]) -> str:
         ])
     total_jobs = sum(r.lod_jobs for r in reports)
     total_ms = sum(r.lod_total_ms for r in reports)
-    rows.append(["**total**", "", "", f"**{total_jobs}**", "—", f"**{total_ms:.3f}**", "—", "—"])
+    rows.append(["**total**", "", "", f"**{total_jobs:,}**", "—", f"**{total_ms:.3f}**", "—", "—"])
     return _table(
         ["Pass", "Seed", "Scenario", "MeshLOD jobs", "avg ms/job", "Worker total ms",
          "mesh.LOD stage total ms", "Share of worker time"],
@@ -384,32 +474,20 @@ def table_lod(reports: list[PassReport]) -> str:
 def table_geometry(reports: list[PassReport]) -> str:
     rows = []
     for r in reports:
-        seconds = float(r.duration_s)
+        seconds = r.measured_s
         rows.append([
             str(r.pass_id), str(r.seed),
-            f"{int(r['opaque_vertices']):,}".replace(",", " "),
-            f"{int(r['opaque_indices']):,}".replace(",", " "),
-            f"{int(r['water_vertices']):,}".replace(",", " "),
-            f"{int(r['water_indices']):,}".replace(",", " "),
-            f"{r['opaque_vertices'] / seconds:,.0f}".replace(",", " "),
+            f"{int(r['opaque_vertices']):,}",
+            f"{int(r['opaque_indices']):,}",
+            f"{int(r['water_vertices']):,}",
+            f"{int(r['water_indices']):,}",
+            f"{r['opaque_vertices'] / seconds:,.0f}",
         ])
     return _table(
         ["Pass", "Seed", "opaqueVertices (cumul.)", "opaqueIndices", "waterVertices",
          "waterIndices", "opaque vertices / measured second"],
         rows,
     )
-
-
-def table_memory(reports: list[PassReport]) -> str:
-    rows = []
-    for r in reports:
-        verdict = contract_verdict(r, "arena_peak_mb")
-        rows.append([
-            str(r.pass_id), str(r.seed), SCENARIO_LABEL[r.scenario],
-            f"{r['arena_peak_mb']:.0f} MB",
-            verdict if verdict != NOT_APPLICABLE else f"{NOT_APPLICABLE} (ref: {reference_gap(r, 'arena_peak_mb')})",
-        ])
-    return _table(["Pass", "Seed", "Scenario", "Arena high-water", "Contract verdict"], rows)
 
 
 TABLES = {
@@ -419,8 +497,60 @@ TABLES = {
     "gaps": ("Reference-threshold exceedances outside the contract", table_reference_gaps),
     "lod": ("LOD activity", table_lod),
     "geometry": ("Cumulative geometry", table_geometry),
-    "memory": ("Arena high-water", table_memory),
 }
+
+
+DOC_PATH = Path(__file__).resolve().parent.parent / "docs" / "worldgen-v4-final.md"
+BLOCK_BEGIN = "<!-- BEGIN GENERATED: {name} -->"
+BLOCK_END = "<!-- END GENERATED: {name} -->"
+
+
+def render_blocks(reports: list[PassReport]) -> dict[str, str]:
+    """Every table the report publishes, keyed by its block name."""
+    return {name: builder(reports) for name, (_, builder) in TABLES.items()}
+
+
+def extract_block(document: str, name: str) -> str:
+    begin = BLOCK_BEGIN.format(name=name)
+    end = BLOCK_END.format(name=name)
+    if document.count(begin) != 1 or document.count(end) != 1:
+        raise ReportError(f"document: markers for '{name}' must appear exactly once")
+    start = document.index(begin) + len(begin)
+    return document[start:document.index(end)].strip("\n")
+
+
+def verify_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
+    """Compare every generated block published in `path` with the reports."""
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    problems = []
+    for name, block in render_blocks(reports).items():
+        try:
+            published = extract_block(text, name)
+        except ReportError as exc:
+            problems.append(str(exc))
+            continue
+        if published.strip() != block.strip():
+            problems.append(f"{path.name}: block '{name}' does not match the raw reports")
+    return problems
+
+
+def update_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
+    """Rewrite every marked block in `path`; returns the names actually updated."""
+    raw = path.read_text(encoding="utf-8")
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    text = raw.replace("\r\n", "\n")
+    updated = []
+    for name, block in render_blocks(reports).items():
+        begin = BLOCK_BEGIN.format(name=name)
+        end = BLOCK_END.format(name=name)
+        if text.count(begin) != 1 or text.count(end) != 1:
+            continue
+        start = text.index(begin) + len(begin)
+        stop = text.index(end)
+        text = text[:start] + "\n" + block.strip("\n") + "\n" + text[stop:]
+        updated.append(name)
+    path.write_text(text.replace("\n", newline), encoding="utf-8", newline="")
+    return updated
 
 
 def summarize(reports: list[PassReport]) -> dict[str, object]:
@@ -448,6 +578,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print a machine-readable summary")
     parser.add_argument("--check", action="store_true", help="validate the registry and exit")
     parser.add_argument("--table", choices=sorted(TABLES), action="append", help="print one table (repeatable)")
+    parser.add_argument("--doc", type=Path, default=DOC_PATH,
+                        help="Markdown report whose generated blocks are verified")
+    parser.add_argument("--update-doc", action="store_true",
+                        help="rewrite the generated blocks in --doc from the raw reports")
     args = parser.parse_args(argv)
 
     try:
@@ -456,8 +590,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    if args.update_doc:
+        updated = update_document(reports, args.doc)
+        print(f"updated {len(updated)} block(s) in {args.doc}: {', '.join(sorted(updated))}")
+        return 0
+
     if args.check:
-        print(f"OK: {len(reports)} passes, {sum(r.lod_jobs for r in reports)} LOD jobs")
+        problems = verify_document(reports, args.doc)
+        if problems:
+            for problem in problems:
+                print(f"STALE: {problem}", file=sys.stderr)
+            print("run --update-doc after reviewing the change, or fix the report by hand",
+                  file=sys.stderr)
+            return 2
+        print(f"OK: {len(reports)} passes, {sum(r.lod_jobs for r in reports)} LOD jobs,",
+              f"{len(TABLES)} published block(s) match {args.doc.name}"
+              if args.doc.exists() else f"{len(TABLES)} blocks (no document to verify)")
         return 0
     if args.json:
         print(json.dumps(summarize(reports), indent=2, sort_keys=True))

@@ -723,19 +723,26 @@ therefore **terrain change and/or a deliberate renderer fix**, and none of the 3
 can be called "terrain only" from the image alone. That limit is stated rather than
 hidden; it is also why the classification stays preliminary.
 
-**Evidence is published so it can be checked without this machine:**
-[`docs/images/worldgen-v4-vr/`](images/worldgen-v4-vr/) holds the four composite review
-sheets (`expected │ actual │ diff`, eight scenes each), a `scenes.csv` with the metrics
-and the SHA-256 prefix of every `expected.png` and `actual.png`, and a `README.md` with
-the run mode, the renderer provenance and the reproduction commands. The full-resolution
-triplets are not duplicated: `expected.png` is byte-identical to the committed reference
-and all three images are rebuilt deterministically by one run.
+**The original artefacts are published** in
+[`docs/images/worldgen-v4-vr/`](images/worldgen-v4-vr/) (≈30 MB, no Vulkan machine
+needed to read them):
+
+- `scenes/<scene>/expected.png`, `actual.png`, `diff.png` — the full-resolution triplet
+  of each failing scene, `expected.png` being byte-identical to the committed reference;
+- `scenes/<scene>/metrics.txt` and `errors.txt` — the numbers the comparison used and
+  **every error string the scene produced**;
+- `sheets/sheet1.png` … `sheet4.png` — the four composite review sheets for a quick
+  visual pass;
+- `scenes.csv` — per scene: classification, basis, failure kind, invariant-error count,
+  metrics and the SHA-256 prefix of `expected.png` / `actual.png`;
+- `README.md` — run mode, renderer provenance, reproduction and regeneration procedures.
 
 | Item | Value |
 | --- | --- |
 | Mode | **smoke** — `FT_VOX_VISUAL_SMOKE=1` is what ctest sets; it multiplies `maxMeanAbsError` and `maxRmsError` by 5 and widens the hot-pixel ratio to 0.10. The 31 scenes fail **with those widened tolerances**. |
 | Resolution | 640×360 (`VisualHarness` offscreen size) |
 | Determinism | A rerun of the three investigated scenes reproduced `actual.png` and `diff.png` bit-identically (SHA-256 equal) and printed the same metrics |
+| Failure kind | **All 31 fail on the reference comparison only**: each `errors.txt` holds a single `reference mismatch` line, so `invariant_errors = 0` for every scene. The scene invariants and the non-golden checks of the same run (`resize-check`, `item-rendering-checks`, `underwater-optics`, `underwater-exposure`, `water-surface-terms`, `godray-alignment`, `auto-exposure-*`) all pass. |
 
 | Classification | Scenes | Meaning |
 | --- | ---: | --- |
@@ -753,9 +760,13 @@ full resolution:
 | `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function is still exercised. | `EXPECTED_TERRAIN_CHANGE` |
 | `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `STALE_REFERENCE_FUNCTION_LOST` — re-anchor before regenerating. |
 
-**What this section does not say.** It does not clear the renderer: the references
-predate two renderer commits, and only a comparison against references regenerated on
-the current revision can separate terrain from shading. It does not accept the 30
+**What this section does not say.** It does not clear the renderer. Regenerating the
+references would **not** settle it either: rendering the current revision and comparing
+it against a reference taken from the same revision measures reproducibility, not
+causality. Separating terrain from shading needs a controlled experiment — old geometry
+through new shaders, or a per-commit shader A/B on a fixed terrain fixture — which the
+harness does not offer today. Until such a run exists, every row stays "terrain
+change and/or renderer change". This section does not accept the 30
 terrain classifications either — they are visual judgements on 640×360 composites, and
 the maintainer decides whether any of them is a disqualifying defect.
 
@@ -791,20 +802,29 @@ a human at the controls recording the run. Neither was available for this revisi
 **How the maintainer can execute it** (no new code required for route 2 and 3):
 
 ```bash
+# Paths assume `cmake --build build --config Release`, which puts the binaries in
+# build/Release (game) and build/tests/Release (tests); Windows appends .exe.
+
 # Route 1 — transect, seed 1337, view 512, 1920x1080, default resource pack
 ./build/Release/ft_vox --seed 1337
 # then fly to each waypoint in order (V toggles flight), keep 15-30 blocks above the
 # surface between waypoints, and capture one frame per waypoint plus one per minute.
 
-# Route 2 — read the ordered chain from the analyzer report before flying
-python tests/worldgen_analyzer.py baseline --exe build/Release/test_terrain --out-dir out/v4
+# Route 2 — export the ordered chain, then fly it. The analyzer writes
+# <out-dir>/baseline_summary.json plus one <out-dir>/windows/<window_id>/report.json
+# per window; the chain lives in the macro window of the seed.
+python tests/worldgen_analyzer.py baseline --exe build/tests/Release/test_terrain --out-dir out/v4-final
 python - <<'PY'
-import json; r = json.load(open('out/v4/report.json'))
-chain = r['hydrology']['drainage_graph_exact']['longest_chain']
-print(chain['seed'], chain['waypoints'])
+import json
+path = 'out/v4-final/windows/macro_s1337_origin/report.json'
+chain = json.load(open(path))['hydrology']['drainage_graph_exact']['longest_chain']
+print(chain['length_blocks'], 'blocks,', chain['hops'], 'hops')
+for wp in chain['waypoints']:
+    print(wp['x'], wp['z'], 'level', wp['level'], 'flow', wp['flow'])
 PY
-# fly the printed waypoints in order, 15-30 blocks above the water surface,
-# and record the descent; repeat with --seed 202607.
+# Fly the printed waypoints in order, 15-30 blocks above the water surface, and
+# record the descent. For the held-out seed use macro_s202607_origin/report.json
+# and `--seed 202607`.
 
 # Route 3 — ground walk on seed 42
 ./build/Release/ft_vox --seed 42
@@ -886,6 +906,7 @@ committed with the first evidence round, 7–12 were added in the previous revie
 and none of the twelve files was modified afterwards. Settings: 1920×1080, view 512, front
 bias 0.3, VSync off, IMMEDIATE, 16-worker pool, default resource pack.
 
+<!-- BEGIN GENERATED: passes -->
 | Pass | Seed | Regime | GPU avg / p95 (ms) | Frame p95 / p99 (ms) | >33.3 ms | TerrainGen (ms) | MeshBuild (ms) | Chunks peak / last | indirect peak | Arena peak | MeshLOD jobs | Queue last load/gen/mesh/light |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 42 | contract (15 s, 2 s warmup) | 1.499 / 1.821 | 3.734 / 4.093 | 0 | 1.952 | 1.961 | 2561 / 2531 | 11900 | 318 MB | 0 | 1583/1/2/0 |
@@ -900,6 +921,8 @@ bias 0.3, VSync off, IMMEDIATE, 16-worker pool, default resource pack.
 | 10 | 42 | dynamic 1024 switch | 3.095 / 4.847 | 9.777 / 10.866 | 0 | 2.022 | 2.025 | 18389 / 18313 | 56775 | 1818 MB | 13243 | 0/5/0/1 |
 | 11 | 1337 | settled (60 s, 30 s warmup) | 1.146 / 1.399 | 2.868 / 3.173 | 0 | 1.196 | 1.379 | 4647 / 4627 | 13303 | 341 MB | 30615 | 10/2/0/0 |
 | 12 | 863251 | settled (60 s, 30 s warmup) | 0.897 / 1.115 | 2.384 / 2.632 | 0 | 1.182 | 1.421 | 4641 / 4625 | 8972 | 218 MB | 40883 | 2/1/1/0 |
+<!-- END GENERATED: passes -->
+
 
 `Chunks peak / last` separates the residency peak from the value printed by the final
 `[stream]` line, and `Queue last …` keeps the load, generation, meshing and lighting
@@ -913,10 +936,12 @@ Regimes are not interchangeable:
   the window ends while ~1,500 loads are still pending, so it describes the transition
   into residency, not a settled flight.
 - **Settled** (`--benchmark 60 --benchmark-warmup 30`; passes 7, 8, 11, 12): the load
-  queue reaches zero at the end and residency grows to ~4,650 chunks. "Settled" refers
-  to the drained queue and the 30 s warmup, **not** to an idle run: the scripted flight
-  keeps entering new ground, so terrain, meshing and lighting work continues and the
-  arena keeps growing over the whole window.
+  queue is drained at the end — 0 pending loads for passes 7 and 8, **10** for pass 11
+  and **2** for pass 12 — and residency grows to ~4,650 chunks. "Settled" describes the
+  30 s warmup plus a queue that is no longer filling, **not** a window that was steady
+  throughout: the scripted flight keeps entering new ground, so terrain, meshing and
+  lighting work continues and the arena keeps growing. A drained queue at the end is
+  necessary, not sufficient, evidence of a settled regime.
 - **Initial load** (`--benchmark-warmup 0`; pass 9): the measured window contains the
   first load, so residency and arena are lower (283 MB) because less world exists yet.
 - **Dynamic 1024 switch** (passes 4, 10): the switch happens at 25 %, the queue then
@@ -926,8 +951,11 @@ Regimes are not interchangeable:
 
 Every number in this section is regenerated by
 `python tests/worldgen_benchmark_summary.py` from the twelve raw reports; the tool
-refuses a missing metric, a missing pass, a duplicated pass or an unregistered report
-instead of substituting a value (`tests/test_worldgen_benchmark_summary.py`).
+refuses a missing metric, a missing pass, a duplicated pass, an unregistered report or a
+report whose own `Seed`/`Duration`/`Warmup`/`Viewport`/`Revision` header disagrees with
+the registry, instead of substituting a value (`tests/test_worldgen_benchmark_summary.py`).
+The tables below are delimited by `<!-- BEGIN GENERATED: … -->` markers: `--check`
+compares them with the reports and fails on drift, `--update-doc` rewrites them.
 
 #### 7.2.2 Budget audit — Phase A contract and reference thresholds
 
@@ -937,6 +965,7 @@ passes are `NOT_APPLICABLE` for conformance and are compared with the reference
 thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
 `NOT_APPLICABLE` / `NOT_MEASURED` are used as defined in §0.
 
+<!-- BEGIN GENERATED: contract -->
 | Metric | Soft / hard | P1 | P2 | P3 | P5 | P6 |
 | --- | --- | --- | --- | --- | --- | --- |
 | gpu_avg | 1.5 / 1.85 | 1.499 PASS | 1.468 PASS | 1.459 PASS | 0.932 PASS | 0.793 PASS |
@@ -949,6 +978,8 @@ thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
 | frames_over_33 | — / 2 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
 | staging_failures | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
 | pool_rejected | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
+<!-- END GENERATED: contract -->
+
 
 - **GPU is back inside both caps in the contract regime**, on all three seeds: worst
   average 1.499 ms against 1.85 and worst p95 1.825 ms against 2.75. The historical
@@ -963,6 +994,7 @@ thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
 
 Outside the contract, the same budgets are quoted only as reference thresholds:
 
+<!-- BEGIN GENERATED: reference -->
 | Metric | Soft / hard | P4 | P7 | P8 | P9 | P10 | P11 | P12 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | gpu_avg | 1.5 / 1.85 | 2.135 | 2.111 | 2.116 | 1.367 | 3.095 | 1.146 | 0.897 |
@@ -975,10 +1007,13 @@ Outside the contract, the same budgets are quoted only as reference thresholds:
 | frames_over_33 | — / 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | staging_failures | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | pool_rejected | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+<!-- END GENERATED: reference -->
+
 
 Every reference-threshold exceedance outside the contract, listed rather than
 summarised:
 
+<!-- BEGIN GENERATED: gaps -->
 - P4 `gpu_avg` = 2.13532 > hard cap 1.85
 - P4 `gpu_p95` = 3.21722 > hard cap 2.75
 - P4 `arena_peak_mb` = 1166.35 > hard cap 400
@@ -993,6 +1028,8 @@ summarised:
 - P10 `frame_p95` = 9.7771 > hard cap 9
 - P10 `arena_peak_mb` = 1818.26 > hard cap 400
 - P11 `arena_peak_mb` = 341.49 > soft cap 300
+<!-- END GENERATED: gaps -->
+
 
 Each of these carries `NOT_APPLICABLE` as a *contract* verdict: a 60 s run with a 30 s
 warmup, an initial-load window or a view-1024 scenario is not the Phase A protocol, so
@@ -1024,25 +1061,35 @@ renderer item — stay with the maintainer (§10.3, §10.4, issue
 
 **LOD activity is real and measured; LOD effectiveness is not.** An earlier draft
 claimed that no LOD job ran in any pass. That was false: it read the short passes only.
-The raw reports show LOD meshing in five of the twelve passes:
+The table below is generated from the twelve reports: five passes mesh LOD, the
+other seven never drain the stream queue far enough to reach the 384-block threshold:
 
-| Pass | Seed | Scenario | MeshLOD jobs | avg ms/job | Worker total ms | `mesh.LOD` stage total ms | Share of worker time |
+<!-- BEGIN GENERATED: lod -->
+| Pass | Seed | Scenario | MeshLOD jobs | avg ms/job | Worker total ms | mesh.LOD stage total ms | Share of worker time |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 7 | 42 | settled | 16,707 | 0.0190447 | 318.180 | 273.070 | 0.57 % |
-| 8 | 42 | settled | 16,593 | 0.0190500 | 316.096 | 270.206 | 0.57 % |
-| 10 | 42 | dynamic 1024 | 13,243 | 0.0209197 | 277.039 | 240.323 | 0.34 % |
-| 11 | 1337 | settled | 30,615 | 0.0144199 | 441.465 | 372.446 | 1.20 % |
-| 12 | 863251 | settled | 40,883 | 0.0141773 | 579.611 | 488.512 | 1.55 % |
-| **total** | | | **118,041** | | **1,932.391** | | |
+| 1 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
+| 2 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
+| 3 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
+| 4 | 42 | dynamic 1024 switch | 0 | — | — | — | — |
+| 5 | 1337 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
+| 6 | 863251 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
+| 7 | 42 | settled (60 s, 30 s warmup) | 16,707 | 0.0190447 | 318.180 | 273.070 | 0.57 % |
+| 8 | 42 | settled (60 s, 30 s warmup) | 16,593 | 0.0190500 | 316.096 | 270.206 | 0.57 % |
+| 9 | 42 | initial load (15 s, 0 s warmup) | 0 | — | — | — | — |
+| 10 | 42 | dynamic 1024 switch | 13,243 | 0.0209197 | 277.039 | 240.323 | 0.34 % |
+| 11 | 1337 | settled (60 s, 30 s warmup) | 30,615 | 0.0144199 | 441.465 | 372.446 | 1.20 % |
+| 12 | 863251 | settled (60 s, 30 s warmup) | 40,883 | 0.0141773 | 579.611 | 488.512 | 1.55 % |
+| **total** |  |  | **118,041** | — | **1932.391** | — | — |
+<!-- END GENERATED: lod -->
 
 Passes 1–6 and 9 ran no LOD job. The mechanism is in the bridge, not in the campaign:
 `RenderWorldBridge` builds a LOD mesh only for a chunk whose squared distance exceeds
 `(2 × settings.minRenderDistance)²`, i.e. beyond **384 blocks** with the engine's
 `minRenderDistance = 192` (`src/Renderer/RenderWorldBridge.cpp:503`, `Engine.cpp:140`).
 The contract passes end with ~1,500 loads still pending, so the far ring never reaches
-`GENERATED` and is never meshed; the settled passes drain the queue (`Queue last … = 0`)
-and mesh it. The LOD jobs therefore appear exactly where the queue evidence says they
-should.
+`GENERATED` and is never meshed; the settled passes nearly drain it (`Queue last` load =
+0 for passes 7 and 8, 10 for pass 11, 2 for pass 12) and mesh what is left. The LOD jobs
+therefore appear exactly where the queue evidence says they should.
 
 | Element | Status | Basis |
 | --- | --- | --- |
@@ -1051,7 +1098,7 @@ should.
 | Triangle reduction actually achieved by LOD | `NOT_MEASURED` | no per-LOD-job triangle counter |
 | Isolated GPU impact of LOD | `NOT_MEASURED` | no A/B run with LOD disabled |
 | Visual quality of LOD transitions | `NOT_MEASURED` | no capture of a LOD boundary |
-| Complete multi-distance / LOD validation | `PARTIALLY_COVERED` | one dynamic 512 → 1024 switch, no static distance runs, no LOD efficiency metric |
+| Complete multi-distance / LOD validation | `PARTIALLY_COVERED` | one dynamic 512 → 1024 switch; 512 only as the engine default, never pinned; no 256 or static 1024 run; no LOD efficiency metric |
 
 LOD activity is **not** LOD efficiency: each job is cheap (0.014–0.021 ms) and the whole
 LOD path accounts for 0.3–1.6 % of the reported worker time, but the triangle saving
@@ -1065,20 +1112,23 @@ the measured window: `WorkloadTelemetry` adds each sample (`data.opaqueVertices 
 s.opaqueVertices`, `src/Core/WorkloadTelemetry.hpp`). They measure how much geometry the
 run *generated*, never what is resident or what a frame submitted.
 
+<!-- BEGIN GENERATED: geometry -->
 | Pass | Seed | opaqueVertices (cumul.) | opaqueIndices | waterVertices | waterIndices | opaque vertices / measured second |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 42 | 72,020,072 | 109,555,860 | 286,732 | 430,098 | 4,801,338 |
-| 2 | 42 | 72,223,716 | 109,897,914 | 288,548 | 432,822 | 4,814,914 |
-| 3 | 42 | 73,405,396 | 111,674,058 | 292,400 | 438,600 | 4,893,693 |
-| 4 | 42 | 57,871,472 | 88,045,044 | 226,180 | 339,270 | 3,858,098 |
-| 5 | 1337 | 24,884,968 | 38,845,740 | 181,280 | 271,920 | 1,658,998 |
-| 6 | 863251 | 23,725,308 | 37,125,054 | 208,324 | 312,486 | 1,581,687 |
-| 7 | 42 | 122,854,348 | 187,209,018 | 545,160 | 817,740 | 2,047,572 |
-| 8 | 42 | 122,752,732 | 187,056,882 | 536,100 | 804,150 | 2,045,879 |
-| 9 | 42 | 75,972,040 | 115,635,348 | 298,868 | 448,302 | 5,064,803 |
-| 10 | 42 | 110,612,580 | 168,112,242 | 491,244 | 736,866 | 1,843,543 |
-| 11 | 1337 | 29,120,844 | 45,498,234 | 29,244,904 | 43,867,356 | 485,347 |
+| 1 | 42 | 72,020,072 | 109,555,860 | 286,732 | 430,098 | 4,800,666 |
+| 2 | 42 | 72,223,716 | 109,897,914 | 288,548 | 432,822 | 4,813,887 |
+| 3 | 42 | 73,405,396 | 111,674,058 | 292,400 | 438,600 | 4,893,367 |
+| 4 | 42 | 57,871,472 | 88,045,044 | 226,180 | 339,270 | 3,857,275 |
+| 5 | 1337 | 24,884,968 | 38,845,740 | 181,280 | 271,920 | 1,658,766 |
+| 6 | 863251 | 23,725,308 | 37,125,054 | 208,324 | 312,486 | 1,581,592 |
+| 7 | 42 | 122,854,348 | 187,209,018 | 545,160 | 817,740 | 2,047,497 |
+| 8 | 42 | 122,752,732 | 187,056,882 | 536,100 | 804,150 | 2,045,814 |
+| 9 | 42 | 75,972,040 | 115,635,348 | 298,868 | 448,302 | 5,064,769 |
+| 10 | 42 | 110,612,580 | 168,112,242 | 491,244 | 736,866 | 1,843,454 |
+| 11 | 1337 | 29,120,844 | 45,498,234 | 29,244,904 | 43,867,356 | 485,334 |
 | 12 | 863251 | 30,542,068 | 47,962,098 | 38,914,724 | 58,372,086 | 509,034 |
+<!-- END GENERATED: geometry -->
+
 
 - The **per-second** column is the only normalisation published here: the reports carry
   no per-job-type split for the geometry counters, so a per-mesh-job ratio cannot be
@@ -1127,8 +1177,10 @@ Reproduction of every pass:
 | 12 | `ft_vox --seed 863251 --benchmark 60 --benchmark-warmup 30` |
 
 `--benchmark-view-switch <blocks>` is the only flag that changes the view distance: it
-applies at 25 % of the measured window and there is **no** `--view-distance` flag, so no
-static 256, 512 or 1024 run can be produced without an engine change (§10.3, #374).
+applies at 25 % of the measured window. There is **no** `--view-distance` flag, so the
+512-block distance every pass starts at is the engine default rather than a documented
+setting, and no other static distance (256, 1024) can be selected at all — that needs an
+engine change (§10.3, #374).
 `--benchmark-warmup` cannot exceed `--benchmark`; pass 10 therefore uses the 2 s default
 warmup rather than 30 s.
 
@@ -1325,7 +1377,7 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 | Deferral | Status | Evidence / gap |
 | --- | --- | --- |
 | Standalone v8 vs v9 mesh throughput and vertex/index buffers on dense forest windows | **partially covered** | No v8/v9 binary exists in the tree any more; the *absolute* v11 cost is measured instead: MeshBuild 1.93–2.06 ms/job in the contract regime and 4.80–4.89 M cumulative opaque vertices per measured second on seed 42 vs 1.58–1.66 M on 1337 and 863251 (§7.2.1, §7.2.3). A true v8-vs-v9 replay needs both historical commits rebuilt and is **not reproducible from the current tree** — recorded, not inferred. **No replay is proposed**: v9 is two versions behind the released generator, so the absolute v11 number is the one that can inform a decision; rebuilding the pair would cost a full harness run for a comparison that no longer gates anything. |
-| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) and only the 512 static distance are measurable: there is no `--view-distance` flag, so static 256 and static 1024 runs would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, queue drained): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
+| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) is measurable, and 512 is only available as the engine default: there is no `--view-distance` flag, so pinning 512 explicitly and running 256 or 1024 statically would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, queue drained): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
 | Full cross-version comparative visual calibration across the integrated biome suites | **partially covered** | The v11 recapture (§6.1) gives the integrated suites on the final generator; the cross-version comparison exists only as the historical galleries, labelled by landscape type, and needs the human pass (§6.2) to be scored. |
 
 ### 10.4 Decision requested from the maintainer

@@ -122,6 +122,92 @@ class ParseTests(unittest.TestCase):
         self.assertGreater(reports[10]["arena_peak_mb"], 1800.0)
 
 
+class IdentityTests(unittest.TestCase):
+    """The registry must not be trusted over the report's own metadata."""
+
+    def _parse_as(self, source: str, stem: str, mutate=None) -> bs.PassReport:
+        with tempfile.TemporaryDirectory() as tmp:
+            text = (REPORTS / f"{source}.txt").read_text(encoding="utf-8")
+            if mutate:
+                text = mutate(text)
+            target = Path(tmp) / f"{stem}.txt"
+            target.write_text(text, encoding="utf-8")
+            return bs.parse_report(target)
+
+    def test_metadata_matches_the_registry(self) -> None:
+        reports = {r.pass_id: r for r in load()}
+        self.assertEqual(reports[1].revision, "658f948f3b70")
+        self.assertAlmostEqual(reports[1].measured_s, 15.0021, places=4)
+        self.assertAlmostEqual(reports[12].measured_s, 60.0, places=4)
+        self.assertIsNone(reports[1].view_switch_blocks)
+        self.assertEqual(reports[4].view_switch_blocks, 1024)
+        self.assertEqual(reports[10].view_switch_blocks, 1024)
+
+    def test_scenario_is_derived_from_content(self) -> None:
+        self.assertEqual(bs.derive_scenario(15, 2, None), bs.CONTRACT)
+        self.assertEqual(bs.derive_scenario(15, 0, None), bs.INITIAL_LOAD)
+        self.assertEqual(bs.derive_scenario(60, 30, None), bs.EXTENDED)
+        self.assertEqual(bs.derive_scenario(15, 2, 1024), bs.SWITCH_1024)
+
+    def test_settled_report_under_a_contract_name_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass7_seed42_settled_512", "pass1_seed42_first_process")
+
+    def test_contract_report_under_a_settled_name_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass7_seed42_settled_512")
+
+    def test_wrong_seed_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("Seed: 42  Duration", "Seed: 43  Duration"))
+
+    def test_wrong_duration_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("Duration: 15s", "Duration: 60s"))
+
+    def test_missing_view_switch_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass4_seed42_view_switch_1024", "pass4_seed42_view_switch_1024",
+                           lambda t: chr(10).join(l for l in t.splitlines()
+                                                 if "View switch" not in l))
+
+    def test_unexpected_view_switch_is_rejected(self) -> None:
+        def add_switch(text: str) -> str:
+            lines = text.splitlines()
+            out = []
+            for line in lines:
+                out.append(line)
+                if line.startswith("Viewport: "):
+                    out.append("  View switch -> 1024 blocks at 25% of measurement")
+            return chr(10).join(out)
+
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass2_seed42_warm", "pass2_seed42_warm", add_switch)
+
+    def test_wrong_viewport_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("Viewport: 1920x1080", "Viewport: 1280x720"))
+
+    def test_wrong_present_mode_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("PresentMode: IMMEDIATE", "PresentMode: FIFO"))
+
+    def test_unknown_revision_is_rejected(self) -> None:
+        with self.assertRaises(bs.ReportError):
+            self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
+                           lambda t: t.replace("Revision: 658f948f3b70", "Revision: 0000000"))
+
+    def test_measured_duration_drives_the_normalisation(self) -> None:
+        report = load()[0]
+        table = bs.table_geometry([report])
+        expected = f"{int(report['opaque_vertices'] / report.measured_s):,}".replace(",", ",")
+        self.assertIn(expected, table)
+
+
 class BudgetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.reports = {r.pass_id: r for r in load()}
@@ -165,11 +251,12 @@ class BudgetTests(unittest.TestCase):
 
     def test_gap_list_covers_every_non_protocol_overrun(self) -> None:
         gaps = bs.table_reference_gaps(load())
-        for expected in ("P7 gpu_avg", "P8 gpu_avg", "P10 gpu_avg", "P4 arena_peak_mb",
-                         "P7 arena_peak_mb", "P10 frame_p95", "P11 arena_peak_mb"):
+        for expected in ("P7 `gpu_avg`", "P8 `gpu_avg`", "P10 `gpu_avg`",
+                         "P4 `arena_peak_mb`", "P7 `arena_peak_mb`", "P10 `frame_p95`",
+                         "P11 `arena_peak_mb`"):
             self.assertIn(expected, gaps)
-        self.assertNotIn("P1 gpu_avg", gaps)
-        self.assertNotIn("P5 arena_peak_mb", gaps)
+        self.assertNotIn("P1 `gpu_avg`", gaps)
+        self.assertNotIn("P5 `arena_peak_mb`", gaps)
 
 
 class LodTests(unittest.TestCase):
@@ -210,6 +297,63 @@ class GeometryTests(unittest.TestCase):
         table = bs.table_geometry(load())
         self.assertIn("opaque vertices / measured second", table)
         self.assertEqual(table.count("\n"), 13)  # header + separator + 12 rows
+
+
+class DocumentTests(unittest.TestCase):
+    """The published tables must be the generated ones, not a transcription."""
+
+    def setUp(self) -> None:
+        self.reports = load()
+        self.doc = bs.DOC_PATH
+        self.assertTrue(self.doc.exists(), "the published report must exist")
+
+    def _copy(self, tmp: str, mutate=None) -> Path:
+        target = Path(tmp) / "report.md"
+        text = self.doc.read_text(encoding="utf-8")
+        target.write_text(mutate(text) if mutate else text, encoding="utf-8")
+        return target
+
+    def test_published_report_matches_the_reports(self) -> None:
+        self.assertEqual(bs.verify_document(self.reports, self.doc), [])
+
+    def test_every_block_is_marked(self) -> None:
+        text = self.doc.read_text(encoding="utf-8")
+        for name in bs.TABLES:
+            self.assertIn(bs.BLOCK_BEGIN.format(name=name), text)
+            self.assertIn(bs.BLOCK_END.format(name=name), text)
+
+    def test_perturbed_table_is_detected(self) -> None:
+        def corrupt(text: str) -> str:
+            begin = bs.BLOCK_BEGIN.format(name="passes")
+            start = text.index(begin) + len(begin)
+            stop = text.index(bs.BLOCK_END.format(name="passes"))
+            return text[:start] + chr(10) + "| 1 | 42 | wrong | 9.999 / 9.999 |" + text[stop:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = bs.verify_document(self.reports, self._copy(tmp, corrupt))
+        self.assertTrue(problems)
+        self.assertIn("passes", problems[0])
+
+    def test_missing_marker_is_reported(self) -> None:
+        def drop(text: str) -> str:
+            return text.replace(bs.BLOCK_END.format(name="lod"), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = bs.verify_document(self.reports, self._copy(tmp, drop))
+        self.assertTrue(any("lod" in p for p in problems))
+
+    def test_update_document_restores_a_perturbed_block(self) -> None:
+        def corrupt(text: str) -> str:
+            begin = bs.BLOCK_BEGIN.format(name="geometry")
+            start = text.index(begin) + len(begin)
+            stop = text.index(bs.BLOCK_END.format(name="geometry"))
+            return text[:start] + chr(10) + "stale table" + text[stop:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._copy(tmp, corrupt)
+            updated = bs.update_document(self.reports, target)
+            self.assertIn("geometry", updated)
+            self.assertEqual(bs.verify_document(self.reports, target), [])
 
 
 class CliTests(unittest.TestCase):

@@ -87,7 +87,7 @@ what the audit tool reads.
 | Triangle reduction achieved by LOD | **not measured** | no per-job triangle counter in the reports |
 | Isolated GPU impact of LOD | **not measured** | no A/B run with LOD disabled |
 | Visual quality of LOD transitions | **not measured** | no capture of a LOD boundary |
-| Static 256 / 512 / 1024 distances | **not measurable** | no `--view-distance` flag |
+| Static 256 / 512 / 1024 distances | **not measurable** | 512 is only the engine default and cannot be pinned; no `--view-distance` flag, so 256 and static 1024 would need an engine change |
 | Resident vs submitted geometry | **not measured** | the `mesh.*` counters are cumulative over the window, not resident or per-frame |
 
 Budget verdicts follow the Phase A protocol: only the contract passes (`--benchmark 15`,
@@ -101,6 +101,8 @@ derogation is granted.
 Every pass is a **separate process**. The repeats (`pass2`, `pass3`, `pass8`) are
 therefore *subsequent process runs*, not warm caches: only the OS page cache and the
 GPU driver's shader cache persist between them. The generator's own caches never carry
-over, and the in-process warmup is the only thing that settles the stream queue — which
-is why the settled passes drain it to zero and the 15 s contract passes end with
-~1,500 pending loads.
+over, and the in-process warmup is the only thing that settles the stream queue. The
+settled passes end with 0–10 pending loads (0, 0, 10 and 2 for passes 7, 8, 11 and 12),
+the 15 s contract passes end with 827–1,583, and the 60 s switch pass reaches 0 after
+its switch — a drained queue at the end is necessary, not sufficient, evidence of a
+steady window.

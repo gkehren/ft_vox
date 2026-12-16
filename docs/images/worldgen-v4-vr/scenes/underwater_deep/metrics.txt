@@ -1,0 +1,5 @@
+mean_abs=0.188406 (max 0.0588235)
+rms=0.292582 (max 0.0980392)
+max_abs=0.870588
+hot_pixels=199242 ratio=0.864766 (max 0.1, threshold 20)
+verdict=FAIL
