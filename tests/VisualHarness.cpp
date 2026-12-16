@@ -9,6 +9,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 
@@ -231,8 +232,22 @@ void VisualHarness::remeshEditedChunks()
 	}
 }
 
+uint64_t VisualHarness::localBytes() const
+{
+	const auto allocator = m_context.getAllocator();
+	const VkPhysicalDeviceMemoryProperties *props = nullptr;
+	vmaGetMemoryProperties(allocator, &props);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < props->memoryHeapCount; ++i)
+		if (props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+			bytes += budgets[i].statistics.allocationBytes;
+	return bytes;
+}
+
 visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entities::MobRenderState> &mobs,
-											 const std::vector<ItemRenderState> &items)
+											 const std::vector<ItemRenderState> &items, double *recordMs)
 {
 	if (!m_rendererReady)
 		return {};
@@ -299,8 +314,14 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 
 	const VkClearColorValue clearColor{{0.38f, 0.58f, 0.92f, 1.0f}};
 	m_imm.submitAndWait([&](VkCommandBuffer cmd) {
+		const auto start = std::chrono::steady_clock::now();
 		m_renderer.recordFrameToImage(cmd, m_frameSlot, m_target.image, m_target.view, m_extent, m_drawList,
 									  m_shadowList, clearColor, {}, &m_gpu);
+		if (recordMs)
+		{
+			*recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			return; // Timing samples omit both test-only transfers.
+		}
 		// LDR composite readback.
 		cmdTransitionImageLayout(cmd, m_target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 								 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -333,6 +354,8 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 
 	m_gpu.markSubmitted(m_frameSlot);
 	m_gpu.onSlotReady(m_frameSlot);
+	if (recordMs)
+		return {};
 	auto scanNonFinite = [this](const AllocatedBuffer &buffer, size_t halfCount) {
 		vmaInvalidateAllocation(m_context.getAllocator(), buffer.allocation, 0, VK_WHOLE_SIZE);
 		auto *data = static_cast<const uint16_t *>(buffer.info.pMappedData);

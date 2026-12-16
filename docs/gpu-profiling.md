@@ -81,3 +81,6 @@ available for an end-to-end run.
 
 References: [Khronos timestamp sample](https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html)
 and [Vulkan queries specification](https://docs.vulkan.org/spec/latest/chapters/queries.html).
+
+See [Rendering V2](rendering-v2.md) for the opt-in fixed-camera capture
+matrix, per-pass percentiles and review budgets.

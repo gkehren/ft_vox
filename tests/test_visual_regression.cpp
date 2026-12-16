@@ -3932,11 +3932,144 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 	return failures == 0 ? 0 : 1;
 }
 
+// Opt-in only. Reuse the production fixtures without adding golden comparisons.
+int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
+						 const std::vector<std::string> &selection)
+{
+	const long validation = h.validationErrors();
+	auto scenes = buildSceneTable();
+	auto addView = [&](const char *name, int seed, glm::vec3 eye, float yaw, float pitch) {
+		SceneSpec &scene = scenes.emplace_back();
+		scene.name = name;
+		scene.seed = seed;
+		scene.time = 11.f;
+		scene.dayTime = 0.37f;
+		scene.areaRadiusChunks = 9;
+		scene.spot = [=](SceneRun &run) {
+			run.harness.camera().setPosition(eye);
+			run.harness.camera().setYawPitch(yaw, pitch);
+		};
+	};
+	addView("meadow", -54321, {400, 130, -468}, 90, -28);
+	addView("mountains", 1337, {6960, 221, -5240}, -135, -31);
+	addView("forest", -54321, {496, 116, -116}, 90, -30);
+	addView("dry", 202607, {864, 102, 92}, 90, -30);
+	addView("sky", 42, {0, 270, -24}, 35, 38);
+
+	addView("plains", 1337, {-1664, 111, -4128}, 110, -31);
+	// Keep the camera fixed and fail if v4's broad, low-relief plain drifts.
+	scenes.back().fixture = [](SceneRun &run) {
+		for (int z = -4144; z <= -4048; z += 16)
+			for (int x = -1712; x <= -1616; x += 16)
+			{
+				const auto sample = run.harness.terrain().getTerrainSample(x, z);
+				if (sample.biome != BIOME_PLAINS || std::abs(int(sample.postErosionHeight) - 79) > 6)
+					throw std::runtime_error("open plains fixture drifted");
+			}
+	};
+
+	const std::vector<std::string> matrix = {
+		"meadow", "mountains", "forest", "dry", "sky", "fog_frost_dawn", "sunset", "midnight",
+		"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
+		"cave_emissive", "plains"};
+	for (const auto &name : selection)
+		if (std::find(matrix.begin(), matrix.end(), name) == matrix.end())
+			throw std::runtime_error("unknown baseline scene " + name);
+
+	fs::create_directories(out);
+	std::ofstream csv;
+	csv.exceptions(std::ios::failbit | std::ios::badbit);
+	csv.open(out / "baseline.csv");
+	csv << "width,height,scene,tier,local_bytes,metric,n,p50,p95,p99\n";
+	for (const auto &name : matrix)
+	{
+		if (!selection.empty() && std::find(selection.begin(), selection.end(), name) == selection.end())
+			continue;
+		auto it = std::find_if(scenes.begin(), scenes.end(), [&](const auto &s) { return name == s.name; });
+		if (it == scenes.end())
+			throw std::runtime_error("missing scene " + name);
+		auto &scene = *it;
+		std::cout << "[baseline] " << name << std::endl;
+		h.beginScene(scene.seed);
+		SceneRun run{h, {}, false};
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().autoExposureEnabled = false;
+		h.post().underwater = scene.underwater;
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), scene.areaRadiusChunks);
+		if (scene.fixture)
+			scene.fixture(run);
+		if (run.worldEdited)
+			h.remeshEditedChunks();
+		const auto eye = h.camera().getPosition();
+		for (int tier = 0; tier < 4; ++tier)
+		{
+			h.post().applyPreset(static_cast<GraphicsQualityPreset>(tier));
+			h.post().autoExposureEnabled = false;
+			h.post().exposure = 1.25f;
+			h.post().underwater = scene.underwater;
+			h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+			const auto dir = out / name / std::to_string(tier);
+			fs::create_directories(dir);
+			for (int step = 0; step <= 8; ++step)
+			{
+				h.camera().setPosition(eye + glm::vec3(step / 16.f, 0, 0));
+				const float time = scene.time + step / 60.f;
+				const auto image = h.renderFrame(time, run.mobs, run.items);
+				if (!image.valid() || h.lastNonFiniteSamples() ||
+					!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+					throw std::runtime_error("invalid capture " + name);
+				if (step == 0 && image.pixels != h.renderFrame(time, run.mobs, run.items).pixels)
+					throw std::runtime_error("unstable still " + name);
+			}
+			h.camera().setPosition(eye);
+			std::array<std::vector<double>, kGpuPassCount + 1> samples;
+			for (int i = -30; i < 200; ++i)
+			{
+				const auto serial = h.gpuSample().serial;
+				double recordMs = 0;
+				h.renderFrame(scene.time, run.mobs, run.items, &recordMs);
+				const auto &gpu = h.gpuSample();
+				if (serial == gpu.serial || !gpu.present[size_t(GpuPass::Frame)])
+					throw std::runtime_error("missing GPU timestamps");
+				if (i < 0)
+					continue;
+				samples.back().push_back(recordMs);
+				for (size_t j = 0; j < kGpuPassCount; ++j)
+					if (gpu.present[j])
+						samples[j].push_back(gpu.ms[j]);
+			}
+			const auto bytes = h.localBytes();
+			for (size_t j = 0; j < samples.size(); ++j)
+			{
+				auto &v = samples[j];
+				if (v.empty())
+					continue;
+				std::sort(v.begin(), v.end());
+				csv << width << ',' << height << ',' << name << ',' << tier << ',' << bytes << ','
+					<< (j == kGpuPassCount ? "CPU Record" : kGpuPassNames[j]) << ',' << v.size();
+				for (size_t pct : {50u, 95u, 99u})
+					csv << ',' << v[(pct * v.size() + 99) / 100 - 1];
+				csv << '\n';
+			}
+			csv.flush();
+			if (h.validationErrors() != validation)
+				throw std::runtime_error("validation error in " + name);
+		}
+	}
+	return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
 	bool updateReferences = false;
+	bool renderingBaseline = false, ultrawide = false;
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
@@ -3953,7 +4086,11 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string arg = argv[i];
-		if (arg == "--water-audit")
+		if (arg == "--rendering-baseline")
+			renderingBaseline = true;
+		else if (arg == "--ultrawide")
+			ultrawide = true;
+		else if (arg == "--water-audit")
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
@@ -4020,8 +4157,11 @@ int main(int argc, char **argv)
 		smoke = false;
 
 	VisualHarness harness;
-	const bool hiResMode = waterAudit || panCapture;
-	if (!harness.initDevice(std::cout, hiResMode ? auditHeight * 16 / 9 : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
+	const bool hiResMode = waterAudit || panCapture || renderingBaseline;
+	if (renderingBaseline && ultrawide)
+		auditHeight = 1440;
+	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
+	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -4051,6 +4191,15 @@ int main(int argc, char **argv)
 				  << " Vulkan validation error(s) during renderer init\n";
 		harness.shutdown();
 		return 1;
+	}
+
+	if (renderingBaseline)
+	{
+		int result = 1;
+		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes); }
+		catch (const std::exception &e) { std::cerr << "rendering baseline failed: " << e.what() << "\n"; }
+		harness.shutdown();
+		return result;
 	}
 
 	if (waterAudit) {
