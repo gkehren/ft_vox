@@ -743,7 +743,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 	vkbar::cmdTransitionDepth(cmd, m_sceneDepth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 					VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-					VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+					VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
 	// HDR luminance metering + exposure adaptation (issue #140). Meters the
 	// raw scene HDR — before bloom/god-rays are added in composite — and
@@ -889,7 +889,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	// for the submersion blend, and the caustic quality tier from the preset
 	// (Low off / Medium simple / High normal-gated / Cinematic finer).
 	cpc.p6 = glm::vec4(settings.underwaterSurfaceY,
-					   static_cast<float>(static_cast<int>(settings.qualityPreset)), 0.f, 0.f);
+					   settings.underwaterCaustics ? static_cast<float>(settings.qualityPreset) : 0.f, 0.f, 0.f);
 	// Composite is timed as its own nested GpuPass inside Post (SSAO pattern)
 	// so the underwater/composite cost is measurable separately. Set order:
 	// frame set (FrameUBO) first, composite sources second.

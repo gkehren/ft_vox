@@ -260,8 +260,9 @@ public:
 	/// Draw list: GPU-ready + frustum-visible chunks.
 	void collectDrawList(std::vector<Chunk *> &out) const;
 
-	/// Shadow casters: GPU-ready chunks within shadowRadius (blocks, XZ).
-	void collectShadowList(std::vector<Chunk *> &out, const Camera &camera, float shadowRadius) const;
+	/// Shadow casters: GPU-ready chunks in the sunward receiver footprint.
+	void collectShadowList(std::vector<Chunk *> &out, const Camera &camera,
+						   const RenderSettings &settings, glm::vec3 lightDir) const;
 
 	bool deleteVoxel(const glm::vec3 &worldPos);
 	bool placeVoxel(const glm::vec3 &worldPos, TextureType type);

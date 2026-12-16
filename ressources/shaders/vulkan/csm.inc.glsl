@@ -112,8 +112,17 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
 // SHADOW amount (0.0 = fully lit, 1.0 = fully shadowed) — same semantics as
 // the legacy terrain ShadowCalculation. Cascade select + 0.12-gap blend band
 // at the top of cascades 0 and 1.
+// Limit both axial and lateral reach. A wide frustum at the last
+// split can otherwise receive from well beyond the caster budget.
+float receiverRange(vec3 worldPos, float viewDepth)
+{
+    return max(viewDepth, length(worldPos.xz - frame.viewPos.xz));
+}
+
 float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float viewDepth)
 {
+    float reach = receiverRange(worldPos, viewDepth);
+    if (frame.projection[3][3] == 1.0 || reach >= frame.cascadeSplits.z) return 0.0;
     float s0 = frame.cascadeSplits.x;
     float s1 = frame.cascadeSplits.y;
     float s2 = frame.cascadeSplits.z;
@@ -143,5 +152,5 @@ float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float v
             lit = mix(lit, litNext, w);
         }
     }
-    return 1.0 - lit;
+    return (1.0 - lit) * (1.0 - smoothstep(0.9 * s2, s2, reach));
 }

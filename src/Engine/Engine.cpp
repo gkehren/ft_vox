@@ -786,7 +786,7 @@ void Engine::tickStreaming(double dt)
 		{
 			PROFILE_SCOPE("CollectLists");
 			renderBridge->collectDrawList(drawList);
-			renderBridge->collectShadowList(shadowList, camera, renderSettings.shadowDistance);
+			renderBridge->collectShadowList(shadowList, camera, renderSettings, shaderParams.lightDirection);
 		}
 		uploadBudgetThisFrame = 0;
 		return;
@@ -898,7 +898,7 @@ void Engine::tickStreaming(double dt)
 		}
 		PROFILE_SCOPE("CollectLists");
 		renderBridge->collectDrawList(drawList);
-		renderBridge->collectShadowList(shadowList, camera, renderSettings.shadowDistance);
+		renderBridge->collectShadowList(shadowList, camera, renderSettings, shaderParams.lightDirection);
 	}
 
 	const double now = SDL_GetTicks() / 1000.0;

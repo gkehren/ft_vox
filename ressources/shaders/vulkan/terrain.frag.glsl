@@ -14,6 +14,7 @@ layout(location = 9) in float vViewDepth;
 layout(location = 10) in vec3 vWindOffset;
 
 #include "frame_ubo.inc.glsl"
+#include "depth.inc.glsl"
 #include "csm.inc.glsl"
 #include "sky_radiance.inc.glsl"
 #include "surface_ambient.inc.glsl"
@@ -139,6 +140,11 @@ void main()
     if (shadowDebugMode > 0)
     {
         float s0 = frame.cascadeSplits.x, s1 = frame.cascadeSplits.y, s2 = frame.cascadeSplits.z;
+        if (frame.projection[3][3] == 1.0 || receiverRange(vFragPos, vViewDepth) >= s2)
+        {
+            outColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
         int cascade = vViewDepth < s0 ? 0 : (vViewDepth < s1 ? 1 : 2);
         if (shadowDebugMode == 1)
         {
@@ -186,7 +192,7 @@ void main()
     vec3 lightTint = mix(vec3(1.06, 0.98, 0.88), vec3(1.12, 0.78, 0.48), sunsetFactor * 0.72);
     lightTint = mix(lightTint, vec3(0.55, 0.68, 1.0), nightFactor);
     float dayLightFactor = clamp(dayFactor + sunsetFactor * 0.3 + nightFactor * 0.20, 0.0, 1.0);
-    vec3 V = normalize(frame.viewPos.xyz - vFragPos);
+    vec3 V = towardEye(vFragPos, frame.viewPos.xyz, frame.view, frame.projection);
     vec3 shadingNormal = norm;
     if (resolved * surface.y > 0.001 && sunReach > 0.0)
         shadingNormal = detailNormal(norm, surfaceUV, resolved * surface.y, texel);

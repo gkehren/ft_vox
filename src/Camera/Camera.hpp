@@ -21,7 +21,10 @@ public:
 
 	glm::mat4 getViewMatrix() const;
 	glm::mat4 getProjectionMatrix(float screenWidth, float screenHeight, float farPlane) const;
+	// Position remains the streaming/gameplay anchor in overview mode.
 	glm::vec3 getPosition() const;
+	glm::vec3 renderEye() const;
+	glm::vec3 renderFront() const;
 	void setPosition(const glm::vec3 &pos) { position = pos; }
 	/// Set look orientation (degrees). Pitch clamped to ±89.
 	void setYawPitch(float newYaw, float newPitch);

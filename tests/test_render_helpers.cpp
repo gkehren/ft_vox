@@ -61,6 +61,109 @@ bool isFiniteMat(const glm::mat4 &m)
 int main()
 {
 	bool ok = true;
+	// RH_ZO round trips, including negative view depths in the overview.
+	for (const float aspect : {1.f, 16.f / 9.f, 21.f / 9.f, 641.f / 359.f})
+	{
+		const auto perspective = glm::perspective(glm::radians(80.f), aspect, 0.1f, 600.f);
+		for (const auto &proj : {perspective, glm::ortho(-8.f * aspect, 8.f * aspect, -8.f, 8.f, -500.f, 700.f)})
+		{
+			const auto inv = glm::inverse(proj);
+			for (float raw : {0.f, 0.25f, 0.99f, 0.999f})
+			{
+				const glm::vec2 uv(0.7f, 0.23f);
+				const auto v = screenspace::viewFromDepth(uv, raw, inv);
+				const auto clip = proj * glm::vec4(v, 1.f);
+				if (!(v.y > 0 && glm::length(screenspace::ndcToFramebufferUv(glm::vec2(clip) / clip.w) - uv) < 1e-5f &&
+					  std::abs(clip.z / clip.w - raw) < 1e-5f))
+					ok = fail("top-down UV/depth round trip");
+			}
+		}
+		const auto inv = glm::inverse(perspective);
+		for (float angle : {0.f, 0.3f, 1.1f, 2.4f})
+		{
+			const glm::vec2 dir(std::cos(angle), std::sin(angle));
+			const glm::vec2 uv(0.4f, 0.6f);
+			const auto pos = screenspace::viewFromDepth(uv, 0.98f, inv);
+			const auto delta = dir * glm::vec2(perspective[0][0], -perspective[1][1]) / (-2.f * pos.z);
+			if (glm::length(screenspace::viewFromDepth(uv + delta, 0.98f, inv) - pos - glm::vec3(dir, 0)) > 1e-4f)
+				ok = fail("SSAO projected unit slice must match view basis");
+		}
+		const glm::vec3 sun = glm::normalize(glm::vec3(1.f, 0.08f, 0.f));
+		const shadow::CasterFootprint footprint(sun, 280.f, 160.f, 16.f);
+		if (!footprint.contains({435, 0}) || footprint.contains({-350, 0}) || footprint.contains({500, 0}))
+			ok = fail("bounded low-sun extrusion");
+		for (float elevation : {0.08f, 10.f})
+		{
+			std::array<glm::mat4, shadow::kCascadeCount> matrices;
+			glm::vec4 splits;
+			const auto light = glm::normalize(glm::vec3(1.f, elevation, 0.f));
+			shadow::buildCascadeUBOFromFront({}, {0, 0, -1}, {0, 1, 0}, light, 0.1f, 280.f, aspect, 80.f,
+											matrices, splits);
+			for (int c = 0; c < shadow::kCascadeCount; ++c)
+			{
+				const float start = c ? splits[c - 1] : 0.1f;
+				const float overlap = splits[c] - (splits[c] - start) * shadow::kCascadeBlendFraction;
+				const glm::vec3 receiver(0, 0, -overlap);
+				for (int layer = c; layer <= c + 1 && layer < shadow::kCascadeCount; ++layer)
+				{
+					const auto a = matrices[layer] * glm::vec4(receiver, 1);
+					const auto b = matrices[layer] * glm::vec4(receiver + light * (elevation > 1.f ? 250.f : 155.f), 1);
+					if (!(b.z >= 0 && b.z < a.z && a.z <= 1 && std::abs(b.x) < 1 && std::abs(b.y) < 1))
+						ok = fail("overlap must contain receiver and sunward caster");
+				}
+			}
+		}
+
+		// Water at Z=-10 looking through a 4-tap filter at Z=-12.
+		// A single bad corner must invalidate either SSR or refraction.
+		const auto raw = [&](float distance) {
+			const auto p = perspective * glm::vec4(0.f, 0.f, -distance, 1.f);
+			return p.z / p.w;
+		};
+		const auto safe = [&](glm::vec4 taps) {
+			for (int i = 0; i < 4; ++i)
+			{
+				const float z = -screenspace::viewFromDepth({0.5f, 0.5f}, taps[i], inv).z;
+				if (taps[i] >= 1.f || z <= 10.02f || std::abs(z - 12.f) >= 0.35f)
+					return false;
+			}
+			return true;
+		};
+		if (!safe(glm::vec4(raw(12.f))))
+			ok = fail("continuous water footprint rejected");
+		for (int i = 0; i < 4; ++i)
+			for (float bad : {raw(9.f), raw(13.f), 1.f})
+			{
+				glm::vec4 taps(raw(12.f));
+				taps[i] = bad;
+				if (safe(taps))
+					ok = fail("water footprint accepted foreground, depth jump or clear");
+			}
+
+		const auto center = screenspace::viewFromDepth({0.5f, 0.5f}, raw(10.f), inv);
+		const auto right = screenspace::viewFromDepth({0.51f, 0.5f}, raw(10.f), inv) - center;
+		for (float slope : {-1.f, 1.f, 0.f})
+		{
+			const auto down = screenspace::viewFromDepth({0.5f, 0.51f}, raw(10.f - slope), inv) - center;
+			const auto normal = glm::cross(down, right);
+			if (!(normal.z > 0.f && (slope == 0.f ? normal.y == 0.f : normal.y * slope > 0.f)))
+				ok = fail("top-down depth derivatives mirrored");
+			const auto degenerate = glm::cross(down, glm::vec3(0.f));
+			const float area = glm::length(degenerate);
+			if ((area > 1e-12f ? degenerate.y / area : 0.f) != 0.f)
+				ok = fail("missing caustic neighbor must yield zero");
+		}
+	}
+	auto knee = [](float lum) {
+		const float x = std::clamp(lum - 1.f + 0.35f, 0.f, 0.7f);
+		return std::max(lum - 1.f, x * x / 1.4f);
+	};
+	for (int i = 1; i <= 1600; ++i)
+	{
+		const float step = knee(i * 0.001f) - knee((i - 1) * 0.001f);
+		if (!(step >= 0.f && step <= 0.00101f))
+			ok = fail("bloom knee must be continuous and monotone");
+	}
 
 	// --- Cascade splits: ordered near → far, cover span ---
 	{

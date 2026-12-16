@@ -39,7 +39,9 @@ void main()
     float rayReach = mix(0.18, 1.20, clamp(density / 3.0, 0.0, 1.0));
     float slowVariation = 0.5 + 0.5 * sin(time * 0.11 + sin(time * 0.037) * 2.0);
     float dramaticWindow = smoothstep(0.64, 0.94, slowVariation);
-    if (boostPreview)
+    if (!dynamicBoostEnabled)
+        dramaticWindow = 0.0;
+    else if (boostPreview)
         dramaticWindow = 1.0;
 
     float boost = dynamicBoostEnabled ? mix(1.0, dramaticBoost, dramaticWindow) : 1.0;

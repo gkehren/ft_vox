@@ -63,7 +63,8 @@ class MobRenderer
     size_t textureTexelBytes() const;
     /// Mip 0 payload of the same images — the pre-#160 single-level footprint.
     size_t textureMip0Bytes() const;
-    void prepare(uint32_t frame, const FrameUBO &, const std::vector<entities::MobRenderState> &);
+    void prepare(uint32_t frame, const FrameUBO &, const std::vector<entities::MobRenderState> &,
+                 bool directionalShadows = true);
     void record(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet, int cascade = -1);
     size_t visibleCount() const { return m_visible; }
 

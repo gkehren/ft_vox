@@ -13,6 +13,7 @@
 #include <Camera/Camera.hpp>
 #include <Engine/Profiler.hpp>
 #include <Renderer/Lighting.hpp>
+#include <Renderer/ShadowCascades.hpp>
 #include <Renderer/BiomeFog.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Vulkan/VkCommands.hpp>
@@ -1217,7 +1218,7 @@ void RenderWorldBridge::updateVisibility(const Camera &camera, int windowWidth, 
 	planes[1] = glm::row(clipMatrix, 3) - glm::row(clipMatrix, 0);
 	planes[2] = glm::row(clipMatrix, 3) + glm::row(clipMatrix, 1);
 	planes[3] = glm::row(clipMatrix, 3) - glm::row(clipMatrix, 1);
-	planes[4] = glm::row(clipMatrix, 3) + glm::row(clipMatrix, 2);
+	planes[4] = glm::row(clipMatrix, 2);
 	planes[5] = glm::row(clipMatrix, 3) - glm::row(clipMatrix, 2);
 
 	std::array<glm::vec3, 6> planeNormals;
@@ -1300,10 +1301,12 @@ void RenderWorldBridge::collectDrawList(std::vector<Chunk *> &out) const
 }
 
 void RenderWorldBridge::collectShadowList(std::vector<Chunk *> &out, const Camera &camera,
-									 float shadowRadius) const
+									 const RenderSettings &settings, glm::vec3 lightDir) const
 {
 	out.clear();
-	const float r2 = shadowRadius * shadowRadius;
+	if (camera.getMode() == CameraMode::ISOMETRIC)
+		return;
+	const shadow::CasterFootprint footprint(lightDir, settings.shadowCascadeFar, settings.shadowDistance, CHUNK_SIZE);
 	const glm::vec3 cam = camera.getPosition();
 	const float camOffsetX = cam.x - CHUNK_SIZE * 0.5f;
 	const float camOffsetZ = cam.z - CHUNK_SIZE * 0.5f;
@@ -1318,7 +1321,7 @@ void RenderWorldBridge::collectShadowList(std::vector<Chunk *> &out, const Camer
 		const glm::vec3 p = chunk->getPosition();
 		const float dx = p.x - camOffsetX;
 		const float dz = p.z - camOffsetZ;
-		if (dx * dx + dz * dz > r2)
+		if (!footprint.contains({dx, dz}))
 			continue;
 		out.push_back(chunk);
 	}

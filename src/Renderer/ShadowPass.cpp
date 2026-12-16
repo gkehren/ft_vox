@@ -171,7 +171,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 						const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-						MobRenderer *mobs, VkGpuProfiler *gpu)
+						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows)
 {
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
@@ -186,7 +186,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 	vkbar::cmdTransitionDepth(cmd, m_shadowMap.image, VK_IMAGE_LAYOUT_UNDEFINED,
 							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
 							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-							  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+							  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 							  static_cast<uint32_t>(kCascadeCount));
 
 	struct ShadowPC
@@ -223,6 +223,11 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		ShadowPC pc{};
 		pc.lightSpace = cascades[static_cast<size_t>(c)];
 		pc.time = time;
+		if (!directionalShadows)
+		{
+			endRendering(cmd);
+			continue;
+		}
 		vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPC), &pc);
 
 		std::array<glm::vec4, 6> planes{};
@@ -231,7 +236,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		planes[1] = glm::row(mat, 3) - glm::row(mat, 0);
 		planes[2] = glm::row(mat, 3) + glm::row(mat, 1);
 		planes[3] = glm::row(mat, 3) - glm::row(mat, 1);
-		planes[4] = glm::row(mat, 3) + glm::row(mat, 2);
+		planes[4] = glm::row(mat, 2);
 		planes[5] = glm::row(mat, 3) - glm::row(mat, 2);
 
 		std::array<glm::vec3, 6> planeNormals;
@@ -383,6 +388,6 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 	vkbar::cmdTransitionDepth(cmd, m_shadowMap.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
 							  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-							  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 							  static_cast<uint32_t>(kCascadeCount));
 }
