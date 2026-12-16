@@ -1268,7 +1268,22 @@ add_executable(ft_vox_visual_tests
     ${CMAKE_SOURCE_DIR}/src/Engine/Profiler.cpp
     ${CMAKE_SOURCE_DIR}/src/Camera/Camera.cpp)
 
+add_dependencies(ft_vox_visual_tests ft_vox_build_info)
+# Keep configuration-specific flags in a generated header, including the
+# evaluated options on this target (which differ from the game's).
+set(capture_flags "${CMAKE_CXX_FLAGS}")
+foreach(config IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    string(APPEND capture_flags " $<$<CONFIG:${config}>:${CMAKE_CXX_FLAGS_${config}}>")
+endforeach()
+file(GENERATE OUTPUT "${FT_VOX_GENERATED_DIR}/$<CONFIG>/CaptureBuild.inc" CONTENT "
+#define FT_CAPTURE_CONFIG \"$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>\"
+#define FT_CAPTURE_COMPILER \"${CMAKE_CXX_COMPILER_ID}\"
+#define FT_CAPTURE_COMPILER_VERSION \"${CMAKE_CXX_COMPILER_VERSION}\"
+#define FT_CAPTURE_FLAGS R\"flags(${capture_flags} $<JOIN:$<TARGET_PROPERTY:ft_vox_visual_tests,COMPILE_OPTIONS>, > IPO=$<BOOL:$<TARGET_PROPERTY:ft_vox_visual_tests,INTERPROCEDURAL_OPTIMIZATION>> ReleaseIPO=$<BOOL:$<TARGET_PROPERTY:ft_vox_visual_tests,INTERPROCEDURAL_OPTIMIZATION_RELEASE>>)flags\"
+")
 target_include_directories(ft_vox_visual_tests PRIVATE
+    ${FT_VOX_GENERATED_DIR}/$<CONFIG>
+    ${FT_VOX_GENERATED_DIR}
     ${CMAKE_SOURCE_DIR}/src
     ${Vulkan_INCLUDE_DIRS}
 )

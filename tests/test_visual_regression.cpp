@@ -20,6 +20,7 @@
 /// Run from the repository root so ./ressources/ resolves (ctest does).
 
 #include "VisualHarness.hpp"
+#include "RenderingCapture.hpp"
 #include "VisualImage.hpp"
 
 #include "Chunk/TerrainGenerator.hpp"
@@ -3932,11 +3933,272 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 	return failures == 0 ? 0 : 1;
 }
 
+void checkWorkload(const std::string &name, SceneRun &run)
+{
+	auto &h = run.harness;
+	const glm::ivec3 eye(glm::floor(h.camera().getPosition()));
+	const glm::ivec3 anchor(glm::floor(run.anchor));
+	const auto require = [&](bool ok, const char *why) {
+		if (!ok)
+			throw std::runtime_error(name + ": " + why);
+	};
+	WorldCollisionView world(h.world());
+	auto block = [&](glm::ivec3 pos) {
+		TextureType type = AIR;
+		require(world.sampleWithType(pos, &type).available, "unloaded fixture probe");
+		return type;
+	};
+	// Pin the results of historical location searches. Never chase a new
+	// search result when comparing renderer revisions.
+	if (name == "sunset") require(eye == glm::ivec3(2870, 82, 8), "backlit foliage moved");
+	if (name == "midnight") require(eye == glm::ivec3(2864, 84, 8), "night vista moved");
+	if (name == "fog_frost_dawn") require(eye == glm::ivec3(-7168, 101, 8), "snow column moved");
+	if (name == "water_shore") require(eye == glm::ivec3(11492, 74, 16), "shore moved");
+	if (name == "underwater_deep") require(eye == glm::ivec3(0, 56, 40), "ocean moved");
+	if (name == "water_cave_lava" || name == "cave_emissive")
+		require(anchor == glm::ivec3(136, 38, 8), "cave anchor moved");
+	if (name == "forest" || name == "meadow" || name == "mountains" || name == "dry")
+	{
+		int low = WORLD_HEIGHT, high = 0, dry = 0, canopy = 0, open = 0;
+		for (int z = -48; z <= 48; z += 6)
+			for (int x = -48; x <= 48; x += 6)
+			{
+				const auto sample = h.terrain().getTerrainSample(eye.x + x, eye.z + z);
+				const int y = int(sample.postErosionHeight);
+				low = std::min(low, y);
+				high = std::max(high, y);
+				if (sample.biome == BIOME_SAVANNA || sample.biome == BIOME_DESERT || sample.biome == BIOME_BADLANDS)
+					++dry;
+				bool leaves = false;
+				for (int dy = 3; dy <= 30; ++dy)
+				{
+					const auto t = block({eye.x + x, y + dy, eye.z + z});
+					leaves |= t == OAK_LEAVES || t == BIRCH_LEAVES || t == SPRUCE_LEAVES ||
+							  t == ACACIA_LEAVES || t == DARK_OAK_LEAVES || t == CHERRY_LEAVES;
+				}
+				canopy += leaves;
+				open += !leaves && (sample.biome == BIOME_PLAINS || sample.biome == BIOME_FLOWER_MEADOW);
+			}
+		std::cout << "terrain probes " << low << ".." << high << " dry=" << dry
+				  << " canopy=" << canopy << " prairie=" << open << std::endl;
+		if (name == "mountains") require(high >= 160 && high - low >= 40, "missing mountain relief");
+		if (name == "dry") require(dry >= 50, "missing dry region");
+		if (name == "forest") require(canopy >= 90, "sparse canopy");
+		if (name == "meadow") require(canopy >= 30 && open >= 60, "missing prairie or woodland edge");
+	}
+	else if (name == "underwater_deep")
+		require(world.waterSurfaceAbove(eye) >= float(eye.y + 6), "eye must be at least six blocks submerged");
+	else if (name == "water_shallow_top")
+		require(block({-9, 104, 0}) == WATER && block({-9, 102, 0}) == SAND &&
+				block({4, 99, 0}) == WATER, "shallow shelf or deep floor missing");
+	else if (name == "water_cave_lava")
+		require(block(anchor + glm::ivec3(-2, -3, -1)) == WATER &&
+				block(anchor + glm::ivec3(2, -3, 1)) == LAVA, "split water/lava floor missing");
+	else if (name == "cave_emissive")
+	{
+		for (int z = -4; z <= 4; z += 4)
+			for (int x = -4; x <= 4; x += 4)
+			{
+				bool roof = false;
+				for (int y = anchor.y + 5; y < WORLD_HEIGHT && !roof; ++y)
+					roof = world.sample({anchor.x + x, y, anchor.z + z}).solid;
+				require(roof, "cave open to sky");
+			}
+		require(block(anchor - glm::ivec3(0, 5, 0)) == LAVA, "missing central lava");
+	}
+	else if (name == "sky")
+		require(eye.y > WORLD_HEIGHT && h.camera().getPitch() > 35.f, "sky coverage lost");
+	else if (name == "sunset_open")
+	{
+		require(h.shader().dayTime == 0.77f && h.camera().getPitch() == 5.f, "missing sunset horizon");
+		for (int x = 0; x < 96; x += 2)
+			for (int z = -x; z <= x; z += 4)
+				require(block(eye + glm::ivec3(-x, 0, z)) == AIR, "blocked western horizon");
+	}
+	else if (name == "sunset" || name == "midnight")
+		require(h.shader().dayTime == (name == "sunset" ? 0.77f : 0.f), "wrong lighting phase");
+	// plains, river_lake, fog_frost_dawn and water_shore have preconditions
+	// in their existing fixture or deterministic location search.
+}
+
+const std::vector<std::string> renderingMatrix = {
+	"meadow", "mountains", "forest", "dry", "sky", "fog_frost_dawn", "sunset", "midnight",
+	"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
+	"cave_emissive", "plains", "sunset_open"};
+
+// Opt-in only. Reuse the production fixtures without adding golden comparisons.
+int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
+						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
+{
+	const long validation = h.validationErrors();
+	auto scenes = buildSceneTable();
+	auto addView = [&](const char *name, int seed, glm::vec3 eye, float yaw, float pitch) {
+		SceneSpec &scene = scenes.emplace_back();
+		scene.name = name;
+		scene.seed = seed;
+		scene.time = 11.f;
+		scene.dayTime = 0.37f;
+		scene.areaRadiusChunks = 9;
+		scene.spot = [=](SceneRun &run) {
+			run.harness.camera().setPosition(eye);
+			run.harness.camera().setYawPitch(yaw, pitch);
+		};
+	};
+	addView("meadow", -54321, {400, 130, -468}, 90, -28);
+	addView("mountains", 1337, {6960, 221, -5240}, -135, -31);
+	addView("forest", -54321, {496, 116, -116}, 90, -30);
+	addView("dry", 202607, {864, 102, 92}, 90, -30);
+	addView("sky", 42, {0, 270, -24}, 35, 38);
+
+	addView("sunset_open", 1337, {-1664, 150, -4128}, 180, 5);
+	scenes.back().dayTime = 0.77f;
+	scenes.back().time = 21.f;
+	addView("plains", 1337, {-1664, 111, -4128}, 110, -31);
+	// Keep the camera fixed and fail if v4's broad, low-relief plain drifts.
+	scenes.back().fixture = [](SceneRun &run) {
+		for (int z = -4144; z <= -4048; z += 16)
+			for (int x = -1712; x <= -1616; x += 16)
+			{
+				const auto sample = run.harness.terrain().getTerrainSample(x, z);
+				if (sample.biome != BIOME_PLAINS || std::abs(int(sample.postErosionHeight) - 79) > 6)
+					throw std::runtime_error("open plains fixture drifted");
+			}
+	};
+
+	fs::create_directories(out);
+	std::ofstream manifest;
+	manifest.exceptions(std::ios::failbit | std::ios::badbit);
+	manifest.open(out / "baseline_manifest.json", std::ios::binary);
+	capture::start(manifest, h, width, height, reverse, saveImages, !selection.empty());
+	bool firstView = true;
+	std::ofstream csv;
+	csv.exceptions(std::ios::failbit | std::ios::badbit);
+	csv.open(out / "baseline.csv", std::ios::binary);
+	csv << "width,height,scene,tier,local_bytes,metric,n,p50,p95,p99\n";
+	for (const auto &name : renderingMatrix)
+	{
+		if (!selection.empty() && std::find(selection.begin(), selection.end(), name) == selection.end())
+			continue;
+		auto it = std::find_if(scenes.begin(), scenes.end(), [&](const auto &s) { return name == s.name; });
+		if (it == scenes.end())
+			throw std::runtime_error("missing scene " + name);
+		auto &scene = *it;
+		std::cout << "[baseline] " << name << std::endl;
+		h.beginScene(scene.seed);
+		SceneRun run{h, {}, false};
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().autoExposureEnabled = false;
+		h.post().underwater = scene.underwater;
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		try
+		{
+			scene.spot(run);
+			h.buildArea(h.camera().getPosition(), scene.areaRadiusChunks);
+			if (scene.fixture)
+				scene.fixture(run);
+			if (run.worldEdited)
+				h.remeshEditedChunks();
+		}
+		catch (const std::exception &e)
+		{
+			throw std::runtime_error(name + ": " + e.what());
+		}
+		checkWorkload(name, run);
+		const auto source = h.fixtureChecksum();
+		const auto eye = h.camera().getPosition();
+		for (int index = 0; index < 4; ++index)
+		{
+			const int tier = reverse ? 3 - index : index;
+			const auto label = name + " tier " + std::to_string(tier);
+			h.post().applyPreset(static_cast<GraphicsQualityPreset>(tier));
+			h.post().autoExposureEnabled = false;
+			h.post().exposure = 1.25f;
+			h.post().underwater = scene.underwater;
+			h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+			const auto dir = out / name / std::to_string(tier);
+			if (saveImages)
+				fs::create_directories(dir);
+			for (int step = 0; step <= 8; ++step)
+			{
+				h.camera().setPosition(eye + glm::vec3(step / 16.f, 0, 0));
+				const float time = scene.time + step / 60.f;
+				const auto image = h.renderFrame(time, run.mobs, run.items);
+				if (!image.valid() || h.lastNonFiniteSamples() || image.width != width || image.height != height)
+					throw std::runtime_error("invalid capture " + label);
+				if ((name == "water_shore" || name == "river_lake" || name == "water_shallow_top" ||
+					 name == "water_cave_lava") && !h.eligibleWaterDraws())
+					throw std::runtime_error("missing eligible water commands in " + label);
+				if (name == "sky" && h.eligibleWaterDraws() != 0)
+					throw std::runtime_error("expected zero eligible water commands in " + label);
+				if (step == 0)
+				{
+					const auto repeated = h.renderFrame(time, run.mobs, run.items);
+					if (!repeated.valid() || h.lastNonFiniteSamples() ||
+						repeated.width != width || repeated.height != height)
+						throw std::runtime_error("invalid repeated capture " + label);
+					if (image.pixels != repeated.pixels)
+						throw std::runtime_error("unstable still " + label);
+				}
+				if (saveImages && !visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+					throw std::runtime_error("cannot save " + label);
+			}
+			h.camera().setPosition(eye);
+			std::array<std::vector<double>, kGpuPassCount + 1> samples;
+			for (int i = -capture::warmup; i < capture::samples; ++i)
+			{
+				const auto serial = h.gpuSample().serial;
+				double recordMs = 0;
+				h.renderFrame(scene.time, run.mobs, run.items, &recordMs);
+				const auto &gpu = h.gpuSample();
+				if (serial == gpu.serial || !gpu.present[size_t(GpuPass::Frame)])
+					throw std::runtime_error("missing GPU timestamps " + label);
+				if (i < 0)
+					continue;
+				samples.back().push_back(recordMs);
+				for (size_t j = 0; j < kGpuPassCount; ++j)
+					if (gpu.present[j])
+						samples[j].push_back(gpu.ms[j]);
+			}
+			if (!firstView)
+				manifest << ",\n";
+			firstView = false;
+			capture::view(manifest, h, name, scene.seed, scene.areaRadiusChunks, scene.time, tier, source);
+			const auto bytes = h.localBytes();
+			for (size_t j = 0; j < samples.size(); ++j)
+			{
+				auto &v = samples[j];
+				if (v.empty())
+					continue;
+				if (v.size() != capture::samples)
+					throw std::runtime_error("incomplete interval " + label);
+				std::sort(v.begin(), v.end());
+				csv << width << ',' << height << ',' << name << ',' << tier << ',' << bytes << ','
+					<< (j == kGpuPassCount ? "CPU Record" : kGpuPassNames[j]) << ',' << v.size();
+				for (size_t pct : {50u, 95u, 99u})
+					csv << ',' << v[(pct * v.size() + 99) / 100 - 1];
+				csv << '\n';
+			}
+			csv.flush();
+			if (h.validationErrors() != validation)
+				throw std::runtime_error("validation error in " + name);
+		}
+	}
+	csv.close();
+	manifest << "\n],\"csv_crc32\":" << capture::checksum(out / "baseline.csv") << "}\n";
+	manifest.close();
+	return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
 	bool updateReferences = false;
+	bool renderingBaseline = false, ultrawide = false;
+	bool reverse = false, saveImages = true, comparison = false, cameraOption = false;
 	bool waterAudit = false;
 	bool panCapture = false;
 	bool worldgenBaseline = false;
@@ -3953,7 +4215,31 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string arg = argv[i];
-		if (arg == "--water-audit")
+		if ((arg == "--out" || arg == "--scene" || arg == "--refs" || arg == "--camera-mode") &&
+			(i + 1 == argc || std::string(argv[i + 1]).starts_with("--")))
+		{
+			std::cerr << "missing value for " << arg << "\n";
+			return 1;
+		}
+		comparison |= arg == "--strict" || arg == "--smoke" || arg == "--refs" || arg == "--update-references";
+		cameraOption |= arg == "--camera-mode" || arg.starts_with("--worldgen-");
+		if (arg == "--help")
+		{
+			std::cout << "--rendering-baseline [--audit-1440 | --ultrawide] [--scene NAME ...] "
+						 "[--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "--water-audit | --capture-pan | --worldgen-baseline | --worldgen-exploration [--camera-mode fixed|adaptive]\n"
+						 "Regression: [--strict|--smoke] [--scene NAME] [--refs DIR] [--out DIR] [--update-references]\n";
+			return 0;
+		}
+		if (arg == "--reverse-presets")
+			reverse = true;
+		else if (arg == "--no-png")
+			saveImages = false;
+		else if (arg == "--rendering-baseline")
+			renderingBaseline = true;
+		else if (arg == "--ultrawide")
+			ultrawide = true;
+		else if (arg == "--water-audit")
 			waterAudit = true;
 		else if (arg == "--capture-pan")
 			panCapture = true;
@@ -4008,6 +4294,21 @@ int main(int argc, char **argv)
 		else
 			positional.push_back(arg);
 	}
+	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration;
+	if ((!renderingBaseline && (reverse || !saveImages || ultrawide)) ||
+		(renderingBaseline && (waterAudit || panCapture || worldgen || cameraOption || comparison ||
+							   !positional.empty() || (ultrawide && auditHeight == 1440))))
+	{
+		std::cerr << "incompatible --rendering-baseline options (see --help)\n";
+		return 1;
+	}
+	if (renderingBaseline)
+		for (const auto &name : onlyScenes)
+			if (std::find(renderingMatrix.begin(), renderingMatrix.end(), name) == renderingMatrix.end())
+			{
+				std::cerr << "unknown baseline scene " << name << "\n";
+				return 1;
+			}
 	// ctest passes <references-dir> <artifacts-dir> positionally.
 	if (positional.size() > 0)
 		refsDir = positional[0];
@@ -4020,8 +4321,11 @@ int main(int argc, char **argv)
 		smoke = false;
 
 	VisualHarness harness;
-	const bool hiResMode = waterAudit || panCapture;
-	if (!harness.initDevice(std::cout, hiResMode ? auditHeight * 16 / 9 : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
+	const bool hiResMode = waterAudit || panCapture || renderingBaseline;
+	if (renderingBaseline && ultrawide)
+		auditHeight = 1440;
+	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
+	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -4053,6 +4357,17 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (renderingBaseline)
+	{
+		int result = 1;
+		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes, reverse, saveImages); }
+		catch (const std::exception &e) { std::cerr << "rendering baseline failed: " << e.what() << "\n"; }
+		harness.shutdown();
+		if (harness.validationErrors() > baselineValidation)
+			return 1;
+		return result;
+	}
+
 	if (waterAudit) {
 		int result = 1;
 		try { result = runWaterAudit(harness, outDir); }
@@ -4069,7 +4384,7 @@ int main(int argc, char **argv)
 		return result;
 	}
 
-	if (worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration) {
+	if (worldgen) {
 		int result = 1;
 		try { result = runWorldgenBaselineCapture(harness, outDir, worldgenCameraMode, ecology, hydrology, geology, vegetation, landmarks, underground, exploration); }
 		catch (const std::exception &e) { std::cerr << "worldgen baseline capture failed: " << e.what() << "\n"; }

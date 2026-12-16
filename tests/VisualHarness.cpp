@@ -9,6 +9,9 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <miniz.h>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 
@@ -231,8 +234,88 @@ void VisualHarness::remeshEditedChunks()
 	}
 }
 
+ShaderParameters VisualHarness::effectiveShader() const
+{
+	auto shader = m_shader;
+	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
+	return shader;
+}
+
+uint64_t VisualHarness::eligibleWaterDraws() const
+{
+	// Mirror WaterPass::record before capacity truncation, using its actual input list.
+	uint64_t count = 0;
+	for (const auto *chunk : m_drawList)
+		if (chunk && chunk->hasRenderableWaterDraws())
+			count += chunk->getCachedWaterDrawCount();
+	return count;
+}
+
+uint32_t VisualHarness::fixtureChecksum() const
+{
+	// Hash the loaded CPU materials once after edits, in stable world order.
+	auto chunks = m_chunkManager->activeChunksSnapshot();
+	if (chunks.empty() || chunks.size() != m_world->chunkCount())
+		throw std::runtime_error("incomplete fixture residency");
+	std::sort(chunks.begin(), chunks.end(), [](const Chunk *a, const Chunk *b) {
+		const auto &p = a->getPosition();
+		const auto &q = b->getPosition();
+		return p.x == q.x ? p.z < q.z : p.x < q.x;
+	});
+	mz_ulong crc = 0;
+	for (const auto *chunk : chunks)
+	{
+		const auto *record = chunk->worldChunk();
+		if (!record || !record->hasVoxelStorage())
+			throw std::runtime_error("unavailable source voxels");
+		const glm::ivec3 pos(record->getPosition());
+		const auto key = std::to_string(pos.x) + "," + std::to_string(pos.z) + ":";
+		crc = mz_crc32(crc, reinterpret_cast<const unsigned char *>(key.data()), key.size());
+		static_assert(sizeof(Voxel) == 1);
+		const auto &cells = record->voxelStorage()->voxels;
+		crc = mz_crc32(crc, reinterpret_cast<const unsigned char *>(cells.data()), cells.size());
+	}
+	return uint32_t(crc);
+}
+
+VisualHarness::DrawWork VisualHarness::drawWork() const
+{
+	DrawWork work{};
+	work.shadowChunks = m_shadowList.size();
+	for (const auto *chunk : m_drawList)
+	{
+		if (!chunk)
+			continue;
+		if (chunk->hasRenderableOpaqueDraws())
+		{
+			++work.opaqueChunks;
+			work.opaqueDraws += chunk->getCachedOpaqueDrawCount();
+			for (uint32_t i = 0; i < chunk->getCachedOpaqueDrawCount(); ++i)
+				work.opaqueIndices += chunk->cachedOpaqueDraws()[i].cmd.indexCount;
+		}
+		if (chunk->hasRenderableWaterDraws())
+			for (uint32_t i = 0; i < chunk->getCachedWaterDrawCount(); ++i)
+				work.waterIndices += chunk->cachedWaterDraws()[i].cmd.indexCount;
+	}
+	return work;
+}
+
+uint64_t VisualHarness::localBytes() const
+{
+	const auto allocator = m_context.getAllocator();
+	const VkPhysicalDeviceMemoryProperties *props = nullptr;
+	vmaGetMemoryProperties(allocator, &props);
+	VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+	vmaGetHeapBudgets(allocator, budgets);
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < props->memoryHeapCount; ++i)
+		if (props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+			bytes += budgets[i].statistics.allocationBytes;
+	return bytes;
+}
+
 visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entities::MobRenderState> &mobs,
-											 const std::vector<ItemRenderState> &items)
+											 const std::vector<ItemRenderState> &items, double *recordMs)
 {
 	if (!m_rendererReady)
 		return {};
@@ -278,8 +361,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 		m_renderer.postSettings().underwaterSurfaceY =
 			world.waterSurfaceAbove(glm::ivec3(glm::floor(m_camera.getPosition())));
 	}
-	auto shader = m_shader;
-	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
+	const auto shader = effectiveShader();
 	m_renderer.updateFrameUBO(m_frameSlot, m_camera, static_cast<float>(m_extent.width),
 							  static_cast<float>(m_extent.height), farPlane, time, shader,
 							  m_renderSettings.shadowCascadeFar, underwater,
@@ -299,8 +381,14 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 
 	const VkClearColorValue clearColor{{0.38f, 0.58f, 0.92f, 1.0f}};
 	m_imm.submitAndWait([&](VkCommandBuffer cmd) {
+		const auto start = std::chrono::steady_clock::now();
 		m_renderer.recordFrameToImage(cmd, m_frameSlot, m_target.image, m_target.view, m_extent, m_drawList,
 									  m_shadowList, clearColor, {}, &m_gpu);
+		if (recordMs)
+		{
+			*recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			return; // Timing samples omit both test-only transfers.
+		}
 		// LDR composite readback.
 		cmdTransitionImageLayout(cmd, m_target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 								 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -333,6 +421,8 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 
 	m_gpu.markSubmitted(m_frameSlot);
 	m_gpu.onSlotReady(m_frameSlot);
+	if (recordMs)
+		return {};
 	auto scanNonFinite = [this](const AllocatedBuffer &buffer, size_t halfCount) {
 		vmaInvalidateAllocation(m_context.getAllocator(), buffer.allocation, 0, VK_WHOLE_SIZE);
 		auto *data = static_cast<const uint16_t *>(buffer.info.pMappedData);

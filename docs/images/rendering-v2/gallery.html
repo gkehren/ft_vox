@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rendering V2 · Phase A</title>
+<style>
+:root {color-scheme:dark;font:16px/1.5 system-ui;background:#111719;color:#ebf0ec}
+body {margin:2vw auto;width:95vw}
+header, nav {display:flex;align-items:center;gap:1em;flex-wrap:wrap}
+h1 {font-size:1.55rem}
+label {display:flex;align-items:center;gap:.5em}
+select,button {font:inherit;padding:.35em;border-radius:.35em}
+a {color:#cedeca}
+main {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,36rem),1fr));gap:1rem}
+main.single {display:block}
+figure {margin:0}
+figcaption {margin:1em 0 .4em;font-weight:600}
+img {width:100%;display:block}
+p,output {color:#b6c8c0}
+</style>
+<header><h1>Rendering V2 · Phase A</h1><a href="captures.csv">Capture index and SHA-256</a></header>
+<nav>
+<label>Scene <select id="scene"></select></label>
+<label>View <select id="view"><option>1080p · Presets</option><option>High · All resolutions</option>
+<option>High · Motion</option></select></label>
+<label>Frame <input id="frame" type="range" min="0" max="8" value="0"><output id="number"></output></label>
+<button id="play">Play slowly</button>
+</nav>
+<p>Extract the archive before opening this page. Select an image for native pixels.
+Motion advances 1/16 block and 1/60 s per frame. Use the slider for exact steps.</p>
+<main></main>
+<script>
+const $ = id => document.getElementById(id);
+const scene = $('scene'), view = $('view'), frame = $('frame'), play = $('play');
+const main = document.querySelector('main');
+const motion = 'forest mountains sky sunset sunset_open river_lake water_shallow_top underwater_deep cave_emissive'.split(' ');
+for (const name of 'meadow mountains forest dry sky fog_frost_dawn sunset sunset_open midnight water_shore river_lake water_cave_lava underwater_deep water_shallow_top cave_emissive plains'.split(' ')) {
+  scene.add(new Option(name.replaceAll('_',' '),name));
+}
+const tiers = ['Low','Medium','High','Cinematic'];
+function show(extent, tier, index) {
+  const path = [extent,scene.value,tier,index+'.png'].join('/');
+  const fig = document.createElement('figure');
+  const label = tiers[tier]+' · '+extent+' · Frame '+index;
+  fig.innerHTML = '<figcaption>'+label+'</figcaption><a href="'+path+'"><img src="'+path+'" alt="'+label+'"></a>';
+  main.append(fig);
+}
+function display() {
+  const moving = view.selectedIndex === 2;
+  main.classList.toggle('single',moving);
+  main.replaceChildren();
+  frame.disabled = play.disabled = !moving;
+  $('number').value = moving ? frame.value : '0';
+  if (moving) show('1920x1080',2,frame.value);
+  else if (view.selectedIndex === 1) {
+    for (const extent of ['1920x1080','2560x1440','3440x1440']) show(extent,2,0);
+  } else tiers.forEach((_,i)=>show('1920x1080',i,0));
+}
+let timer;
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  play.textContent = 'Play slowly';
+}
+function reset() {
+  stop();
+  frame.value = 0;
+  view.options[2].disabled = !motion.includes(scene.value);
+  if (view.options[2].disabled && view.selectedIndex === 2) view.selectedIndex = 0;
+  display();
+}
+play.onclick = () => {
+  if (timer) return stop();
+  play.textContent = 'Pause';
+  timer = setInterval(()=>{frame.value = (+frame.value+1)%9; display()},200);
+};
+frame.oninput = () => {stop(); display()};
+scene.onchange = view.onchange = reset;
+reset();
+</script>
+</html>

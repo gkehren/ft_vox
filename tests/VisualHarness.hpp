@@ -94,8 +94,23 @@ public:
 	/// Also copies the HDR scene target and counts non-finite fp16 samples.
 	/// `items` (issue #229) feeds the derived dropped-item renderer; unassigned
 	/// local light is resolved from the bridge exactly like the mob path.
+	/// A non-null recordMs times CPU recording and skips readback, returning an empty image.
 	visual::RgbaImage renderFrame(float time, const std::vector<entities::MobRenderState> &mobs,
-								  const std::vector<ItemRenderState> &items = {});
+								  const std::vector<ItemRenderState> &items = {}, double *recordMs = nullptr);
+
+	/// VMA allocation bytes in device-local heaps, including harness resources.
+	uint64_t localBytes() const;
+	uint64_t eligibleWaterDraws() const;
+	// Source identity is independent of culling and mesh representation.
+	uint32_t fixtureChecksum() const;
+	struct DrawWork
+	{
+		uint64_t opaqueChunks{}, opaqueDraws{}, opaqueIndices{}, waterIndices{}, shadowChunks{};
+	};
+	DrawWork drawWork() const;
+	const VkPhysicalDeviceProperties &deviceProperties() const { return m_context.getDeviceProperties(); }
+	VkFormat targetFormat() const { return m_targetFormat; }
+	ShaderParameters effectiveShader() const;
 	/// Frame-in-flight slot (0/1) used by the next renderFrame calls. The
 	/// runtime alternates slots every frame; tests can drive the same
 	/// alternation to exercise per-slot state handling.
