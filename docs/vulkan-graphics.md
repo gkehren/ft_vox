@@ -141,7 +141,7 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 |------|--------|--------|--------|
 | 0 | **preRecord** callback | mesh GPU buffers | `Engine` records `uploadPendingMeshes` + transfer→vertex barrier here, before draws |
 | 1 | **ShadowPass** | Cascaded depth array | Directional sun; leaf wind in shadow VS; per cascade, **`MobRenderer::record`** alpha-cuts mobs into the same depth attachment (`GpuPass::MobShadow0-2`) |
-| 2 | **OpaquePass** | HDR color + scene depth | Solid chunks (per-section `Chunk::collectOpaqueDraws` commands + indirect draws), then **`MobRenderer::record`** for passive mobs, then **`OverlayRenderer::record`** for highlight / borders / demo players — all inside the same dynamic-rendering scope |
+| 2 | **OpaquePass** | HDR color + indirect diffuse/visibility + scene depth | Solid chunks (per-section `Chunk::collectOpaqueDraws` commands + indirect draws), then **`MobRenderer::record`** for passive mobs, then **`OverlayRenderer::record`** for highlight / borders / demo players — all inside the same dynamic-rendering scope |
 | 3 | **WaterPass** | HDR (opaque write, no blending) | History color/depth for refraction; set2 scene samples |
 | 4 | **SkyPass** | HDR + god-ray source MRT, depth test | Procedural sky, sun/moon/stars/clouds |
 | 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → SSAO (half-res) → AO bilateral upsample → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
@@ -149,6 +149,7 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 | 7 | **Developer UI** callback | Swapchain (load) | Existing ImGui overlay after Game UI and any final encode. |
 
 See [Game UI renderer](game-ui-renderer.md) for composition, capture and resource lifetime.
+See [Material System V2](rendering-materials.md) for the surface radiance, SSAO and optical tag contracts.
 
 **Overlays are not a separate post-sky pass.** They run at the end of **OpaquePass** while HDR/depth are still the color/depth attachments (`OpaquePass.cpp`).
 
@@ -159,7 +160,7 @@ Typical world layout:
 | Set | Contents |
 |-----|----------|
 | **set0** | Frame UBO + **MaterialTable** UBO |
-| **set1** | Texture array + shadow map array + sampler(s) |
+| **set1** | Texture array + shadow map array + samplers + read-only surface detail buffer |
 | **set2** (water) | Scene history color + depth for refraction |
 
 Push constants carry cascade index / shadow time for the shadow path where needed.

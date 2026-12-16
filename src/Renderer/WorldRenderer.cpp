@@ -136,14 +136,16 @@ void WorldRenderer::createDescriptors()
 	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout0, nullptr, &m_setLayout0) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create set layout 0");
 
-	std::array<VkDescriptorSetLayoutBinding, 2> set1{};
+	std::array<VkDescriptorSetLayoutBinding, 3> set1{};
 	set1[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	set1[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+	set1[2] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	VkDescriptorSetLayoutCreateInfo layout1{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	layout1.bindingCount = static_cast<uint32_t>(set1.size());
 	layout1.pBindings = set1.data();
 	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout1, nullptr, &m_setLayout1) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create set layout 1");
+	layout1.bindingCount = 2; // The water history uses two sampler bindings.
 	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout1, nullptr, &m_setLayout2) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create set layout 2");
 
@@ -280,7 +282,8 @@ void WorldRenderer::writeSet1Descriptors()
 	shadowInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	shadowInfo.imageView = m_shadow.arrayView();
 	shadowInfo.sampler = m_shadow.sampler();
-	VkWriteDescriptorSet writes[2]{};
+	const VkDescriptorBufferInfo reliefInfo{m_textures.surfaceBuffer(), 0, VK_WHOLE_SIZE};
+	VkWriteDescriptorSet writes[3]{};
 	writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 	writes[0].dstSet = m_set1;
 	writes[0].dstBinding = 0;
@@ -290,7 +293,12 @@ void WorldRenderer::writeSet1Descriptors()
 	writes[1] = writes[0];
 	writes[1].dstBinding = 1;
 	writes[1].pImageInfo = &shadowInfo;
-	vkUpdateDescriptorSets(m_context->getDevice(), 2, writes, 0, nullptr);
+	writes[2] = writes[0];
+	writes[2].dstBinding = 2;
+	writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+	writes[2].pImageInfo = nullptr;
+	writes[2].pBufferInfo = &reliefInfo;
+	vkUpdateDescriptorSets(m_context->getDevice(), 3, writes, 0, nullptr);
 }
 
 void WorldRenderer::writeMaterialDescriptors()
@@ -337,6 +345,8 @@ TextureAtlasLoadReport WorldRenderer::reloadResourcePack(const std::string &reso
 	TextureManager replacement;
     const TextureAtlasLoadReport report = replacement.initialize(*m_context, *m_imm, resourcePackRoot);
     auto mobTextures = m_mobs.prepareTextures(*m_imm, resourcePackRoot);
+    // The synchronous graphics-queue uploads retire prior users before
+    // publishing the new atlas, surface buffer and mob descriptor sets.
     m_textures.swap(replacement);
     m_mobs.commitTextures(std::move(mobTextures));
 	writeSet1Descriptors();
@@ -461,6 +471,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.fogColor = glm::vec4(params.fogColor, params.automaticAtmosphere ? 1.f : 0.f);
 	ubo.fogParams = glm::vec4(params.fogStart, params.fogEnd, params.fogDensity, params.fogHeightFalloff);
 	packFrameLightVisual(params, ubo.lightParams, ubo.visualParams);
+	ubo.visualParams.z = params.materialDebug;
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
 	ubo.sunDir = glm::vec4(sunDir, 0.0f);
 	ubo.moonDir = glm::vec4(moonDir, 0.0f);
@@ -534,7 +545,8 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	}
 	{
 		PROFILE_SCOPE("Scene");
-		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout, m_post.hdrColor(), m_post.sceneDepth(), chunks,
+		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout, m_post.hdrColor(),
+						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks,
 						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
 						&m_items);
 	}

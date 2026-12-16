@@ -371,7 +371,7 @@ int main()
 														  : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 				const VkAccessFlags srcAccess = fresh ? VK_ACCESS_NONE
 													  : VK_ACCESS_SHADER_READ_BIT;
-				for (VkImage image : {post.hdrColor().image, post.godSource().image})
+				for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
 				{
 					vkbar::cmdTransitionColor(cmd, image, sceneLayout,
 											  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -394,14 +394,14 @@ int main()
 					const VkExtent2D sceneExtent{post.hdrColor().width, post.hdrColor().height};
 					VkClearValue gray{};
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
-					for (VkImageView view : {post.hdrColor().view, post.godSource().view})
+					for (VkImageView view : {post.hdrColor().view, post.indirectDiffuse().view, post.godSource().view})
 					{
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 						ca.imageView = view;
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 						ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 						ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-						ca.clearValue = gray;
+						ca.clearValue = view == post.indirectDiffuse().view ? VkClearValue{} : gray;
 						VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
 						ri.renderArea = {{0, 0}, sceneExtent};
 						ri.layerCount = 1;

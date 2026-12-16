@@ -31,6 +31,7 @@ public:
 	void resize(uint32_t width, uint32_t height, VkFormat swapchainFormat,
 				VkColorSpaceKHR swapchainColorSpace);
 
+	AllocatedImage &indirectDiffuse() { return m_indirectDiffuse; }
 	AllocatedImage &hdrColor() { return m_hdr; }
 	AllocatedImage &godSource() { return m_godSource; }
 	AllocatedImage &sceneDepth() { return m_sceneDepth; }
@@ -127,6 +128,7 @@ private:
 	uint32_t m_width{0}, m_height{0};
 
 	AllocatedImage m_hdr{};
+	AllocatedImage m_indirectDiffuse{};
 	AllocatedImage m_godSource{};
 	AllocatedImage m_sceneDepth{};
 	AllocatedImage m_bloom[2]{};

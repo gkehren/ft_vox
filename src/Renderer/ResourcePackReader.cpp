@@ -144,7 +144,8 @@ bool ResourcePackReader::open(const std::string &path)
 	return false;
 }
 
-bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vector<uint8_t> &outBuffer)
+bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vector<uint8_t> &outBuffer,
+                                          size_t byteLimit)
 {
 	outBuffer.clear();
 	if (!m_isOpen)
@@ -170,7 +171,8 @@ bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vect
 						fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) == 0)
 					{
 						mz_zip_archive_file_stat stat{};
-						if (mz_zip_reader_file_stat(&m_impl->zip, i, &stat) && stat.m_uncomp_size > 0)
+						if (mz_zip_reader_file_stat(&m_impl->zip, i, &stat) && stat.m_uncomp_size > 0 &&
+                            stat.m_uncomp_size <= byteLimit)
 						{
 							outBuffer.resize(static_cast<size_t>(stat.m_uncomp_size));
 							if (mz_zip_reader_extract_to_mem(&m_impl->zip, i, outBuffer.data(), outBuffer.size(), 0))
@@ -184,7 +186,8 @@ bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vect
 		}
 
 		mz_zip_archive_file_stat stat{};
-		if (!mz_zip_reader_file_stat(&m_impl->zip, static_cast<mz_uint>(fileIdx), &stat) || stat.m_uncomp_size == 0)
+		if (!mz_zip_reader_file_stat(&m_impl->zip, static_cast<mz_uint>(fileIdx), &stat) || stat.m_uncomp_size == 0 ||
+            stat.m_uncomp_size > byteLimit)
 			return false;
 
 		outBuffer.resize(static_cast<size_t>(stat.m_uncomp_size));
@@ -211,7 +214,7 @@ bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vect
 		}
 
 		const std::streamsize size = file.tellg();
-		if (size <= 0)
+		if (size <= 0 || static_cast<uintmax_t>(size) > byteLimit)
 			return false;
 
 		file.seekg(0, std::ios::beg);

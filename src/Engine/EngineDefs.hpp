@@ -75,6 +75,7 @@ struct ShaderParameters
 	/// Shadow debug visualization (issue #137): 0 off, 1 cascade index color,
 	/// 2 cascade blend bands, 3 world-units-per-texel density, 4 raw depth.
 	float shadowDebug = 0.0f;
+	float materialDebug = 0.0f;
 };
 
 /// Packs light + material-grade knobs for FrameUBO std140 (matches the
@@ -82,9 +83,8 @@ struct ShaderParameters
 /// lightParams  = (ambient, diffuse, reserved, colorBoost) — .z is unused
 ///   since #161 removed the dead "Light levels" lane; keep 0 until a real
 ///   lighting feature defines it.
-/// visualParams = (saturation, contrast, reserved, shadowDebug) — .z held a
-///   duplicate colorBoost copy no shader read (removed, issue #161); .w is
-///   overwritten by WorldRenderer with ShaderParameters::shadowDebug.
+/// visualParams = (saturation, contrast, materialDebug, shadowDebug).
+/// WorldRenderer fills the two debug lanes after packing the artist grade.
 inline void packFrameLightVisual(const ShaderParameters &p, glm::vec4 &lightParams, glm::vec4 &visualParams)
 {
 	lightParams = glm::vec4(p.ambientStrength, p.diffuseIntensity, 0.0f, p.materialColorBoost);

@@ -453,8 +453,8 @@ void main()
     localLight *= max(localLight.r, max(localLight.g, localLight.b)) * frame.lightingParams.x;
 
     // Beer-Lambert absorption: red dies first -> teal body (shared constants)
-    float opticalAlpha = bgSky ? 0.0 : fetchOpticalAlpha(sceneColor, refrUV);
-    vec3 transmitted = transmittedRadiance(scene, column, opticalAlpha);
+    float surfaceTag = bgSky ? kSurfaceNone : fetchSurfaceTag(sceneColor, refrUV);
+    vec3 transmitted = transmittedRadiance(scene, column, surfaceTag);
     float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
     scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);
@@ -574,7 +574,7 @@ void main()
         // Values above scene white allow GPU tests to identify water pixels
         // in HDR readback without classifying the surrounding opaque colors.
         if (debugView >= 4.5) dbg += vec3(8.0, 0.0, 0.0);
-        outColor = vec4(dbg, 1.0);
+        outColor = vec4(dbg, kSurfaceNone);
         return;
     }
 
@@ -582,5 +582,5 @@ void main()
     // background, absorption, reflection and foam, so the pass writes opaque
     // (blending disabled in WaterPass). Depth write keeps the nearest visible
     // water surface and lets sky/SSAO/underwater paths see the surface.
-    outColor = vec4(color, 1.0);
+    outColor = vec4(color, kSurfaceNone);
 }

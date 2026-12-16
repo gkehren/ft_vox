@@ -292,7 +292,11 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
                 if (shadowPass)
                     builder.setNoColorAttachments().setRenderingFormats(nullptr, 0, depth);
                 else
-                    builder.setColorBlendAttachments(&blend, 1).setRenderingFormats(&color, 1, depth);
+                {
+                    const std::array blends{blend, blend};
+                    const std::array formats{color, color};
+                    builder.setColorBlendAttachments(blends.data(), 2).setRenderingFormats(formats.data(), 2, depth);
+                }
                 (shadowPass ? m_shadow : m_color) = builder.build(device);
             }
             catch (...)

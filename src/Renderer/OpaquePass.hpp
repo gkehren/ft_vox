@@ -27,7 +27,7 @@ public:
 	void destroyPipeline();
 
 	void record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-				VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &depth,
+				VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &indirect, AllocatedImage &depth,
 				const std::vector<Chunk *> &chunks, OverlayRenderer &overlays,
 				const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,

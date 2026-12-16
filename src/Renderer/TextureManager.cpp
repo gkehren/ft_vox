@@ -2,6 +2,7 @@
 #include "ResourcePackReader.hpp"
 #include "ColorSpace.hpp"
 #include "Renderer/TextureMips.hpp"
+#include "Renderer/SurfaceDetail.hpp"
 
 // Vendored stb: silence its internal conversion warnings (review M21 â€”
 // first-party code stays under /W4, third-party noise is contained here).
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -193,6 +195,58 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &a
 
 	return built;
 }
+// Surface data is linear bytes, independent of the atlas color transfer.
+std::vector<uint32_t> buildSurfaceAtlas(const std::string &packRoot, uint32_t albedoSize,
+                                       std::span<const uint8_t> albedo)
+{
+    const uint32_t size = std::min(albedoSize, materials::kMaxSurfaceDetailSize);
+    const uint32_t pixels = size * size;
+    std::vector<uint32_t> result(1 + pixels * TextureType::COUNT);
+    result[0] = size;
+    ResourcePackReader customPack(packRoot);
+    std::vector<uint8_t> raw, tile(pixels * 4), authored(pixels * 4);
+    for (uint32_t layer = 0; layer < TextureType::COUNT; ++layer)
+    {
+        const auto type = static_cast<TextureType>(layer);
+        const size_t start = size_t(layer) * albedoSize * albedoSize * 4;
+        nnScale(albedo.data() + start, albedoSize, albedoSize, tile.data(), size, size);
+
+        std::string name = blockLayerFile(type);
+        name.replace(name.size() - 4, 4, "_surface.png");
+        bool hasAuthored = false;
+        constexpr size_t maxCompanionBytes = 72 * 1024 * 1024; // one 4096² RGBA PNG
+        if (customPack.isValid() && customPack.readBlockTexture(name, raw, maxCompanionBytes))
+        {
+            int w = 0, h = 0, channels = 0;
+            // Accept a single square tile. Malformed companions use the same
+            // deterministic fallback as a missing companion.
+            if (stbi_info_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &channels) &&
+                w > 0 && w == h && w <= 4096)
+            {
+                std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> map(
+                    stbi_load_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &channels,
+                                          STBI_rgb_alpha),
+                    stbi_image_free);
+                if (map)
+                {
+                    nnScale(map.get(), w, h, authored.data(), size, size);
+                    hasAuthored = true;
+                }
+            }
+        }
+
+        for (uint32_t y = 0; y < size; ++y)
+            for (uint32_t x = 0; x < size; ++x)
+            {
+                const uint32_t index = y * size + x;
+                const auto *channels = authored.data() + index * 4;
+                result[1 + layer * pixels + index] = hasAuthored
+                    ? materials::packSurfaceDetail(channels[0], channels[1], channels[2], channels[3])
+                    : materials::fallbackSurfaceDetail(tile, size, x, y);
+            }
+    }
+    return result;
+}
 } // namespace
 
 TextureManager::~TextureManager()
@@ -218,6 +272,8 @@ void TextureManager::destroyGpuResources()
 		vkDestroySampler(m_context->getDevice(), m_sampler, nullptr);
 		m_sampler = VK_NULL_HANDLE;
 	}
+	if (m_surfaces.buffer != VK_NULL_HANDLE)
+		destroyBuffer(m_context->getAllocator(), m_surfaces);
 	if (m_image.image != VK_NULL_HANDLE)
 		destroyImage(m_context->getAllocator(), m_context->getDevice(), m_image);
 }
@@ -247,13 +303,18 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 	const uint32_t mipCount = texture_mips::mipLevelCount(layerSize);
 	std::vector<uint8_t> upload = texture_mips::buildMipChainAtlas(layerSize, layers, atlas);
 
+	const auto surfaceData = buildSurfaceAtlas(packRoot, layerSize, atlas);
+    const VkDeviceSize surfaceBytes = surfaceData.size() * sizeof(uint32_t);
+
 	// 2) Build replacement GPU resources into temps.
 	AllocatedImage newImage{};
     AllocatedBuffer staging{};
+    AllocatedBuffer newSurfaces{};
 	VkSampler newSampler = VK_NULL_HANDLE;
 
 	auto cleanupNew = [&]() {
         if (staging.buffer) destroyBuffer(context.getAllocator(), staging);
+        if (newSurfaces.buffer) destroyBuffer(context.getAllocator(), newSurfaces);
 		if (newSampler != VK_NULL_HANDLE)
 		{
 			vkDestroySampler(context.getDevice(), newSampler, nullptr);
@@ -269,6 +330,11 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 
 	try
 	{
+        newSurfaces = createBuffer(context.getAllocator(), surfaceBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                   VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                   VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        writeBuffer(context.getAllocator(), newSurfaces, surfaceData.data(), surfaceBytes);
+
 		VkImageCreateInfo imageInfo{};
 		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 		imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -389,6 +455,7 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 
 	m_context = &context;
 	m_image = newImage;
+	m_surfaces = newSurfaces;
 	m_sampler = newSampler;
 	m_layerSize = layerSize;
 	m_lastReport = cpu.report;
@@ -396,12 +463,13 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 	const std::string anisoText =
 		aniso.enabled ? std::to_string(static_cast<int>(aniso.maxAnisotropy)) + std::string("x") : std::string("off");
 	std::cout << "Texture array: " << layers << " layers (" << layerSize << "x" << layerSize << ", " << mipCount
-			  << " mips, aniso " << anisoText << ")\n";
+			  << " mips, aniso " << anisoText << "), surface detail " << surfaceBytes << " bytes\n";
 	return m_lastReport;
 }
 
 void TextureManager::swap(TextureManager &other) noexcept {
     using std::swap;
     swap(m_context,other.m_context); swap(m_image,other.m_image); swap(m_sampler,other.m_sampler);
+    swap(m_surfaces, other.m_surfaces);
     swap(m_layerSize,other.m_layerSize); swap(m_lastReport,other.m_lastReport);
 }

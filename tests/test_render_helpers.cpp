@@ -14,6 +14,7 @@
 #include <Renderer/ColorSpace.hpp>
 #include <Renderer/ScreenSpace.hpp>
 #include <Renderer/TextureMips.hpp>
+#include <Renderer/SurfaceDetail.hpp>
 // stb_image decodes bundled pack PNGs byte-exactly for the glass/ice mip
 // contract (mip block 13). This test owns the IMPLEMENTATION translation
 // unit: no other stb-using .cpp is compiled into test_render_helpers.
@@ -751,6 +752,24 @@ int main()
 		}
 	}
 
+    {
+        std::array<uint8_t, 4 * 4 * 4> pixels;
+        pixels.fill(255);
+        constexpr auto flat = uint32_t(0x00008080);
+        if (materials::fallbackSurfaceDetail(pixels, 4, 0, 0) != flat)
+            ok = fail("flat albedo has no slope and no authored roughness");
+        const auto wrappedPixel = (0 * 4 + 3) * 4;
+        pixels[wrappedPixel] = pixels[wrappedPixel + 1] = pixels[wrappedPixel + 2] = 0;
+        const auto visible = materials::fallbackSurfaceDetail(pixels, 4, 0, 0);
+        if ((visible & 255u) <= 128u || (visible >> 8u) != 128u)
+            ok = fail("wrapped detail samples the opposite edge and encodes the U slope only");
+        pixels[wrappedPixel + 3] = 0;
+        if (materials::fallbackSurfaceDetail(pixels, 4, 0, 0) != flat)
+            ok = fail("transparent texels cannot emboss cutout silhouettes");
+        if (materials::packSurfaceDetail(128, 200, 80, 255) != 0xff50c880u)
+            ok = fail("surface detail bytes match the GLSL unpack order");
+    }
+
 	// Settings defaults + outdoor look (fog / SSAO mildness)
 	{
 		PostProcessSettings pp{};
@@ -999,42 +1018,25 @@ int main()
 								   "warm sunset push (0.25)");
 					assertContains("aerialLit * 0.40 + f.color * 0.60, 0.22",
 								   "surface-retention fogMix blend (0.40/0.60/0.22)");
-					// Consumers: all three material families must evaluate the
-					// one contract (prevents future shader-family drift).
-					const char *consumers[] = {
-						"ressources/shaders/vulkan/terrain.frag.glsl",
-						"ressources/shaders/vulkan/water.frag.glsl",
-						"ressources/shaders/vulkan/mob.frag.glsl",
-						"../ressources/shaders/vulkan/terrain.frag.glsl",
-						"../ressources/shaders/vulkan/water.frag.glsl",
-						"../ressources/shaders/vulkan/mob.frag.glsl",
-						"../../ressources/shaders/vulkan/terrain.frag.glsl",
-						"../../ressources/shaders/vulkan/water.frag.glsl",
-						"../../ressources/shaders/vulkan/mob.frag.glsl",
-					};
-					for (const char *family : {"terrain", "water", "mob"})
-					{
-						std::string src;
-						for (const char *c : consumers)
-						{
-							if (std::string(c).find(std::string(family) + ".frag.glsl") == std::string::npos)
-								continue;
-							std::ifstream in(c);
-							if (in)
-							{
-								src.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-								break;
-							}
-						}
-						if (src.empty())
-						{
-							ok = fail(std::string(family) + ".frag.glsl not found under ressources/shaders/vulkan");
-							continue;
-						}
-						if (src.find("evaluateAtmosphereFog") == std::string::npos ||
-							src.find("applyAtmosphereFog") == std::string::npos)
-							ok = fail(std::string(family) +
-									  ".frag.glsl must evaluate the shared atmosphere contract (issue #159)");
+                    const auto shaderDir = std::filesystem::path(FT_VOX_SOURCE_DIR) / "ressources/shaders/vulkan";
+                    const auto readSource = [&](const char *filename) {
+                        std::ifstream in(shaderDir / filename);
+                        return std::string(std::istreambuf_iterator<char>(in), {});
+                    };
+                    const std::string surfaceLighting = readSource("surface_lighting.inc.glsl");
+                    if (surfaceLighting.find("evaluateAtmosphereFog") == std::string::npos ||
+                        surfaceLighting.find("applyAtmosphereFog") == std::string::npos)
+                        ok = fail("surface lighting must evaluate the shared atmosphere contract");
+                    for (const char *family : {"terrain", "water", "mob", "item"})
+                    {
+                        const std::string filename = std::string(family) + ".frag.glsl";
+                        const std::string src = readSource(filename.c_str());
+                        const bool water = std::string_view(family) == "water";
+                        if (water ? (src.find("evaluateAtmosphereFog") == std::string::npos ||
+                                     src.find("applyAtmosphereFog") == std::string::npos)
+                                  : (src.find("surface_lighting.inc.glsl") == std::string::npos ||
+                                     src.find("composeSurface(") == std::string::npos))
+                            ok = fail(filename + " must compose the shared atmosphere contract");
 						// ...and must NOT carry a private copy of the model: no
 						// aerial palette constants, no direct fogParams reads.
 						// This is what catches real per-shader divergence (the
@@ -1304,38 +1306,16 @@ int main()
 			}
 			if (glsl.find("postParams") != std::string::npos)
 				ok = fail("generated FrameUBO must not contain dead postParams");
-			// Issue #161: the two dead lanes (lightParams.z held a no-op
-			// "Light levels" slider, visualParams.z a duplicate colorBoost
-			// copy) must be documented as reserved in the contract itself,
-			// not silently re-assigned fake semantics.
-			for (const char *laneLine : {"vec4 lightParams;", "vec4 visualParams;"})
-			{
-				const auto linePos = glsl.find(laneLine);
-				if (linePos == std::string::npos)
-					ok = fail(std::string("generated FrameUBO GLSL missing field: ") + laneLine);
-				else
-				{
-					const auto end = glsl.find('\n', linePos);
-					const std::string line = glsl.substr(linePos, end - linePos);
-					if (line.find("reserved") == std::string::npos)
-						ok = fail("generated FrameUBO lane must be commented reserved (issue #161): " + line);
-				}
-			}
+            const auto lightLane = glsl.substr(glsl.find("vec4 lightParams;") == std::string::npos ? glsl.size() : glsl.find("vec4 lightParams;"));
+            if (lightLane.substr(0, lightLane.find('\n')).find("reserved") == std::string::npos)
+                ok = fail("generated FrameUBO must document the reserved lightParams lane");
+            const auto visualLane = glsl.substr(glsl.find("vec4 visualParams;") == std::string::npos ? glsl.size() : glsl.find("vec4 visualParams;"));
+            if (visualLane.substr(0, visualLane.find('\n')).find("materialDebug") == std::string::npos)
+                ok = fail("generated FrameUBO must document the material debug lane");
 
-			// Shader source contract (issue #161 + #165 review):
-			//  - the material grading lanes (colorBoost / saturation /
-			//    contrast) are read by EXACTLY terrain.frag and mob.frag —
-			//    that is the scope the "Material grading (terrain & mobs)"
-			//    UI panel promises. A shader gaining or losing a read must
-			//    update that panel and this list together.
-			//  - nobody reads the reserved lanes lightParams.z /
-			//    visualParams.z. Packing a value no shader consumes is what
-			//    made the old "Light levels" slider a silent no-op.
-			const auto isMaterialGradeConsumer = [](const std::string &name) {
-				return name == "terrain.frag.glsl" || name == "mob.frag.glsl";
-			};
-			const char *materialGradeLanes[] = {"frame.lightParams.w", "frame.visualParams.x", "frame.visualParams.y"};
-			const char *reservedLanes[] = {"lightParams.z", "visualParams.z"};
+            // Only terrain and mobs include the opt-in material grade. The
+            // common radiance path itself is independent of those controls.
+            const char *materialGradeLanes[] = {"frame.lightParams.w", "frame.visualParams.x", "frame.visualParams.y"};
 			int scannedShaders = 0;
 			std::error_code ec;
 			for (const auto &entry : fs::directory_iterator(sourceShaderDir, ec))
@@ -1349,21 +1329,23 @@ int main()
 				++scannedShaders;
 				const std::string name = shaderPath.filename().string();
 				const std::string shaderSrc{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-				const bool expectedConsumer = isMaterialGradeConsumer(name);
+				const bool gradePolicy = name == "material_grade.inc.glsl";
+                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl";
+                if (expectedConsumer != (shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos) ||
+                    expectedConsumer != (shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos && !gradePolicy))
+                    ok = fail(name + " material grading scope changed");
 				for (const char *lane : materialGradeLanes)
 				{
 					const bool reads = shaderSrc.find(lane) != std::string::npos;
-					if (reads && !expectedConsumer)
+					if (reads && !gradePolicy)
 						ok = fail(name + std::string(" reads material grading lane ") + lane +
 								  " — the UI scopes those controls to terrain & mobs (issue #161)");
-					if (!reads && expectedConsumer)
+					if (!reads && gradePolicy)
 						ok = fail(name + std::string(" must read material grading lane ") + lane +
 								  " (live consumer contract, issue #161)");
 				}
-				for (const char *lane : reservedLanes)
-					if (shaderSrc.find(lane) != std::string::npos)
-						ok = fail(name + std::string(" reads reserved FrameUBO lane ") + lane +
-								  " — define real semantics or drop the read (issue #161)");
+                if (shaderSrc.find("lightParams.z") != std::string::npos)
+                    ok = fail(name + " reads reserved lightParams.z (issue #161)");
 			}
 			if (ec)
 				ok = fail("could not scan shader dir " + sourceShaderDir.string() + ": " + ec.message());

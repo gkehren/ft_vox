@@ -3,22 +3,15 @@
 // (water.frag.glsl) and the camera-underwater path (composite.frag.glsl).
 // Rates are per metre in linear-light HDR (issue #135 pipeline).
 
-// Read the lava marker from a single surface texel. The HDR color can
-// still be filtered across the same contour for refraction and compositing.
-float fetchOpticalAlpha(sampler2D hdr, vec2 uv)
-{
-    ivec2 size = textureSize(hdr, 0);
-    ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
-    return texelFetch(hdr, texel, 0).a;
-}
+#include "surface_tags.inc.glsl"
 
 // Beer-Lambert absorption: red dies first -> teal body.
 const vec3 WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35;
 // The hot core fades as a warm emitter through water. Applying the full
 // RGB extinction to orange emission isolates its green channel at depth.
-vec3 transmittedRadiance(vec3 source, float metres, float hdrAlpha)
+vec3 transmittedRadiance(vec3 source, float metres, float surfaceTag)
 {
-    float lava = clamp(-hdrAlpha, 0.0, 1.0);
+    float lava = surfaceTag == kSurfaceLava ? 1.0 : 0.0;
     vec3 transmitted = source * exp(-metres * mix(WATER_SIGMA, vec3(0.095), lava));
     // Warm bounce on nearby rock can also cross from orange to green.
     // Fade those secondary highlights at the red absorption rate once

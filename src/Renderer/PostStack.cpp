@@ -139,6 +139,7 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	};
 
 	m_hdr = makeColor(w, h, m_hdrFormat, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+	m_indirectDiffuse = makeColor(w, h, m_hdrFormat);
 	m_godSource = makeColor(w, h, m_hdrFormat);
 	m_sceneDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), w, h, m_depthFormat,
 								 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -244,6 +245,7 @@ void PostStack::destroyTargets()
 	if (!m_context)
 		return;
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_hdr);
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDiffuse);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godSource);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_sceneDepth);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_bloom[0]);
@@ -291,11 +293,12 @@ void PostStack::createLayoutsAndDescriptors()
 	// and read the day-cycle terms (issue #144). Binding 5 is the live
 	// scene depth for that transport; binding 6 the auto-exposure history
 	// SSBO (issue #140, same single shared buffer the adapt pass writes).
-	std::array<VkDescriptorSetLayoutBinding, 7> cb{};
+	std::array<VkDescriptorSetLayoutBinding, 8> cb{};
 	for (int i = 0; i < 6; ++i)
 		cb[i] = {static_cast<uint32_t>(i), VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	cb[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // auto-exposure history (issue #140)
-	li.bindingCount = 7;
+	cb[7] = {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+	li.bindingCount = static_cast<uint32_t>(cb.size());
 	li.pBindings = cb.data();
 	check(vkCreateDescriptorSetLayout(m_context->getDevice(), &li, nullptr, &m_compositeSetLayout),
 		  "create composite descriptor set layout");
@@ -321,7 +324,7 @@ void PostStack::createLayoutsAndDescriptors()
 	check(vkCreateDescriptorSetLayout(m_context->getDevice(), &li, nullptr, &m_ssaoUpLayout),
 		  "create SSAO-up descriptor set layout");
 
-	std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32},
+	std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 34},
 											{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}}};
 	VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
 	pi.poolSizeCount = 2;
@@ -698,25 +701,26 @@ void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
 	VkImageView godView = src.godRaysUseDefault ? m_defaultBlack.view : m_godRays.view;
 	VkImageView ssaoView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssaoUp.view; // final AO
 	VkImageView ssaoRawView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssao.view; // raw AO+normals
-	VkDescriptorImageInfo imgs[6] = {
+	VkDescriptorImageInfo imgs[7] = {
 		{m_linearSampler, m_hdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, bloomView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, godView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, ssaoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, ssaoRawView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {m_nearestSampler, m_indirectDiffuse.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 	};
-	std::array<VkWriteDescriptorSet, 6> ws{};
-	for (int i = 0; i < 6; ++i)
+	std::array<VkWriteDescriptorSet, 7> ws{};
+	for (size_t i = 0; i < ws.size(); ++i)
 	{
 		ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		ws[i].dstSet = m_setComposite[frameIndex];
-		ws[i].dstBinding = static_cast<uint32_t>(i);
+		ws[i].dstBinding = i == 6 ? 7u : static_cast<uint32_t>(i);
 		ws[i].descriptorCount = 1;
 		ws[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		ws[i].pImageInfo = &imgs[i];
 	}
-	vkUpdateDescriptorSets(m_context->getDevice(), 6, ws.data(), 0, nullptr);
+	vkUpdateDescriptorSets(m_context->getDevice(), static_cast<uint32_t>(ws.size()), ws.data(), 0, nullptr);
 	m_lastCompositeSrc[frameIndex] = src;
 }
 
@@ -733,6 +737,11 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	const uint32_t hw = std::max(1u, extent.width / 2);
 	const uint32_t hh = std::max(1u, extent.height / 2);
 	const VkExtent2D half{hw, hh};
+
+	vkbar::cmdTransitionColor(cmd, m_indirectDiffuse.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
 	// HDR + god source + depth → shader read
 	vkbar::cmdTransitionColor(cmd, m_hdr.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
