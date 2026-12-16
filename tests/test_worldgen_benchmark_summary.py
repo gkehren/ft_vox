@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import shutil
 import sys
 import tempfile
@@ -207,14 +208,26 @@ class IdentityTests(unittest.TestCase):
                            lambda t: t.replace("samples=8150 avgMs=", "samples=0 avgMs="))
 
     def test_terrain_jobs_without_population_is_rejected(self) -> None:
-        with self.assertRaises(bs.ReportError):
+        # Only the count changes: the line keeps the raw report's syntax, so the
+        # rejection has to come from the population check, not from a parse miss.
+        def zero_population(text: str) -> str:
+            return re.sub(r"TerrainGen  n=\d+", "TerrainGen  n=0", text)
+
+        with self.assertRaises(bs.ReportError) as context:
             self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
-                           lambda t: t.replace("TerrainGen  n=", "TerrainGen  n=0 //"))
+                           zero_population)
+        self.assertIn("TerrainGen/n=0", str(context.exception))
+        self.assertIn("without a population", str(context.exception))
 
     def test_mesh_jobs_without_population_is_rejected(self) -> None:
-        with self.assertRaises(bs.ReportError):
+        def zero_population(text: str) -> str:
+            return re.sub(r"MeshBuild   n=\d+", "MeshBuild   n=0", text)
+
+        with self.assertRaises(bs.ReportError) as context:
             self._parse_as("pass1_seed42_first_process", "pass1_seed42_first_process",
-                           lambda t: t.replace("MeshBuild   n=", "MeshBuild   n=0 //"))
+                           zero_population)
+        self.assertIn("MeshBuild/n=0", str(context.exception))
+        self.assertIn("without a population", str(context.exception))
 
     def test_report_without_frames_is_rejected(self) -> None:
         with self.assertRaises(bs.ReportError):
@@ -340,7 +353,7 @@ class DocumentTests(unittest.TestCase):
 
     def test_every_block_is_marked(self) -> None:
         text = self.doc.read_text(encoding="utf-8")
-        for name in bs.TABLES:
+        for name in bs.ALL_TABLES:
             self.assertIn(bs.BLOCK_BEGIN.format(name=name), text)
             self.assertIn(bs.BLOCK_END.format(name=name), text)
 
@@ -414,6 +427,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("12 passes", out)
         self.assertIn("118041 LOD jobs", out)
+        self.assertIn("3 CPU seeds", out)
 
     def test_error_exit_code_is_two(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -424,6 +438,9 @@ class CliTests(unittest.TestCase):
     def test_tables_are_deterministic(self) -> None:
         for name in sorted(bs.TABLES):
             self.assertEqual(bs.TABLES[name][1](load()), bs.TABLES[name][1](load()))
+        cpu = bs.load_cpu_reports()
+        for name in sorted(bs.CPU_TABLES):
+            self.assertEqual(bs.CPU_TABLES[name][1](cpu), bs.CPU_TABLES[name][1](cpu))
 
     def test_every_table_starts_with_a_header(self) -> None:
         for name, (_, builder) in bs.TABLES.items():
@@ -432,6 +449,153 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(text.startswith("- "), "gaps must stay a bullet list")
                 continue
             self.assertTrue(text.startswith("| "), f"{name} has no Markdown header")
+        for name, (_, builder) in bs.CPU_TABLES.items():
+            self.assertTrue(builder(bs.load_cpu_reports()).startswith("| "),
+                            f"{name} has no Markdown header")
+
+
+class CpuTests(unittest.TestCase):
+    """The CPU section of the report is generated too, from the three JSON reports."""
+
+    def setUp(self) -> None:
+        self.cpu = bs.load_cpu_reports()
+
+    def _spec(self, key: str) -> bs.CpuCase:
+        return next(spec for spec in bs.CPU_CASES if spec.key == key)
+
+    def test_reports_are_the_three_seeds(self) -> None:
+        self.assertEqual(sorted(self.cpu), sorted(bs.CPU_SEEDS))
+        self.assertEqual(bs.CPU_SEEDS, (1337, 42, 863251))
+
+    def test_median_is_the_middle_seed(self) -> None:
+        spec = self._spec("tiled_cold_p95")
+        values = sorted(self.cpu[seed].statistic(spec) for seed in bs.CPU_SEEDS)
+        self.assertAlmostEqual(bs.cpu_median(self.cpu, spec), values[1], places=6)
+        self.assertEqual(bs.cpu_value_label(bs.cpu_median(self.cpu, spec), spec.unit), "1,053.5")
+
+    def test_dispersed_p95_and_p99_caps_are_not_swapped(self) -> None:
+        # Phase A: p95 is 2.50 soft / 3.10 hard, p99 is 3.00 soft / 3.75 hard.
+        p95 = self._spec("dispersed_cold_p95")
+        p99 = self._spec("dispersed_cold_p99")
+        self.assertEqual((p95.soft, p95.hard), (2.50, 3.10))
+        self.assertEqual((p99.soft, p99.hard), (3.00, 3.75))
+        self.assertGreaterEqual(p99.soft, p95.soft)
+        self.assertGreater(p99.hard, p95.hard)
+        # Swap guard: 3.05 ms is soft under the real p95 caps. With the two
+        # pairs exchanged (p95 hard = 3.00) the same value would read as hard.
+        self.assertEqual(bs.classify(3.05, p95.soft, p95.hard), bs.SOFT)
+        self.assertEqual(bs.classify(3.05, p95.soft, 3.00), bs.HARD)
+        self.assertEqual(bs.classify(3.15, p95.soft, p95.hard), bs.HARD)
+        self.assertEqual(bs.classify(3.15, p99.soft, p99.hard), bs.SOFT)
+
+    def test_both_dispersed_regimes_are_published(self) -> None:
+        labels = [spec.label for spec in bs.CPU_CASES]
+        self.assertTrue(any("pass 1, empty cache" in label for label in labels))
+        self.assertTrue(any("pass 2, reused cache" in label for label in labels))
+        table = bs.table_cpu(self.cpu)
+        self.assertIn("pass 2, reused cache", table)
+        # the reused-cache rows carry the same caps but are not contract rows
+        self.assertEqual(self._spec("dispersed_warm_p95").scope, bs.CPU_REFERENCE)
+        self.assertEqual(self._spec("dispersed_cold_p95").scope, bs.CPU_CONTRACT)
+
+    def test_every_exceedance_is_above_a_cap(self) -> None:
+        found = bs.cpu_exceedances(self.cpu)
+        self.assertTrue(found)
+        for spec, seed, value in found:
+            self.assertIn(seed, bs.CPU_SEEDS)
+            limit = spec.hard if (spec.hard is not None and value > spec.hard) else spec.soft
+            self.assertIsNotNone(limit)
+            self.assertGreater(value, limit)
+            self.assertEqual(bs.classify(value, spec.soft, spec.hard),
+                             bs.HARD if value > spec.hard else bs.SOFT)
+
+    def test_seed_42_warm_dispersed_hard_crossing_is_documented(self) -> None:
+        spec = self._spec("dispersed_warm_p95")
+        value = self.cpu[42].statistic(spec)
+        self.assertGreater(value, 3.10)
+        self.assertEqual(bs.classify(value, spec.soft, spec.hard), bs.HARD)
+        # the median stays inside the soft cap: a per-seed flag, not a contract verdict
+        self.assertEqual(bs.classify(bs.cpu_median(self.cpu, spec), spec.soft, spec.hard), bs.PASS)
+        table = bs.table_cpu_exceedances(self.cpu)
+        self.assertIn("Dispersed p95 (pass 2, reused cache) | 42 | 3.13", table)
+        self.assertIn("`HARD_CAP_EXCEEDED`", table)
+
+    def test_table_reports_the_median_verdict_per_row(self) -> None:
+        table = bs.table_cpu(self.cpu)
+        self.assertIn("| `SOFT_CAP_EXCEEDED` | contract |", table)
+        self.assertIn("| `PASS` | contract |", table)
+        # the informational RSS row has no budget and is never a PASS
+        self.assertIn("| — (informational) | `NOT_APPLICABLE` | reference |", table)
+
+    def test_memory_rows_come_from_the_report(self) -> None:
+        spec = self._spec("worker_cache")
+        self.assertEqual(spec.source, "memory:worldgen_cache_total_per_worker")
+        self.assertEqual(self.cpu[42].statistic(spec), 78604 / 1024)
+        dense = self._spec("dense_scratch")
+        self.assertAlmostEqual(self.cpu[1337].statistic(dense), 10650240 / 1048576, places=6)
+
+
+class CpuReportRejectionTests(unittest.TestCase):
+    """A CPU report that is not the campaign must never reach a verdict."""
+
+    def _directory(self, tmp: str, mutate=None, *, name: str = "perf_seed_42.json") -> Path:
+        directory = Path(tmp)
+        for seed in bs.CPU_SEEDS:
+            source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+            (directory / source.name).write_bytes(source.read_bytes())
+        if mutate is not None:
+            target = directory / name
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            mutate(data)
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+        return directory
+
+    def test_campaign_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = bs.load_cpu_reports(self._directory(tmp))
+            table = bs.table_cpu(reports)
+        self.assertEqual(sorted(reports), sorted(bs.CPU_SEEDS))
+        self.assertIn("Chunk micro cold p50", table)
+
+    def test_zero_population_is_rejected(self) -> None:
+        def zero(data: dict) -> None:
+            data["cases"]["micro_chunk_cold"]["stats"]["count"] = 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(bs.ReportError) as context:
+                # the population is checked when a row is read for a verdict
+                bs.table_cpu(bs.load_cpu_reports(self._directory(tmp, zero)))
+        message = str(context.exception)
+        self.assertIn("not a population", message)
+        self.assertIn("perf_seed_42.json", message)
+
+    def test_wrong_generator_version_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(bs.ReportError) as context:
+                bs.load_cpu_reports(self._directory(tmp, lambda d: d.update(generator_version=10)))
+        self.assertIn("generator", str(context.exception))
+
+    def test_wrong_quantile_method_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(bs.ReportError) as context:
+                bs.load_cpu_reports(self._directory(tmp, lambda d: d.update(quantile_method="linear")))
+        self.assertIn("quantile", str(context.exception))
+
+    def test_renamed_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(bs.ReportError) as context:
+                bs.load_cpu_reports(self._directory(tmp, lambda d: d.update(seed=1337)))
+        self.assertIn("seed", str(context.exception))
+
+    def test_unregistered_extra_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = self._directory(tmp)
+            (directory / "perf_seed_7.json").write_bytes(
+                (bs.CPU_DIR / "perf_seed_42.json").read_bytes())
+            with self.assertRaises(bs.ReportError) as context:
+                bs.load_cpu_reports(directory)
+        self.assertIn("unregistered", str(context.exception))
+
 
 
 if __name__ == "__main__":

@@ -25,11 +25,11 @@ evidence instead of being presented as equally fresh:
 
 | Status | Meaning |
 | --- | --- |
-| `DEMONSTRATED` | Requirement backed by evidence produced on the validated revision: the analyzer fixtures, the gate verdicts, the §6.1 v11 recapture and exploration samples, the §7.2.1 benchmark repetitions, the §9 suites. |
+| `DEMONSTRATED` | Requirement backed by evidence produced on the validated revision: the analyzer fixtures, the gate verdicts, the §6.1 v11 recapture and exploration samples, the §7.1 CPU re-run, the §7.2.1 benchmark repetitions and the §9 suites. |
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
 | `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
-| `PENDING_APPROVAL` | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the settled-regime GPU and arena overruns (§7.2.2), the visual sign-off (§6.2) and the deferrals (§10.2). |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the settled-regime GPU and arena overruns (§7.2.2), the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), the visual sign-off (§6.2) and the deferrals (§10.2). |
 | `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved. **None is recorded in this report**: every open one stays `PENDING_APPROVAL` until the maintainer decides. |
 
 Environment for every number measured on this revision:
@@ -753,7 +753,7 @@ stronger than "unverified".
 | Axis | Result | Meaning |
 | --- | --- | --- |
 | Cause of the mismatch | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` — **31 / 31** | The reference predates two renderer commits, so neither terrain nor renderer can be excluded. `scenes.csv` records this token for every row, with a `cause_note` where a mechanism is plausible (the two underwater anchors, the `cave_basin` cavity). |
-| Scene function | `PRESERVED` 30 · `LOST` 1 (`cave_basin`) | Whether the frame still exercises what the scene exists to test. `cave_basin` does not: an open cavity plus a fixed exposure of 6.0 saturates the frame. |
+| Scene function | `PRESERVED` 2 · `PRESERVED_PROVISIONAL` 28 · `LOST` 1 (`cave_basin`) | Whether the frame still exercises what the scene exists to test. Only the three scenes re-run and inspected at full resolution this round carry a settled value (`underwater`, `underwater_deep`, `cave_basin`); the other 28 rest on a reading of the 640×360 sheets and stay `PRESERVED_PROVISIONAL` until someone inspects them the same way. `cave_basin` is `LOST`: an open cavity plus a fixed exposure of 6.0 saturates the frame. |
 | Scene invariants | `PASS` 31 · `FAIL` 0 | Every `errors.txt` holds one `reference mismatch` line and nothing else: no functional invariant fired, and the non-golden checks of the run all pass. |
 | Approval | `PENDING_APPROVAL` — **31 / 31** | No reference is approved, regenerated or blessed by this report. |
 
@@ -857,50 +857,105 @@ Two evidence states share this section and are labelled per subsection:
 | §7.2 In-game table | `HISTORICAL` | the Phase J `ft_vox --benchmark 15` campaign, kept as the v3 → v4 record |
 | §7.2.1–§7.2.4 | `DEMONSTRATED` | twelve passes re-run on `a087248`, raw reports committed verbatim |
 
-### 7.1 CPU (`test_terrain --analyze-perf`, medians of 3 seeds, nearest-rank) — re-measured on `a087248`
+### 7.1 CPU (`test_terrain --analyze-perf`, 3 seeds, nearest-rank) — re-measured on `a087248`
 
-Raw reports: [`docs/benchmarks/worldgen-v4-cpu/`](benchmarks/worldgen-v4-cpu/)
-(three JSON reports plus the console capture of each seed, commands and environment in
-the README there). Budgets are the Phase A ones, unchanged.
+Raw reports: [`docs/benchmarks/worldgen-v4-cpu/`](benchmarks/worldgen-v4-cpu/) (one JSON
+report and one console capture per seed; commands, flags and environment in the README there).
+The budgets are the Phase A ones, unchanged. Every value below is produced from those JSON
+files by `tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when a published
+block no longer matches a raw report, so no number in this section is transcribed by hand.
 
-| Case | v3 baseline | v11 on `a087248` (median) | Per-seed spread | Soft / hard | Verdict |
-| --- | ---: | ---: | --- | --- | --- |
-| Chunk cold p50 | 1.48 ms | 1.74 ms | 1.47–2.05 | 1.85 / 2.25 | `PASS` (+17.6 % vs v3, 6 % margin) |
-| Chunk warm p50 | 1.40 ms | 1.65 ms | 1.45–1.99 | 1.75 / 2.10 | `PASS` (+17.9 %, 6 % margin) |
-| Dispersed p95 / p99 | 1.87 / 2.26 ms | 2.45 / 2.93 ms | p95 2.24–2.94, p99 2.63–3.39 | 2.50 / 3.10 (soft), 3.00 / 3.75 (hard) | `PASS`, 2 % margin on p95 |
-| Point `getBiomeAt` warm p50 / p95 | 3.5 / 4.2 µs | 4.40 / 5.80 µs | 4.4 / 5.2–5.9 | 6.0 / 8.0 (soft), 10 / 15 (hard) | `PASS`, 3 % margin on p95 |
-| Point cold p95 | 58.7 µs | 50.8 µs | 46.1–52.9 | 90 / 150 | `PASS` (−13 %) |
-| Dense biome map p95, cold / warm | 9.8 / — ms | 12.97 / 11.16 ms | cold 12.79–17.42, warm 10.21–12.20 | 16 / 25 | `PASS` on the median; seed 42 cold (17.42) is above the soft cap, below the hard cap |
-| Tiled map zoom 0.10 p95, cold / warm | 710.8 / 684.8 ms | **1,053.5 / 1,030.8 ms** | cold 1,043.8–1,070.6, warm 1,019.0–1,275.8 | 950 (soft), 1,250 (hard) | **`SOFT_CAP_EXCEEDED`** (+10.9 % / +8.5 %); seed 42 warm (1,275.8) **crosses the hard cap** |
-| Worker caches per worker | 52 KiB | 78,604 B (76.8 KiB) | constant | 256 / 512 KiB | `PASS` |
-| UI dense scratch cap | 10.16 MiB | 10,650,240 B (10.16 MiB) | constant | 14 / 16 MiB | `PASS` |
-| Analyzer peak RSS | 15.56 MiB | 16.66 MiB | 16.61–16.66 | — | +7.0 % |
-| `fallbackPixels` in every map run | 0 | 0 | 0 | 0 | `PASS` |
+**Median verdicts against the Phase A caps**
 
-Per-chunk stage profile (seed 1337, 256 chunks): `noise2D` 0.139, aquifer 0.051,
-erosion 0.014, base 3D 0.141, spaghetti 0.017, cavern 0.009, voxel fill 0.376,
-ore 0.038, decoration 0.025, vegetation 0.083, border 0.173 ms → **1.432 ms/chunk**
-(v3 1.48 ms, −3.3 %).
+<!-- BEGIN GENERATED: cpu -->
+| Case | v3 baseline | seed 1337 | seed 42 | seed 863251 | 3-seed median | Soft / hard | Median verdict | Scope |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Chunk micro cold p50 | 1.48 ms | 1.74 | 2.05 | 1.47 | 1.74 | 1.85 / 2.25 ms | `PASS` | contract |
+| Chunk micro warm p50 | 1.40 ms | 1.65 | 1.99 | 1.45 | 1.65 | 1.75 / 2.10 ms | `PASS` | contract |
+| Dispersed p95 (pass 1, empty cache) | 1.87 ms | 2.45 | 2.94 | 2.24 | 2.45 | 2.50 / 3.10 ms | `PASS` | contract |
+| Dispersed p99 (pass 1, empty cache) | 2.26 ms | 2.93 | 3.39 | 2.63 | 2.93 | 3.00 / 3.75 ms | `PASS` | contract |
+| Dispersed p95 (pass 2, reused cache) | — | 2.18 | 3.13 | 2.25 | 2.25 | 2.50 / 3.10 ms | `PASS` | reference |
+| Dispersed p99 (pass 2, reused cache) | — | 2.52 | 3.61 | 2.87 | 2.87 | 3.00 / 3.75 ms | `PASS` | reference |
+| Point `getBiomeAt` warm p50 | 3.5 µs | 4.4 | 4.4 | 4.4 | 4.4 | 6.0 / 10.0 µs | `PASS` | contract |
+| Point `getBiomeAt` warm p95 | 4.2 µs | 5.8 | 5.9 | 5.2 | 5.8 | 8.0 / 15.0 µs | `PASS` | contract |
+| Point `getBiomeAt` cold p95 | 58.7 µs | 50.8 | 52.9 | 46.1 | 50.8 | 90.0 / 150.0 µs | `PASS` | contract |
+| Dense biome map zoom 1.0 p95 (cold) | 9.77 ms | 12.79 | 17.42 | 12.97 | 12.97 | 16.00 / 25.00 ms | `PASS` | contract |
+| Dense biome map zoom 1.0 p95 (warm) | — | 10.21 | 12.20 | 11.16 | 11.16 | 16.00 / 25.00 ms | `PASS` | contract |
+| Tiled biome map zoom 0.10 p95 (cold) | 710.8 ms | 1,053.5 | 1,070.6 | 1,043.8 | 1,053.5 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (warm) | 684.8 ms | 1,019.0 | 1,275.8 | 1,030.8 | 1,030.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Worldgen caches per worker | 52 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 256 / 512 KiB | `PASS` | contract |
+| Dedicated dense map scratch cap | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | `PASS` | contract |
+| Analyzer process peak RSS | 15.56 MiB | 16.61 MiB | 16.66 MiB | 16.66 MiB | 16.66 MiB | — (informational) | `NOT_APPLICABLE` | reference |
+<!-- END GENERATED: cpu -->
 
-What this re-measurement changes, and what it does not:
+`contract` rows are rows the Phase A table names. The two `reference` rows carry the same caps
+but the Phase A row does not say which of the two `stream_chunk_dispersed` passes it describes,
+so their median is compared to the caps without being a contract verdict; whether the reused-cache
+pass is in scope is a maintainer decision (§10, item 12). The analyzer peak RSS row has no
+Phase A budget and stays informational.
 
-- **The Phase J CPU numbers are superseded.** They were produced before the validated
-  revision and are no longer quoted as current anywhere in this report.
-- **Most budgets are met, with thin margins.** Chunk cold/warm, point warm p95 and
-  dispersed p95 sit 2–6 % below their soft caps while the same cases move by ±10–15 %
-  between runs on this machine (seed 1337 was measured twice and its cold p50 moved
-  from 1.54 to 1.74 ms). "Inside the budget" here means "inside it on this run", not
-  "comfortably inside it".
-- **The dispersed soft overrun of Phase J is gone** (2.45 / 2.93 ms against
-  2.50 / 3.10), while the **tiled biome map got worse**: 1,053.5 / 1,030.8 ms against a
-  950 ms soft cap, and seed 42's warm run reaches 1,275.8 ms, above the 1,250 ms hard
-  cap. The Phase J record had this case at +1.4 % over the soft cap. This is the one
-  CPU item that needs a decision (§10, item 12, [#378](https://github.com/gkehren/ft_vox/issues/378)): it is a rendering/UI cost, not a
-  generator cost — the generator stages are all inside their budgets — and the map still
-  completes (`fallbackPixels = 0`), so it degrades quality/headroom rather than
-  correctness.
-- **Memory is unchanged** (worker caches, dense scratch cap), and `fallbackPixels` is
-  zero on every map case.
+**Per-seed values above a cap** — a median can hide a single seed:
+
+<!-- BEGIN GENERATED: cpu-exceedances -->
+| Case | Seed | Value | Soft / hard | Flag | Scope |
+| --- | --- | --- | --- | --- | --- |
+| Chunk micro cold p50 | 42 | 2.05 | 1.85 / 2.25 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Chunk micro warm p50 | 42 | 1.99 | 1.75 / 2.10 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Dispersed p95 (pass 1, empty cache) | 42 | 2.94 | 2.50 / 3.10 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Dispersed p99 (pass 1, empty cache) | 42 | 3.39 | 3.00 / 3.75 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Dispersed p95 (pass 2, reused cache) | 42 | 3.13 | 2.50 / 3.10 ms | `HARD_CAP_EXCEEDED` | reference |
+| Dispersed p99 (pass 2, reused cache) | 42 | 3.61 | 3.00 / 3.75 ms | `SOFT_CAP_EXCEEDED` | reference |
+| Dense biome map zoom 1.0 p95 (cold) | 42 | 17.42 | 16.00 / 25.00 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (cold) | 1337 | 1,053.5 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (cold) | 42 | 1,070.6 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (cold) | 863251 | 1,043.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (warm) | 1337 | 1,019.0 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (warm) | 42 | 1,275.8 | 950 / 1,250 ms | `HARD_CAP_EXCEEDED` | contract |
+| Tiled biome map zoom 0.10 p95 (warm) | 863251 | 1,030.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
+<!-- END GENERATED: cpu-exceedances -->
+
+Eleven of the thirteen crossings are *soft*; two are *hard*, both on seed `42`: the reused-cache
+dispersed pass at 3.13 ms against a 3.10 ms hard cap, and the warm tiled map at 1,275.8 ms
+against 1,250 ms. Neither changes a contract verdict (the three-seed median stays inside the soft
+cap in both cases) and neither is a reason to change a threshold.
+
+What this re-measurement establishes, and what it does not:
+
+- **The Phase J CPU numbers are superseded.** They were produced before the validated revision
+  and are no longer quoted as current anywhere in this report.
+- **On the median, the generator meets its budgets.** Seed `42` is the slow seed on almost every
+  case and seed `863251` the fastest on most of them; the three-seed median stays inside the soft
+  cap everywhere except the tiled map.
+- **Margins are uneven, and must be read per case.** On the median, chunk cold p50 sits 6.0 %
+  below its soft cap and chunk warm p50 5.7 %; dispersed p95 2.0 % and p99 2.2 %; point warm p95
+  27.5 % (5.8 µs against 8.0); point cold p95 43.6 % below its cap; the dense map 30.2 % below on
+  the warm pass and 18.9 % below on the cold median. Any statement of the form "all CPU margins
+  are thin" is wrong for the point-query and dense-map rows.
+- **The run-to-run spread is a preliminary estimate, not an established band.** Seed `1337` was
+  measured twice on this machine and its cold chunk p50 moved from 1.54 to 1.74 ms (about 13 %);
+  "±10–15 %" is an observation from that small number of repetitions. A soft-cap margin smaller
+  than that spread means "inside the budget on this run", not "comfortably inside it".
+- **The tiled biome map is the one median that breaches a cap**: 1,053.5 / 1,030.8 ms against a
+  950 ms soft cap (+10.9 % / +8.5 %), with seed `42` warm crossing the hard cap as a single
+  observation. The cost is measured in the biome-map CPU path of the analyzer
+  (`map_biome_256_zoom0.10`, a `256×256` map at zoom `0.10`); how much of it is generator
+  sampling and how much is map assembly has **not** been profiled here, so it is not attributed
+  to the generator. Every map case records `failed_calls = 0`: the map completes, so the overrun
+  costs headroom and responsiveness, not correctness. Follow-up and decision:
+  [#378](https://github.com/gkehren/ft_vox/issues/378) and §10, item 12.
+- **Memory is unchanged and inside its caps**: 78,604 B of worldgen caches per worker (76.8 KiB
+  against a 256 KiB soft / 512 KiB hard cap) and the 10,650,240 B dense map scratch (10.16 MiB
+  against 14 / 16 MiB).
+- **The two seed-42 hard crossings still need a reproducibility check.** They are one observation
+  each on one machine; repeating seed `42` is the next measurement, and no optimization is
+  committed before that repeat confirms the value. The seven generator rows seed `42` crosses are
+  tracked in [#379](https://github.com/gkehren/ft_vox/issues/379), the tiled map median in
+  [#378](https://github.com/gkehren/ft_vox/issues/378).
+
+Per-chunk stage profile (seed 1337, 256 chunks, `total` field 1.4318 ms/chunk): `noise2D` 0.139,
+aquifer 0.051, erosion 0.014, base 3D 0.141, spaghetti 0.017, cavern 0.009, voxel fill 0.376,
+ore 0.038, decoration 0.025, vegetation 0.083, border 0.173 ms. The stages listed sum to
+1.066 ms; the remainder of the reported total is outside the named stages.
 
 ### 7.2 In-game (`ft_vox --benchmark 15`, 1920×1080, view 512, VSync off, IMMEDIATE) — historical Phase J campaign
 
@@ -981,11 +1036,13 @@ Regimes are not interchangeable:
   loads still pending at the end). Neither pass separates the transition from the
   settled-1024 flight, so no steady-state-1024-only number exists (`NOT_MEASURED`).
 
-Every number in this section is regenerated by
-`python tests/worldgen_benchmark_summary.py` from the twelve raw reports; the tool
-refuses a missing metric, a missing pass, a duplicated pass, an unregistered report or a
-report whose own `Seed`/`Duration`/`Warmup`/`Viewport`/`Revision` header disagrees with
-the registry, instead of substituting a value (`tests/test_worldgen_benchmark_summary.py`).
+Every number in this section — and in §7.1 — is regenerated by
+`python tests/worldgen_benchmark_summary.py` from the twelve raw reports and the three
+`--analyze-perf` reports; the tool refuses a missing metric, a missing pass, a duplicated
+pass, an unregistered report, a report whose own
+`Seed`/`Duration`/`Warmup`/`Viewport`/`Revision` header disagrees with the registry, and a
+mean quoted without a population, instead of substituting a value
+(`tests/test_worldgen_benchmark_summary.py`).
 The tables below are delimited by `<!-- BEGIN GENERATED: … -->` markers: `--check`
 compares them with the reports and fails on drift, `--update-doc` rewrites them.
 
@@ -1253,7 +1310,9 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
 **82 passed, 2 skipped, 1 failed of 85** (143 s wall). One test was added by this
 review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
-identity and population checks and the `§7.2` tables against the twelve raw reports (50 tests).
+identity and population checks, the `§7.1` CPU rows and the `§7.1`–`§7.2` tables against the
+twelve raw reports and the three `--analyze-perf` reports (64 tests, including the generated-block
+check over this document).
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
@@ -1289,8 +1348,8 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 50/50 OK — 12 passes, 118,041 LOD jobs, report identity and sample populations, every published `§7.2` block regenerated and verified |
-| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs`, exit 0 |
+| `python tests/test_worldgen_benchmark_summary.py` | 64/64 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity and sample populations, every published `§7.1` and `§7.2` block regenerated and verified |
+| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 8 published block(s) match worldgen-v4-final.md`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
@@ -1363,12 +1422,23 @@ here, and that is recorded as a limitation rather than claimed.
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
     engine changes since the v3 capture; only §7.1 isolates worldgen cost.
-12. **Tiled biome map over its soft budget** (§7.1) — `map_biome_256_zoom0.10_tiled`
-    measures 1,053.5 ms cold / 1,030.8 ms warm p95 against a 950 ms soft cap, and seed
-    42's warm run (1,275.8 ms) crosses the 1,250 ms hard cap. The generator stages are
-    inside their budgets and `fallbackPixels` stays 0, so this is a UI map cost, not a
-    worldgen cost. Tracked as [#378](https://github.com/gkehren/ft_vox/issues/378);
-    fixing it or re-basing the budget is a maintainer decision.
+12. **CPU budget crossings on the validated revision** (§7.1) — thirteen per-seed
+    values are above a cap, two of them above a *hard* cap, and no median contract
+    verdict changes. The tiled biome map (`map_biome_256_zoom0.10`) is the only median
+    over its soft cap on all three seeds (1,053.5 ms cold / 1,030.8 ms warm against 950);
+    seed 42 is the only seed above a cap on the seven generator rows (chunk cold/warm p50,
+    both dispersed passes at p95/p99, dense map cold p95), including a 3.13 ms hard
+    crossing in the reused-cache dispersed pass — a regime the Phase A table does not
+    name. `failed_calls = 0` on every map case; the share of generator sampling versus map
+    assembly in the tiled case has **not** been profiled, so the overrun is not attributed
+    to the generator, and `fallbackPixels` is not part of the v4 report schema
+    (`NOT_MEASURED` here). The next measurement is a repeat of seed 42, before any
+    optimization is committed. Tracked as
+    [#378](https://github.com/gkehren/ft_vox/issues/378) (tiled map) and
+    [#379](https://github.com/gkehren/ft_vox/issues/379) (per-seed generator crossings,
+    repeat run, scope of the reused-cache pass); fixing the map cost, re-basing its soft
+    budget, accepting the seed-42 crossings and deciding that scope are maintainer
+    decisions.
 
 ### 10.1 The ten relaxed thresholds — decision sheet
 
@@ -1401,11 +1471,11 @@ is a metric-level tradeoff whose follow-up would restore the original bar.
 | **Demonstrated** | 12 `required` (71 bucket evaluations) + the 3 documented changes that sit back inside the original bar (`local_slope_p95` fixed, `cave_air_volume` held-out, `desert_share` fixed) |
 | **Deviation to accept or reject** | the 10 rows of §10.1 |
 | **Deferral to approve** | R3/R4 landform extent (**WG-J8**, [#371](https://github.com/gkehren/ft_vox/issues/371)), R17 lowland slope p50 (**WG-J9**, [#372](https://github.com/gkehren/ft_vox/issues/372)), R9/R10 patch areas (**WG-J4**, [#369](https://github.com/gkehren/ft_vox/issues/369), guarded by one-sided floors only), R24 rasterized connectivity (**WG-J5**, [#370](https://github.com/gkehren/ft_vox/issues/370), proven by `TerrainGeneration::testReachConnectivity`, never by the protocol's 0 tested links) |
-| **Blocking** | three closure conditions, none of which is a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**); (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4); (3) the three official flythrough routes of §6.5, `NOT_EXECUTED` as of this revision. The CPU micro-benchmark campaign that was the fourth condition is **done** (§7.1, re-measured on `a087248`); its one budget question — the tiled biome map — is a decision item, not an unmeasured requirement |
+| **Blocking** | three closure conditions, none of which is a deferred measurement: (1) the human six-axis visual verdict (§6.2, **WG-J7**); (2) the `VisualRegression` goldens until that verdict approves them, with `cave_basin` re-anchored first (§6.4); (3) the three official flythrough routes of §6.5, `NOT_EXECUTED` as of this revision. The CPU micro-benchmark campaign that was the fourth condition is **done** (§7.1, re-measured on `a087248`); what it leaves — the tiled map median and the per-seed crossings — are decision items, not unmeasured requirements |
 
 The gate and this table must agree: `Numeric gate: PASS` with
 `Closure contract: NOT satisfied` is the expected state until the deviations and the
-deferrals are decided and the four blocking conditions above are met. They are
+deferrals are decided and the three blocking conditions above are met. They are
 **requirements**, not options: §10.4 asks the maintainer *who* runs the flythroughs and
 *when*, not whether they may be skipped. A waiver of any of them would have to be an
 explicit `APPROVED_DEVIATION`, recorded here, and none is recorded. Nothing in this report upgrades a
@@ -1426,8 +1496,12 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 One block, in this order: (1) accept or reject the ten thresholds of §10.1, naming
 the two identity rows separately; (2) approve or reject the four deferrals of §10.2,
 now tracked as #369 (WG-J4), #370 (WG-J5), #371 (WG-J8) and #372 (WG-J9) with their
-expected outcomes and acceptance criteria; (3) rule on the tiled biome map of §7.1 — fix it (#378) or re-base its soft budget —
-and on the performance item of §7.2.2:
+expected outcomes and acceptance criteria; (3) rule on the CPU crossings of §7.1 — fix the
+tiled biome map (#378) or re-base its 950 ms soft budget, say whether the reused-cache
+dispersed pass is in the Phase A contract or stays a reference comparison, and decide
+whether the seed-42 hard crossings wait for the repeat run of
+[#379](https://github.com/gkehren/ft_vox/issues/379) before any engine work — and on the
+performance item of §7.2.2:
 the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms) and the
 arena hard cap (754 vs 400 MB) while the contract-regime window stays inside the GPU
 caps and only exceeds the 300 MB soft cap — choose between keeping the budgets and
@@ -1458,7 +1532,8 @@ satisfied.
 | v11 recapture (45 views, 7 manifests, provenance) | `docs/images/worldgen-v4-v11/` |
 | v11 exploration samples (16 waypoints, 15 captured, 1 refused) | `docs/images/worldgen-v4-v11/exploration/` |
 | WG-J6 benchmark campaign (12 raw reports, unchanged) | `docs/benchmarks/worldgen-v4-wg-j6/` |
-| Benchmark audit tool + tests (every §7.2 table is generated) | `tests/worldgen_benchmark_summary.py`, `tests/test_worldgen_benchmark_summary.py` |
+| CPU campaign (§7.1: 3 JSON reports + 3 console captures) | `docs/benchmarks/worldgen-v4-cpu/` |
+| Benchmark audit tool + tests (every §7.1 and §7.2 table is generated; `--check` fails on a stale block) | `tests/worldgen_benchmark_summary.py`, `tests/test_worldgen_benchmark_summary.py` |
 | `VisualRegression` evidence (4 sheets, `scenes.csv`, provenance) | `docs/images/worldgen-v4-vr/` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |

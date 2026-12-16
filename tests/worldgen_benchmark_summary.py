@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import statistics
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -504,6 +505,258 @@ def table_geometry(reports: list[PassReport]) -> str:
     )
 
 
+# --------------------------------------------------------------------------- #
+# CPU campaign — `test_terrain --analyze-perf` on the validated revision
+# --------------------------------------------------------------------------- #
+
+CPU_DIR = Path(__file__).resolve().parent.parent / "docs" / "benchmarks" / "worldgen-v4-cpu"
+CPU_SEEDS = (1337, 42, 863251)
+CPU_GENERATOR_VERSION = 11
+CPU_SCHEMA_VERSION = 2
+CPU_QUANTILE_METHOD = "nearest_rank"
+
+#: Rows the Phase A budget table names explicitly; anything else is not adjudicated.
+CPU_CONTRACT = "contract"
+#: Rows measured with the same reference caps but outside the Phase A row's scope.
+CPU_REFERENCE = "reference"
+
+
+@dataclass(frozen=True)
+class CpuCase:
+    """One Phase A budget row, bound to the raw case that measures it."""
+
+    key: str
+    label: str
+    baseline: str          # the v3 figure printed by the Phase A document
+    unit: str              # ms/chunk, us/query, ms/map, KiB, MiB
+    soft: float | None
+    hard: float | None
+    source: str            # a JSON case id, or "memory:<key>"
+    stat: str = "p95"
+    scope: str = CPU_CONTRACT
+
+
+#: Phase A caps, unchanged (docs/benchmarks/issue-339-worldgen-v3-baseline.md §4).
+#: p95 is 2.50 soft / 3.10 hard and p99 is 3.00 soft / 3.75 hard: the two pairs
+#: must not be swapped.
+CPU_CASES: tuple[CpuCase, ...] = (
+    CpuCase("chunk_cold", "Chunk micro cold p50", "1.48 ms", "ms/chunk", 1.85, 2.25,
+            "micro_chunk_cold", "p50"),
+    CpuCase("chunk_warm", "Chunk micro warm p50", "1.40 ms", "ms/chunk", 1.75, 2.10,
+            "micro_chunk_warm", "p50"),
+    CpuCase("dispersed_cold_p95", "Dispersed p95 (pass 1, empty cache)", "1.87 ms", "ms/chunk",
+            2.50, 3.10, "stream_chunk_dispersed_pass1_empty_cache", "p95"),
+    CpuCase("dispersed_cold_p99", "Dispersed p99 (pass 1, empty cache)", "2.26 ms", "ms/chunk",
+            3.00, 3.75, "stream_chunk_dispersed_pass1_empty_cache", "p99"),
+    CpuCase("dispersed_warm_p95", "Dispersed p95 (pass 2, reused cache)",
+            "—", "ms/chunk",
+            2.50, 3.10, "stream_chunk_dispersed_pass2_reused_cache", "p95", CPU_REFERENCE),
+    CpuCase("dispersed_warm_p99", "Dispersed p99 (pass 2, reused cache)",
+            "—", "ms/chunk",
+            3.00, 3.75, "stream_chunk_dispersed_pass2_reused_cache", "p99", CPU_REFERENCE),
+    CpuCase("point_warm_p50", "Point `getBiomeAt` warm p50", "3.5 µs", "us/query", 6.0, 10.0,
+            "micro_point_getBiomeAt_warm", "p50"),
+    CpuCase("point_warm_p95", "Point `getBiomeAt` warm p95", "4.2 µs", "us/query", 8.0, 15.0,
+            "micro_point_getBiomeAt_warm", "p95"),
+    CpuCase("point_cold_p95", "Point `getBiomeAt` cold p95", "58.7 µs", "us/query", 90.0, 150.0,
+            "micro_point_getBiomeAt_cold", "p95"),
+    CpuCase("dense_cold_p95", "Dense biome map zoom 1.0 p95 (cold)", "9.77 ms", "ms/map",
+            16.0, 25.0, "map_biome_256_zoom1.0_dense_cold", "p95"),
+    CpuCase("dense_warm_p95", "Dense biome map zoom 1.0 p95 (warm)", "—", "ms/map",
+            16.0, 25.0, "map_biome_256_zoom1.0_dense_warm", "p95"),
+    CpuCase("tiled_cold_p95", "Tiled biome map zoom 0.10 p95 (cold)", "710.8 ms", "ms/map",
+            950.0, 1250.0, "map_biome_256_zoom0.10_tiled_cold", "p95"),
+    CpuCase("tiled_warm_p95", "Tiled biome map zoom 0.10 p95 (warm)", "684.8 ms", "ms/map",
+            950.0, 1250.0, "map_biome_256_zoom0.10_tiled_warm", "p95"),
+    CpuCase("worker_cache", "Worldgen caches per worker", "52 KiB", "KiB", 256.0, 512.0,
+            "memory:worldgen_cache_total_per_worker"),
+    CpuCase("dense_scratch", "Dedicated dense map scratch cap", "10.16 MiB", "MiB", 14.0, 16.0,
+            "memory:biome_region_dense_scratch_cap"),
+    CpuCase("peak_rss", "Analyzer process peak RSS", "15.56 MiB", "MiB", None, None,
+            "memory:process_peak_rss", scope=CPU_REFERENCE),
+)
+
+CPU_UNIT_LABEL = {"ms/chunk": "ms/chunk", "us/query": "µs/query", "ms/map": "ms/map",
+                  "KiB": "KiB", "MiB": "MiB"}
+CPU_BYTE_UNIT = {"KiB": 1024.0, "MiB": 1048576.0}
+#: Smallest population each statistic may be quoted from.
+CPU_MIN_SAMPLES = {"p50": 20, "p95": 20, "p99": 20}
+
+
+@dataclass
+class CpuReport:
+    """One `--analyze-perf` JSON report, with its identity already checked."""
+
+    seed: int
+    path: Path
+    cases: dict[str, dict]
+    memory: dict[str, int]
+
+    def statistic(self, spec: CpuCase) -> float:
+        """Read one budget row, in the unit the Phase A table prints."""
+        if spec.source.startswith("memory:"):
+            key = spec.source.split(":", 1)[1]
+            if key not in self.memory:
+                raise ReportError(f"{self.path.name}: memory counter '{key}' is missing")
+            value = float(self.memory[key])
+            if value <= 0:
+                raise ReportError(f"{self.path.name}: memory counter '{key}' is {value}")
+            return value / CPU_BYTE_UNIT.get(spec.unit, 1.0)
+        case = self.cases.get(spec.source)
+        if case is None:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' is missing")
+        unit = case.get("unit", "")
+        if unit != spec.unit:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' reports {unit!r}, "
+                              f"expected {spec.unit!r}")
+        stats = case.get("stats") or {}
+        count = int(stats.get("count", 0))
+        if count < CPU_MIN_SAMPLES.get(spec.stat, 1):
+            raise ReportError(f"{self.path.name}: case '{spec.source}' has {count} sample(s) "
+                              f"behind {spec.stat} — not a population")
+        if spec.stat in ("p95", "p99") and not case.get(f"{spec.stat}_representative", True):
+            raise ReportError(f"{self.path.name}: case '{spec.source}' marks {spec.stat} "
+                              f"as not representative")
+        if spec.stat not in stats:
+            raise ReportError(f"{self.path.name}: case '{spec.source}' has no {spec.stat}")
+        return float(stats[spec.stat])
+
+
+def load_cpu_reports(directory: Path = CPU_DIR) -> dict[int, CpuReport]:
+    """Load the three per-seed CPU reports; reject anything that is not them."""
+    reports: dict[int, CpuReport] = {}
+    for seed in CPU_SEEDS:
+        path = directory / f"perf_seed_{seed}.json"
+        if not path.exists():
+            raise ReportError(f"missing CPU report: {path.name}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ReportError(f"{path.name}: {exc}") from exc
+        if int(data.get("seed", -1)) != seed:
+            raise ReportError(f"{path.name}: declares seed {data.get('seed')}, expected {seed}")
+        if int(data.get("generator_version", -1)) != CPU_GENERATOR_VERSION:
+            raise ReportError(f"{path.name}: generator {data.get('generator_version')}, "
+                              f"expected {CPU_GENERATOR_VERSION}")
+        if int(data.get("schema_version", -1)) != CPU_SCHEMA_VERSION:
+            raise ReportError(f"{path.name}: schema {data.get('schema_version')}, "
+                              f"expected {CPU_SCHEMA_VERSION}")
+        if data.get("quantile_method") != CPU_QUANTILE_METHOD:
+            raise ReportError(f"{path.name}: quantiles via {data.get('quantile_method')!r}, "
+                              f"expected {CPU_QUANTILE_METHOD!r}")
+        if data.get("ok") is not True:
+            raise ReportError(f"{path.name}: the run did not complete")
+        reports[seed] = CpuReport(seed, path, data.get("cases") or {}, data.get("memory_bytes") or {})
+    extras = sorted(p.name for p in directory.glob("perf_seed_*.json")
+                    if p.stem.split("_")[-1].isdigit() and int(p.stem.split("_")[-1]) not in CPU_SEEDS)
+    if extras:
+        raise ReportError(f"unregistered CPU report(s) in {directory}: {', '.join(extras)}")
+    return reports
+
+
+def cpu_median(cpu: dict[int, CpuReport], spec: CpuCase) -> float:
+    return statistics.median([cpu[seed].statistic(spec) for seed in CPU_SEEDS])
+
+
+def classify(value: float, soft: float | None, hard: float | None) -> str:
+    """One shared budget classifier for every campaign."""
+    if hard is not None and value > hard:
+        return HARD
+    if soft is not None and value > soft:
+        return SOFT
+    if soft is None and hard is None:
+        return NOT_APPLICABLE
+    return PASS
+
+
+def cpu_value_label(value: float, unit: str) -> str:
+    if unit == "us/query":
+        return f"{value:.1f}"
+    if unit == "KiB":
+        return f"{value:,.1f} KiB"
+    if unit == "MiB":
+        return f"{value:,.2f} MiB"
+    if abs(value) >= 100:
+        return f"{value:,.1f}"
+    return f"{value:.2f}"
+
+
+def cpu_cap_label(spec: CpuCase, value: float) -> str:
+    if spec.unit in ("KiB", "MiB"):
+        return f"{value:g}"
+    if spec.unit == "us/query":
+        return f"{value:.1f}"
+    if value >= 100:
+        return f"{value:,.0f}"
+    return f"{value:.2f}"
+
+
+def cpu_budget_label(spec: CpuCase) -> str:
+    if spec.soft is None and spec.hard is None:
+        return "— (informational)"
+    parts = f"{cpu_cap_label(spec, spec.soft)} / {cpu_cap_label(spec, spec.hard)}"
+    if spec.unit in ("KiB", "MiB"):
+        return f"{parts} {spec.unit}"
+    if spec.unit == "us/query":
+        return f"{parts} µs"
+    return f"{parts} ms"
+
+
+def cpu_seed_cell(cpu: dict[int, CpuReport], spec: CpuCase, seed: int) -> str:
+    return cpu_value_label(cpu[seed].statistic(spec), spec.unit)
+
+
+def table_cpu(cpu: dict[int, CpuReport]) -> str:
+    rows = []
+    for spec in CPU_CASES:
+        median = cpu_median(cpu, spec)
+        verdict = classify(median, spec.soft, spec.hard)
+        rows.append([
+            spec.label,
+            spec.baseline,
+            *[cpu_seed_cell(cpu, spec, seed) for seed in CPU_SEEDS],
+            cpu_value_label(median, spec.unit),
+            cpu_budget_label(spec),
+            f"`{verdict}`",
+            "contract" if spec.scope == CPU_CONTRACT else "reference",
+        ])
+    return _table(
+        ["Case", "v3 baseline", "seed 1337", "seed 42", "seed 863251", "3-seed median",
+         "Soft / hard", "Median verdict", "Scope"],
+        rows,
+    )
+
+
+def cpu_exceedances(cpu: dict[int, CpuReport]) -> list[tuple[CpuCase, int, float]]:
+    """Every per-seed value above a cap, in document order."""
+    found = []
+    for spec in CPU_CASES:
+        if spec.soft is None and spec.hard is None:
+            continue
+        for seed in CPU_SEEDS:
+            value = cpu[seed].statistic(spec)
+            if (spec.hard is not None and value > spec.hard) or \
+                    (spec.soft is not None and value > spec.soft):
+                found.append((spec, seed, value))
+    return found
+
+
+def table_cpu_exceedances(cpu: dict[int, CpuReport]) -> str:
+    rows = []
+    for spec, seed, value in cpu_exceedances(cpu):
+        rows.append([
+            spec.label,
+            str(seed),
+            cpu_value_label(value, spec.unit),
+            cpu_budget_label(spec),
+            f"`{classify(value, spec.soft, spec.hard)}`",
+            "reference" if spec.scope == CPU_REFERENCE else "contract",
+        ])
+    if not rows:
+        return "No per-seed CPU value exceeds a Phase A cap."
+    return _table(["Case", "Seed", "Value", "Soft / hard", "Flag", "Scope"], rows)
+
+
 TABLES = {
     "passes": ("Benchmark passes", table_passes),
     "contract": ("Phase A contract verdicts", table_contract),
@@ -513,41 +766,33 @@ TABLES = {
     "geometry": ("Cumulative geometry", table_geometry),
 }
 
+#: CPU tables take the per-seed CPU reports instead of the GPU passes.
+CPU_TABLES = {
+    "cpu": ("CPU budgets against the Phase A caps", table_cpu),
+    "cpu-exceedances": ("Per-seed CPU values above a cap", table_cpu_exceedances),
+}
+ALL_TABLES = {**TABLES, **CPU_TABLES}
+
 
 DOC_PATH = Path(__file__).resolve().parent.parent / "docs" / "worldgen-v4-final.md"
 BLOCK_BEGIN = "<!-- BEGIN GENERATED: {name} -->"
 BLOCK_END = "<!-- END GENERATED: {name} -->"
 
 
-def render_blocks(reports: list[PassReport]) -> dict[str, str]:
+def render_blocks(reports: list[PassReport],
+                  cpu: dict[int, CpuReport] | None = None) -> dict[str, str]:
     """Every table the report publishes, keyed by its block name."""
-    return {name: builder(reports) for name, (_, builder) in TABLES.items()}
+    cpu = load_cpu_reports() if cpu is None else cpu
+    blocks = {name: builder(reports) for name, (_, builder) in TABLES.items()}
+    for name, (_, builder) in CPU_TABLES.items():
+        blocks[name] = builder(cpu)
+    return blocks
 
 
 def marker_ranges(text: str) -> dict[str, tuple[int, int]]:
     """Locate every generated block; reject a document whose markers are unusable."""
     ranges: dict[str, tuple[int, int]] = {}
-    for name in TABLES:
-        begin = BLOCK_BEGIN.format(name=name)
-        end = BLOCK_END.format(name=name)
-        if text.count(begin) != 1 or text.count(end) != 1:
-            raise ReportError(f"document: markers for '{name}' must appear exactly once")
-        start = text.index(begin) + len(begin)
-        stop = text.index(end)
-        if stop < start:
-            raise ReportError(f"document: end marker of '{name}' precedes its begin marker")
-        ranges[name] = (start, stop)
-    ordered = sorted(ranges.items(), key=lambda item: item[1][0])
-    for (name_a, (_, stop_a)), (name_b, (start_b, _)) in zip(ordered, ordered[1:]):
-        if start_b < stop_a:
-            raise ReportError(f"document: blocks '{name_a}' and '{name_b}' overlap")
-    return ranges
-
-
-def marker_ranges(text: str) -> dict[str, tuple[int, int]]:
-    """Locate every generated block; reject a document whose markers are unusable."""
-    ranges: dict[str, tuple[int, int]] = {}
-    for name in TABLES:
+    for name in ALL_TABLES:
         begin = BLOCK_BEGIN.format(name=name)
         end = BLOCK_END.format(name=name)
         if text.count(begin) != 1 or text.count(end) != 1:
@@ -576,7 +821,8 @@ def extract_block(document: str, name: str) -> str:
     return document[start:stop].strip("\n")
 
 
-def verify_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
+def verify_document(reports: list[PassReport], path: Path = DOC_PATH,
+                    cpu: dict[int, CpuReport] | None = None) -> list[str]:
     """Compare every generated block published in `path` with the reports."""
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     try:
@@ -584,14 +830,15 @@ def verify_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[st
     except ReportError as exc:
         return [str(exc)]
     problems = []
-    for name, block in render_blocks(reports).items():
+    for name, block in render_blocks(reports, cpu).items():
         published = extract_block(text, name)
         if published.strip() != block.strip():
             problems.append(f"{path.name}: block '{name}' does not match the raw reports")
     return problems
 
 
-def update_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[str]:
+def update_document(reports: list[PassReport], path: Path = DOC_PATH,
+                    cpu: dict[int, CpuReport] | None = None) -> list[str]:
     """Rewrite every marked block in `path`.
 
     The document is validated first: a missing, duplicated, inverted or
@@ -601,7 +848,7 @@ def update_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[st
     newline = "\r\n" if "\r\n" in raw else "\n"
     text = raw.replace("\r\n", "\n")
     ranges = marker_ranges(text)
-    blocks = render_blocks(reports)
+    blocks = render_blocks(reports, cpu)
     for name in sorted(ranges, key=lambda item: ranges[item][0], reverse=True):
         start, stop = ranges[name]
         text = text[:start] + "\n" + blocks[name].strip("\n") + "\n" + text[stop:]
@@ -609,7 +856,9 @@ def update_document(reports: list[PassReport], path: Path = DOC_PATH) -> list[st
     return sorted(blocks)
 
 
-def summarize(reports: list[PassReport]) -> dict[str, object]:
+def summarize(reports: list[PassReport],
+              cpu: dict[int, CpuReport] | None = None) -> dict[str, object]:
+    cpu = load_cpu_reports() if cpu is None else cpu
     lods = [r for r in reports if r.lod_jobs]
     return {
         "passes": len(reports),
@@ -627,15 +876,37 @@ def summarize(reports: list[PassReport]) -> dict[str, object]:
             f"P{r.pass_id}": {metric: contract_verdict(r, metric) for metric in BUDGETS}
             for r in reports
         },
+        "cpu": {
+            "seeds": list(CPU_SEEDS),
+            "medians": {
+                spec.key: {
+                    "value": round(cpu_median(cpu, spec), 4),
+                    "unit": spec.unit,
+                    "verdict": classify(cpu_median(cpu, spec), spec.soft, spec.hard),
+                    "scope": spec.scope,
+                }
+                for spec in CPU_CASES
+            },
+            "exceedances": [
+                {"case": spec.key, "seed": seed, "value": round(value, 4),
+                 "unit": spec.unit, "verdict": classify(value, spec.soft, spec.hard),
+                 "scope": spec.scope}
+                for spec, seed, value in cpu_exceedances(cpu)
+            ],
+        },
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit the WG-J6 benchmark reports")
     parser.add_argument("--dir", type=Path, default=REPORTS_DIR, help="directory holding the raw reports")
+    parser.add_argument("--cpu-dir", type=Path, default=CPU_DIR,
+                        help="directory holding the --analyze-perf CPU reports")
     parser.add_argument("--json", action="store_true", help="print a machine-readable summary")
-    parser.add_argument("--check", action="store_true", help="validate the registry and exit")
-    parser.add_argument("--table", choices=sorted(TABLES), action="append", help="print one table (repeatable)")
+    parser.add_argument("--check", action="store_true",
+                        help="validate the registry and the published report, then exit")
+    parser.add_argument("--table", choices=sorted(ALL_TABLES), action="append",
+                        help="print one table (repeatable)")
     parser.add_argument("--doc", type=Path, default=DOC_PATH,
                         help="Markdown report whose generated blocks are verified")
     parser.add_argument("--update-doc", action="store_true",
@@ -644,13 +915,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         reports = load_reports(args.dir)
+        cpu = load_cpu_reports(args.cpu_dir)
     except ReportError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
     if args.update_doc:
         try:
-            updated = update_document(reports, args.doc)
+            updated = update_document(reports, args.doc, cpu)
         except ReportError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             print("nothing was written", file=sys.stderr)
@@ -659,7 +931,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check:
-        problems = verify_document(reports, args.doc)
+        problems = verify_document(reports, args.doc, cpu)
         if problems:
             for problem in problems:
                 print(f"STALE: {problem}", file=sys.stderr)
@@ -667,18 +939,23 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
         print(f"OK: {len(reports)} passes, {sum(r.lod_jobs for r in reports)} LOD jobs,",
-              f"{len(TABLES)} published block(s) match {args.doc.name}"
-              if args.doc.exists() else f"{len(TABLES)} blocks (no document to verify)")
+              f"{len(cpu)} CPU seeds, {len(ALL_TABLES)} published block(s) match {args.doc.name}"
+              if args.doc.exists() else f"{len(ALL_TABLES)} blocks (no document to verify)")
         return 0
     if args.json:
-        print(json.dumps(summarize(reports), indent=2, sort_keys=True))
+        print(json.dumps(summarize(reports, cpu), indent=2, sort_keys=True))
         return 0
 
-    wanted = args.table or list(TABLES)
+    wanted = args.table or list(ALL_TABLES)
     for name in wanted:
-        title, builder = TABLES[name]
+        if name in CPU_TABLES:
+            title, builder = CPU_TABLES[name]
+            payload = builder(cpu)
+        else:
+            title, builder = TABLES[name]
+            payload = builder(reports)
         print(f"\n### {title}\n")
-        print(builder(reports))
+        print(payload)
     return 0
 
 

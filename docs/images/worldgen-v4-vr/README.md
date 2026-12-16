@@ -97,7 +97,7 @@ prove.
 | --- | --- | --- |
 | `observed` | `reference_mismatch` × 31 | What the run reported. |
 | `cause` | `TERRAIN_OR_RENDERER_CHANGE_UNVERIFIED` × 31 | The reference predates `d7682d9` and `07c6063`, so neither terrain nor renderer can be excluded. `cause_note` records a plausible mechanism where one exists. |
-| `function` | `PRESERVED` × 30, `LOST` × 1 | Whether the frame still exercises the feature the scene exists for. `cave_basin` does not. |
+| `function` | `PRESERVED` × 2, `PRESERVED_PROVISIONAL` × 28, `LOST` × 1 | Whether the frame still exercises the feature the scene exists for. Only `underwater`, `underwater_deep` and `cave_basin` were re-run and inspected at full resolution; the other 28 are judged from the composite sheets and stay `PRESERVED_PROVISIONAL`. `cave_basin` no longer exercises its feature. |
 | `invariants` / `invariant_errors` | `PASS` × 31 / `0` × 31 | No functional invariant fired; `errors.txt` holds one `reference mismatch` line per scene and nothing else. |
 | `approval` | `PENDING_APPROVAL` × 31 | No reference is approved, regenerated or blessed here. |
 
