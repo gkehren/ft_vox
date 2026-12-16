@@ -23,30 +23,45 @@ PR #368. Generator `11`, save/wire formats and ordinals unchanged. This report w
 assembled across Phases B–J, so every claim below is tagged with the state of its
 evidence instead of being presented as equally fresh:
 
-| State | Meaning |
+| Status | Meaning |
 | --- | --- |
-| **Measured on the validated revision** | Produced from `a087248` (tree `a380c4e`): the analyzer fixtures, the gate verdicts, the §6.1 v11 recapture and exploration transect, the §7.2.1 benchmark repetitions, §9 suites. |
-| **Historical capture** | Evidence produced by an earlier campaign and kept unchanged for the record: the phase galleries (v6–v10, §6.1), the §7.2 benchmark campaign (Phase J), the Phase J CPU numbers (§7.1). It supports the phase narrative; it is **not** evidence about version 11. |
-| **Not measured** | The protocol has no measurement; a follow-up id is attached (§10.2). |
-| **Awaiting a maintainer decision** | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the GPU tradeoff (§7.2.1), the visual sign-off (§6.2) and the deferrals (§10.2). |
+| `DEMONSTRATED` | Requirement backed by evidence produced on the validated revision: the analyzer fixtures, the gate verdicts, the §6.1 v11 recapture and exploration samples, the §7.2.1 benchmark repetitions, the §9 suites. |
+| `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
+| `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1), the §7.2 benchmark campaign (Phase J), the Phase J CPU numbers (§7.1). It supports the phase narrative and is **not** evidence about version 11. |
+| `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: relaxed thresholds (§4.2, §10.1), the settled-regime GPU and arena overruns (§7.2.2), the visual sign-off (§6.2) and the deferrals (§10.2). |
+| `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved. **None is recorded in this report**: every open one stays `PENDING_APPROVAL` until the maintainer decides. |
 
 Environment for every number measured on this revision:
 
 | Item | Value |
 | --- | --- |
-| Revision | `a087248` (`main`), tree `a380c4e` — the evidence worktree carried the identical tree |
+| Engine revision | `a087248` (`main`), tree `a380c4e` — the generator, renderer and simulation sources every number above comes from |
 | Generator | `TerrainGenerator::kGeneratorVersion = 11` (`src/Chunk/TerrainGenerator.hpp`) |
 | Build | Release, Visual Studio 18 2026, MSVC 19.52.37029.0, 16-worker ThreadPool |
 | OS | Windows 11 Pro 10.0.26300 |
 | CPU | AMD Ryzen 7 9800X3D (8 cores / 16 threads) |
 | GPU / driver | NVIDIA GeForce RTX 4070 Ti, driver 621.47, Vulkan 1.4.357 |
-| Capture settings | `ft_vox_visual_tests --worldgen-<series> --camera-mode fixed`, 640×360, fixed cameras |
+| Capture settings | `ft_vox_visual_tests --worldgen-<series>`, 640×360. The 45 anchor views use `--camera-mode fixed` (hand-placed cameras); the 15 exploration samples use `--camera-mode adaptive` (surface-relative, §6.1). The two modes are not interchangeable and each manifest records which one produced the frame. |
 | Benchmark settings | `ft_vox --seed <s> --benchmark 15`: 1920×1080, view 512, front bias 0.3, VSync off, IMMEDIATE, 2 s warmup |
 
 If generation **or** rendering changes after `a087248`, every row tagged "measured on
 the validated revision" must be replayed: the fixtures, the v11 captures and the
 benchmark reports are all stamped with that revision. A doc-only or test-only change
 does not invalidate them.
+
+**Capture harness provenance — engine revision and harness revision are different
+commits.** The exploration series was captured from the `a01b051` worktree (tree
+`6194a4a`) **plus an uncommitted edit** to `tests/test_visual_regression.cpp` that added
+`--worldgen-exploration`. That edit landed afterwards as commit `ab437c8` (tree
+`e46a230`), which did not exist at capture time. What is verified:
+`git diff --name-only a01b051 ab437c8 -- src/ shaders/ ressources/` is empty, so the
+engine sources are identical; and the committed harness matches the manifest's 16 view
+names, seeds, camera mode and adaptive offset. What is **not** verified: byte-equality
+between the compiled harness and the committed one, because the local patch was never
+saved. `docs/images/worldgen-v4-v11/exploration/capture_provenance.json` records both
+revisions, the SHA-256 of the committed harness file and this limitation. The 45 anchor
+views do not have this problem: their harness path existed before the capture.
 
 ---
 
@@ -586,37 +601,49 @@ revision SHA, the tree SHA, the build, OS, CPU, GPU and driver, and the SHA-256 
 every manifest. Review sheet:
 [v11 recapture sheet](images/worldgen-v4-v11/v11_recapture_sheet.png) (45 tiles).
 
-**Exploration transect (ordinary landscapes)** — added in PR #373 because the
-recapture above, like the phase galleries, is built from hand-picked anchor points
-and therefore says little about ordinary terrain or about exploration. `--worldgen-exploration`
-captures a transect whose positions come from the seed alone, chosen before any
-observation: four waypoints per seed — W0 `(0, 0)` yaw 0, W1 `(+512, 0)` yaw 90,
-W2 `(0, +1024)` yaw 180, W3 `(-1088, -1088)` yaw 0 — on the four Epic #338 seeds the
-phase galleries never used (4217 and 863251 fixed, 9001 and 733199 held-out). The
-camera is requested at `y = 0` in **adaptive** mode, which lifts it to the sampled
-surface + 8 blocks (a standing eye line) with a −8° pitch: an ordinary landscape, not
-a vista. [Directory](images/worldgen-v4-v11/exploration/) ·
+**Exploration samples (ordinary landscapes)** — added in PR #373 because the
+recapture above, like the phase galleries, is built from hand-picked anchor points and
+therefore says little about ordinary terrain. `--worldgen-exploration` captures four
+**deterministic spatial samples** per seed, derived from the seed alone and fixed before
+any capture: W0 `(0, 0)` — the geographic origin of the coordinate system, which is
+where generation starts, **not** necessarily a spawn point — yaw 0; W1 `(+512, 0)` yaw
+90; W2 `(0, +1024)` yaw 180; W3 `(-1088, -1088)` yaw 0. The seeds are the four Epic #338
+seeds the phase galleries never used: **4217, 863251 and 9001 (fixed)** and **733199
+(held-out)**. The camera is requested at `y = 0` in **adaptive** mode, which lifts it to
+the sampled surface **+ 8 blocks** — a raised vantage point chosen so the camera is not
+buried in terrain, *not* a standing eye height — with a −8° pitch.
+[Directory](images/worldgen-v4-v11/exploration/) ·
 [provenance](images/worldgen-v4-v11/exploration/capture_provenance.json) ·
 [review sheet](images/worldgen-v4-v11/exploration/exploration_sheet.png).
 
 | Result | Count | Detail |
 | --- | ---: | --- |
 | Captured | 15/16 | seeds 4217, 863251, 9001, 733199; manifest `generator_version` 11, `camera_mode` adaptive |
-| Refused | 1 | `s863251_transect_sw1536`: camera inside a solid voxel at `(-1088, 78, -1088)` (a tree at the eye line). Kept as a recorded failure, not silently moved. |
-| Biomes at the anchors | — | 7 of 16 anchors are `Ocean` (three seeds' origin or east waypoint), the rest Forest / Redwood Forest / Desert / Badlands / Jungle / Oasis |
+| Refused | 1 | `s863251_transect_sw1536`: camera inside a solid voxel at `(-1088, 78, -1088)` (a tree at the requested height). Kept as a recorded failure, not silently moved. |
+| Camera in water | 7 of 15 | `camera_medium = water` on 4217 W0/W1/W3, 863251 W0/W1/W2 and 733199 W0 — the same seven anchors whose `anchor_biome` is `Ocean`; the other 8 are `air` |
+| Biomes at the anchors | — | 7 of 16 anchors are `Ocean`, the rest Forest / Redwood Forest / Desert / Badlands / Jungle / Oasis |
 
-What the transect shows, and what it does not:
+What these samples show, and what they do not:
 
-- **Observation:** at eye level the contour terracing of §6.3 is far more visible than
-  in the elevated vistas (`s4217_spawn_origin` shows regular staircases across a
-  beach). This is the strongest argument yet that WG-J1 is a real polish item.
-- **Observation:** the unmodified rule lands in vegetation once (the refused view) —
-  a fair sign that an eye-line camera needs an occupancy doctrine before it is used
+- **Observation:** at this height the contour terracing of §6.3 is far more visible than
+  in the elevated vistas. `s4217_spawn_origin` shows large regular staircases across a
+  sand flat with shallow pools behind. This is the strongest argument so far that WG-J1
+  is a real polish item.
+- **Observation:** the seven anchors whose camera voxel is water are exactly the seven
+  `Ocean` anchors (4217 W0/W1/W3, 863251 W0/W1/W2, 733199 W0). They are **wet-anchor
+  observations**, not land observations, and must not be read as "what a player sees
+  walking here". Some of those frames still show dry terrain (the camera sits at the top
+  of a water voxel next to a flat), so read the manifest's `camera_medium` before
+  concluding anything about the surface.
+- **Observation:** the unmodified rule lands in vegetation once (the refused view) — a
+  fair sign that a surface-relative camera needs an occupancy doctrine before it is used
   at scale.
-- **Not proven:** traversability. The earlier draft's phrase "no cliff-locked spawn"
-  was justified by camera occupancy only, which proves nothing about walking; it is
-  withdrawn below (§6.2). A walkability proof needs a headless move test, which is
-  not part of this PR.
+- **Not proven:** traversability, and **not** continuity. Each sample is an independent
+  scene: the harness rebuilds the world around each waypoint, so a sequence of these
+  frames is not a walk, a flight or a transect. The three official flythrough routes
+  remain unexecuted (§6.5, blocking for closure). The earlier draft's phrase
+  "no cliff-locked spawn" was justified by camera occupancy only, which proves nothing
+  about walking; it is withdrawn in §6.2.
 - These captures do **not** replace the 45 anchor views; the two sets answer different
   questions and both are kept.
 
@@ -676,74 +703,129 @@ whether they are disqualifying or a v4.x polish item.
 4. Abrupt snow ↔ volcanic/desert boundaries (intentional in Phase D, but the most
    visible discontinuity in the gallery).
 
-None of these is a contract violation; all are natural next tuning targets (WG-J1,
-[#375](https://github.com/gkehren/ft_vox/issues/375)).
+Whether any of these disqualifies the world is **not** decided here: they are the
+candidates a v4.x polish pass would address (WG-J1,
+[#375](https://github.com/gkehren/ft_vox/issues/375)), and the human reviewer rules on
+whether one is a blocking defect. Item 1 is the one with the most visible evidence
+(§6.1, `s4217_spawn_origin`); items 2–4 rest on the agent's reading of the galleries.
 
 ---
 
 ### 6.4 `VisualRegression` — 31 mismatches prepared for review
 
-The suite fails on 31 of 35 scenes because the committed goldens predate the v9, v10
-and v11 generator bumps. Each mismatch has `expected.png`, `actual.png`, `diff.png`,
-`metrics.txt` and `errors.txt` under `build/visual-qa/<scene>/`; four composite
-review sheets (expected | actual | diff) were inspected to classify them by eye, not
-by the numbers alone. **Goldens are not regenerated here** — that waits for the
-maintainer's approval, in its own commit.
+The suite fails on 31 of 35 scenes. The committed goldens were last refreshed in
+`6db6387` (2026-12-12 04:11), so they predate the v9, v10 and v11 generator bumps — but
+also **two renderer commits** made the same day: `d7682d9` (water optics: the
+transmitted-radiance alpha moves to a single-texel fetch; `composite.frag.glsl`
+underwater path; `ssao`, `ssaoUpsample`, `godRays`; cross-chunk skylight in
+`ChunkLighting.cpp`) and `07c6063` (light invalidation on chunk unload). A mismatch is
+therefore **terrain change and/or a deliberate renderer fix**, and none of the 31 rows
+can be called "terrain only" from the image alone. That limit is stated rather than
+hidden; it is also why the classification stays preliminary.
+
+**Evidence is published so it can be checked without this machine:**
+[`docs/images/worldgen-v4-vr/`](images/worldgen-v4-vr/) holds the four composite review
+sheets (`expected │ actual │ diff`, eight scenes each), a `scenes.csv` with the metrics
+and the SHA-256 prefix of every `expected.png` and `actual.png`, and a `README.md` with
+the run mode, the renderer provenance and the reproduction commands. The full-resolution
+triplets are not duplicated: `expected.png` is byte-identical to the committed reference
+and all three images are rebuilt deterministically by one run.
+
+| Item | Value |
+| --- | --- |
+| Mode | **smoke** — `FT_VOX_VISUAL_SMOKE=1` is what ctest sets; it multiplies `maxMeanAbsError` and `maxRmsError` by 5 and widens the hot-pixel ratio to 0.10. The 31 scenes fail **with those widened tolerances**. |
+| Resolution | 640×360 (`VisualHarness` offscreen size) |
+| Determinism | A rerun of the three investigated scenes reproduced `actual.png` and `diff.png` bit-identically (SHA-256 equal) and printed the same metrics |
 
 | Classification | Scenes | Meaning |
 | --- | ---: | --- |
-| `EXPECTED_TERRAIN_CHANGE` | 28 | The actual frame shows different terrain under the fixed camera (different biome, relief, hydrology or cave cavity), with no shading artefact attributable to the renderer. |
-| `POTENTIAL_RENDERING_REGRESSION` | 0 | None: no black frame, no missing water, no broken post chain was visible. |
-| `UNDETERMINED` | 3 | `cave_basin`, `underwater`, `underwater_deep`: the actual frame is a large near-uniform region (blown-out cave, uniform cyan underwater), which can be terrain placement or an optic/fog change; needs a full-resolution look by the reviewer. |
+| `EXPECTED_TERRAIN_CHANGE` | 30 | The actual frame shows different terrain under the fixed camera (different biome, relief, hydrology or cavity), with no shading artefact attributable to the renderer. 28 from the review sheets, 2 investigated at full resolution. |
+| `STALE_REFERENCE_FUNCTION_LOST` | 1 | `cave_basin`: the frame changed *and* no longer exercises the feature the scene exists for, so regenerating the golden would bless a test that tests nothing. |
+| `POTENTIAL_RENDERING_REGRESSION` | 0 | No black frame, no missing water, no broken post chain was visible in any of the 31 actual images. |
+| `UNDETERMINED` | 0 | The three previously undetermined scenes are resolved below; the remaining uncertainty is the renderer window described above, which applies to all of them. |
 
-<details>
-<summary>Per-scene metrics (mean_abs / rms / hot-pixel ratio) and class</summary>
+**The three scenes that were open in the previous round**, now re-run and inspected at
+full resolution:
 
-| Scene | mean_abs | rms | hot | Class |
-| --- | ---: | ---: | ---: | --- |
-| `aa_closeup` | 0.080 | 0.126 | 0.571 | EXPECTED_TERRAIN_CHANGE |
-| `aa_closeup_off` | 0.082 | 0.132 | 0.573 | EXPECTED_TERRAIN_CHANGE |
-| `aa_silhouette` | 0.203 | 0.302 | 0.709 | EXPECTED_TERRAIN_CHANGE |
-| `aa_silhouette_off` | 0.208 | 0.313 | 0.694 | EXPECTED_TERRAIN_CHANGE |
-| `auto_exposure_cave` | 0.033 | 0.085 | 0.194 | EXPECTED_TERRAIN_CHANGE |
-| `auto_exposure_noon` | 0.182 | 0.263 | 0.674 | EXPECTED_TERRAIN_CHANGE |
-| `cascade_transition` | 0.131 | 0.191 | 0.547 | EXPECTED_TERRAIN_CHANGE |
-| `cave_basin` | 0.510 | 0.619 | 0.958 | UNDETERMINED |
-| `cave_emissive` | 0.080 | 0.131 | 0.756 | EXPECTED_TERRAIN_CHANGE |
-| `deep_cave_lake` | 0.036 | 0.077 | 0.203 | EXPECTED_TERRAIN_CHANGE |
-| `fog_dry_sunset` | 0.475 | 0.511 | 0.990 | EXPECTED_TERRAIN_CHANGE |
-| `fog_frost_dawn` | 0.145 | 0.219 | 0.551 | EXPECTED_TERRAIN_CHANGE |
-| `item_entities` | 0.158 | 0.283 | 0.549 | EXPECTED_TERRAIN_CHANGE |
-| `item_max_population` | 0.176 | 0.269 | 0.779 | EXPECTED_TERRAIN_CHANGE |
-| `item_population` | 0.173 | 0.270 | 0.824 | EXPECTED_TERRAIN_CHANGE |
-| `midnight` | 0.048 | 0.080 | 0.395 | EXPECTED_TERRAIN_CHANGE |
-| `mob_lighting` | 0.299 | 0.392 | 0.919 | EXPECTED_TERRAIN_CHANGE |
-| `noon_terrain` | 0.184 | 0.266 | 0.675 | EXPECTED_TERRAIN_CHANGE |
-| `river_confluence` | 0.269 | 0.334 | 0.948 | EXPECTED_TERRAIN_CHANGE |
-| `river_lake` | 0.255 | 0.347 | 0.921 | EXPECTED_TERRAIN_CHANGE |
-| `river_mouth` | 0.231 | 0.319 | 0.723 | EXPECTED_TERRAIN_CHANGE |
-| `river_steps` | 0.350 | 0.433 | 0.982 | EXPECTED_TERRAIN_CHANGE |
-| `sunset` | 0.210 | 0.331 | 0.661 | EXPECTED_TERRAIN_CHANGE (frame obstructed by canopy) |
-| `underwater` | 0.089 | 0.200 | 0.367 | UNDETERMINED |
-| `underwater_deep` | 0.188 | 0.293 | 0.865 | UNDETERMINED |
-| `water_cave_lava` | 0.099 | 0.151 | 0.766 | EXPECTED_TERRAIN_CHANGE |
-| `water_cave_pool` | 0.071 | 0.103 | 0.495 | EXPECTED_TERRAIN_CHANGE |
-| `water_deep_horizon` | 0.089 | 0.147 | 0.559 | EXPECTED_TERRAIN_CHANGE |
-| `water_flight` | 0.014 | 0.032 | 0.111 | EXPECTED_TERRAIN_CHANGE |
-| `water_shallow_grazing` | 0.149 | 0.235 | 0.693 | EXPECTED_TERRAIN_CHANGE |
-| `water_shore` | 0.251 | 0.349 | 0.798 | EXPECTED_TERRAIN_CHANGE |
+| Scene | Finding | Classification |
+| --- | --- | --- |
+| `underwater` | Reference: a shallow, flooded forest with trees at the eye line. Actual: open deep water, the surface visible from below, seafloor in the bottom-left corner. The anchor column (`findDeepWaterColumn(gen, 40)`) no longer holds the shallow shelf the frame was built on, so the trees left the frame; the red-channel loss (mean R 86.7 → 38.1) follows from the longer water column and is consistent with the `d7682d9` optical-alpha change. | `EXPECTED_TERRAIN_CHANGE` — the surface-from-below function survives, the anchor should be re-chosen. |
+| `underwater_deep` | Open water over a sloping floor, caustics on the lit floor, surface above: the extinction-and-caustics function is still exercised. | `EXPECTED_TERRAIN_CHANGE` |
+| `cave_basin` | The cavity at `(504.5, 36.5, 14.5)`, seed 863251, is now open to the sky. With the scene's fixed `post().exposure = 6.0`, any sky-lit surface saturates: 19.5 % of pixels exceed luma 252 and the frame mean rises from 41.7 to 158.2. The dark, enclosed basin the scene was built to test no longer exists at that position. | `STALE_REFERENCE_FUNCTION_LOST` — re-anchor before regenerating. |
 
-</details>
+**What this section does not say.** It does not clear the renderer: the references
+predate two renderer commits, and only a comparison against references regenerated on
+the current revision can separate terrain from shading. It does not accept the 30
+terrain classifications either — they are visual judgements on 640×360 composites, and
+the maintainer decides whether any of them is a disqualifying defect.
 
-**Regeneration procedure, once approved** (not executed here): resolve the three
-`UNDETERMINED` scenes first, then run
+**Regeneration procedure, once approved** (not executed here): re-anchor `cave_basin`
+(and ideally `underwater`) so the scene exercises its feature again, then run
 `ft_vox_visual_tests --update-references tests/visual-references <artifacts>` on the
 validated revision, commit only the approved references in a dedicated commit, and
 re-run the suite in comparison mode. The 45 anchor captures and the 15 exploration
-captures are a different evidence set: approving them does **not** approve the
-goldens.
+captures are a different evidence set: approving them does **not** approve the goldens.
+No golden is modified in this PR.
+
+### 6.5 Official flythrough protocol — `NOT_EXECUTED`
+
+Phase A §5.2 defines three routes that a continuous traversal must cover. They are
+**not executed**, and no substitute is presented in their place: the 15 exploration
+captures of §6.1 are independent spatial samples rebuilt around each waypoint, not a
+path. The distinction matters because continuity, bank sealing along a river and
+ground-level traversability cannot be observed on isolated frames.
+
+| Route | Seed | Waypoints | What it must show | Status |
+| --- | --- | --- | --- | --- |
+| 1 · Continental-to-highland transect | 1337 | `(-2750, 110, -7524)` → `(-1737, 160, -6598)` → `(4864, 260, 3840)` | continental coherence, coast → interior transition, horizon legibility, approach to the mountains | `NOT_EXECUTED` |
+| 2 · Source-to-outlet river descent | 1337 | `(-1737, -6598)` → `(-2750, -7524)` (from `hydrology.drainage_graph_exact.longest_chain.waypoints`) | water continuity, confluences, banks, waterfalls, no leak or artificial break | `NOT_EXECUTED` |
+| 2 · Source-to-outlet river descent | 202607 (held-out) | `(-7872, 1753)` → `(-10085, 3348)` | same, on a seed no tuning saw | `NOT_EXECUTED` |
+| 3 · Ground-level forest and valley walk | 42 | `(0, surface + 2, 0)` → `(896, surface + 2, -1088)` → `(800, surface + 2, -1756)` | traversability, stand composition, clearings, slope legibility, ecological transitions | `NOT_EXECUTED` |
+
+**Why it is not executed here.** The harness has no path mode: `--worldgen-*` rebuilds
+the world around a single camera per scene, and the flight path of `--benchmark` is a
+fixed scripted route that follows none of the three. Executing the protocol needs either
+a new continuous-traversal mode (an engine feature, out of scope for a validation PR) or
+a human at the controls recording the run. Neither was available for this revision.
+
+**How the maintainer can execute it** (no new code required for route 2 and 3):
+
+```bash
+# Route 1 — transect, seed 1337, view 512, 1920x1080, default resource pack
+./build/Release/ft_vox --seed 1337
+# then fly to each waypoint in order (V toggles flight), keep 15-30 blocks above the
+# surface between waypoints, and capture one frame per waypoint plus one per minute.
+
+# Route 2 — read the ordered chain from the analyzer report before flying
+python tests/worldgen_analyzer.py baseline --exe build/Release/test_terrain --out-dir out/v4
+python - <<'PY'
+import json; r = json.load(open('out/v4/report.json'))
+chain = r['hydrology']['drainage_graph_exact']['longest_chain']
+print(chain['seed'], chain['waypoints'])
+PY
+# fly the printed waypoints in order, 15-30 blocks above the water surface,
+# and record the descent; repeat with --seed 202607.
+
+# Route 3 — ground walk on seed 42
+./build/Release/ft_vox --seed 42
+# walk (no flight) from (0, surface+2, 0) through (896, surface+2, -1088) to
+# (800, surface+2, -1756); capture a frame every ~15 s and keep the failures.
+```
+
+Capture at 1920×1080, view 512, default resource pack, day time fixed as in §6.1, and
+record the frame coordinates with each image. **Route 1–3 remain blocking for epic
+closure (WG-J7)**: a `NOT_EXECUTED` flythrough is not a validated one, and no
+traversability claim is made anywhere in this report.
 
 ## 7. Performance and resources against the Phase A budgets
+
+Two evidence states share this section and are labelled per subsection:
+
+| Subsection | State | Why |
+| --- | --- | --- |
+| §7.1 CPU | `HISTORICAL` | Phase J `test_terrain --analyze-perf` medians, produced before the validated revision |
+| §7.2 In-game table | `HISTORICAL` | the Phase J `ft_vox --benchmark 15` campaign, kept as the v3 → v4 record |
+| §7.2.1–§7.2.4 | `DEMONSTRATED` | twelve passes re-run on `a087248`, raw reports committed verbatim |
 
 ### 7.1 CPU (`test_terrain --analyze-perf`, medians of 3 seeds, nearest-rank)
 
@@ -768,7 +850,7 @@ ore 0.041, decoration 0.027, vegetation 0.089, border 0.186 ms → **1.559 ms/ch
 carried since Phase E and are accepted tradeoffs: both stay inside the hard caps and
 `fallbackPixels` is zero, i.e. the UI map still completes rather than degrading.
 
-### 7.2 In-game (`ft_vox --benchmark 15`, 1920×1080, view 512, VSync off, IMMEDIATE)
+### 7.2 In-game (`ft_vox --benchmark 15`, 1920×1080, view 512, VSync off, IMMEDIATE) — historical Phase J campaign
 
 | Metric | v3 baseline (3-seed median) | v4 1337 | v4 42 | v4 863251 | v4 median | Soft / hard | Verdict |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -786,97 +868,229 @@ carried since Phase E and are accepted tradeoffs: both stay inside the hard caps
 | Staging failures / pool rejections | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 | pass |
 | Score | 9,758 (S) | 9,928 | 9,857 | 9,917 | 9,917 | — | grade S |
 
-**Seed 42 was the one budget question, and it is not settled.** The table above is
-the historical Phase J campaign: seed `42` measured GPU avg **1.92 ms** (repeat 1.84)
-and p95 **2.86 ms** against a hard cap of 1.85 / 2.75 ms, i.e. **+0.07 ms on the
-average and +0.11 ms on p95** (an earlier draft said +0.7 ms). §7.2.1 replays the
-measurement on the validated revision, in two regimes, and the answer depends on the
-regime.
+**Seed 42 was the one budget question.** The table above is the **historical** Phase J
+campaign, kept as the record of the v3 → v4 comparison: seed `42` measured GPU avg
+**1.92 ms** (repeat 1.84) and p95 **2.86 ms** against a hard cap of 1.85 / 2.75 ms,
+i.e. **+0.07 ms on the average and +0.11 ms on p95** (an earlier draft said +0.7 ms).
+It is not evidence about version 11. §7.2.1 replays the measurement on the validated
+revision in four regimes, and the answer depends on the regime: the overrun does
+**not** reproduce under the Phase A protocol, but it does reproduce in the settled
+60 s flight.
 
-#### 7.2.1 Benchmark repetitions on the validated revision (WG-J6)
+#### 7.2.1 Twelve benchmark passes on the validated revision (WG-J6)
 
-Nine passes, all `ft_vox` on revision `a087248` (the benchmarks print the tree-equal
-pre-squash SHA `658f948f3b70`, see §7.2.2), reports committed verbatim under
-[`docs/benchmarks/worldgen-v4-wg-j6/`](benchmarks/worldgen-v4-wg-j6/). Settings:
-1920×1080, view 512, front bias 0.3, VSync off, IMMEDIATE, 16-worker pool.
+Twelve passes, all `ft_vox` on revision `a087248` (the reports print the tree-equal
+pre-squash SHA `658f948f3b70`, §7.2.4), committed verbatim under
+[`docs/benchmarks/worldgen-v4-wg-j6/`](benchmarks/worldgen-v4-wg-j6/): passes 1–6 were
+committed with the first evidence round, 7–12 were added in the previous review round,
+and none of the twelve files was modified afterwards. Settings: 1920×1080, view 512, front
+bias 0.3, VSync off, IMMEDIATE, 16-worker pool, default resource pack.
 
-| Pass | Seed | Regime | GPU avg / p95 | GPU p99 | Frame avg | p95 / p99 | Worst | >33.3 ms | Chunks | `indirect.peak` | Arena | Final queue |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 1 | 42 | contract (2 s warmup) | 1.499 / 1.821 | 2.039 | 1.838 | 3.734 / 4.093 | 4.63 | 0 | 2,561 | 11,900 | 318 MB | 1,583 |
-| 2 | 42 | contract, repeat | 1.468 / 1.825 | 1.909 | 1.831 | 3.744 / 4.221 | 25.28 | 0 | 2,566 | 11,992 | 321 MB | 1,577 |
-| 3 | 42 | contract, repeat | 1.459 / 1.807 | 1.869 | 1.787 | 3.631 / 3.961 | 5.07 | 0 | 2,614 | 11,976 | 324 MB | 1,560 |
-| 4 | 42 | 1024 switch, 60 s | 3.095 / 4.847 | 4.924 | 3.691 | 9.777 / 10.866 | 13.30 | 0 | 18,313 | 56,775 | 1,818 MB | 0 |
-| 5 | 1337 | contract, control | 0.932 / 1.223 | 1.248 | 1.223 | 2.426 / 2.695 | 4.57 | 0 | 3,445 | 9,269 | 191 MB | 920 |
-| 6 | 863251 | contract, control | 0.793 / 0.994 | 1.140 | 1.082 | 2.127 / 2.391 | 2.79 | 0 | 3,766 | 7,644 | 156 MB | 827 |
-| 7 | 42 | settled (30 s warmup, 60 s) | **2.111 / 2.437** | 2.580 | 2.495 | 5.133 / 5.510 | 6.35 | 0 | 4,659 | 19,177 | **754 MB** | **0** |
-| 8 | 42 | settled, repeat | **2.116 / 2.441** | 2.559 | 2.498 | 5.130 / 5.468 | 6.45 | 0 | 4,659 | 19,177 | **754 MB** | 0 |
-| 9 | 42 | initial load (0 warmup) | 1.367 / 1.695 | 1.806 | 1.695 | 3.416 / 3.805 | 11.61 | 0 | 2,129 | 11,229 | 283 MB | 1,876 |
-| 10 | 1337 | settled, control | 1.146 / 1.399 | 1.440 | 1.397 | 2.868 / 3.173 | 3.91 | 0 | 4,647 | 13,303 | 341 MB | 10 |
-| 11 | 863251 | settled, control | 0.897 / 1.115 | 1.215 | 1.126 | 2.384 / 2.632 | 4.66 | 0 | 4,641 | 8,972 | 218 MB | 2 |
+| Pass | Seed | Regime | GPU avg / p95 (ms) | Frame p95 / p99 (ms) | >33.3 ms | TerrainGen (ms) | MeshBuild (ms) | Chunks peak / last | indirect peak | Arena peak | MeshLOD jobs | Queue last load/gen/mesh/light |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 42 | contract (15 s, 2 s warmup) | 1.499 / 1.821 | 3.734 / 4.093 | 0 | 1.952 | 1.961 | 2561 / 2531 | 11900 | 318 MB | 0 | 1583/1/2/0 |
+| 2 | 42 | contract (15 s, 2 s warmup) | 1.468 / 1.825 | 3.744 / 4.221 | 0 | 2.014 | 2.058 | 2566 / 2542 | 11992 | 321 MB | 0 | 1577/1/2/1 |
+| 3 | 42 | contract (15 s, 2 s warmup) | 1.459 / 1.807 | 3.631 / 3.961 | 0 | 1.921 | 1.934 | 2614 / 2561 | 11976 | 324 MB | 0 | 1560/2/2/0 |
+| 4 | 42 | dynamic 1024 switch | 2.135 / 3.217 | 6.563 / 7.601 | 0 | 1.964 | 1.943 | 9575 / 9127 | 40338 | 1166 MB | 0 | 5117/3/2/1 |
+| 5 | 1337 | contract (15 s, 2 s warmup) | 0.932 / 1.223 | 2.426 / 2.695 | 0 | 1.171 | 1.342 | 3445 / 3399 | 9269 | 191 MB | 0 | 920/1/2/1 |
+| 6 | 863251 | contract (15 s, 2 s warmup) | 0.793 / 0.994 | 2.127 / 2.390 | 0 | 1.114 | 1.346 | 3766 / 3538 | 7644 | 156 MB | 0 | 827/1/1/1 |
+| 7 | 42 | settled (60 s, 30 s warmup) | 2.111 / 2.437 | 5.133 / 5.510 | 0 | 1.983 | 1.994 | 4659 / 4630 | 19177 | 754 MB | 16707 | 0/0/1/0 |
+| 8 | 42 | settled (60 s, 30 s warmup) | 2.116 / 2.441 | 5.130 / 5.468 | 0 | 1.981 | 1.993 | 4659 / 4641 | 19177 | 754 MB | 16593 | 0/2/1/1 |
+| 9 | 42 | initial load (15 s, 0 s warmup) | 1.367 / 1.695 | 3.416 / 3.805 | 0 | 1.987 | 2.050 | 2129 / 2127 | 11229 | 283 MB | 0 | 1875/2/3/0 |
+| 10 | 42 | dynamic 1024 switch | 3.095 / 4.847 | 9.777 / 10.866 | 0 | 2.022 | 2.025 | 18389 / 18313 | 56775 | 1818 MB | 13243 | 0/5/0/1 |
+| 11 | 1337 | settled (60 s, 30 s warmup) | 1.146 / 1.399 | 2.868 / 3.173 | 0 | 1.196 | 1.379 | 4647 / 4627 | 13303 | 341 MB | 30615 | 10/2/0/0 |
+| 12 | 863251 | settled (60 s, 30 s warmup) | 0.897 / 1.115 | 2.384 / 2.632 | 0 | 1.182 | 1.421 | 4641 / 4625 | 8972 | 218 MB | 40883 | 2/1/1/0 |
 
-Regimes are not interchangeable, and the report now says which one each number
-belongs to:
+`Chunks peak / last` separates the residency peak from the value printed by the final
+`[stream]` line, and `Queue last …` keeps the load, generation, meshing and lighting
+queues distinct; `indirect peak` is the peak of `indirect.commands`, not its final value.
+Passes 4 (15 s) and 10 (60 s) both switch to view 1024 at 25 % of the measured window;
+they are the same scenario at two durations, not two settings.
 
-- **Contract regime** (`--benchmark 15`, the Phase A scenario, 2 s warmup): the
-  measurement ends while the stream queue still holds ~1,500 pending loads, so it
-  describes the *transition*, not a settled flight.
-- **Settled regime** (`--benchmark 60 --benchmark-warmup 30`): the queue drains to
-  **0** and residency grows to ~4,650 chunks as the flight covers more ground. This
-  is the honest steady-state view, and it is reproducible (2.111 vs 2.116 ms).
-- **Initial-load regime** (`--benchmark-warmup 0`): the measured window includes the
-  first load; residency and arena are *lower* (283 MB) because less world exists yet.
-- **1024 switch** (`--benchmark 60 --benchmark-view-switch 1024`): the one-shot
-  switch at 25 %; the queue drains during the following 45 s, so the pass brackets a
-  transition and a settled 1024 flight **without splitting them** — the report has no
-  per-phase counters, so no steady-state-1024-only number exists (`NOT_MEASURED`).
+Regimes are not interchangeable:
 
-#### 7.2.2 Budget audit — every available metric against the Phase A budgets
+- **Contract** (`--benchmark 15`, the Phase A scenario, 2 s warmup; passes 1–3, 5, 6):
+  the window ends while ~1,500 loads are still pending, so it describes the transition
+  into residency, not a settled flight.
+- **Settled** (`--benchmark 60 --benchmark-warmup 30`; passes 7, 8, 11, 12): the load
+  queue reaches zero at the end and residency grows to ~4,650 chunks. "Settled" refers
+  to the drained queue and the 30 s warmup, **not** to an idle run: the scripted flight
+  keeps entering new ground, so terrain, meshing and lighting work continues and the
+  arena keeps growing over the whole window.
+- **Initial load** (`--benchmark-warmup 0`; pass 9): the measured window contains the
+  first load, so residency and arena are lower (283 MB) because less world exists yet.
+- **Dynamic 1024 switch** (passes 4, 10): the switch happens at 25 %, the queue then
+  drains during the remaining 45 s (pass 10) or does not drain at all (pass 4, 5,117
+  loads still pending at the end). Neither pass separates the transition from the
+  settled-1024 flight, so no steady-state-1024-only number exists (`NOT_MEASURED`).
 
-Budgets from `docs/benchmarks/issue-339-worldgen-v3-baseline.md`. `PASS` / `SOFT` /
-`HARD` = `PASS`, `SOFT_CAP_EXCEEDED`, `HARD_CAP_EXCEEDED`; `N/A` = the budget does not
-apply to that scenario; `NOT_MEASURED` = the harness cannot produce it.
+Every number in this section is regenerated by
+`python tests/worldgen_benchmark_summary.py` from the twelve raw reports; the tool
+refuses a missing metric, a missing pass, a duplicated pass or an unregistered report
+instead of substituting a value (`tests/test_worldgen_benchmark_summary.py`).
 
-| Metric | Soft / hard | 42 contract | 42 settled | 42 @1024 | 1337 settled | 863251 settled | Status |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| GPU avg | 1.50 / 1.85 ms | 1.459–1.499 | **2.111–2.116** | **3.095** | 1.146 | 0.897 | **HARD at settled 42 and @1024**, PASS on controls |
-| GPU p95 | 2.20 / 2.75 ms | 1.807–1.825 | **2.437–2.441** | **4.847** | 1.399 | 1.115 | **SOFT at settled 42**, HARD @1024 |
-| Frame p95 | 7.50 / — ms | 3.63–3.74 | 5.13 | 9.78 | 2.87 | 2.38 | **HARD @1024 (9.78 > 7.50)**, soft budget not defined for settled 42 (5.13 < 7.50) |
-| Frame p99 | 12.50 / — ms | 3.96–4.22 | 5.47–5.51 | 10.87 | 3.17 | 2.63 | PASS everywhere |
-| Frames > 33.3 ms | ≤ 2 | 0 | 0 | 0 | 0 | 0 | PASS |
-| TerrainGen worker | 3.10 / 3.75 ms | 1.95–2.01 | 1.95–2.01 | 1.96 | 1.17 | 1.11 | PASS |
-| MeshBuild worker | 5.50 / 6.20 ms | 1.93–2.06 | 1.93–2.06 | 1.94 | 1.34 | 1.35 | PASS |
-| Arena high-water | 300 / 400 MB | 318–324 | **754** | **1,818** | 341 | 218 | **SOFT everywhere on 42 and 1337, HARD at settled 42 and @1024** |
-| Staging failures / pool rejections | 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | PASS |
-| MeshLOD jobs | — | 0 | 0 | 0 | 0 | 0 | **NOT_MEASURED** (see below) |
+#### 7.2.2 Budget audit — Phase A contract and reference thresholds
 
-- **The memory soft cap is exceeded in every settled pass** (754 MB on seed 42,
-  341 MB on 1337, 218 MB on 863251 against 300 MB) and the **hard cap on seed 42**.
-  The contract-regime table in §7.2 hid this because its window ends mid-stream.
-- **The GPU hard cap on the average is exceeded in the settled seed-42 regime**
-  (2.111 / 2.116 against 1.85) but not in the contract regime. Both are reported;
-  neither is presented as the other.
-- **LOD is not exercised at all**: `MeshLOD n=0` in all eleven passes. The LOD
-  threshold is `2 × minRenderDistance` = 384 blocks (`RenderWorldBridge.cpp`), and no
-  pass recorded a single LOD job — so this evidence says **nothing** about LOD cost or
-  quality, and nothing here is inferred from those zero counters.
-- **The 1024 scenario is exploratory**: it is not the Phase A scenario and the
-  budgets are quoted only to show the scale, not as a pass/fail for that setting.
-- **No threshold is changed and no derogation is granted.** The proposal is to keep
-  the Phase A budgets as written and treat the settled-regime exceedance as a
-  renderer item tracked in Rendering V2 (§10.3, issue link); the maintainer may
-  instead accept a quantified derogation for seed 42 (§10.4).
+Budgets from `docs/benchmarks/issue-339-worldgen-v3-baseline.md`, unchanged. Only the
+five protocol passes receive a contract verdict; the extended, initial-load and 1024
+passes are `NOT_APPLICABLE` for conformance and are compared with the reference
+thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
+`NOT_APPLICABLE` / `NOT_MEASURED` are used as defined in §0.
 
-#### 7.2.3 Geometry counters — what they actually mean
+| Metric | Soft / hard | P1 | P2 | P3 | P5 | P6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpu_avg | 1.5 / 1.85 | 1.499 PASS | 1.468 PASS | 1.459 PASS | 0.932 PASS | 0.793 PASS |
+| gpu_p95 | 2.2 / 2.75 | 1.821 PASS | 1.825 PASS | 1.807 PASS | 1.223 PASS | 0.994 PASS |
+| frame_p95 | 7.5 / 9 | 3.734 PASS | 3.744 PASS | 3.631 PASS | 2.426 PASS | 2.127 PASS |
+| frame_p99 | 12.5 / 15 | 4.093 PASS | 4.221 PASS | 3.961 PASS | 2.695 PASS | 2.390 PASS |
+| terrain_gen | 3.1 / 3.75 | 1.952 PASS | 2.014 PASS | 1.921 PASS | 1.171 PASS | 1.114 PASS |
+| mesh_build | 5.5 / 6.2 | 1.961 PASS | 2.058 PASS | 1.934 PASS | 1.342 PASS | 1.346 PASS |
+| arena_peak_mb | 300 / 400 MB | 318 SOFT_CAP_EXCEEDED | 321 SOFT_CAP_EXCEEDED | 324 SOFT_CAP_EXCEEDED | 191 PASS | 156 PASS |
+| frames_over_33 | — / 2 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
+| staging_failures | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
+| pool_rejected | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
 
-The `mesh.*` counters are **cumulative over the measured window**, not per frame and
-not resident: `WorkloadTelemetry` adds them per mesh sample
-(`data.opaqueVertices += s.opaqueVertices`). On seed 42 the contract regime generated
-**72.0–73.4 M opaque vertices** (72.2 / 73.4 M in the settled runs) against 24.9 M on
-1337 and 23.7 M on 863251, with `MeshBuild` at 1.93–2.06 ms/job. That is *geometry
-generated during the run*, an indicator of how much terrain was meshed, and it is
-normalised by the job count in the table above. It is **not** geometry submitted per
-frame and **not** a GPU load figure: no causal link between this counter and the GPU
-time is claimed here.
+- **GPU is back inside both caps in the contract regime**, on all three seeds: worst
+  average 1.499 ms against 1.85 and worst p95 1.825 ms against 2.75. The historical
+  Phase J seed-42 breach (§7.2) does not reproduce here, so the proposal is to keep the
+  Phase A budgets as written rather than relax them.
+- **Frame time, TerrainGen and MeshBuild pass everywhere in the contract regime**, and
+  `frames > 33.3 ms`, staging failures and pool rejections are zero in all twelve passes.
+- **The memory soft cap is the one contract-regime exceedance**: seed 42 reaches
+  318 / 321 / 324 MB against 300 MB in the three repetitions and stays below the 400 MB
+  hard cap; seeds 1337 (191 MB) and 863251 (156 MB) pass. This is a real, reproducible
+  soft-cap overrun of +6 % to +8 %, and it is reported as such, not averaged away.
+
+Outside the contract, the same budgets are quoted only as reference thresholds:
+
+| Metric | Soft / hard | P4 | P7 | P8 | P9 | P10 | P11 | P12 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpu_avg | 1.5 / 1.85 | 2.135 | 2.111 | 2.116 | 1.367 | 3.095 | 1.146 | 0.897 |
+| gpu_p95 | 2.2 / 2.75 | 3.217 | 2.437 | 2.441 | 1.695 | 4.847 | 1.399 | 1.115 |
+| frame_p95 | 7.5 / 9 | 6.563 | 5.133 | 5.130 | 3.416 | 9.777 | 2.868 | 2.384 |
+| frame_p99 | 12.5 / 15 | 7.601 | 5.510 | 5.468 | 3.805 | 10.866 | 3.173 | 2.632 |
+| terrain_gen | 3.1 / 3.75 | 1.964 | 1.983 | 1.981 | 1.987 | 2.022 | 1.196 | 1.182 |
+| mesh_build | 5.5 / 6.2 | 1.943 | 1.994 | 1.993 | 2.050 | 2.025 | 1.379 | 1.421 |
+| arena_peak_mb | 300 / 400 MB | 1166 | 754 | 754 | 283 | 1818 | 341 | 218 |
+| frames_over_33 | — / 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| staging_failures | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| pool_rejected | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Every reference-threshold exceedance outside the contract, listed rather than
+summarised:
+
+- P4 `gpu_avg` = 2.13532 > hard cap 1.85
+- P4 `gpu_p95` = 3.21722 > hard cap 2.75
+- P4 `arena_peak_mb` = 1166.35 > hard cap 400
+- P7 `gpu_avg` = 2.11099 > hard cap 1.85
+- P7 `gpu_p95` = 2.43706 > soft cap 2.2
+- P7 `arena_peak_mb` = 754.279 > hard cap 400
+- P8 `gpu_avg` = 2.11572 > hard cap 1.85
+- P8 `gpu_p95` = 2.4409 > soft cap 2.2
+- P8 `arena_peak_mb` = 754.197 > hard cap 400
+- P10 `gpu_avg` = 3.09535 > hard cap 1.85
+- P10 `gpu_p95` = 4.8471 > hard cap 2.75
+- P10 `frame_p95` = 9.7771 > hard cap 9
+- P10 `arena_peak_mb` = 1818.26 > hard cap 400
+- P11 `arena_peak_mb` = 341.49 > soft cap 300
+
+Each of these carries `NOT_APPLICABLE` as a *contract* verdict: a 60 s run with a 30 s
+warmup, an initial-load window or a view-1024 scenario is not the Phase A protocol, so
+the thresholds are a scale reference for it, not a pass/fail. What they show:
+
+- **Memory.** Arena high-water is 318–324 MB on seed 42 in the contract regime and
+  **754 MB** in the settled regime, i.e. above the 400 MB hard cap; 1337 reaches
+  341 MB (soft cap) and 863251 218 MB (inside both caps). At view 1024 the arena reaches
+  1,166 MB (15 s pass) and 1,818 MB (60 s pass) — exploratory numbers, outside the
+  protocol, reported without a contract verdict. The differences are **not** presented
+  as a v3 → v4 regression: no v3 campaign was run at the settled or 1024 regime, and the
+  arena follows residency, which those regimes deliberately grow.
+- **GPU in the settled regime.** Seed 42 sits at 2.111 / 2.116 ms average and
+  2.437 / 2.441 ms p95 against 1.85 / 2.75. The p95 exceedance is a soft-cap one; the
+  average exceeds the hard cap by 0.26 ms, reproducibly across both repetitions.
+- **Frame time.** Frame p95 is 5.13 ms in the settled seed-42 regime (inside the 7.5 ms
+  soft cap) and 9.78 ms in the 60 s view-1024 pass (above the 9 ms hard cap). No frame
+  in any pass exceeds 33.3 ms.
+- All statistics in this section cover the **whole measured window** (warmup excluded);
+  `arena_peak_mb` is the high-water mark reached during that window, not the value at
+  its end.
+
+No threshold is changed and no derogation is granted here. The options — accept the
+settled-regime GPU and arena overruns as a documented tradeoff, or treat them as a
+renderer item — stay with the maintainer (§10.3, §10.4, issue
+[#374](https://github.com/gkehren/ft_vox/issues/374)).
+
+#### 7.2.3 LOD activity and cumulative geometry
+
+**LOD activity is real and measured; LOD effectiveness is not.** An earlier draft
+claimed that no LOD job ran in any pass. That was false: it read the short passes only.
+The raw reports show LOD meshing in five of the twelve passes:
+
+| Pass | Seed | Scenario | MeshLOD jobs | avg ms/job | Worker total ms | `mesh.LOD` stage total ms | Share of worker time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 7 | 42 | settled | 16,707 | 0.0190447 | 318.180 | 273.070 | 0.57 % |
+| 8 | 42 | settled | 16,593 | 0.0190500 | 316.096 | 270.206 | 0.57 % |
+| 10 | 42 | dynamic 1024 | 13,243 | 0.0209197 | 277.039 | 240.323 | 0.34 % |
+| 11 | 1337 | settled | 30,615 | 0.0144199 | 441.465 | 372.446 | 1.20 % |
+| 12 | 863251 | settled | 40,883 | 0.0141773 | 579.611 | 488.512 | 1.55 % |
+| **total** | | | **118,041** | | **1,932.391** | | |
+
+Passes 1–6 and 9 ran no LOD job. The mechanism is in the bridge, not in the campaign:
+`RenderWorldBridge` builds a LOD mesh only for a chunk whose squared distance exceeds
+`(2 × settings.minRenderDistance)²`, i.e. beyond **384 blocks** with the engine's
+`minRenderDistance = 192` (`src/Renderer/RenderWorldBridge.cpp:503`, `Engine.cpp:140`).
+The contract passes end with ~1,500 loads still pending, so the far ring never reaches
+`GENERATED` and is never meshed; the settled passes drain the queue (`Queue last … = 0`)
+and mesh it. The LOD jobs therefore appear exactly where the queue evidence says they
+should.
+
+| Element | Status | Basis |
+| --- | --- | --- |
+| LOD job activity | `DEMONSTRATED` | 118,041 jobs in passes 7, 8, 10, 11, 12 |
+| LOD CPU cost | `MEASURED` | 0.0142–0.0209 ms/job, 1,932 ms total worker time |
+| Triangle reduction actually achieved by LOD | `NOT_MEASURED` | no per-LOD-job triangle counter |
+| Isolated GPU impact of LOD | `NOT_MEASURED` | no A/B run with LOD disabled |
+| Visual quality of LOD transitions | `NOT_MEASURED` | no capture of a LOD boundary |
+| Complete multi-distance / LOD validation | `PARTIALLY_COVERED` | one dynamic 512 → 1024 switch, no static distance runs, no LOD efficiency metric |
+
+LOD activity is **not** LOD efficiency: each job is cheap (0.014–0.021 ms) and the whole
+LOD path accounts for 0.3–1.6 % of the reported worker time, but the triangle saving
+those jobs buy was never measured — a small share can mean an efficient path or an
+ineffective one, and these reports cannot tell them apart. Instrumentation and the
+remaining multi-distance work are tracked in
+[#374](https://github.com/gkehren/ft_vox/issues/374).
+
+**Geometry counters are cumulative, not per frame.** `mesh.*` counters accumulate over
+the measured window: `WorkloadTelemetry` adds each sample (`data.opaqueVertices +=
+s.opaqueVertices`, `src/Core/WorkloadTelemetry.hpp`). They measure how much geometry the
+run *generated*, never what is resident or what a frame submitted.
+
+| Pass | Seed | opaqueVertices (cumul.) | opaqueIndices | waterVertices | waterIndices | opaque vertices / measured second |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 42 | 72,020,072 | 109,555,860 | 286,732 | 430,098 | 4,801,338 |
+| 2 | 42 | 72,223,716 | 109,897,914 | 288,548 | 432,822 | 4,814,914 |
+| 3 | 42 | 73,405,396 | 111,674,058 | 292,400 | 438,600 | 4,893,693 |
+| 4 | 42 | 57,871,472 | 88,045,044 | 226,180 | 339,270 | 3,858,098 |
+| 5 | 1337 | 24,884,968 | 38,845,740 | 181,280 | 271,920 | 1,658,998 |
+| 6 | 863251 | 23,725,308 | 37,125,054 | 208,324 | 312,486 | 1,581,687 |
+| 7 | 42 | 122,854,348 | 187,209,018 | 545,160 | 817,740 | 2,047,572 |
+| 8 | 42 | 122,752,732 | 187,056,882 | 536,100 | 804,150 | 2,045,879 |
+| 9 | 42 | 75,972,040 | 115,635,348 | 298,868 | 448,302 | 5,064,803 |
+| 10 | 42 | 110,612,580 | 168,112,242 | 491,244 | 736,866 | 1,843,543 |
+| 11 | 1337 | 29,120,844 | 45,498,234 | 29,244,904 | 43,867,356 | 485,347 |
+| 12 | 863251 | 30,542,068 | 47,962,098 | 38,914,724 | 58,372,086 | 509,034 |
+
+- The **per-second** column is the only normalisation published here: the reports carry
+  no per-job-type split for the geometry counters, so a per-mesh-job ratio cannot be
+  computed without inventing a denominator. It still mixes regimes — a contract second
+  spends its time filling the stream queue, a settled second refines ground already
+  resident, and pass 9 includes the first load — so compare passes **within** a regime.
+- Seed 42 generates 2.9–4.9× the opaque geometry of 1337 and 863251 per measured second
+  in the same regime (contract: 4.80–4.89 M vs 1.58–1.66 M), which is the quantified
+  form of "seed 42 is the dense one".
+- Water geometry is concentrated on the wet seeds: 29.2 M and 38.9 M water vertices on
+  1337 and 863251 in the settled regime, against 0.5 M on seed 42.
+- No causal link between these counters and GPU time is claimed, here or in §10.3.
 
 #### 7.2.4 Benchmark provenance and reproducibility
 
@@ -889,35 +1103,49 @@ $ git rev-parse a087248^{tree}        # a380c4e6975cec32c17b9dbeb6c89a1bc1de72ba
 $ git diff --exit-code 658f948f3b70 a087248   # exit 0, no output
 ```
 
-`658f948` is the last commit of the PR-branch before the squash merge; `a087248` is
-that merge on `main`. The binaries were built from that tree in Release
-(`cmake --build build --config Release`, MSVC 19.52.37029.0, VS 18 2026, 16-worker
-pool) and the raw reports are kept byte-for-byte as printed, including their SHA.
-Reproduction of any row:
+`658f948` is the last commit of the PR #368 branch before its squash merge; `a087248` is
+that merge on `main`. The two revisions differ only by the squash, so a binary built from
+either is byte-identical in source content. The binaries were built in Release
+(`cmake --build build --config Release`, MSVC 19.52.37029.0, VS 18 2026, 16-worker pool)
+and the raw reports are kept byte-for-byte as printed, including their SHA — the reports
+are **not** rewritten to show `a087248`.
+
+Reproduction of every pass:
 
 | Pass | Command |
 | --- | --- |
-| 1–3, 5, 6 | `ft_vox --seed <42\|1337\|863251> --benchmark 15` |
-| 7, 8, 10, 11 | `ft_vox --seed <42\|1337\|863251> --benchmark 60 --benchmark-warmup 30` |
+| 1 | `ft_vox --seed 42 --benchmark 15` (first process after the capture run) |
+| 2, 3 | `ft_vox --seed 42 --benchmark 15` (subsequent process runs) |
+| 4 | `ft_vox --seed 42 --benchmark 15 --benchmark-view-switch 1024` |
+| 5 | `ft_vox --seed 1337 --benchmark 15` |
+| 6 | `ft_vox --seed 863251 --benchmark 15` |
+| 7 | `ft_vox --seed 42 --benchmark 60 --benchmark-warmup 30` |
+| 8 | `ft_vox --seed 42 --benchmark 60 --benchmark-warmup 30` (subsequent process run) |
 | 9 | `ft_vox --seed 42 --benchmark 15 --benchmark-warmup 0` |
-| 4 | `ft_vox --seed 42 --benchmark 60 --benchmark-view-switch 1024` |
+| 10 | `ft_vox --seed 42 --benchmark 60 --benchmark-warmup 2 --benchmark-view-switch 1024` |
+| 11 | `ft_vox --seed 1337 --benchmark 60 --benchmark-warmup 30` |
+| 12 | `ft_vox --seed 863251 --benchmark 60 --benchmark-warmup 30` |
 
-Parameters that matter and are fixed by the engine defaults rather than by flags:
-resolution 1920×1080, **initial** view distance 512 (there is **no** `--view-distance`
-flag; only the one-shot `--benchmark-view-switch`), front bias 0.3, VSync off,
-IMMEDIATE present mode, warmup 2 s unless overridden, `--benchmark-warmup` cannot
-exceed `--benchmark`, 16-worker pool, default graphics preset and resource pack, LOD
-configuration as compiled (threshold 384 blocks, never reached in these runs).
+`--benchmark-view-switch <blocks>` is the only flag that changes the view distance: it
+applies at 25 % of the measured window and there is **no** `--view-distance` flag, so no
+static 256, 512 or 1024 run can be produced without an engine change (§10.3, #374).
+`--benchmark-warmup` cannot exceed `--benchmark`; pass 10 therefore uses the 2 s default
+warmup rather than 30 s.
 
-Terminology: passes 2, 3, 8 and 11 are **subsequent process runs**, not "warm
-repeats" — each pass is a fresh process, so only the OS page cache and the GPU
-driver's shader cache carry over; the generator's own caches do not. Pass 1 follows
-the capture run, so its shader cache was already warm.
+Parameters fixed by the engine defaults rather than by flags: resolution 1920×1080,
+initial view distance 512, front bias 0.3, VSync off, IMMEDIATE present mode, 16-worker
+pool, default graphics preset and resource pack, compiled LOD configuration.
 
+The startup banner prints `Swapchain present mode: FIFO (VSync on)` before the
+benchmark takes over; the benchmark then recreates the swapchain and records the
+measured window in its settings snapshot (`Viewport: 1920x1080 ViewDist: 512
+FrontBias: 0.3 VSync: off PresentMode: IMMEDIATE`). The FIFO line describes the
+menu, not the measurement.
 
-`--benchmark` flies a scripted path, so cross-version deltas also include eight
-merged engine changes since the v3 capture; the CPU-side worldgen numbers in §7.1
-are the isolated comparison.
+Terminology: passes 2, 3 and 8 are **subsequent process runs**, not "warm repeats" —
+each pass is a fresh process, so only the OS page cache and the GPU driver's shader
+cache can carry over; the generator's own caches do not survive a process boundary.
+Pass 1 follows the capture run, so its shader cache was already warm.
 
 ---
 
@@ -939,8 +1167,9 @@ are the isolated comparison.
 ## 9. Executed validation
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
-**81 passed, 2 skipped, 1 failed of 84** (137 s wall). The one new test is
-`WorldgenContactSheet`, added with the review hardening.
+**82 passed, 2 skipped, 1 failed of 85** (143 s wall). One test was added by this
+review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser and the
+`§7.2` tables against the twelve raw reports.
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
@@ -955,7 +1184,7 @@ The suites that matter for this phase are:
 
 | Group | Tests |
 | --- | --- |
-| Worldgen & calibration | `TerrainGeneration`, `WorldgenAnalyzer`, `WorldgenComparator`, `WorldgenGeography`, `WorldgenRelief`, `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB`, `BiomeMapGeneration`, `CoreIncludeGuard` |
+| Worldgen & calibration | `TerrainGeneration`, `WorldgenAnalyzer`, `WorldgenComparator`, `WorldgenGeography`, `WorldgenRelief`, `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenBenchmarkSummary`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB`, `BiomeMapGeneration`, `CoreIncludeGuard` |
 | Simulation, players, items | `GameSimulation`, `PlayerSessions`, `ActorInteractions`, `PlayerStreaming`, `Gameplay`, `GameplayItems`, `Mobs`, `ChunkLifecycle`, `VoxelPool`, `BorderPool` |
 | Persistence & compatibility | `WorldPersistence`, `WorldSave`, `WorldCheckpoint`, `WireProtocol`, `ServerMigration`, `ServerRestart` |
 | Headless | `HeadlessSmoke`, `HeadlessRunner`, `HeadlessMultiplayer`, `HeadlessDeps` |
@@ -976,12 +1205,14 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
+| `python tests/test_worldgen_benchmark_summary.py` | 27/27 OK — 12 passes, 118,041 LOD jobs, every `§7.2` table regenerated |
+| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
-| `ctest --test-dir build -C Release -R Worldgen` | 8/8 passed |
-| `ctest --test-dir build -C Release -R "Worldgen|TerrainGeneration|CoreIncludeGuard"` | 10/10 passed |
-| `ctest --test-dir build -C Release -j 4` | 81 passed, 2 skipped, 1 failed of 84 — the failure is `VisualRegression` (31/35 scenes, stale goldens, §10.2) |
+| `ctest --test-dir build -C Release -R Worldgen` | 9/9 passed |
+| `ctest --test-dir build -C Release -R "Worldgen|TerrainGeneration|CoreIncludeGuard"` | 11/11 passed |
+| `ctest --test-dir build -C Release -j 4` | 82 passed, 2 skipped, 1 failed of 85 — the failure is `VisualRegression` (31/35 scenes, stale goldens, §6.4 and §10.2) |
 
 Linux and macOS were **not** exercised for this revision.
 
@@ -1002,13 +1233,19 @@ here, and that is recorded as a limitation rather than claimed.
 
 ## 10. Limitations and tracked follow-ups
 
-1. **GPU on the densest seed** (§7.2.1) — the historical +0.07 / +0.11 ms over the
-   cap did **not** reproduce in three repetitions on the validated revision; the
-   view-distance-switch scenario does exceed it. Decision requested: accept the
-   historical tradeoff, or track the switch scenario as a renderer item. **WG-J6**.
+1. **GPU and memory on the densest seed** (§7.2.1, §7.2.2) — in the contract regime the
+   GPU caps hold (worst 1.499 / 1.825 ms against 1.85 / 2.75), but the settled 60 s
+   flight on seed 42 sits at 2.111–2.116 ms average and 2.437–2.441 ms p95, and its
+   arena reaches **754 MB** against a 400 MB hard cap; seed 1337 reaches 341 MB and
+   863251 stays at 218 MB. The contract regime itself exceeds the 300 MB soft cap on
+   seed 42 (318–324 MB) while staying under the 400 MB hard cap. At view 1024 the arena
+   reaches 1,166 MB (15 s) and 1,818 MB (60 s). Decision requested: keep the budgets and
+   schedule the renderer work, or accept a quantified derogation. **WG-J6**,
+   [#374](https://github.com/gkehren/ft_vox/issues/374).
 2. **Terracing and prop speckle** (§6.3) — the two visual artifacts behind the 3.5
-   scores, and much more visible at eye level in the exploration transect; a v4.x
-   tuning pass. **WG-J1**, [#375](https://github.com/gkehren/ft_vox/issues/375).
+   scores, much more visible from the surface-relative exploration samples than from
+   the elevated vistas; a v4.x tuning pass. **WG-J1**,
+   [#375](https://github.com/gkehren/ft_vox/issues/375).
 3. **Ocean share unchanged** (§4.2) — the world is still ~76–80 % land at macro
    scale. Re-balancing means re-seeding every anchor. **WG-J2**,
    [#376](https://github.com/gkehren/ft_vox/issues/376).
@@ -1031,12 +1268,13 @@ here, and that is recorded as a limitation rather than claimed.
    slope population. **WG-J9**.
 9. **Human visual sign-off (WG-J7)** — the rubric in §6.2 is an agent
    self-assessment, not a human verdict. All 45 views have now been recaptured on
-   version 11 (§6.1) with machine-written manifests, so the reviewer has version-11
-   evidence to score. The four `visual_rubric` requirements of §4.4 stay open until
-   that review, and so does the `Closure contract` line. **WG-J7** also owns the 31
-   stale `VisualRegression` goldens: they are not regenerated here, and they must be
-   regenerated with `--update-references` in one reviewed commit **after** the human
-   pass approves the images.
+   version 11 (§6.1) with machine-written manifests, plus 15 exploration samples, so
+   the reviewer has version-11 evidence to score. The four `visual_rubric` requirements
+   of §4.4 stay open until that review, and so does the `Closure contract` line.
+   **WG-J7** also owns the 31 stale `VisualRegression` goldens (evidence published in
+   §6.4) and the three official flythrough routes (§6.5, `NOT_EXECUTED`); the goldens
+   are not regenerated here and must be regenerated with `--update-references` in one
+   reviewed commit **after** the human pass approves the images.
 10. **Cross-platform execution** — Linux/macOS were not built or tested for this
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
@@ -1086,8 +1324,8 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 
 | Deferral | Status | Evidence / gap |
 | --- | --- | --- |
-| Standalone v8 vs v9 mesh throughput and vertex/index buffers on dense forest windows | **partially covered** | No v8/v9 binary exists in the tree any more; the *absolute* v11 cost is measured instead: MeshBuild 1.93–2.06 ms/job and 72.0–73.4 M cumulative opaque vertices on seed 42 vs 1.34–1.35 ms and ~25 M on 1337 (§7.2.1, §7.2.3). A true v8-vs-v9 replay needs both historical commits rebuilt and is **not reproducible from the current tree** — recorded, not inferred. **No replay is proposed**: v9 is two versions behind the released generator, so the absolute v11 number is the one that can inform a decision; rebuilding the pair would cost a full harness run for a comparison that no longer gates anything. |
-| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) and only the 512 static distance are measurable: there is no `--view-distance` flag, so static 256 and static 1024 runs would need an engine change. The 1024 pass brackets a transition and a settled flight without splitting them (`q=0` at the end, but no per-phase counters), and **no LOD job ran in any pass**, so LOD cost and quality are `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, queue drained): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
+| Standalone v8 vs v9 mesh throughput and vertex/index buffers on dense forest windows | **partially covered** | No v8/v9 binary exists in the tree any more; the *absolute* v11 cost is measured instead: MeshBuild 1.93–2.06 ms/job in the contract regime and 4.80–4.89 M cumulative opaque vertices per measured second on seed 42 vs 1.58–1.66 M on 1337 and 863251 (§7.2.1, §7.2.3). A true v8-vs-v9 replay needs both historical commits rebuilt and is **not reproducible from the current tree** — recorded, not inferred. **No replay is proposed**: v9 is two versions behind the released generator, so the absolute v11 number is the one that can inform a decision; rebuilding the pair would cost a full harness run for a comparison that no longer gates anything. |
+| Multi-distance GPU draw/triangle/LOD budgets under streaming movement | **partially covered** | Only one dynamic switch (512 → 1024 at 25 %) and only the 512 static distance are measurable: there is no `--view-distance` flag, so static 256 and static 1024 runs would need an engine change. The two 1024 passes (15 s and 60 s) bracket a transition and a settled flight without splitting them (`q=0` at the end of the 60 s pass, but no per-phase counters). LOD **activity and CPU cost are measured** — 118,041 jobs in five passes, 0.0142–0.0209 ms/job (§7.2.3) — while the triangle reduction, the isolated GPU impact and the visual quality of LOD transitions stay `NOT_MEASURED`. Steady-state cost at 512 is measured separately (30 s warmup, queue drained): §7.2.1–7.2.2. Follow-up: [#374](https://github.com/gkehren/ft_vox/issues/374). |
 | Full cross-version comparative visual calibration across the integrated biome suites | **partially covered** | The v11 recapture (§6.1) gives the integrated suites on the final generator; the cross-version comparison exists only as the historical galleries, labelled by landscape type, and needs the human pass (§6.2) to be scored. |
 
 ### 10.4 Decision requested from the maintainer
@@ -1095,15 +1333,20 @@ Issue #348 recorded three Phase G deferrals. Their status on the validated revis
 One block, in this order: (1) accept or reject the ten thresholds of §10.1, naming
 the two identity rows separately; (2) approve or reject the four deferrals of §10.2,
 now tracked as #369 (WG-J4), #370 (WG-J5), #371 (WG-J8) and #372 (WG-J9) with their
-expected outcomes and acceptance criteria; (3) rule on the steady-state GPU and memory item of
-§7.2.2: the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms)
-and the arena hard cap (754 vs 400 MB) while the contract-regime window stays inside
-them — choose between keeping the budgets and scheduling the renderer work, or
-accepting a quantified derogation for seed 42 (no threshold is changed either way); (4) score the six axes of §6.2 on the v11 captures and
-decide whether the 31 stale `VisualRegression` goldens may be regenerated, in which
-case that regeneration lands as its own commit after the approval; (5) confirm the
-validated SHA `a087248` is the one to close on. Until (1)–(4) are answered, #348
-stays open and this report intentionally does not say the contract is satisfied.
+expected outcomes and acceptance criteria; (3) rule on the performance item of §7.2.2:
+the settled seed-42 flight exceeds the GPU-average hard cap (2.111 vs 1.85 ms) and the
+arena hard cap (754 vs 400 MB) while the contract-regime window stays inside the GPU
+caps and only exceeds the 300 MB soft cap — choose between keeping the budgets and
+scheduling the renderer work, or accepting a quantified derogation for seed 42 (no
+threshold is changed either way), and decide whether the multi-distance / LOD
+instrumentation of #374 is enough to close the Phase G item or needs its own round;
+(4) score the six axes of §6.2 on the v11 captures, decide whether the three official
+flythrough routes of §6.5 have to be executed before closure, and decide whether the 31
+stale `VisualRegression` goldens may be regenerated — including the re-anchoring of
+`cave_basin` — in which case that regeneration lands as its own commit after the
+approval; (5) confirm the validated SHA `a087248` is the one to close on. Until (1)–(4)
+are answered, #348 stays open and this report intentionally does not say the contract is
+satisfied.
 
 ---
 
@@ -1119,7 +1362,9 @@ stays open and this report intentionally does not say the contract is satisfied.
 | Re-anchored in-engine gallery | `tests/test_visual_regression.cpp` (`baselineViews`, `geologyViews`) |
 | CI gates | `WorldgenTargets`, `WorldgenContactSheet`, `WorldgenV4TargetReport`, `WorldgenV3ToV4AB` in `tests/CMakeLists.txt` |
 | v11 recapture (45 views, 7 manifests, provenance) | `docs/images/worldgen-v4-v11/` |
-| v11 exploration transect (16 waypoints, 15 captured, 1 refused) | `docs/images/worldgen-v4-v11/exploration/` |
-| WG-J6 seed-42 repetitions (6 reports) | `docs/benchmarks/worldgen-v4-wg-j6/` |
+| v11 exploration samples (16 waypoints, 15 captured, 1 refused) | `docs/images/worldgen-v4-v11/exploration/` |
+| WG-J6 benchmark campaign (12 raw reports, unchanged) | `docs/benchmarks/worldgen-v4-wg-j6/` |
+| Benchmark audit tool + tests (every §7.2 table is generated) | `tests/worldgen_benchmark_summary.py`, `tests/test_worldgen_benchmark_summary.py` |
+| `VisualRegression` evidence (4 sheets, `scenes.csv`, provenance) | `docs/images/worldgen-v4-vr/` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |

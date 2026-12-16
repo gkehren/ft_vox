@@ -3596,16 +3596,22 @@ int runWorldgenBaselineCapture(VisualHarness &harness, const fs::path &outDir,
 		{"transition", 42, {715.5f, 31.5f, -1691.5f}, 0.f, -6.f, 0.37f, 5, "bedding_transition"},
 		{"gallery", 1337, {-70.5f, 37.5f, 49.5f}, 12.f, -4.f, 0.37f, 5, "gallery_junction"},
 	};
-	// P2-03 (PR #373): ordinary-landscape / exploration transect. Every position
-	// is derived from the seed alone, before any observation: the same four-point
-	// transect on four Epic #338 seeds that the phase galleries never used
-	// (4217, 863251 fixed and 9001, 733199 held-out) -
-	//   W0 (0,0) origin, yaw 0     W1 (+512,0) east, yaw 90
-	//   W2 (0,+1024) north, yaw 180   W3 (-1088,-1088) south-west, yaw 0
-	// Each view requests y = 0 so the adaptive camera lifts it to the harness's
-	// standing eye line (sampled surface + 8) with a -8 deg pitch: an ordinary
-	// eye-level landscape, not a hand-picked vista. Capture with
-	// `--camera-mode adaptive` (fixed mode would put the camera underground).
+	// P2-03 (PR #373): ordinary-landscape / exploration samples. Every position
+	// is derived from the seed alone, before any observation: the same four
+	// independent spatial samples on four Epic #338 seeds the phase galleries
+	// never used - three fixed seeds (4217, 863251, 9001) and one held-out seed
+	// (733199). Official classification: fixed = 1337, 42, 4217, 863251, 9001;
+	// held-out = 202607, 733199, -54321.
+	//   W0 (0,0) geographic origin, yaw 0   W1 (+512,0) east, yaw 90
+	//   W2 (0,+1024) north, yaw 180         W3 (-1088,-1088) south-west, yaw 0
+	// (0,0) is where generation starts, not a verified spawn point.
+	// Each view requests y = 0 so the adaptive camera lifts it to the sampled
+	// surface + 8 blocks with a -8 deg pitch: a raised vantage point chosen so
+	// the camera is not buried in terrain, not a standing eye height. The samples
+	// are separate scenes rebuilt around each waypoint, so they say nothing about
+	// continuity: the three official flythrough routes (issue #348) are NOT
+	// executed by this path. Capture with `--camera-mode adaptive` (fixed mode
+	// would put the camera underground).
 	const BaselineView explorationViews[] = {
 		{"s4217_spawn_origin", 4217, {0.f, 0.f, 0.f}, 0.f, -8.f, 0.38f, 9, "ordinary_landscape"},
 		{"s4217_transect_east512", 4217, {512.f, 0.f, 0.f}, 90.f, -8.f, 0.38f, 9, "ordinary_landscape"},

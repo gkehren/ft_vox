@@ -1,27 +1,52 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generator_version": 11,
-  "validated_revision": "a0872488c4988b50d6ebf32ec5da704bd874b9e6",
-  "captured_from_worktree_sha": "a01b0513710272429bcc35f4be18dd2e40bf2a4b",
-  "tree_sha": "6194a4aa8ee775a1eae64b0590ef3056c90d437b",
+  "series": "exploration",
+  "engine": {
+    "validated_revision": "a0872488c4988b50d6ebf32ec5da704bd874b9e6",
+    "validated_tree": "a380c4e6975cec32c17b9dbeb6c89a1bc1de72ba",
+    "sources_identical_to_capture_worktree": true,
+    "sources_identity_proof": "git diff --name-only a01b051 ab437c8 -- src/ shaders/ ressources/ is empty"
+  },
+  "capture_harness": {
+    "worktree_base_revision": "a01b0513710272429bcc35f4be18dd2e40bf2a4b",
+    "worktree_base_tree": "6194a4aa8ee775a1eae64b0590ef3056c90d437b",
+    "committed_revision": "ab437c82ba26c18cdc6616345452b063e910c2ac",
+    "committed_tree": "e46a2300bcd572f2895cff278e3c968291fc7a45",
+    "committed_file": "tests/test_visual_regression.cpp",
+    "committed_file_sha256": "641f0b9333aaf1caa3727630908906d5136c16fafd07a5217be63a01817c7447",
+    "capture_flag": "--worldgen-exploration",
+    "equivalence": "consistent but not byte-verified",
+    "limitation": "The capture binary was built from the a01b051 worktree plus an uncommitted edit to tests/test_visual_regression.cpp that added --worldgen-exploration. That local patch was never saved, so byte-equality with the committed harness cannot be proven. What can be verified: the committed file at ab437c8 has the same 16 view names in the same order, the same fixed/held-out seeds, the same adaptive camera offset (sampled surface + 8, pitch -8) and the same 0.38 day time as views_manifest.json; and no engine source differs between the two revisions. If a strict provenance is required, the series must be recaptured from ab437c8 or later."
+  },
+  "capture_settings": {
+    "width": 640,
+    "height": 360,
+    "camera_mode": "adaptive",
+    "pitch_deg": -8,
+    "day_time": 0.38,
+    "radius_chunks": 9,
+    "harness": "VisualHarness offscreen (tests/test_visual_regression.cpp)"
+  },
+  "selection_rule": "Four deterministic spatial samples per seed, derived from the seed alone before any capture: W0 (0,0) global origin, yaw 0; W1 (+512,0) east, yaw 90; W2 (0,+1024) north, yaw 180; W3 (-1088,-1088) south-west, yaw 0. (0,0) is the geographic origin where generation starts, not a verified spawn point. The camera is requested at y = 0; adaptive mode lifts it to the sampled surface + 8 blocks, a raised vantage point chosen so the camera is not buried in terrain, not a standing eye height. Each sample is an independent scene rebuilt around its waypoint: the series is NOT a transect, a walk or a flythrough, and says nothing about traversal continuity.",
+  "seeds": {
+    "official_classification": {
+      "fixed": [1337, 42, 4217, 863251, 9001],
+      "held_out": [202607, 733199, -54321]
+    },
+    "captured_fixed": [4217, 863251, 9001],
+    "captured_held_out": [733199]
+  },
+  "camera_medium_counts": {
+    "water": 7,
+    "air": 8
+  },
+  "capture_command": "build/tests/Release/ft_vox_visual_tests.exe --worldgen-exploration --camera-mode adaptive --out <dir>",
   "build": "Release (MSVC 19.52.37029.0, Visual Studio 18 2026)",
   "os": "Windows 11 Pro 10.0.26300",
   "cpu": "AMD Ryzen 7 9800X3D (8C/16T)",
   "gpu": "NVIDIA GeForce RTX 4070 Ti, driver 621.47 (Vulkan 1.4.357)",
   "captured_at_utc": "2026-12-15T23:39:33Z",
-  "series": "exploration",
-  "selection_rule": "four waypoints per seed, derived from the seed alone before any capture: W0 (0,0) yaw 0; W1 (+512,0) yaw 90; W2 (0,+1024) yaw 180; W3 (-1088,-1088) yaw 0. Camera requested at y=0 in adaptive mode, which lifts it to the sampled surface + 8 blocks (standing eye line), pitch -8.",
-  "seeds": {
-    "fixed": [
-      4217,
-      863251
-    ],
-    "held_out": [
-      9001,
-      733199
-    ]
-  },
-  "capture_command": "build/tests/Release/ft_vox_visual_tests.exe --worldgen-exploration --camera-mode adaptive --out <dir>",
   "views_total": 16,
   "views_captured": 15,
   "views_failed": 1,
@@ -31,11 +56,7 @@
       "seed": 863251,
       "status": "failed",
       "error": "camera is inside a solid voxel at (-1088,78,-1088) (mode=adaptive)",
-      "camera_voxel": [
-        -1088,
-        78,
-        -1088
-      ],
+      "camera_voxel": [-1088, 78, -1088],
       "inside_solid_voxel": true
     }
   ],

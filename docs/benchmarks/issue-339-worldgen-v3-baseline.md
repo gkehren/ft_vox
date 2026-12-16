@@ -160,9 +160,12 @@ acceptance or a renderer-side forest/LOD budget — see WG-J6 in the final repor
 No other metric crosses a hard cap, and no staging failure, pool rejection or
 `fallbackPixels` regression was observed on any seed.
 
-**Superseded on the validated revision:** three repetitions of the seed-42 flight on
-`a087248` measure GPU 1.459-1.499 ms average and 1.807-1.825 ms p95, under the same
-1.85 / 2.75 hard cap, so the +0.07 / +0.11 ms overrun above did not reproduce. The
-figures in this document stay as the Phase J record; the current evidence, including
-the view-distance-switch scenario that does exceed the cap, is in
-[`worldgen-v4-final.md` §7.2.1](../worldgen-v4-final.md#721-seed-42-repetitions-on-the-validated-revision-wg-j6).
+**Superseded on the validated revision, with a regime caveat:** three repetitions of
+the seed-42 flight on `a087248` under the **Phase A protocol** (15 s, 2 s warmup)
+measure GPU 1.459-1.499 ms average and 1.807-1.825 ms p95, under the same 1.85 / 2.75
+hard cap, so the +0.07 / +0.11 ms overrun above does not reproduce in that window. It
+**does** reproduce once the stream queue is allowed to drain: the settled 60 s runs
+measure 2.111 / 2.116 ms average and 2.437 / 2.441 ms p95, and their arena reaches
+754 MB against the 400 MB hard cap. Both regimes are reported side by side in
+[`worldgen-v4-final.md` §7.2.1-§7.2.2](../worldgen-v4-final.md#721-twelve-benchmark-passes-on-the-validated-revision-wg-j6);
+the budgets above are unchanged and no derogation is granted by this document.
