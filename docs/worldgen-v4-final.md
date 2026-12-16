@@ -1220,8 +1220,8 @@ Pass 1 follows the capture run, so its shader cache was already warm.
 
 Windows 11 / MSVC 14.52 Release, `ctest --test-dir build -C Release -j 4`:
 **82 passed, 2 skipped, 1 failed of 85** (143 s wall). One test was added by this
-review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser and the
-`§7.2` tables against the twelve raw reports.
+review round, `WorldgenBenchmarkSummary`, which pins the benchmark parser, the report
+identity checks and the `§7.2` tables against the twelve raw reports (44 tests).
 
 - **Skipped:** `VulkanValidationErrorReporting` (no `VK_LAYER_KHRONOS_validation`
   installed on this machine) and `PostResizeFormats` (harness skip).
@@ -1257,7 +1257,7 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 27/27 OK — 12 passes, 118,041 LOD jobs, every `§7.2` table regenerated |
+| `python tests/test_worldgen_benchmark_summary.py` | 44/44 OK — 12 passes, 118,041 LOD jobs, report identity, every published `§7.2` block regenerated and verified |
 | `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: NOT satisfied` |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
