@@ -118,9 +118,9 @@ cmake --build build --config Release --target ft_vox_visual_tests ft_vox
 $visual = "build/tests/Release/ft_vox_visual_tests.exe"
 $env:FT_VOX_GPU_PROFILING = "1"
 $env:FT_VOX_VALIDATION = "0"
-& $visual --rendering-baseline --out build/1080
-& $visual --rendering-baseline --audit-1440 --out build/1440
-& $visual --rendering-baseline --ultrawide --out build/3440
+& $visual --rendering-baseline --no-png --out build/rendering-reference/1080
+& $visual --rendering-baseline --audit-1440 --no-png --out build/rendering-reference/1440
+& $visual --rendering-baseline --ultrawide --no-png --out build/rendering-reference/3440
 & build/Release/ft_vox.exe --seed 42 --benchmark 15 --benchmark-warmup 5 --vsync off
 $env:FT_VOX_VALIDATION = "1"
 & $visual --strict --out build/strict
@@ -268,7 +268,11 @@ pipeline work can overlap even across siblings.
 
 ```powershell
 python benchmarks/check_rendering.py benchmarks/results/rendering-v2-1080.csv
-python benchmarks/check_rendering.py build/1080/baseline.csv build/candidate/1080/baseline.csv
+foreach ($size in 1080,1440,3440) {
+    $reference = "benchmarks/results/reference/$size/baseline.csv"
+    python benchmarks/check_rendering.py $reference
+    python benchmarks/check_rendering.py $reference "build/rendering-reference/$size/baseline.csv"
+}
 python benchmarks/check_rendering.py --partial benchmarks/results/repeat/1080-1/baseline.csv
 python benchmarks/test_check_rendering.py
 python benchmarks/test_rendering_summary.py
@@ -310,15 +314,17 @@ information on builds without Git cannot establish a trusted control.
 
 | Metadata class | Comparison policy |
 |---|---|
-| Workload and environment | Match extent, device, driver, OS, build configuration, format, validation, profiling, generator, pack, submission, readback and sampling protocol, scene and preset order, fixture ID, eye, angles, FOV, radius, distances, effective fog, seed, day, time, medium, exposure and eligible water count. Reject differences. |
+| Workload and environment | Match extent, CPU, target architecture, compiler ID/version, flags, GPU, driver, OS, build configuration, format, validation, profiling, generator, pack, submission, readback and sampling protocol, scene and preset order, fixture ID, eye, angles, FOV, radius, distances, effective fog, seed, day, time, medium, exposure and resident chunk count. Reject differences. |
+| Renderer work | Show changes in eligible opaque chunks, opaque/water draw and index counts and shadow-list size. Culling and mesh changes alone do not invalidate a comparison. |
 | Intentional quality change | List each changed graphics key by scene and tier. Require a nonempty `--quality-reason "…"` and label the comparison a quality tradeoff. This does not bypass incompatible workload or interval schemas. |
-| Provenance | Record campaign ID, revision, dirty flag, build time and CSV checksum. Revision changes alone never block a comparison. Prefer clean builds. |
+| Provenance | Record campaign ID, revision, dirty flag, build time and CSV checksum. Revision changes alone never block a comparison. Dirty builds, unknown Git IDs or unavailable build identity require an explicit experimental reason. They are ineligible for official references. |
 
 Schema 0 describes the historical 15-scene matrix only. Its source map
 binds each scene and all four tiers to a run. Unknown build-time harness
-metadata stays null. Validate historical files individually. Use two
-schema 1 runs for a performance claim. Schema 1 uses matrix 2 with 16
-scenes. A targeted manifest explicitly records partial coverage. Even
+metadata stays null. Validate historical files individually. Schema 1 retains the
+16-scene repeatability study and original targeted retakes. It cannot
+establish hardware or voxel parity with schema 2. Compare like versions
+only. Use schema 2 for new performance claims. A targeted manifest explicitly records partial coverage. Even
 with `--partial`, all tiers and all required metrics must be present.
 
 Interval contract 1 requires GPU Frame, Uploads, Shadow, Opaque, Overlays,
@@ -329,7 +335,96 @@ The checker derives 990 historical or 1,056 current rows from the schema.
 For future profiling changes add an explicit version and tests to both
 producer and reader. Never silently intersect the two metric sets.
 
-## Physical GPU results · 16 December 2026
+### Schema 2 source identity
+
+The fixture ID is `<scene>-vox1-<CRC32>`. After all edits and remeshing,
+the harness sorts resident chunks by X then Z. For each it hashes the
+decimal X,Z origin with a colon delimiter and every material byte in
+storage order. Only changes affecting that scene change its fingerprint.
+The CRC is a drift detector, not a cryptographic proof. Version the vox1
+encoding if order or serialization changes. Extend the fingerprint and
+schema before adding non-voxel fixtures such as moving entities. No mesh
+or GPU buffer participates in source identity.
+
+After timing, counters use CPU draw caches before command capacity limits.
+Opaque chunks are entries with renderable opaque draws. Shadow chunks are
+candidate list entries. The counts measure eligibility, not rasterization.
+They leave room for future culling optimizations without weakening the
+source comparison. The checker validates the full graphics field set,
+finite camera and fog inputs, vertical FOV in (0,180), pitch within ±89°,
+positive exposure, legal tiers and the single-slot submission protocol.
+The frost fixture intentionally caps visibility at 128 inside its 192-block
+full mesh radius. Only that specific near/far inversion is accepted.
+
+The CPU brand is queried on the execution host. Target ISA, compiler and
+configuration-specific options come from the compiled harness and CMake.
+When identity is unavailable the manifest states this explicitly. A local
+run may supply `--provenance-reason "local uncommitted profiling probe"`.
+This warns and labels the experiment, without waiving hardware mismatches
+or granting a graphics exception. Different valid Git revisions are allowed.
+
+## Official comparison baseline · schema 2
+
+Use [1080p](../benchmarks/results/reference/1080/baseline.csv),
+[1440p](../benchmarks/results/reference/1440/baseline.csv) and
+[ultrawide](../benchmarks/results/reference/3440/baseline.csv) with their
+adjacent manifests as the controls. All three are from clean revision
+`eabec75b04e1`, MSVC 19.52.37029.0 x86_64 Release, Ryzen 7 9800X3D,
+RTX 4070 Ti, validation off. Each new process recorded 16 scenes × four
+presets in forward order, with manual exposure 1.25, 30 discarded frames
+and 200 timed frames per view. No concurrent builds or benchmark runs,
+no PNG encoding and no change to the original art archive.
+
+The manifests retain the original commit IDs from before the rebase on
+ea1633a. To reconstruct the measured source, apply the diff of the schema
+commit aa6de30 to the prior PR tip cbe54a0. A separate Git index reproduced
+the exact capture tree `d861fad30ab4c44140e3783f982e6c14d9531502`.
+The rebase incorporated #373's worldgen galleries and regression suite.
+The renderer and Rendering V2 workloads stayed unchanged.
+
+The first table reports the median of 16 scene percentiles, the worst
+individual scene p95 in milliseconds and maximum device-local allocation.
+Use the matched **scene row** for alerts. Confirm with three paired runs
+as described above. No single result establishes a regression.
+
+<!-- rendering:reference -->
+| Extent | Preset | p50 | p95 | p99 | Largest scene p95 | Max local MiB |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1920×1080 | Low | 0.725 | 0.946 | 1.108 | river_lake 3.233 | 523.2 |
+| 1920×1080 | Medium | 0.869 | 1.187 | 1.346 | mountains 1.439 | 523.2 |
+| 1920×1080 | High | 1.055 | 1.319 | 1.516 | river_lake 1.887 | 559.2 |
+| 1920×1080 | Cinematic | 1.124 | 1.424 | 1.624 | river_lake 1.955 | 559.2 |
+| 2560×1440 | Low | 1.003 | 1.405 | 1.594 | river_lake 3.915 | 600.3 |
+| 2560×1440 | Medium | 1.258 | 1.687 | 1.859 | mountains 2.051 | 600.3 |
+| 2560×1440 | High | 1.597 | 1.969 | 2.114 | river_lake 2.481 | 636.3 |
+| 2560×1440 | Cinematic | 1.726 | 2.164 | 2.256 | river_lake 2.563 | 636.3 |
+| 3440×1440 | Low | 1.251 | 1.839 | 1.943 | forest 2.902 | 662.2 |
+| 3440×1440 | Medium | 1.625 | 1.901 | 2.019 | forest 2.393 | 662.2 |
+| 3440×1440 | High | 2.010 | 2.313 | 2.452 | water_shore 2.867 | 698.2 |
+| 3440×1440 | Cinematic | 2.104 | 2.527 | 2.555 | water_shore 3.170 | 698.2 |
+<!-- /rendering:reference -->
+
+Median of scene p50 values in milliseconds. Post includes SSAO. CPU
+Record is separate from GPU time.
+
+<!-- rendering:passes -->
+| Width | Preset | Shadow | Opaque | Water | Sky | Post | SSAO | CPU Record |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1920 | Low | 0.245 | 0.292 | 0.051 | 0.057 | 0.049 | off | 0.096 |
+| 1920 | Medium | 0.239 | 0.284 | 0.052 | 0.057 | 0.208 | 0.083 | 0.115 |
+| 1920 | High | 0.288 | 0.289 | 0.071 | 0.057 | 0.263 | 0.129 | 0.122 |
+| 1920 | Cinematic | 0.289 | 0.289 | 0.079 | 0.056 | 0.302 | 0.158 | 0.121 |
+| 2560 | Low | 0.249 | 0.474 | 0.097 | 0.093 | 0.086 | off | 0.096 |
+| 2560 | Medium | 0.240 | 0.439 | 0.095 | 0.090 | 0.367 | 0.145 | 0.114 |
+| 2560 | High | 0.292 | 0.445 | 0.106 | 0.090 | 0.466 | 0.223 | 0.117 |
+| 2560 | Cinematic | 0.292 | 0.445 | 0.109 | 0.090 | 0.541 | 0.280 | 0.121 |
+| 3440 | Low | 0.239 | 0.579 | 0.175 | 0.117 | 0.126 | off | 0.097 |
+| 3440 | Medium | 0.246 | 0.580 | 0.173 | 0.116 | 0.493 | 0.187 | 0.116 |
+| 3440 | High | 0.305 | 0.587 | 0.182 | 0.116 | 0.612 | 0.289 | 0.121 |
+| 3440 | Cinematic | 0.306 | 0.587 | 0.184 | 0.116 | 0.719 | 0.371 | 0.122 |
+<!-- /rendering:passes -->
+
+## Historical GPU results · schema 0 · 16 December 2026
 
 Windows 11 Pro build 26300. The [1080p](../benchmarks/results/rendering-v2-1080.csv),
 [1440p](../benchmarks/results/rendering-v2-1440.csv) and
@@ -400,7 +495,7 @@ capture at both larger sizes. The first three 2560×1440 views were also
 retaken to exclude concurrent build and scouting work. All reported
 samples use the same production code and settings. No outlier filtering.
 
-### Retake provenance
+### Historical retake provenance
 
 The historical sidecars map final scenes (all four tiers) back to the
 capture directories. Directory names are retrospective run IDs, not
@@ -420,7 +515,7 @@ the repeatability study are separate runs and never overwrite these rows.
 Only this Windows GPU was measured. Linux, MoltenVK, integrated GPUs and
 different drivers need their own paired controls.
 
-### Repeatability study
+### Historical repeatability study · schema 1
 
 [Nine independent campaigns](../benchmarks/results/repeat) cover dry,
 mountains, forest, river_lake, water_shallow_top, sky and cave_emissive
@@ -528,35 +623,47 @@ independent from the older controls.
 
 Release builds of ft_vox, ft_vox_visual_tests and ft_vox_headless
 succeeded. CoreIncludeGuard, HeadlessDeps, VisualLookDefaults, GpuProfile
-and VisualImageMetrics passed. All 16 Python tests passed, including
-22 rejected command lines. The archive verifier checked the original PNG
-dimensions and hashes. GitHub reported the same archive digest as the
-local ZIP. The Vulkan loader reported VK_LAYER_KHRONOS_validation unavailable
-when requested. This run cannot establish validation-layer cleanliness.
+and VisualImageMetrics passed. The Python suites cover 15 checker tests,
+six report tests and two CLI tests including 22 rejected invocations.
+The private draft asset and local archive share the SHA-256 above.
+The archive verifier checked the original PNG dimensions, IDs and hashes.
 
-**The existing visual suite is red.** Strict comparison reported 34
-reference mismatches on this branch and on a control rebuilt with the
-unmodified a087248 harness and scene source. SHA-256 matched for all 34
-pairs of actual.png files. The 31 smoke mismatches were also byte-identical
-to their control outputs. This establishes parity for those failures on this
-machine. The cause of historical reference drift remains unresolved.
-Preserve the reference files and tolerances pending a separate review.
+### Vulkan validation on Windows
 
-### Integration boundary
+The registered SDK path was stale. For these processes only, `VK_LAYER_PATH`
+pointed to the x64 Khronos layer extracted from LunarG SDK 1.4.370.0.
+With RTSS present, the initial probe reproduced the two known swapchain
+and image-view VUIDs in [Vulkan validation](vulkan-validation.md).
+With RTSS stopped, each [targeted run](../benchmarks/results/validation/)
+reported `validation=yes` and completed `sky` and `water_shallow_top`
+at all four presets. Each extent produced eight views and 132 intervals.
+No VUID or validation error appeared during initialization, preset and
+shadow-size changes, readback, timing, scene reset or shutdown. The loader
+still warned about three GalaxyOverlay layer names. These logs cover this
+Windows device only. Validation timings are excluded from the controls.
 
-PR #373 was open during verification against a087248. After it merges,
-integrate main and recheck the parser, both fixed and adaptive camera
-paths, worldgen baseline, exploration and the six specialized galleries,
-water audit, pan, Rendering V2, strict and smoke. Inspect reference-update
-dispatch without writing goldens. Retake only affected workloads and
-record new provenance. The cave_basin adjustment and v4 flythroughs stay
-with #373. Streaming and LOD investigations stay with #374 and CPU
-overruns with #378 and #379. Projection, AO and other corrections remain
-in #351. The water skip test remains in #352.
+### Integration with #373
 
-The Windows SDK registration points to a missing validation manifest.
-Before renderer changes, use an installed Khronos layer, require the
-device log to report validation enabled, and run all three extents with
-`--scene sky --scene water_shallow_top` across the four presets. Verify
-shadow map resizing, capture/timing transitions, scene reset and shutdown.
-Do not mix validation measurements with the timing controls.
+After rebasing onto ea1633a, the fixed baseline and six specialist galleries
+(ecology, hydrology, geology, vegetation, landmarks and underground) produced
+45/45 images. Adaptive exploration reproduced [the published refusal](worldgen-v4-final.md)
+at `s863251_transect_sw1536`, where a solid voxel at (−1088, 78, −1088)
+prevents capture. Exit 1 and 15/16 captures match #373. All 60 successful
+PNGs matched the published files byte for byte. Only `gpu_frame_ms`
+differed in their per-view manifest records.
+
+An additional adaptive probe of the specialist galleries refused `entrance`
+at (6074, 92, −6185). Lifting this underground camera above the surface
+changes the requested view. Keep the published fixed camera for this gallery.
+The worldgen capture function matches main. The CLI test requires the
+incompatibility diagnostic for each worldgen mode combined with Rendering V2.
+
+Water audit and the FXAA pan completed. A separate `sky` probe combined
+`--ultrawide --reverse-presets --no-png` and produced four views and 66
+intervals. Its build included pending report edits, so the checker required
+an explicit experimental provenance reason. No probe timing enters the tables.
+
+Before the rebase, 34 strict and 31 smoke mismatches matched the a087248
+control outputs byte for byte. Main incorporated the approved #373 references
+and cave adjustment. This branch changes neither goldens nor tolerances.
+After integration, all 35 strict scenes were within tolerance and all seven selected CTest checks passed, including VisualRegression smoke and WorldgenBenchmarkSummary.
