@@ -4107,6 +4107,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 			throw std::runtime_error(name + ": " + e.what());
 		}
 		checkWorkload(name, run);
+		const auto source = h.fixtureChecksum();
 		const auto eye = h.camera().getPosition();
 		for (int index = 0; index < 4; ++index)
 		{
@@ -4164,7 +4165,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 			if (!firstView)
 				manifest << ",\n";
 			firstView = false;
-			capture::view(manifest, h, name, scene.seed, scene.areaRadiusChunks, scene.time, tier);
+			capture::view(manifest, h, name, scene.seed, scene.areaRadiusChunks, scene.time, tier, source);
 			const auto bytes = h.localBytes();
 			for (size_t j = 0; j < samples.size(); ++j)
 			{

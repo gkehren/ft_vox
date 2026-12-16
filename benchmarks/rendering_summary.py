@@ -150,6 +150,7 @@ def check_sources(campaign, results):
         if name == "final1080":
             # The entire published file is that run.
             check.require(campaign.meta["extent"] == [1920, 1080], "unexpected final1080 run")
+            check.require(source["scene"] == scene, f"invalid final1080 source mapping for {scene}")
             continue
         if name not in cache:
             with (results / "rendering-history" / f"{name}.csv").open(newline="") as stream:

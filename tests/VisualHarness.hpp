@@ -101,6 +101,13 @@ public:
 	/// VMA allocation bytes in device-local heaps, including harness resources.
 	uint64_t localBytes() const;
 	uint64_t eligibleWaterDraws() const;
+	// Source identity is independent of culling and mesh representation.
+	uint32_t fixtureChecksum() const;
+	struct DrawWork
+	{
+		uint64_t opaqueChunks{}, opaqueDraws{}, opaqueIndices{}, waterIndices{}, shadowChunks{};
+	};
+	DrawWork drawWork() const;
 	const VkPhysicalDeviceProperties &deviceProperties() const { return m_context.getDeviceProperties(); }
 	VkFormat targetFormat() const { return m_targetFormat; }
 	ShaderParameters effectiveShader() const;

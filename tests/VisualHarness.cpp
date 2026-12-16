@@ -9,6 +9,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <miniz.h>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
@@ -247,6 +249,55 @@ uint64_t VisualHarness::eligibleWaterDraws() const
 		if (chunk && chunk->hasRenderableWaterDraws())
 			count += chunk->getCachedWaterDrawCount();
 	return count;
+}
+
+uint32_t VisualHarness::fixtureChecksum() const
+{
+	// Hash the loaded CPU materials once after edits, in stable world order.
+	auto chunks = m_chunkManager->activeChunksSnapshot();
+	if (chunks.empty() || chunks.size() != m_world->chunkCount())
+		throw std::runtime_error("incomplete fixture residency");
+	std::sort(chunks.begin(), chunks.end(), [](const Chunk *a, const Chunk *b) {
+		const auto &p = a->getPosition();
+		const auto &q = b->getPosition();
+		return p.x == q.x ? p.z < q.z : p.x < q.x;
+	});
+	mz_ulong crc = 0;
+	for (const auto *chunk : chunks)
+	{
+		const auto *record = chunk->worldChunk();
+		if (!record || !record->hasVoxelStorage())
+			throw std::runtime_error("unavailable source voxels");
+		const glm::ivec3 pos(record->getPosition());
+		const auto key = std::to_string(pos.x) + "," + std::to_string(pos.z) + ":";
+		crc = mz_crc32(crc, reinterpret_cast<const unsigned char *>(key.data()), key.size());
+		static_assert(sizeof(Voxel) == 1);
+		const auto &cells = record->voxelStorage()->voxels;
+		crc = mz_crc32(crc, reinterpret_cast<const unsigned char *>(cells.data()), cells.size());
+	}
+	return uint32_t(crc);
+}
+
+VisualHarness::DrawWork VisualHarness::drawWork() const
+{
+	DrawWork work{};
+	work.shadowChunks = m_shadowList.size();
+	for (const auto *chunk : m_drawList)
+	{
+		if (!chunk)
+			continue;
+		if (chunk->hasRenderableOpaqueDraws())
+		{
+			++work.opaqueChunks;
+			work.opaqueDraws += chunk->getCachedOpaqueDrawCount();
+			for (uint32_t i = 0; i < chunk->getCachedOpaqueDrawCount(); ++i)
+				work.opaqueIndices += chunk->cachedOpaqueDraws()[i].cmd.indexCount;
+		}
+		if (chunk->hasRenderableWaterDraws())
+			for (uint32_t i = 0; i < chunk->getCachedWaterDrawCount(); ++i)
+				work.waterIndices += chunk->cachedWaterDraws()[i].cmd.indexCount;
+	}
+	return work;
 }
 
 uint64_t VisualHarness::localBytes() const

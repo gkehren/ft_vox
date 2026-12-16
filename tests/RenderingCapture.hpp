@@ -1,9 +1,16 @@
 #pragma once
 
 #include "BuildInfo.inc"
+#include "CaptureBuild.inc"
 #include "VisualHarness.hpp"
 #include <miniz.h>
 #include <chrono>
+#include <cstring>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -15,6 +22,53 @@ namespace capture
 {
 inline constexpr int warmup = 30;
 inline constexpr int samples = 200;
+
+inline std::string cpuModel()
+{
+	std::string name;
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+	int regs[4]{};
+	__cpuid(regs, int(0x80000000u));
+	if (uint32_t(regs[0]) >= 0x80000004u)
+	{
+		char brand[49]{};
+		for (unsigned i = 0; i < 3; ++i)
+		{
+			__cpuid(regs, int(0x80000002u + i));
+			std::memcpy(brand + i * 16, regs, 16);
+		}
+		name = brand;
+	}
+#elif defined(__APPLE__)
+	char brand[256]{};
+	size_t bytes = sizeof(brand);
+	if (sysctlbyname("machdep.cpu.brand_string", brand, &bytes, nullptr, 0) == 0)
+		name = brand;
+#elif defined(__linux__)
+	std::ifstream cpu("/proc/cpuinfo");
+	for (std::string line; std::getline(cpu, line);)
+		if (line.starts_with("model name") && line.find(':') != std::string::npos)
+		{
+			name = line.substr(line.find(':') + 1);
+			break;
+		}
+#endif
+	const auto start = name.find_first_not_of(" \t");
+	return start == std::string::npos ? "unknown" : name.substr(start, name.find_last_not_of(" \t") - start + 1);
+}
+
+inline const char *architecture()
+{
+#if defined(_M_ARM64) || defined(__aarch64__)
+	return "arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+	return "x86_64";
+#elif defined(_M_IX86) || defined(__i386__)
+	return "x86";
+#else
+	return "unknown";
+#endif
+}
 
 // CRC detects accidental file swaps, not malicious edits. Hash exact bytes.
 inline uint32_t checksum(const std::filesystem::path &path)
@@ -38,10 +92,14 @@ inline void start(std::ostream &o, VisualHarness &h, uint32_t width, uint32_t he
 	const auto &device = h.deviceProperties();
 	const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
 	o << std::setprecision(9) << std::boolalpha
-	  << R"({"schema":1,"intervals":1,"matrix":2,"campaign":")" << stamp << '-' << std::random_device{}()
+	  << R"({"schema":2,"intervals":1,"matrix":2,"campaign":")" << stamp << '-' << std::random_device{}()
 	  << R"(","engine":")" << FT_VOX_GIT_HASH << R"(","harness":")" << FT_VOX_GIT_HASH
 	  << R"(","dirty":)" << bool(FT_VOX_GIT_DIRTY) << R"(,"built":")" << FT_VOX_BUILD_UTC
 	  << R"(","build":")" << FT_CAPTURE_CONFIG << R"(","os":)" << std::quoted(SDL_GetPlatform())
+	  << R"(,"cpu":)" << std::quoted(cpuModel()) << R"(,"arch":)" << std::quoted(architecture())
+	  << R"(,"compiler":)" << std::quoted(FT_CAPTURE_COMPILER)
+	  << R"(,"compiler_version":)" << std::quoted(FT_CAPTURE_COMPILER_VERSION)
+	  << R"(,"flags":)" << std::quoted(FT_CAPTURE_FLAGS)
 	  << R"(,"gpu":)" << std::quoted(device.deviceName) << R"(,"driver":)" << device.driverVersion
 	  << R"(,"vendor":)" << device.vendorID << R"(,"device":)" << device.deviceID
 	  << R"(,"format":)" << h.targetFormat() << R"(,"extent":[)" << width << ',' << height
@@ -56,7 +114,7 @@ inline void start(std::ostream &o, VisualHarness &h, uint32_t width, uint32_t he
 }
 
 inline void view(std::ostream &o, VisualHarness &h, const std::string &name, int seed,
-				 int radius, float time, int tier)
+				 int radius, float time, int tier, uint32_t source)
 {
 	auto &camera = h.camera();
 	const auto eye = camera.getPosition();
@@ -64,11 +122,15 @@ inline void view(std::ostream &o, VisualHarness &h, const std::string &name, int
 	const auto &r = h.renderSettings();
 	const auto s = h.effectiveShader();
 	const auto &p = h.post();
+	const auto work = h.drawWork();
 	o << R"({"scene":)" << std::quoted(name) << R"(,"tier":)" << tier
-	  << R"(,"fixture":")" << name << R"(-v1","seed":)" << seed << R"(,"radius":)" << radius
+	  << R"(,"fixture":")" << name << "-vox1-" << source << R"(","seed":)" << seed << R"(,"radius":)" << radius
 	  << R"(,"eye":[)" << eye.x << ',' << eye.y << ',' << eye.z << R"(],"yaw":)" << camera.getYaw()
 	  << R"(,"pitch":)" << camera.getPitch() << R"(,"fov":)" << fov << R"(,"time":)" << time
 	  << R"(,"day":)" << s.dayTime << R"(,"water_draws":)" << h.eligibleWaterDraws()
+	  << R"(,"resident_chunks":)" << h.world().chunkCount() << R"(,"opaque_chunks":)" << work.opaqueChunks
+	  << R"(,"opaque_draws":)" << work.opaqueDraws << R"(,"opaque_indices":)" << work.opaqueIndices
+	  << R"(,"water_indices":)" << work.waterIndices << R"(,"shadow_chunks":)" << work.shadowChunks
 	  << R"(,"distance":[)" << r.minRenderDistance << ',' << r.maxRenderDistance << ','
 	  << r.shadowDistance << ',' << r.shadowCascadeFar << R"(],"fog":[)" << s.fogStart << ',' << s.fogEnd
 	  << ',' << s.fogDensity << ',' << s.fogBaseY << ',' << s.fogHeightFalloff << ','

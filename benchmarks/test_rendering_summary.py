@@ -38,6 +38,13 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("Low | 0.991 | 1.739 | 4.212 | mountains 5.391 | 600.3", summary.overview([c]))
         self.assertIn("water_shallow_top | 1.578", summary.detail(c))
 
+    def test_final1080_source_mapping(self):
+        c = summary.check.load(summary.RESULTS / "rendering-v2-1080.csv")
+        summary.check_sources(c, summary.RESULTS)
+        c.meta["sources"]["forest"]["scene"] = "meadow"
+        with self.assertRaisesRegex(ValueError, "invalid final1080 source mapping for forest"):
+            summary.check_sources(c, summary.RESULTS)
+
     def test_spread(self):
         self.assertEqual(summary.spread([3, 5, 1], 4)[3:], [3, 1, 5, "133.33", 4, "within"])
         self.assertEqual(summary.spread([0, 0, 2], .05)[6:], ["n/a", .05, "review"])
