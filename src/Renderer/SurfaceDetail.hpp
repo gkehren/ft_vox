@@ -2,6 +2,12 @@
 
 #include "Renderer/ColorSpace.hpp"
 
+#include <glm/glm.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -12,6 +18,33 @@ constexpr uint32_t kMaxSurfaceDetailSize = 32;
 inline uint32_t packSurfaceDetail(uint8_t u, uint8_t v, uint8_t roughness, uint8_t weight)
 {
     return uint32_t(u) | (uint32_t(v) << 8) | (uint32_t(roughness) << 16) | (uint32_t(weight) << 24);
+}
+
+// Area-average authored linear bytes. Integer overlap weights include partial
+// source texels when the authored and destination grids do not divide evenly.
+inline void boxFilterSurfaceDetail(std::span<const uint8_t> source, uint32_t sourceSide,
+                                   std::span<uint8_t> target, uint32_t targetSide)
+{
+    const uint64_t area = uint64_t(sourceSide) * sourceSide;
+    for (uint32_t y = 0; y < targetSide; ++y)
+        for (uint32_t x = 0; x < targetSide; ++x)
+        {
+            const uint32_t left = x * sourceSide, right = left + sourceSide;
+            const uint32_t top = y * sourceSide, bottom = top + sourceSide;
+            std::array<uint64_t, 4> sum{};
+            for (uint32_t sy = top / targetSide; sy * targetSide < bottom; ++sy)
+                for (uint32_t sx = left / targetSide; sx * targetSide < right; ++sx)
+                {
+                    const uint32_t width = std::min(right, (sx + 1) * targetSide) -
+                                           std::max(left, sx * targetSide);
+                    const uint32_t height = std::min(bottom, (sy + 1) * targetSide) -
+                                            std::max(top, sy * targetSide);
+                    for (size_t c = 0; c < sum.size(); ++c)
+                        sum[c] += uint64_t(width) * height * source[(sy * sourceSide + sx) * 4 + c];
+                }
+            for (size_t c = 0; c < sum.size(); ++c)
+                target[(y * targetSide + x) * 4 + c] = static_cast<uint8_t>((sum[c] + area / 2) / area);
+        }
 }
 
 // Wrapped central difference on resolved albedo, with pigment and cutout

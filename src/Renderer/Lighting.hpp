@@ -117,14 +117,19 @@ inline glm::vec3 atmosphereHazeColor(const glm::vec3 &fogColor, float sunsetFact
 /// lift toward the haze while retaining a little surface color so the
 /// midground stays readable. Rec. 709 luminance on linear-light RGB. Exact
 /// mirror of the GLSL (no extra clamps; shader-domain inputs).
-inline glm::vec3 applyAerialPerspective(const glm::vec3 &color, float amount,
-										const glm::vec3 &hazeColor)
+inline constexpr float kAtmosphereSelfRetention = 0.22f * 0.40f;
+
+inline glm::vec3 airTransmittedContribution(const glm::vec3 &color, float amount)
 {
 	const float desat = glm::mix(1.0f, kAtmosphereDesatMin, amount);
 	const float lum = glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
-	const glm::vec3 aerialLit = glm::mix(glm::vec3(lum), color, desat);
-	const glm::vec3 fogMix = glm::mix(hazeColor, aerialLit * 0.40f + hazeColor * 0.60f, 0.22f);
-	return glm::mix(aerialLit, fogMix, amount);
+	return glm::mix(glm::vec3(lum), color, desat) * glm::mix(1.0f, kAtmosphereSelfRetention, amount);
+}
+
+inline glm::vec3 applyAerialPerspective(const glm::vec3 &color, float amount,
+										const glm::vec3 &hazeColor)
+{
+	return airTransmittedContribution(color, amount) + hazeColor * (amount * (1.0f - kAtmosphereSelfRetention));
 }
 
 /// Clamp SSAO intensity for composite (prevents full-frame milky veil when UI maxed).

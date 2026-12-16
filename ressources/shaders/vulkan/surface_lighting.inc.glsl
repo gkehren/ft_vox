@@ -48,15 +48,6 @@ vec3 nightAdapt(vec3 radiance)
     return mix(radiance, dot(radiance, kRec709Luma) * vec3(0.62, 0.74, 1.05), frame.skyParams.w * 0.38);
 }
 
-// Air uses a linear transform of surface RGB plus additive in-scatter.
-// This is the transform alone so SSAO can subtract the transmitted part
-// of diffuse irradiance without also subtracting air in-scatter.
-vec3 airTransmittedContribution(vec3 radiance, AtmosphereFog fog)
-{
-    return mix(vec3(dot(radiance, kRec709Luma)), radiance, fog.desaturation) *
-           mix(1.0, 0.22 * 0.40, fog.amount);
-}
-
 void composeSurface(vec3 position, float sky, vec3 indirect, vec3 other, float vertexVisibility, float tag,
                     out vec4 hdr, out vec4 aoDiffuse)
 {

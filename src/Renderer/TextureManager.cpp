@@ -229,7 +229,8 @@ std::vector<uint32_t> buildSurfaceAtlas(const std::string &packRoot, uint32_t al
                     stbi_image_free);
                 if (map)
                 {
-                    nnScale(map.get(), w, h, authored.data(), size, size);
+                    materials::boxFilterSurfaceDetail(
+                        {map.get(), size_t(w) * h * 4}, static_cast<uint32_t>(w), authored, size);
                     hasAuthored = true;
                 }
             }
@@ -330,10 +331,10 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 
 	try
 	{
-        newSurfaces = createBuffer(context.getAllocator(), surfaceBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                   VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                   VMA_ALLOCATION_CREATE_MAPPED_BIT);
-        writeBuffer(context.getAllocator(), newSurfaces, surfaceData.data(), surfaceBytes);
+		// Static fragment data follows the albedo atlas into device-preferred memory.
+		newSurfaces = createBuffer(context.getAllocator(), surfaceBytes,
+								   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+								   VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
 
 		VkImageCreateInfo imageInfo{};
 		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -376,11 +377,24 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 			throw std::runtime_error("Failed to create texture array view");
 
 		staging = createBuffer(
-			context.getAllocator(), upload.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+			context.getAllocator(), upload.size() + surfaceBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
 			VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
 		writeBuffer(context.getAllocator(), staging, upload.data(), upload.size());
+		writeBuffer(context.getAllocator(), staging, surfaceData.data(), surfaceBytes, upload.size());
 
 		imm.submitAndWait([&](VkCommandBuffer cmd) {
+			const VkBufferCopy surfaceCopy{upload.size(), 0, surfaceBytes};
+			vkCmdCopyBuffer(cmd, staging.buffer, newSurfaces.buffer, 1, &surfaceCopy);
+			VkBufferMemoryBarrier surfaceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+			surfaceReady.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			surfaceReady.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			surfaceReady.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			surfaceReady.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			surfaceReady.buffer = newSurfaces.buffer;
+			surfaceReady.size = surfaceBytes;
+			vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+								 0, 0, nullptr, 1, &surfaceReady, 0, nullptr);
+
 			cmdTransitionImageLayout(cmd, newImage.image, VK_IMAGE_LAYOUT_UNDEFINED,
 									 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, mipCount,
 									 layers);

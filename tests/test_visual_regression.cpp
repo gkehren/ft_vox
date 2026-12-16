@@ -1931,8 +1931,19 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
     need(visual::writePng((dir / "gallery_night.png").string(), h.renderFrame(5.f, {})),
          errors, "capture night gallery");
 
-    // Zero sky/ground irradiance. With only direct, local and emissive
-    // contributions the displayed image must be identical with SSAO on/off.
+    h.camera().setPosition({-22.8f, 222.9f, -15.5f});
+    h.camera().setYawPitch(0.f, -17.f);
+    setTime(0.52f);
+    need(visual::writePng((dir / "gallery_close_day.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture close day gallery");
+    setTime(0.64f);
+    need(visual::writePng((dir / "gallery_close_low_sun.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture close low-sun gallery");
+    h.camera().setPosition({-26.f, 223.5f, -15.5f});
+    h.camera().setYawPitch(0.f, -12.f);
+
+    // Disable outdoor ambient. Residual cave fill can move diffuse pixels,
+    // so inspect the tagged lava peak and the 99.9th percentile on diffuse.
     setTime(0.52f);
     h.shader().ambientStrength = 0.f;
     h.shader().moonAmbientStrength = 0.f;
@@ -1942,15 +1953,41 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
         for (int z = -13; z <= -12; ++z)
             h.chunks().placeVoxel({float(x), 220.f, float(z)}, STONE);
     h.remeshEditedChunks();
+    h.post().fxaaEnabled = false; // Measure surface pixels without mixing tags at silhouettes.
     h.post().ssaoEnabled = false;
     const auto aoOff = h.renderFrame(5.f, {});
+    const auto aoTags = h.surfaceTags();
     h.post().ssaoEnabled = true;
     const auto aoOn = h.renderFrame(5.f, {});
-    const auto delta = visual::compareImages(aoOff, aoOn, 1);
-    // Shadowed voxels may still carry the deliberate cave/partial-skylight
-    // floor. The strong direct and emissive signals must stay stable.
-    need(delta.comparable() && delta.meanAbsError < 0.15 / 255.0,
-         errors, "SSAO preserves direct light and lava with outdoor diffuse disabled");
+    std::vector<int> diffuseDeltas;
+    int lavaMax = 0;
+    size_t lavaPixels = 0;
+    const bool comparable = aoOff.valid() && aoOn.valid() && aoTags == h.surfaceTags() &&
+                            aoOff.pixelCount() == aoTags.size() && aoOn.pixelCount() == aoTags.size();
+    if (comparable)
+        for (size_t i = 0; i < aoTags.size(); ++i)
+        {
+            int delta = 0;
+            for (size_t c = 0; c < 3; ++c)
+                delta = std::max(delta, std::abs(int(aoOn.pixels[i * 4 + c]) - int(aoOff.pixels[i * 4 + c])));
+            if (aoTags[i] == 1)
+                diffuseDeltas.push_back(delta);
+            if (aoTags[i] == 2)
+            {
+                ++lavaPixels;
+                lavaMax = std::max(lavaMax, delta);
+            }
+        }
+    std::sort(diffuseDeltas.begin(), diffuseDeltas.end());
+    const int diffuseP999 = diffuseDeltas.empty() ? 255 : diffuseDeltas[(diffuseDeltas.size() * 999 - 1) / 1000];
+    std::cout << "[material-surface] AO delta in 8-bit RGB: lava max " << lavaMax
+              << ", diffuse p99.9 " << diffuseP999 << '\n';
+    need(comparable && lavaPixels > 20 && lavaMax <= 1 && diffuseP999 <= 1,
+         errors, "SSAO preserves tagged lava and diffuse pixels with outdoor ambient disabled");
+    // The following harness cases also set their own parameters.
+    h.shader() = ShaderParameters{};
+    h.post() = PostProcessSettings{};
+    h.renderSettings() = RenderSettings{};
     need(h.lastNonFiniteSamples() == 0 && h.validationErrors() == validation,
          errors, "material gallery is finite and Vulkan-validation clean");
     for (const auto &error : errors)

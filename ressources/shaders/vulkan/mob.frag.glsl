@@ -25,8 +25,7 @@ void main() {
     SurfaceLight light = evaluateSurfaceLight(worldPosition, norm, norm, viewDepth, sky,
                                               vBlockLightRGB, 0.0);
     vec3 albedo = gradeSurfaceAlbedo(texel.rgb);
-    float emission = 0.0;
     vec3 indirect = nightAdapt(albedo * light.indirect);
-    vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local)) + texel.rgb * emission;
+    vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local));
     composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, outIndirect);
 }

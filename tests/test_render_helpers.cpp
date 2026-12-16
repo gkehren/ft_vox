@@ -766,6 +766,18 @@ int main()
         pixels[wrappedPixel + 3] = 0;
         if (materials::fallbackSurfaceDetail(pixels, 4, 0, 0) != flat)
             ok = fail("transparent texels cannot emboss cutout silhouettes");
+        // The middle column straddles the two destination footprints.
+        std::array<uint8_t, 3 * 3 * 4> ramp{};
+        for (size_t i = 0; i < 9; ++i)
+        {
+            ramp[i * 4] = static_cast<uint8_t>((i % 3) * 90);
+            ramp[i * 4 + 3] = 255;
+        }
+        std::array<uint8_t, 2 * 2 * 4> reduced{};
+        materials::boxFilterSurfaceDetail(ramp, 3, reduced, 2);
+        if (reduced != std::array<uint8_t, 16>{30, 0, 0, 255, 150, 0, 0, 255,
+                                             30, 0, 0, 255, 150, 0, 0, 255})
+            ok = fail("authored detail integrates fractional texel footprints on every channel");
         if (materials::packSurfaceDetail(128, 200, 80, 255) != 0xff50c880u)
             ok = fail("surface detail bytes match the GLSL unpack order");
     }
@@ -959,6 +971,15 @@ int main()
 			if (!(glm::length(cFull - haze) < glm::length(cNear - haze)))
 				ok = fail("composition must converge toward the haze color with amount");
 
+			for (float fogAmount : {0.f, 0.15f, lighting::kAtmosphereFogAmountCap})
+				for (const auto &diffuse : {surface, glm::vec3(3.f, 0.10f, 0.01f), glm::vec3(0.01f)})
+				{
+					const auto difference = lighting::applyAerialPerspective(diffuse, fogAmount, haze) -
+											lighting::applyAerialPerspective(glm::vec3(0.f), fogAmount, haze);
+					if (glm::length(difference - lighting::airTransmittedContribution(diffuse, fogAmount)) > 1e-5f)
+						ok = fail("SSAO must subtract only transmitted diffuse, leaving fog in-scatter");
+				}
+
 			// Shader drift guard: the GLSL include must carry the same policy
 			// constants as these C++ mirrors (same file-parse pattern as the
 			// FrameUBO / cutout sync checks above).
@@ -1016,8 +1037,10 @@ int main()
 								   "haze blend of engine fogColor with aerial sky (0.55)");
 					assertContains("vec3(1.0, 0.72, 0.42), sunsetFactor * 0.25",
 								   "warm sunset push (0.25)");
-					assertContains("aerialLit * 0.40 + f.color * 0.60, 0.22",
-								   "surface-retention fogMix blend (0.40/0.60/0.22)");
+					assertContains("const float kAtmosphereSelfRetention = 0.22 * 0.40;",
+								   "shared air transmission retention");
+					assertContains("return airTransmittedContribution(color, fog) +",
+								   "fog composition reuses the transmitted component");
                     const auto shaderDir = std::filesystem::path(FT_VOX_SOURCE_DIR) / "ressources/shaders/vulkan";
                     const auto readSource = [&](const char *filename) {
                         std::ifstream in(shaderDir / filename);
@@ -1025,7 +1048,8 @@ int main()
                     };
                     const std::string surfaceLighting = readSource("surface_lighting.inc.glsl");
                     if (surfaceLighting.find("evaluateAtmosphereFog") == std::string::npos ||
-                        surfaceLighting.find("applyAtmosphereFog") == std::string::npos)
+                        surfaceLighting.find("applyAtmosphereFog") == std::string::npos ||
+                        surfaceLighting.find("airTransmittedContribution(visibleDiffuse, fog)") == std::string::npos)
                         ok = fail("surface lighting must evaluate the shared atmosphere contract");
                     for (const char *family : {"terrain", "water", "mob", "item"})
                     {
@@ -1331,9 +1355,12 @@ int main()
 				const std::string shaderSrc{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 				const bool gradePolicy = name == "material_grade.inc.glsl";
                 const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl";
-                if (expectedConsumer != (shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos) ||
-                    expectedConsumer != (shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos && !gradePolicy))
-                    ok = fail(name + " material grading scope changed");
+                const bool includesGradePolicy = shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos;
+                const bool callsGradeSurfaceAlbedo = !gradePolicy && shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos;
+                if (includesGradePolicy != expectedConsumer)
+                    ok = fail(name + " material grading include scope changed");
+                if (callsGradeSurfaceAlbedo != expectedConsumer)
+                    ok = fail(name + " material grading call scope changed");
 				for (const char *lane : materialGradeLanes)
 				{
 					const bool reads = shaderSrc.find(lane) != std::string::npos;

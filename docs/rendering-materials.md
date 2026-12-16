@@ -55,9 +55,12 @@ data bytes and ignore embedded color transfer metadata.
 | B | Perceptual roughness. Values are mapped from 0–255 and clamped to at least 0.17 in shading. |
 | A | Roughness override weight and relief response for smooth materials. 0 retains the descriptor roughness. |
 
-Sampling uses the atlas resolution capped at 32² per layer. Nearest sampling
-preserves the pixel grid, and the signal fades as projected fragments span more
-than a sample. Lava and the separate water pass use their optical models.
+The runtime grid uses the albedo atlas resolution capped at 32² per layer.
+Authored channels are averaged by texel coverage when resampled to that grid.
+Large maps contribute their area averages, including fractional texels at
+footprint edges. The fallback derived from albedo retains nearest sampling to
+preserve pixel-art edges. At runtime, nearest lookup selects a cell of the
+bounded detail grid and its strength fades as fragments span multiple cells. Lava and the separate water pass use their optical models.
 Missing or invalid companions use a deterministic wrapped gradient built once
 from the resolved albedo in linear light. The gradient discounts strong chroma
 changes and transparent neighbors. Painted slopes supply explicit cues where
@@ -91,7 +94,9 @@ Material policies stay enabled across quality tiers.
 ## Resource costs and evidence
 
 The 107-layer bundled pack adds 109,572 bytes of surface data at 16² samples.
-At the 32² cap, the allocation request is 438,276 bytes. A resolved detail
+At the 32² cap, the allocation request is 438,276 bytes.
+Atlas load and reload copy the detail buffer from staging to device-preferred
+memory and synchronize the copy with fragment reads. A resolved detail
 fragment can read one 32-bit sample in place of four per-fragment albedo height
 taps. Albedo storage, voxel mesh stride, streaming uploads and draw submission
 follow their existing contracts. The opaque diffuse attachment adds 8 bytes
@@ -102,7 +107,10 @@ Both opaque attachments use identical blend state.
 The material regression captures day, backlit, night and the dampness/patina
 debug view. It checks optical tags including a blended highlight over lava,
 checks AO isolation and exercises a partial pack with an authored map and a
-return to the bundled atlas.
+return to the bundled atlas. With outdoor ambient disabled, the AO on/off
+probe measures the maximum delta on tagged lava and the 99.9th percentile
+on diffuse pixels, excluding FXAA at material boundaries. Both were 0 LSB
+on the Windows Vulkan reference machine.
 
 ```powershell
 $env:FT_VOX_VALIDATION = "1"
@@ -152,4 +160,7 @@ forest candidate had a p99 of 5.736 ms. The two alternating reruns measured
 QHD and ultrawide use one pair each. The matched captures
 cover fixed-camera recording and GPU cost. Live streaming and cross-platform
 GPU cost still need measurement, and the memory increase needs maintainer
-acceptance or a lower-cost attachment.
+acceptance or a lower-cost attachment. The memory figures above measure the
+original comparison. The review moved the small detail buffer to
+device-preferred memory without changing the diffuse attachment or its
+8-byte-per-pixel cost.

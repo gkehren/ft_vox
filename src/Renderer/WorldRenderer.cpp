@@ -145,8 +145,14 @@ void WorldRenderer::createDescriptors()
 	layout1.pBindings = set1.data();
 	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout1, nullptr, &m_setLayout1) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create set layout 1");
-	layout1.bindingCount = 2; // The water history uses two sampler bindings.
-	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout1, nullptr, &m_setLayout2) != VK_SUCCESS)
+	const std::array<VkDescriptorSetLayoutBinding, 2> waterHistory{{
+		{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+		{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+	}};
+	VkDescriptorSetLayoutCreateInfo layout2{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+	layout2.bindingCount = static_cast<uint32_t>(waterHistory.size());
+	layout2.pBindings = waterHistory.data();
+	if (vkCreateDescriptorSetLayout(m_context->getDevice(), &layout2, nullptr, &m_setLayout2) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create set layout 2");
 
 	std::array<VkDescriptorPoolSize, 3> poolSizes{};
@@ -345,8 +351,10 @@ TextureAtlasLoadReport WorldRenderer::reloadResourcePack(const std::string &reso
 	TextureManager replacement;
     const TextureAtlasLoadReport report = replacement.initialize(*m_context, *m_imm, resourcePackRoot);
     auto mobTextures = m_mobs.prepareTextures(*m_imm, resourcePackRoot);
-    // The synchronous graphics-queue uploads retire prior users before
-    // publishing the new atlas, surface buffer and mob descriptor sets.
+    // ImmediateCommands submits to the same graphics queue as scene frames.
+    // Its upload fence covers prior submissions on that queue. Reload runs on
+    // the render owner between frame submissions, so descriptor sets and old
+    // atlas resources are safe to replace at this point.
     m_textures.swap(replacement);
     m_mobs.commitTextures(std::move(mobTextures));
 	writeSet1Descriptors();

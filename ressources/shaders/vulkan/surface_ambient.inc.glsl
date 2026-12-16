@@ -15,6 +15,7 @@ vec3 surfaceAmbient(vec3 normal, float sky, vec3 position)
     vec3 regionalTint = mix(groundTint, mix(vec3(1.0), vec3(0.91, 0.99, 1.12), upland), up);
     dayFill *= regionalTint;
     duskFill *= regionalTint;
+    // Moon fill keeps a uniform cool palette as the regional daylight fades.
     float hemisphere = mix(0.65, 1.0, up);
     vec3 outdoor = frame.lightParams.x * (dayFill * frame.skyParams.y + duskFill * frame.skyParams.z)
                  + frame.moonAmbient.rgb * frame.moonAmbient.w * frame.skyParams.w * hemisphere;
