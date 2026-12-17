@@ -101,6 +101,7 @@ struct ReliefMetrics
 	bool slopeAvailable{false};
 	bool slopeIsExactBlockStep{false};
 	QuantileStats slopeMaxDelta{};
+	QuantileStats plainsSlopeMaxDelta{}; // R17: exact step, BIOME_PLAINS centers only
 	QuantileStats slopeGradient{};
 	double steepGe1Pct{0.0};
 	double steepGe2Pct{0.0};

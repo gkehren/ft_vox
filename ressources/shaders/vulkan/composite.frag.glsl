@@ -3,11 +3,12 @@
 layout(location = 0) in vec2 vUV;
 layout(location = 0) out vec4 outColor;
 
-#include "colorspace.inc.glsl"
+#include "post_look.inc.glsl"
 #include "frame_ubo.inc.glsl"
 #include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
 #include "atmosphere_fog.inc.glsl"
+#include "cloud_volume.inc.glsl"
 
 // Set 0 = FrameUBO (view/projection, camera position, sun/moon, day cycle),
 // bound for the camera-underwater medium transport (issue #144).
@@ -38,7 +39,7 @@ layout(push_constant) uniform PC {
     vec4 p3; // x=ssaoIntensity, y=underwater, z=underwaterStrength, w=time
     vec4 p4; // x=filmGrain, y=vignette, z=encodeSrgb, w=ssaoDebugView (0=Off 1=FinalAO 2=RawAO 3=Normals)
     vec4 p5; // x=useAutoExposure, yzw unused (issue #140)
-    vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier (0=off 1=simple 2=normal-gated 3=finer), zw unused (issue #144)
+    vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier (0=off 1=submerged 2=both sides 3=finer), zw unused (issue #144)
 } pc;
 
 // Tone mapping exposure: the GPU-adapted auto value, or the exact manual
@@ -48,50 +49,16 @@ float resolveExposure()
     return pc.p5.x > 0.5 ? uExposure.adaptedExposure : pc.p0.x;
 }
 
-vec3 acesFilm(vec3 x)
+// Stable display-space grain. No temporal excitation at the AA threshold.
+float filmNoise(vec2 uv)
 {
-    float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-vec3 reinhard(vec3 x)
-{
-    return x / (x + vec3(1.0));
-}
-
-// Cheap animated film grain
-float filmNoise(vec2 uv, float time)
-{
-    vec2 p = uv / pc.p2.xy + vec2(time * 37.0, time * 19.0);
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 p = floor(uv / pc.p2.xy);
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 vec3 underwaterViewPos(vec2 uv, float depth)
 {
     return viewPosAt(uv, viewDepth(depth, frame.projection), frame.projection);
-}
-
-// Gate both derivatives at silhouettes. Missing axes (including a 1px
-// extent) have no reliable normal and contribute no caustic light.
-vec3 floorDelta(ivec2 pixel, ivec2 axis, vec3 center)
-{
-    ivec2 size = textureSize(sceneDepthBuffer, 0);
-    vec3 best = vec3(0.0);
-    float limit = 0.5;
-    for (int signStep = -1; signStep <= 1; signStep += 2)
-    {
-        ivec2 q = pixel + signStep * axis;
-        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
-        float raw = texelFetch(sceneDepthBuffer, q, 0).r;
-        if (isSkyDepth(raw)) continue;
-        vec3 delta = underwaterViewPos((vec2(q) + 0.5) / vec2(size), raw) - center;
-        if (abs(delta.z) < limit)
-        {
-            best = float(signStep) * delta;
-            limit = abs(delta.z);
-        }
-    }
-    return best;
 }
 
 void main()
@@ -179,10 +146,12 @@ void main()
     {
         float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
         vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * underwaterViewPos(vUV, raw);
-        AtmosphereFog fog = evaluateAtmosphereFog(position, fract(surface.a) * (512.0 / 255.0));
+        AtmosphereFog fog = evaluateAtmosphereFog(position, unpackSurfaceFactor(surface.a));
         hdrColor = applyAtmosphereFog(hdrColor, fog);
         haze = fog.amount;
     }
+    else if (!underwater && surfaceTag == kSurfaceWater)
+        haze = unpackSurfaceFactor(surface.a); // air is already part of water radiance
     if (pc.p5.y > 0.5)
     {
         vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : texture(godRaysBuffer, vUV).rgb * 4.0;
@@ -191,7 +160,30 @@ void main()
     }
 
     if (bloomEnabled)
-        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity;
+        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity * (1.0 - haze);
+    // The depth-tested sky still owns clear pixels. For a camera in/above
+    // the layer, admit cloud radiance over actual scene hits only, clipping
+    // at the frontmost opaque/water depth. Ordinary below-cloud views,
+    // underwater transport and the parallel overview keep their old path.
+    if (!underwater && frame.viewPos.y >= cloudLayerBottom && !orthographic(frame.projection))
+    {
+        float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
+        if (!isSkyDepth(raw))
+        {
+            vec3 viewHit = underwaterViewPos(vUV, raw);
+            vec3 offset = transpose(mat3(frame.view)) * viewHit;
+            // Do not enter the walker if a foreground peak stopped the ray
+            // above the slab. The volume handles rays starting within it.
+            if (min(frame.viewPos.y, frame.viewPos.y + offset.y) < cloudLayerTop)
+            {
+                float distanceToHit = length(viewHit);
+                vec3 ray = offset / max(distanceToHit, 1e-4);
+                CloudVolume clouds = traceCloudVolume(frame.viewPos.xyz, ray, distanceToHit);
+                hdrColor = clouds.radiance + clouds.transmission * hdrColor;
+            }
+        }
+    }
+
     if (godRaysEnabled)
         hdrColor += texture(godRaysBuffer, vUV).rgb * 0.85;
 
@@ -243,66 +235,38 @@ void main()
 
             float column = clamp(waterDistance, 0.0, 64.0);
             float surfaceTag = skyPixel ? kSurfaceNone : fetchSurfaceTag(hdrBuffer, vUV);
-            vec3 transmitted = transmittedRadiance(hdrColor, column, surfaceTag);
-            float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
             float skyReach = frame.waterSurfaceParams.z;
+            WaterMedium medium = mediumAt(waterRegion(frame.viewPos.xz), skyReach);
             float ambient = mix(0.03, waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0), skyReach);
-            vec3 underwaterColor = transmitted
-                                 + WATER_SCATTER_COLOR * scatterAmt * ambient;
+            vec3 caustics = vec3(0.0);
 
-            // Caustics: procedural from reconstructed world XZ, gated by sun
-            // elevation, depth below the local surface, an upward-facing
-            // factor (depth-gradient normal on High+) and the final AO term —
-            // occluded/dark cave floors must not brighten as if sunlit.
+            // The camera-to-floor attenuation is shared between both sides
+            // of the interface. The live depth/normal excludes the surface
+            // itself. Packed skylight, local AO and cloud shade are available
+            // here; this pass does not bind the directional shadow maps.
             float causticTier = pc.p6.y;
-            // hitSurface excludes the water boundary itself (its depth is now
-            // in the buffer): caustics light the FLOOR, never the underside
-            // of the surface seen from a submerged camera.
-            if (causticTier > 0.5 && !skyPixel && !hitSurface)
+            float depthBelow = surfaceY - worldPos.y;
+            if (causticTier > 0.5 && surfaceY < 1e8 && !hitSurface &&
+                surfaceTag == kSurfaceDiffuse && skyReach > 0.0 && frame.sunDir.y > 0.02 &&
+                depthBelow > 0.05 && depthBelow < 32.0)
             {
-                float sunUp = smoothstep(0.02, 0.18, frame.sunDir.y) * frame.skyParams.y * skyReach;
-                float effSurfaceY = surfaceY > 1e8 ? frame.viewPos.y + 1.5 : surfaceY;
-                float depthFade = exp(-max(effSurfaceY - worldPos.y, 0.0) * 0.08);
-                if (sunUp > 0.001 && depthFade > 0.004)
+                float up = floorFacing(sceneDepthBuffer, texel, depth);
+                float reach = unpackSurfaceFactor(texelFetch(hdrBuffer, texel, 0).a);
+                if (up * reach > 0.0)
                 {
-                    float upFactor = 1.0;
-                    if (causticTier > 1.5)
-                    {
-                        // Unfiltered neighbor depths: interpolation across a
-                        // silhouette would fabricate normals (water-pass policy).
-                        vec3 dx = floorDelta(texel, ivec2(1, 0), viewPos);
-                        vec3 dy = floorDelta(texel, ivec2(0, 1), viewPos);
-                        vec3 n = cross(dy, dx);
-                        float area = length(n);
-                        upFactor = area > 1e-12
-                            ? clamp((transpose(mat3(frame.view)) * n).y / area, 0.0, 1.0) : 0.0;
-                    }
-                    float occlusion = clamp(texture(ssaoBuffer, vUV).r, 0.0, 1.0);
-                    float pattern = causticPattern(worldPos.xz, time);
-                    if (causticTier > 2.5)
-                        pattern = mix(pattern, causticPattern(worldPos.xz * 1.7 + vec2(time * 0.05, -time * 0.04), time), 0.35);
-                    float caustic = pattern * sunUp * upFactor * depthFade * mix(0.35, 1.0, occlusion);
-                    underwaterColor += vec3(0.34, 0.36, 0.32) * caustic * 1.3;
+                    float ao = clamp(textureLod(ssaoBuffer, vUV, 0.0).r, 0.0, 1.0);
+                    caustics = sunCaustics(worldPos, depthBelow, time, causticTier,
+                        up * skyReach * reach * cloudSunlight(worldPos) * mix(0.35, 1.0, ao));
                 }
             }
+            vec3 underwaterColor = waterColumnRadiance(hdrColor, caustics, column, surfaceTag, medium,
+                                                       vec3(ambient));
             hdrColor = mix(hdrColor, underwaterColor, s);
         }
     }
 
-    vec3 mapped = max(hdrColor * exposure, vec3(0.0));
-    mapped = toneMapper == 0 ? acesFilm(mapped) : reinhard(mapped);
-
-    // Creative midtone gamma grading (1.0 = neutral display-linear)
-    if (abs(gamma - 1.0) > 0.001)
-        mapped = pow(mapped, vec3(1.0 / gamma));
-
-    float postContrast = max(pc.p2.z, 0.01);
-    float postSat = max(pc.p1.w, 0.0);
-    if (abs(postContrast - 1.0) > 0.001)
-        mapped = gradeContrast(mapped, postContrast);
-    if (abs(postSat - 1.0) > 0.001) {
-        mapped = gradeSaturation(mapped, postSat);
-    }
+    vec3 mapped = mapPostLook(max(hdrColor * exposure, vec3(0.0)), toneMapper);
+    mapped = creativePostLook(mapped, toneMapper, gamma, max(pc.p2.z, 0.01), max(pc.p1.w, 0.0));
 
     // Global vignette (subtle edge darkening)
     if (vignetteStrength > 0.001)
@@ -316,11 +280,11 @@ void main()
     // absolute noise scales down with value and near-black night sky stays clean
     if (grainStrength > 0.0005)
     {
-        float n = filmNoise(vUV, time);
+        float n = filmNoise(vUV);
         mapped *= 1.0 + (n - 0.5) * grainStrength;
     }
 
-    mapped = clamp(mapped, 0.0, 1.0);
+    mapped = finishPostLook(mapped, toneMapper);
 
     // Format-dependent output transfer (decided CPU-side from the
     // {VkFormat, VkColorSpaceKHR} pair — see colorspace::classifyOutputTransfer;

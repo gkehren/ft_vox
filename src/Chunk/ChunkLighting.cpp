@@ -134,12 +134,14 @@ void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
     const VoxelStorage *storage =
         (record && src->isVoxelBackingReadable()) ? record->voxelStorage() : nullptr;
     const Voxel *data = storage ? storage->data() : nullptr;
-    if (!data)
+    for (uint32_t y = 0; y < CHUNK_HEIGHT; ++y)
     {
-      // Whole region is AIR; no emissive sources can live in a missing neighbor.
-      for (uint32_t y = 0; y < CHUNK_HEIGHT; ++y)
+      const size_t hy = static_cast<size_t>(y) * ChunkLightHalo::kExtent;
+      // Generation/replication recount these sections before publication;
+      // edits maintain them incrementally. Skip reads and source tests for
+      // empty slices, but always overwrite pooled ring bytes (AIR != 0).
+      if (!data || record->sectionNonAir()[y / WorldChunk::kOccupancySectionSize] == 0)
       {
-        const size_t hy = static_cast<size_t>(y) * ChunkLightHalo::kExtent;
         for (int rr = 0; rr < rows; ++rr)
         {
           const size_t h = static_cast<size_t>(hxFrom) + hy +
@@ -147,12 +149,8 @@ void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
                                static_cast<size_t>(hzFrom + rr);
           std::fill_n(halo.voxels.begin() + h, cols, static_cast<uint8_t>(AIR));
         }
+        continue;
       }
-      return;
-    }
-    for (uint32_t y = 0; y < CHUNK_HEIGHT; ++y)
-    {
-      const size_t hy = static_cast<size_t>(y) * ChunkLightHalo::kExtent;
       const size_t srcYBase = static_cast<size_t>(y) * CHUNK_SIZE * CHUNK_SIZE;
       for (int rr = 0; rr < rows; ++rr)
       {
@@ -363,10 +361,28 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       // Also seed emitter cell for face sampling
       seedCell(x, y, z, emR, emG, emB);
     };
-    for (int z = 0; z < CHUNK_SIZE; ++z)
-      for (int y = 0; y < CHUNK_HEIGHT; ++y)
-        for (int x = 0; x < CHUNK_SIZE; ++x)
-          seedSource(x, y, z, lighting::blockLightEmissionRGB4(getVoxel(x, y, z).type));
+    // Keep source order z/y/x, including across section boundaries. Only
+    // published records have authoritative occupancy. Standalone builds that
+    // have storage but no published state retain the exhaustive scan; a
+    // missing backing is all AIR. Halo sources are independent of this mask.
+    if (center)
+    {
+      const uint16_t occupied = isVoxelBackingReadable() ? occupiedSectionMask() : kAllSectionMask;
+      for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int section = 0; section < kOccupancySections; ++section)
+        {
+          if ((occupied & (1u << section)) == 0)
+            continue;
+          const int first = section * kOccupancySectionSize;
+          for (int y = first; y < first + kOccupancySectionSize; ++y)
+          {
+            const Voxel *row = center + (y * CHUNK_SIZE + z) * CHUNK_SIZE;
+            for (int x = 0; x < CHUNK_SIZE; ++x)
+              if (lighting::isBlockLightSource(row[x].type))
+                seedSource(x, y, z, lighting::blockLightEmissionRGB4(row[x].type));
+          }
+        }
+    }
     if (halo)
     {
       for (const ChunkLightHalo::Emissive &e : halo->emissives)

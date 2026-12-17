@@ -1,0 +1,11 @@
+scene,region,frames,rms_legacy,rms_revised,horizontal_detail_legacy,horizontal_detail_revised
+cascade_transition,full,48,6.518,6.096,3.677,3.363
+cascade_transition,distant_foliage,48,8.147,7.470,5.866,5.216
+cave_emissive,full,48,4.805,4.323,3.598,3.450
+cave_emissive,emissive_edges,48,7.798,6.918,7.440,6.993
+water_shore,full,48,14.000,12.484,7.073,6.715
+water_shore,waterline_glitter,48,9.679,8.846,5.620,5.430
+sunset,full,48,11.046,10.410,3.713,3.551
+sunset,leaf_cutouts,48,12.033,11.475,5.378,5.112
+aa_silhouette,full,48,13.179,11.963,8.560,7.775
+aa_silhouette,stair_and_foliage,48,12.825,11.681,10.677,10.154

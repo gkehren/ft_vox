@@ -483,3 +483,21 @@ Biome sampling is unified across the engine via a canonical erosion-aware pipeli
   job and reuse the UI scratch. No additional native threads are created.
 - **UI consistency**: HUD biome and World / Biome map use the same canonical generated-column biome definition as loaded terrain at every zoom level. `BiomeMapResult` carries the exact `BiomeRegionGrid` it was sampled with, and the player marker is placed via `grid.pixelForWorld()`; markers outside the grid are simply not drawn.
 
+
+### WG-J8: observed landform width (#371)
+
+Run `python tests/worldgen_geography.py --macro-summary OUT/windows` after
+`python tests/worldgen_analyzer.py baseline --exe PATH --out-dir OUT --csv`.
+The supplementary report uses only the existing macro grids. In each class
+(Ocean + Frozen Ocean + Coral Reef, or the complement), choose the largest
+4-connected component by sample count, breaking ties by the lexicographically
+first (x,z) cell. Width is the side of its largest fully occupied axis-aligned
+square in km, counting a sample as a step-wide cell (64 m). A one-cell-wide
+strip therefore never passes merely by being long. This is a sampled measure,
+not a claim about every block between samples. Edge contact is explicit:
+the observed square is evidence of at least that width on the grid, but
+a smaller square does not disprove greater width beyond the window.
+
+Report median width among present windows and counts reaching 1.5 km (sea)
+or 2 km (land), with missing classes null, not zero. Keep fixed, held-out and
+extra windows separate. These counts do not amend the frozen #348 decision.

@@ -83,6 +83,30 @@ static void testCaveYRangeBounds()
 	CHECK(yMin + ySize <= CHUNK_HEIGHT, "clamped to CHUNK_HEIGHT");
 }
 
+static void testSurfaceNoiseBand()
+{
+	SurfaceNoiseBand mixed;
+	mixed.include(8, 0.f);
+	CHECK(mixed.size() == 0, "inactive strip skips surface noise");
+	mixed.include(80, 1.f);
+	mixed.include(95, 4.f);
+	CHECK(mixed.yMin == 69 && mixed.yEnd == 103, "active columns define the union");
+
+	bool exact = true;
+	for (int height = 0; height < CHUNK_HEIGHT; ++height)
+	{
+		SurfaceNoiseBand band;
+		band.include(height, 1.f);
+		for (int y = 0; y < CHUNK_HEIGHT; ++y)
+		{
+			const int density = height - y;
+			const bool sampled = y >= band.yMin && y < band.yMin + band.size();
+			exact &= sampled == (density > -8 && density < 12);
+		}
+	}
+	CHECK(exact, "bounded noise covers exactly the original integer density window at every height");
+}
+
 static void testRemainingBudget()
 {
 	CHECK(remainingCountBudget(10, 1.0, 4.0) == 10, "under budget keeps count");
@@ -913,6 +937,7 @@ int main()
 	testPruneFarLoads();
 	testFrontBiasedLoadDistance();
 	testCaveYRangeBounds();
+	testSurfaceNoiseBand();
 	testChunkYFillBoundsCoversSeaLevel();
 	testRemainingBudget();
 	testTerrainBoundedGeneration();

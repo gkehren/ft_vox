@@ -1,3 +1,4 @@
+#include <Engine/BenchmarkDistance.hpp>
 #include <Engine/Engine.hpp>
 #include <Engine/ClientProfile.hpp>
 #include <Engine/MultiplayerJoin.hpp>
@@ -46,6 +47,7 @@ static void printUsage(const char *argv0)
 			  << "  --benchmark-warmup <secs>   Override warmup (0 disables it)\n"
 			  << "  --benchmark-map <zoom>      Open fixed-center biome map (zoom 0.1..8)\n"
 			  << "  --benchmark-map-sequential  Compare the previous one-job map path\n"
+			  << "  --benchmark-view-distance <n> Static benchmark distance (64..1024 blocks)\n"
 			  << "  --benchmark-view-switch <n> Switch view distance (64..1024) at 25% of the\n"
 			  << "                              measurement; reports PoolGrow metrics when\n"
 			  << "                              additional pool capacity is required\n"
@@ -87,6 +89,7 @@ int main(int argc, char **argv)
 	float benchmarkMapZoom = 0.0f;
 	bool benchmarkMapSequential = false;
 	int benchmarkViewSwitch = 0;
+	int benchmarkViewDistance = 0;
 	int shadowMapSizeOverride = 0;
     std::optional<std::array<float, 6>> inspection;
 
@@ -299,21 +302,18 @@ int main(int argc, char **argv)
 			}
 			continue;
 		}
-		if (arg == "--benchmark-view-switch")
+		if (arg == "--benchmark-view-switch" || arg == "--benchmark-view-distance")
 		{
-			if (i + 1 >= argc)
+			const auto distance = i + 1 < argc ? parseBenchmarkDistance(argv[++i]) : std::nullopt;
+			if (!distance)
 			{
-				std::cerr << "Error: --benchmark-view-switch requires a view distance in blocks.\n";
+				std::cerr << "Error: " << arg << " requires a distance between 64 and 1024 blocks.\n";
 				return kExitUsage;
 			}
-			char *endptr = nullptr;
-			const long val = std::strtol(argv[++i], &endptr, 10);
-			if (*endptr != '\0' || endptr == argv[i] || val < 64 || val > 1024)
-			{
-				std::cerr << "Error: --benchmark-view-switch must be between 64 and 1024 blocks.\n";
-				return kExitUsage;
-			}
-			benchmarkViewSwitch = static_cast<int>(val);
+			if (arg == "--benchmark-view-switch")
+				benchmarkViewSwitch = *distance;
+			else
+				benchmarkViewDistance = *distance;
 			continue;
 		}
 		if (arg == "--front-bias")
@@ -396,6 +396,11 @@ int main(int argc, char **argv)
 		std::cerr << "Error: map benchmark options require --benchmark and --benchmark-map.\n";
 		return kExitUsage;
 	}
+	if (benchmarkViewDistance > 0 && (benchmarkDuration == 0.0f || benchmarkViewSwitch > 0))
+	{
+		std::cerr << "Error: --benchmark-view-distance requires --benchmark and excludes --benchmark-view-switch.\n";
+		return kExitUsage;
+	}
 	if (benchmarkViewSwitch > 0 && benchmarkDuration == 0.0f)
 	{
 		std::cerr << "Error: --benchmark-view-switch requires --benchmark.\n";
@@ -439,6 +444,8 @@ int main(int argc, char **argv)
 		const bool directSolo = !worldName.empty() || directSeed || benchmarkDuration > 0.f ||
 			inspection || uiSpike || gameUiPreview;
 		Engine engine(resourcePack);
+		if (benchmarkViewDistance > 0)
+			engine.setBenchmarkViewDistance(benchmarkViewDistance);
 		engine.setPlayerSettingsOverrides(vsyncOverride.has_value(), qualityPreset);
 		engine.setShowDeveloperUi(showDeveloperUi);
 		engine.setShowPlayerHud(showPlayerHud);

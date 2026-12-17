@@ -106,6 +106,7 @@ inline void applyEnvironment(ShaderParameters &p, glm::vec4 region)
 	if (!p.automaticAtmosphere) return;
 	const float coast = glm::clamp(region.w, 0.f, 1.f);
 	const float moisture = glm::mix(region.y, 0.94f, coast);
+	p.cloudMoisture = glm::clamp(moisture, 0.f, 1.f);
 	applyClimate(p, {region.x, moisture});
 	// Damp basins pool mist near the valley floor. Exposed dry slopes
 	// carry a thinner, taller dust layer. Preserve the manual base setting.
