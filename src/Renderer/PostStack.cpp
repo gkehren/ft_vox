@@ -918,7 +918,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   1.f / static_cast<float>(extent.height),
 					   settings.postContrast,
 					   settings.ssaoEnabled ? 1.f : 0.f);
-	cpc.p3 = glm::vec4(settings.ssaoIntensity,
+	cpc.p3 = glm::vec4(lighting::clampSsaoIntensity(settings.ssaoIntensity),
 					   settings.underwater ? 1.f : 0.f,
 					   settings.underwaterStrength,
 					   time);
