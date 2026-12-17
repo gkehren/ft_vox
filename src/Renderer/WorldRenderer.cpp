@@ -551,7 +551,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Shadow");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Shadow);
-		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas,
+		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas, *ubo,
 		                drawDataMapped, drawDataBuffer, directionalShadows ? &m_mobs : nullptr, gpu, directionalShadows);
 		if (gpu) gpu->endPass(cmd, GpuPass::Shadow);
 	}

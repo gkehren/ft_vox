@@ -9,6 +9,7 @@
 #include "Vulkan/MeshArena.hpp"
 
 class MobRenderer;
+struct FrameUBO;
 
 #include <glm/glm.hpp>
 #include <array>
@@ -46,7 +47,7 @@ public:
 	};
 	void record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Chunk *> &shadowChunks,
 				const std::array<glm::mat4, kCascadeCount> &cascades, float time,
-				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
+				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true);
 
@@ -74,4 +75,5 @@ private:
 
 	std::vector<Chunk::IndirectDraw> m_scratch{};
 	uint32_t m_lastCommands{0};
+	bool m_cullFarReceivers{false};
 };

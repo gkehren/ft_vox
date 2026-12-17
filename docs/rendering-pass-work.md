@@ -37,6 +37,23 @@ Include seam edits during remeshing, negative coordinates, and both camera
 projections. Check draw and index counts, CPU Visibility/Record, GPU Opaque
 and total frame percentiles before considering a default change.
 
+## Experimental far-cascade receiver footprint (#393)
+
+`FT_VOX_CULL_FAR_SHADOW_RECEIVERS=1` adds a second test on terrain
+columns for cascade 2. It operates in light XY only, using the convex
+projection of the full receiver pyramid from the eye to the last split,
+expanded for PCF taps and moving foliage. This retains offscreen sunward
+casters and accounts for the preceding cascade blend and atmospheric air
+samples. Normal depth admission, mob casters, earlier cascades and map
+matrices are unchanged. Invalid/unsupported projections use the original
+admission. Revisit these bounds if a new receiver samples off screen
+or changes the far PCF radius.
+
+Run matched on/off Release trials with identical camera paths, including
+low sun, forest, mountains, offscreen occluders and shaft-heavy views.
+Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
+frame percentiles before changing the default.
+
 ## Reproduce the comparison
 
 Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.
