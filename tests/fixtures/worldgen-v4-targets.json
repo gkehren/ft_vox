@@ -1014,13 +1014,13 @@
     {
       "id": "R17_LOWLAND_SLOPE_P50",
       "requirement": "Lowland median slope ≤ 0.5 blocks/block (step = 1)",
-      "status": "not_measured",
-      "follow_up": "WG-J9",
-      "missing_measurement": "per-biome slope population; the analyzer only reports an all-land slope distribution",
+      "status": "external_validation",
+      "test": "WorldgenLowlandSlope",
+      "note": "WG-J9: generator 11, 31,389 interior Plains centers pooled across 11 step-1 window replays, p50 = 0 blocks/block. Only three windows contribute; seed 202607 confluence has p50 = 1. See docs/worldgen-lowland-slope.md.",
       "disposition": {
         "status": "approved",
         "decided_on": "2026-12-16",
-        "scope": "the lowland median slope stays unmeasured; the lowland-selected slope population of #372 is deferred",
+        "scope": "historical 32-window artifact only: #372 was deferred at closure; the separate replay is not part of that artifact",
         "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J9"
       }
