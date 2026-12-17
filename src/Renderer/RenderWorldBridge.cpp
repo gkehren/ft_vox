@@ -14,6 +14,7 @@
 #include <Engine/Profiler.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/ShadowCascades.hpp>
+#include <Renderer/FoliageBounds.hpp>
 #include <Renderer/BiomeFog.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Vulkan/VkCommands.hpp>
@@ -1236,7 +1237,8 @@ void RenderWorldBridge::updateVisibility(const Camera &camera, int windowWidth, 
 			p.y >= 0.f ? static_cast<float>(CHUNK_HEIGHT) : 0.f,
 			p.z >= 0.f ? static_cast<float>(CHUNK_SIZE) : 0.f
 		);
-		planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset);
+		planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset) +
+		                  foliage::planeMargin(planeNormals[i]);
 	}
 
 	const glm::vec3 camPos = camera.getPosition();
