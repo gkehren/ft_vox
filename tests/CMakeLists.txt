@@ -52,6 +52,11 @@ target_compile_definitions(test_far_cascade_receivers PRIVATE GLM_FORCE_DEPTH_ZE
 target_link_libraries(test_far_cascade_receivers PRIVATE glm)
 add_test(NAME FarCascadeReceivers COMMAND test_far_cascade_receivers)
 
+# WSI synchronization policy only; no Vulkan device required.
+add_executable(test_swapchain_image_fences test_swapchain_image_fences.cpp)
+target_include_directories(test_swapchain_image_fences PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME SwapchainImageFences COMMAND test_swapchain_image_fences)
+
 add_executable(test_game_ui_draw_list test_game_ui_draw_list.cpp)
 target_include_directories(test_game_ui_draw_list PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_game_ui_draw_list PRIVATE glm)
