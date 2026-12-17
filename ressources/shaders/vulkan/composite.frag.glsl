@@ -15,6 +15,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 1, binding = 0) uniform sampler2D hdrBuffer;
 layout(set = 1, binding = 1) uniform sampler2D bloomBuffer;
 layout(set = 1, binding = 2) uniform sampler2D godRaysBuffer;
+layout(set = 1, binding = 7) uniform sampler2D diffuseBuffer;
 layout(set = 1, binding = 3) uniform sampler2D ssaoBuffer;     // FINAL upsampled AO (full-res R8, linear)
 layout(set = 1, binding = 4) uniform sampler2D ssaoRawBuffer;  // RAW half-res SSAO RGBA (linear: r = raw AO, gb = encoded normal)
 layout(set = 1, binding = 5) uniform sampler2D sceneDepthBuffer; // full-res D32 (nearest)
@@ -158,7 +159,15 @@ void main()
         // Safety-only clamp — the horizon-based estimator no longer needs a
         // high global floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
         ao = max(ao, 0.10);
-        hdrColor *= ao;
+        float surfaceTag = fetchSurfaceTag(hdrBuffer, vUV);
+        if (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava)
+        {
+            vec4 diffuse = texture(diffuseBuffer, vUV);
+            // The strongest visibility constraint wins on diffuse irradiance.
+            // Applying both masks multiplicatively would double-darken it.
+            float remaining = min(1.0, ao / max(diffuse.a, 0.001));
+            hdrColor = max(vec3(0.0), hdrColor - diffuse.rgb * (1.0 - remaining));
+        }
     }
 
     if (bloomEnabled)
@@ -213,8 +222,8 @@ void main()
             }
 
             float column = clamp(waterDistance, 0.0, 64.0);
-            float opticalAlpha = skyPixel ? 0.0 : fetchOpticalAlpha(hdrBuffer, vUV);
-            vec3 transmitted = transmittedRadiance(hdrColor, column, opticalAlpha);
+            float surfaceTag = skyPixel ? kSurfaceNone : fetchSurfaceTag(hdrBuffer, vUV);
+            vec3 transmitted = transmittedRadiance(hdrColor, column, surfaceTag);
             float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
             float skyReach = frame.waterSurfaceParams.z;
             float ambient = mix(0.03, waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0), skyReach);

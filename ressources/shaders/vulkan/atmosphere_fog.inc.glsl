@@ -1,3 +1,6 @@
+#ifndef FT_VOX_ATMOSPHERE_FOG_INC
+#define FT_VOX_ATMOSPHERE_FOG_INC
+
 // Shared camera-to-surface aerial perspective / air-fog contract (issue #159).
 //
 // One documented source for the AIR medium between the camera and any
@@ -108,16 +111,24 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     return f;
 }
 
-// Shared aerial-perspective composition: desaturate toward the surface's own
-// luminance, then lift toward the haze while retaining a little surface color
-// so the midground stays readable. Same blend for every material family, so
-// equal world positions converge on equal atmosphere. Luminance uses the Rec.
-// 709 weights of colorspace.inc.glsl kRec709Luma (kept local so this include
-// stays order-independent — GLSL has no include guards).
-vec3 applyAtmosphereFog(vec3 color, AtmosphereFog f)
+// The previous haze blend retained 22% of a 40%-surface / 60%-haze
+// mixture at full fog. Use one transmission factor for HDR and SSAO.
+const float kAtmosphereSelfRetention = 0.22 * 0.40;
+
+float airTransmissionFactor(AtmosphereFog fog)
 {
-    float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    vec3 aerialLit = mix(vec3(lum), color, f.desaturation);
-    vec3 fogMix = mix(f.color, aerialLit * 0.40 + f.color * 0.60, 0.22);
-    return mix(aerialLit, fogMix, f.amount);
+    return mix(1.0, kAtmosphereSelfRetention, fog.amount);
 }
+
+vec3 airTransmittedContribution(vec3 radiance, AtmosphereFog fog)
+{
+    float lum = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+    return mix(vec3(lum), radiance, fog.desaturation) * airTransmissionFactor(fog);
+}
+
+vec3 applyAtmosphereFog(vec3 color, AtmosphereFog fog)
+{
+    return airTransmittedContribution(color, fog) + fog.color * (fog.amount * (1.0 - kAtmosphereSelfRetention));
+}
+
+#endif

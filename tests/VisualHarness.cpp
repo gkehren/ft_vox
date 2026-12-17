@@ -229,6 +229,27 @@ glm::vec3 VisualHarness::centerHdr() const
 	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
+std::array<size_t, 4> VisualHarness::surfaceTagCounts() const
+{
+    std::array<size_t, 4> counts{};
+    for (uint8_t tag : surfaceTags())
+        ++counts[tag];
+    return counts;
+}
+
+std::vector<uint8_t> VisualHarness::surfaceTags() const
+{
+    const auto *pixels = static_cast<const uint16_t *>(m_hdrReadback.info.pMappedData);
+    std::vector<uint8_t> tags(size_t(m_extent.width) * m_extent.height);
+    for (size_t i = 0; i < tags.size(); ++i)
+    {
+        // Exact fp16 scene codes: 0, 1, 2, and all unexpected encodings.
+        const uint16_t alpha = pixels[i * 4 + 3];
+        tags[i] = alpha == 0 ? 0 : alpha == 0x3c00 ? 1 : alpha == 0x4000 ? 2 : 3;
+    }
+    return tags;
+}
+
 std::array<unsigned, 4> VisualHarness::waterDiagnostics() const
 {
 	std::array<unsigned, 4> counts{};

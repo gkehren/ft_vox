@@ -285,6 +285,15 @@ python benchmarks/rendering_summary.py --check
   Record use the same percentages with a 0.05 ms floor. Flag allocation
   growth over 16 MiB per matched view. These are proposed review margins
   for small absolute costs and noisy tails. They are not confidence bounds.
+* The delta margin has no absolute anchor and cannot bound an O(pixels)
+  cost: at 3440×1440 a fixed 16 MiB admits roughly 4 bytes per pixel of new
+  full-resolution surface, which no forward renderer can live within. Render
+  targets therefore also carry an absolute ceiling of **256 MiB combined at
+  3440×1440**, summed from the formats in `PostStack::createTargets`. The
+  phase document that adds or removes a target records the before/after sum
+  in its own evidence section, so the ceiling stays auditable in text. A
+  delta exception authorises the measured growth; it never authorises
+  crossing the ceiling.
 * Treat 144 FPS (6.94 ms total) as a stretch target. An offscreen interval
   below it leaves an unknown margin for streaming, UI and presentation.
   Keep a separate eye on live CPU record and streaming averages with the

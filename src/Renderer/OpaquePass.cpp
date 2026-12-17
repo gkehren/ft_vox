@@ -85,6 +85,8 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 
 	VkPipelineColorBlendAttachmentState blendAtt{};
 	blendAtt.colorWriteMask = 0xF;
+	const std::array blends{blendAtt, blendAtt};
+	const std::array formats{colorFmt, colorFmt};
 
 	m_pipeline = GraphicsPipelineBuilder()
 					 .setLayout(layout)
@@ -92,8 +94,8 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 					 .setVertexInput(&vertexInput)
 					 .setRaster(raster)
 					 .setDepth(depth)
-					 .setColorBlendAttachments(&blendAtt, 1)
-					 .setRenderingFormats(&colorFmt, 1, depthFmt)
+					 .setColorBlendAttachments(blends.data(), 2)
+					 .setRenderingFormats(formats.data(), 2, depthFmt)
 					 .build(m_context->getDevice());
 
 	destroyShaderModule(m_context->getDevice(), vert);
@@ -108,7 +110,7 @@ void OpaquePass::destroyPipeline()
 }
 
 void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-						VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &depth,
+						VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &indirect, AllocatedImage &depth,
 						const std::vector<Chunk *> &chunks, OverlayRenderer &overlays,
 						const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
@@ -121,6 +123,9 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	vkbar::cmdTransitionColor(cmd, hdr.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+	vkbar::cmdTransitionColor(cmd, indirect.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                              0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 	vkbar::cmdTransitionDepth(cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED,
 							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
 							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -132,6 +137,10 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	colorAtt.clearValue.color = clearColor;
+	colorAtt.clearValue.color.float32[3] = 0.f;
+	std::array colorAttachments{colorAtt, colorAtt};
+	colorAttachments[1].imageView = indirect.view;
+	colorAttachments[1].clearValue.color = {};
 
 	VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	depthAtt.imageView = depth.view;
@@ -143,8 +152,8 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
 	ri.renderArea = {{0, 0}, extent};
 	ri.layerCount = 1;
-	ri.colorAttachmentCount = 1;
-	ri.pColorAttachments = &colorAtt;
+	ri.colorAttachmentCount = 2;
+	ri.pColorAttachments = colorAttachments.data();
 	ri.pDepthAttachment = &depthAtt;
 	beginRendering(cmd, &ri);
 

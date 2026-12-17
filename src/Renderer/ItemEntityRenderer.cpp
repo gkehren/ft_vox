@@ -164,14 +164,16 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
             ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
             VkPipelineColorBlendAttachmentState blend{};
             blend.colorWriteMask = 0xf;
+            const std::array blends{blend, blend};
+            const std::array formats{color, color};
             GraphicsPipelineBuilder builder;
             builder.setLayout(m_layout)
                 .setShaderStages(stages, 2)
                 .setVertexInput(&vi)
                 .setRaster(rs)
                 .setDepth(ds)
-                .setColorBlendAttachments(&blend, 1)
-                .setRenderingFormats(&color, 1, depth);
+                .setColorBlendAttachments(blends.data(), 2)
+                .setRenderingFormats(formats.data(), 2, depth);
             m_pipeline = builder.build(device);
         }
         catch (...)

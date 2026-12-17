@@ -92,6 +92,12 @@ void drawRenderDebug(UiState &s, DeveloperUiFrame &frame)
 	ImGui::SeparatorText("Debug views");
 	ImGui::TextDisabled("Single state path — same fields the old Graphics\ncombos wrote. A debug view explains behavior; it does\nnot change it.");
 	{
+		const char *materialViews[] = {"Off", "Albedo", "Shading normal", "Roughness",
+			"Direct diffuse", "Indirect diffuse", "Vertex AO", "Emission", "Dampness and patina"};
+		int materialDebug = int(sp.materialDebug);
+		if (ImGui::Combo("Material view", &materialDebug, materialViews, IM_ARRAYSIZE(materialViews)))
+			sp.materialDebug = float(materialDebug);
+
 		const char *shadowDebugNames[] = {"Off", "Cascade index", "Blend bands", "Texel density", "Receiver depth"};
 		int shadowDebugIdx = int(sp.shadowDebug);
 		if (ImGui::Combo("Shadow view", &shadowDebugIdx, shadowDebugNames, IM_ARRAYSIZE(shadowDebugNames)))

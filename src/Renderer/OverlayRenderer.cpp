@@ -141,12 +141,13 @@ void OverlayRenderer::createPipelines(VkFormat colorFormat, VkFormat depthFormat
 	ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
 	ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 	ba.colorBlendOp = VK_BLEND_OP_ADD;
-	ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-	ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
 	ba.alphaBlendOp = VK_BLEND_OP_ADD;
 	VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-	cb.attachmentCount = 1;
-	cb.pAttachments = &ba;
+	std::array blends{ba, ba};
+	cb.attachmentCount = 2;
+	cb.pAttachments = blends.data();
 
 	std::array<VkDynamicState, 2> dynS = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 	VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
@@ -154,8 +155,9 @@ void OverlayRenderer::createPipelines(VkFormat colorFormat, VkFormat depthFormat
 	dyn.pDynamicStates = dynS.data();
 
 	VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-	ri.colorAttachmentCount = 1;
-	ri.pColorAttachmentFormats = &colorFormat;
+	const std::array formats{colorFormat, colorFormat};
+	ri.colorAttachmentCount = 2;
+	ri.pColorAttachmentFormats = formats.data();
 	ri.depthAttachmentFormat = depthFormat;
 
 	auto make = [&](VkPipelineInputAssemblyStateCreateInfo &ia, VkPipeline &out) {
@@ -182,6 +184,7 @@ void OverlayRenderer::createPipelines(VkFormat colorFormat, VkFormat depthFormat
 	// against their whole silhouette, including pixels above the terrain.
 	ds.depthWriteEnable = VK_TRUE;
 	ba.blendEnable = VK_FALSE;
+	blends.fill(ba);
 	make(iaTris, m_opaquePlayerPipeline);
 
 	destroyShaderModule(m_context->getDevice(), vert);

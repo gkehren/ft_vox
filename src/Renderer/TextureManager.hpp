@@ -30,6 +30,7 @@ public:
 
 	VkImageView getImageView() const { return m_image.view; }
 	VkImage getImage() const { return m_image.image; }
+	VkBuffer surfaceBuffer() const { return m_surfaces.buffer; }
 	VkSampler getSampler() const { return m_sampler; }
 	VkFormat getFormat() const { return m_image.format; }
 	bool isValid() const { return m_image.image != VK_NULL_HANDLE; }
@@ -46,6 +47,7 @@ private:
 
 	VkContext *m_context{nullptr};
 	AllocatedImage m_image{};
+	AllocatedBuffer m_surfaces{};
 	VkSampler m_sampler{VK_NULL_HANDLE};
 	uint32_t m_layerSize{0};
 	TextureAtlasLoadReport m_lastReport{};

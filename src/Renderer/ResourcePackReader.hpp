@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,7 +30,8 @@ public:
 
 	/// Read raw PNG byte stream for `assets/minecraft/textures/block/<basename>`.
 	/// Returns true if found and read into `outBuffer`.
-	bool readBlockTexture(const std::string &basename, std::vector<uint8_t> &outBuffer);
+	bool readBlockTexture(const std::string &basename, std::vector<uint8_t> &outBuffer,
+                          size_t byteLimit = std::numeric_limits<size_t>::max());
 
     bool readEntityTexture(const std::string &relativePath, std::vector<uint8_t> &outBuffer);
 

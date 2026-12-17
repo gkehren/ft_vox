@@ -7,6 +7,7 @@ layout(location = 0) in vec3 TexCoords;
 
 #include "frame_ubo.inc.glsl"
 #include "sky_radiance.inc.glsl"
+#include "surface_tags.inc.glsl"
 
 #define sunDir frame.sunDir.xyz
 #define moonDir frame.moonDir.xyz
@@ -70,7 +71,7 @@ void main()
 
     if (frame.projection[3][3] == 1.0)
     {
-        FragColor = vec4(skyColor, 1.0);
+        FragColor = vec4(skyColor, kSurfaceNone);
         GodRaysSource = vec4(0.0);
         return;
     }
@@ -231,6 +232,6 @@ void main()
     raySource += pow(sunGlow, 16.0) * sunset * 0.20;
     float rayVisibility = smoothstep(-0.10, 0.04, sunHeight);
 
-    FragColor = vec4(baseSky, 1.0);
+    FragColor = vec4(baseSky, kSurfaceNone);
     GodRaysSource = vec4(vec3(1.0, 0.62, 0.28) * raySource * rayVisibility * sunTransmission, 1.0);
 }

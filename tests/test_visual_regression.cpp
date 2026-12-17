@@ -25,6 +25,7 @@
 
 #include "Chunk/TerrainGenerator.hpp"
 #include "Renderer/ScreenSpace.hpp"
+#include "Renderer/ResourcePackReader.hpp"
 #include "World/WorldCollisionView.hpp"
 #include "utils.hpp"
 
@@ -566,26 +567,22 @@ std::vector<SceneSpec> buildSceneTable()
 		std::vector<std::string> errors;
 		const RegionStats sky = rowStats(actual, 0, actual.height * 10 / 100);
 		need(sky.meanLuma > 80.0, errors, "sky band too dark for day scene");
-		// Water and shore share rows (the coast line runs left/right through
-		// the frame), so scan row bands: water presence = some band below
-		// the sky is blue-shifted; shore presence = some band clearly
-		// brighter than that water (beach/terrain instead of open sea).
-		bool waterFound = false;
-		double waterLuma = 255.0;
-		double landLuma = 0.0;
-		for (int pct = 30; pct <= 75; pct += 5)
-		{
-			const RegionStats band =
-				rowStats(actual, actual.height * pct / 100, actual.height * (pct + 5) / 100);
-			landLuma = std::max(landLuma, band.meanLuma);
-			if (band.meanB > band.meanR)
-			{
-				waterFound = true;
-				waterLuma = std::min(waterLuma, band.meanLuma);
-			}
-		}
-		need(waterFound, errors, "no water band (blue-shifted) found in the frame");
-		need(landLuma > waterLuma + 5.0, errors, "no terrain band brighter than the water (shore missing)");
+        // The fixed camera spans blue water on the left and a pale sand
+        // bank near the centre. Sample both separately because an average
+        // over full rows mixes different materials across the shoreline.
+        double waterBlue = 0.0, sandWarmth = 0.0;
+        size_t samples = 0;
+        for (uint32_t y = actual.height * 58 / 100; y < actual.height * 72 / 100; ++y)
+            for (uint32_t x = 0; x < actual.width / 10; ++x)
+            {
+                const auto *water = actual.pixels.data() + (size_t(y) * actual.width + x) * 4;
+                const auto *sand = water + (actual.width * 54 / 100) * 4;
+                waterBlue += int(water[2]) - int(water[0]);
+                sandWarmth += int(sand[0]) - int(sand[2]);
+                ++samples;
+            }
+        need(waterBlue > 10.0 * samples, errors, "open water has a blue-shifted band");
+        need(sandWarmth > 10.0 * samples, errors, "exposed sand bank has a warm band");
 		return errors;
 	};
 
@@ -1843,6 +1840,162 @@ void writeText(const fs::path &path, const std::string &text)
 // composited comparison alone cannot separate AO noise from the overall
 // darkening AO applies). Purely numeric — no reference images involved.
 // ---------------------------------------------------------------------------
+
+// Production-pipeline material gallery and AO/optical contract probe.
+int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
+{
+    const long validation = h.validationErrors();
+    std::vector<std::string> errors;
+    h.beginScene(4217);
+    h.shader() = ShaderParameters{};
+    h.renderSettings() = RenderSettings{};
+    h.post() = PostProcessSettings{};
+    h.post().autoExposureEnabled = false;
+    h.camera().setPosition({-26.f, 223.5f, -15.5f});
+    h.camera().setYawPitch(0.f, -12.f);
+    h.buildArea(h.camera().getPosition(), 2);
+
+    const std::array types{OAK_LOG, STONE, SAND, SNOW, ICE, MUD, OAK_LEAVES, COPPER_ORE, LAVA};
+    for (int x = -24; x <= -9; ++x)
+        for (int z = -26; z <= -5; ++z)
+            h.chunks().placeVoxel({float(x), 219.f, float(z)}, STONE);
+    for (size_t i = 0; i < types.size(); ++i)
+        for (int dz = 0; dz < 2; ++dz)
+            for (int x = -16; x <= -14; ++x)
+                h.chunks().placeVoxel({float(x), 220.f, float(-25 + int(i) * 2 + dz)}, types[i]);
+    h.remeshEditedChunks();
+
+    const auto setTime = [&](float time) {
+        h.shader().dayTime = time;
+        deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+    };
+    const fs::path dir = out / "material_surface";
+    fs::create_directories(dir);
+    setTime(0.52f);
+    const auto lit = h.renderFrame(5.f, {});
+    const auto tags = h.surfaceTagCounts();
+    need(lit.valid() && tags[0] > 0 && tags[1] > 0 && tags[2] > 0 && tags[3] == 0,
+         errors, "gallery writes only exact clear/sky, diffuse and lava tags");
+    need(visual::writePng((dir / "gallery_day.png").string(), lit), errors, "capture day gallery");
+    need(h.renderFrame(5.f, {}).pixels == lit.pixels, errors, "gallery repeat including negative chunk seams");
+    h.renderer().overlays().setHighlight({true, {-16.f, 220.f, -9.f}, {1.f, 1.f, 1.f}});
+    const auto outlined = h.renderFrame(5.f, {});
+    h.renderer().overlays().setHighlight({});
+    need(visual::compareImages(lit, outlined, 3).hotPixels > 0 && h.surfaceTagCounts() == tags,
+         errors, "a visible overlay on lava preserves the opaque surface tags");
+
+
+    // A flat companion with a hard roughness override must reach terrain
+    // through the production reload, and resetting the pack restores bits.
+    const auto pack = dir / "partial_pack";
+    fs::create_directories(pack);
+    const auto relief = pack / "stone_surface.png";
+    visual::RgbaImage companion{16, 16, std::vector<uint8_t>(16 * 16 * 4)};
+    for (size_t i = 0; i < companion.pixels.size(); i += 4)
+    {
+        companion.pixels[i] = companion.pixels[i + 1] = 128;
+        companion.pixels[i + 2] = 48;
+        companion.pixels[i + 3] = 255;
+    }
+    need(visual::writePng(relief.string(), companion), errors, "write optional surface map");
+    // Match the albedo exactly, as a representative legacy pack with one override.
+    const auto stone = pack / "stone.png";
+    ResourcePackReader defaultPack(resourceRootPath() + "default-resource-pack.zip");
+    std::vector<uint8_t> png;
+    if (defaultPack.readBlockTexture("stone.png", png))
+    {
+        std::ofstream stream(stone, std::ios::binary);
+        stream.write(reinterpret_cast<const char *>(png.data()), static_cast<std::streamsize>(png.size()));
+    }
+    h.shader().materialDebug = 3.f;
+    h.camera().setPosition({-17.f, 221.8f, -21.5f});
+    h.camera().setYawPitch(0.f, -35.f);
+    const auto fallback = h.renderFrame(5.f, {});
+    h.renderer().reloadResourcePack(pack.string());
+    const auto custom = h.renderFrame(5.f, {});
+    need(visual::compareImages(fallback, custom, 8).hotPixels > 20,
+         errors, "partial pack surface map overrides fallback roughness");
+    h.renderer().reloadResourcePack("");
+    need(h.renderFrame(5.f, {}).pixels == fallback.pixels, errors, "pack reset restores relief deterministically");
+    h.camera().setPosition({-26.f, 223.5f, -15.5f});
+    h.camera().setYawPitch(0.f, -12.f);
+
+    h.shader().materialDebug = 8.f;
+    need(visual::writePng((dir / "gallery_dampness.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture dampness and patina view");
+    h.shader().materialDebug = 0.f;
+    setTime(0.77f);
+    need(visual::writePng((dir / "gallery_backlit.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture backlit gallery");
+    setTime(0.f);
+    need(visual::writePng((dir / "gallery_night.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture night gallery");
+
+    h.camera().setPosition({-22.8f, 222.9f, -15.5f});
+    h.camera().setYawPitch(0.f, -17.f);
+    setTime(0.52f);
+    need(visual::writePng((dir / "gallery_close_day.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture close day gallery");
+    setTime(0.64f);
+    need(visual::writePng((dir / "gallery_close_low_sun.png").string(), h.renderFrame(5.f, {})),
+         errors, "capture close low-sun gallery");
+    h.camera().setPosition({-26.f, 223.5f, -15.5f});
+    h.camera().setYawPitch(0.f, -12.f);
+
+    // Disable outdoor ambient. Residual cave fill can move diffuse pixels,
+    // so inspect the tagged lava peak and the 99.9th percentile on diffuse.
+    setTime(0.52f);
+    h.shader().ambientStrength = 0.f;
+    h.shader().moonAmbientStrength = 0.f;
+    // Leaves introduce their own diffuse sky term, so clear the leaf fixture
+    // for the isolated-emission assertion.
+    for (int x = -16; x <= -14; ++x)
+        for (int z = -13; z <= -12; ++z)
+            h.chunks().placeVoxel({float(x), 220.f, float(z)}, STONE);
+    h.remeshEditedChunks();
+    h.post().fxaaEnabled = false; // Measure surface pixels without mixing tags at silhouettes.
+    h.post().ssaoEnabled = false;
+    const auto aoOff = h.renderFrame(5.f, {});
+    const auto aoTags = h.surfaceTags();
+    h.post().ssaoEnabled = true;
+    const auto aoOn = h.renderFrame(5.f, {});
+    std::vector<int> diffuseDeltas;
+    int lavaMax = 0;
+    size_t lavaPixels = 0;
+    const bool comparable = aoOff.valid() && aoOn.valid() && aoTags == h.surfaceTags() &&
+                            aoOff.pixelCount() == aoTags.size() && aoOn.pixelCount() == aoTags.size();
+    if (comparable)
+        for (size_t i = 0; i < aoTags.size(); ++i)
+        {
+            int delta = 0;
+            for (size_t c = 0; c < 3; ++c)
+                delta = std::max(delta, std::abs(int(aoOn.pixels[i * 4 + c]) - int(aoOff.pixels[i * 4 + c])));
+            if (aoTags[i] == 1)
+                diffuseDeltas.push_back(delta);
+            if (aoTags[i] == 2)
+            {
+                ++lavaPixels;
+                lavaMax = std::max(lavaMax, delta);
+            }
+        }
+    std::sort(diffuseDeltas.begin(), diffuseDeltas.end());
+    const int diffuseP999 = diffuseDeltas.empty() ? 255 : diffuseDeltas[(diffuseDeltas.size() * 999 - 1) / 1000];
+    std::cout << "[material-surface] AO delta in 8-bit RGB: lava max " << lavaMax
+              << ", diffuse p99.9 " << diffuseP999 << '\n';
+    need(comparable && lavaPixels > 20 && lavaMax <= 1 && diffuseP999 <= 1,
+         errors, "SSAO preserves tagged lava and diffuse pixels with outdoor ambient disabled");
+    // The following harness cases also set their own parameters.
+    h.shader() = ShaderParameters{};
+    h.post() = PostProcessSettings{};
+    h.renderSettings() = RenderSettings{};
+    need(h.lastNonFiniteSamples() == 0 && h.validationErrors() == validation,
+         errors, "material gallery is finite and Vulkan-validation clean");
+    for (const auto &error : errors)
+        std::cerr << "  FAIL material_surface: " << error << '\n';
+    if (errors.empty())
+        std::cout << "  PASS material_surface (gallery, surface tags, AO separation)\n";
+    return static_cast<int>(errors.size());
+}
 
 // Gameplay item rendering checks (stabilization Phase 6): semantic assertions
 // on the derived dropped-item path that a still golden cannot express —
@@ -4883,11 +5036,22 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
 	const bool screenRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
+    const bool materialChecksRequested =
+        std::find(onlyScenes.begin(), onlyScenes.end(), "material_surface") != onlyScenes.end();
+    if (onlyScenes.empty() || materialChecksRequested)
+    {
+        try { failures += runMaterialSurfaceChecks(harness, outDir); }
+        catch (const std::exception &e)
+        {
+            std::cerr << "  FAIL material_surface: " << e.what() << '\n';
+            ++failures;
+        }
+    }
 	const bool itemChecksRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested)
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !materialChecksRequested)
 	{
 		std::cerr << "FAIL: --scene";
 		for (const std::string &name : onlyScenes)
@@ -4902,7 +5066,7 @@ int main(int argc, char **argv)
 					 " river_steps, river_lake, river_confluence, river_mouth,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
-					 " item_rendering_checks, resize_check, screen_space)\n";
+					 " item_rendering_checks, material_surface, resize_check, screen_space)\n";
 		++failures;
 	}
 
