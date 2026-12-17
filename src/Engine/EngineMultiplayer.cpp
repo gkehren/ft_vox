@@ -520,9 +520,10 @@ void Engine::updateRemoteEntities()
 			const auto block = items::placeableBlockOf(item.stack.item);
 			if (!block)
 				return;
-			const auto light = renderBridge->sampleSmoothedLight(pos);
-			m_itemStates.push_back({pos, uint32_t(*block), phase * 0.05f,
-				std::sin(phase * 0.1f) * 0.05f, light.skylight, light.blockRgb});
+			ItemRenderState state{pos, uint32_t(*block), phase * 0.05f,
+			                      std::sin(phase * 0.1f) * 0.05f};
+			resolveItemRenderLight(state, *renderBridge);
+			m_itemStates.push_back(state);
 		});
 	present(remote.transport.mobSnapshots(), remote.mobs, &wire::MobSnapshot::mobs,
 		[this](const wire::MobState &mob, glm::vec3 pos, float phase) {

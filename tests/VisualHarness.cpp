@@ -434,14 +434,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 	if (m_chunkManager)
 	{
 		for (auto &item : resolvedItems)
-		{
-			if (item.localSkylight < 0.0f)
-			{
-				const auto light = m_chunkManager->sampleSmoothedLight(item.position + glm::vec3(0.0f, 0.125f, 0.0f));
-				item.localSkylight = light.skylight;
-				item.localBlockRgb = light.blockRgb;
-			}
-		}
+			resolveItemRenderLight(item, *m_chunkManager);
 	}
 	m_renderer.setItemEntities(resolvedItems);
 	// Single source of truth: the same far plane Engine / RenderWorldBridge use,

@@ -1382,9 +1382,7 @@ void Engine::tickItems(double dt)
 		const float age = static_cast<float>(s.ageTicks) + alpha;
 		st.rotation = age * 0.05f;
 		st.bob = std::sin(age * 0.1f) * 0.05f;
-		const auto light = renderBridge->sampleSmoothedLight(st.position);
-		st.localSkylight = light.skylight;
-		st.localBlockRgb = light.blockRgb;
+		resolveItemRenderLight(st, *renderBridge);
 		m_itemStates.push_back(st);
 	}
 	if (worldRenderer)
