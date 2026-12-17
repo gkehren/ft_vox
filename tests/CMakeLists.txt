@@ -474,6 +474,10 @@ target_link_libraries(test_terrain PRIVATE
 )
 
 add_test(NAME TerrainGeneration COMMAND test_terrain)
+add_test(NAME WorldgenRasterConnectivity
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_raster.py
+            $<TARGET_FILE:test_terrain>)
+set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE)
 
 # ---------------------------------------------------------------------------
 # Worldgen Analyzer unit tests (issue #339, Epic #338 Phase A). CPU-only and
