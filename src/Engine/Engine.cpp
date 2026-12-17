@@ -1461,9 +1461,7 @@ void Engine::tickBenchmark(double dt)
 		// runs later in the frame), and the near range follows the slider rule.
 		if (int switchTo = 0; m_benchmark.consumeViewDistanceSwitch(switchTo))
 		{
-			renderSettings.maxRenderDistance = switchTo;
-			renderSettings.minRenderDistance =
-				clampedNearRenderDistance(renderSettings.minRenderDistance, switchTo);
+			setBenchmarkViewDistance(switchTo);
 			std::cout << "[benchmark] view distance -> " << switchTo << " blocks" << std::endl;
 		}
 	}
