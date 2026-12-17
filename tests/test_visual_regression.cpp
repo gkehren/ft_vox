@@ -4458,6 +4458,8 @@ const std::vector<std::string> renderingMatrix = {
 	"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
 	"cave_emissive", "plains", "sunset_open"};
 
+#include "IntegrationMotion.inl"
+
 // Separate from timed captures so longer paths and PNG writes never enter
 // benchmark intervals.
 // Matched poses isolate water from geography. Real reaches below exercise
@@ -5618,6 +5620,7 @@ int main(int argc, char **argv)
 		{
 			std::cout << "--rendering-baseline [--audit-1440 | --ultrawide] [--scene NAME ...] "
 						 "[--no-bloom] [--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "--scene integration_motion [--out DIR]\n"
 						 "--scene post_motion [--legacy-fxaa-kernel] [--post-scene NAME] [--post-frames 3..48] | --scene post_review\n"
 						 "--water-audit | --capture-pan | --worldgen-baseline | --worldgen-exploration [--camera-mode fixed|adaptive]\n"
 						 "Regression: [--strict|--smoke] [--scene NAME] [--refs DIR] [--out DIR] [--update-references]\n";
@@ -5712,6 +5715,13 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration;
+	const bool integration = std::find(onlyScenes.begin(), onlyScenes.end(), "integration_motion") != onlyScenes.end();
+	if (integration && (onlyScenes.size() != 1 || renderingBaseline || waterAudit || panCapture || worldgen ||
+						cameraOption || comparison || !positional.empty() || auditHeight != 1080))
+	{
+		std::cerr << "incompatible --scene integration_motion options\n";
+		return 1;
+	}
 	if ((!renderingBaseline && (disableBloom || reverse || !saveImages || ultrawide)) ||
 		(renderingBaseline && (waterAudit || panCapture || worldgen || cameraOption || comparison ||
 							   !positional.empty() || (ultrawide && auditHeight == 1440))))
@@ -5778,14 +5788,16 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(waterReview || postReview || postMotion || onlyScenes.front() == "water_motion" ||
+		(integration || waterReview || postReview || postMotion || onlyScenes.front() == "water_motion" ||
 		 onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
 		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
 		try
 		{
-			if (waterReview)
+			if (integration)
+				captureIntegrationMotion(harness, outDir);
+			else if (waterReview)
 				checkWaterReview(harness);
 			else if (postReview)
 				checkPostReview(harness);
