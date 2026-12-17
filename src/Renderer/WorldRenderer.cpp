@@ -79,6 +79,7 @@ void WorldRenderer::shutdown()
 		return;
 	m_context->waitIdle();
 	m_arenas.shutdown();
+	m_builtSceneKey.reset();
 	destroyPipelines();
 	destroyFrameUbos();
 	m_sky.shutdown();
@@ -415,6 +416,8 @@ void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCo
 	m_items.init(context, imm, m_setLayout0, m_setLayout1, m_post.hdrFormat(), m_post.depthFormat());
 	m_itemStates.reserve(ItemEntityRenderer::kMaxItems);
 	createPipelines();
+	m_builtSceneKey = scenePipelineKey();
+	++m_scenePipelineGeneration;
 	createFrameUbos();
 	writeSet1Descriptors();
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
@@ -426,12 +429,23 @@ void WorldRenderer::onSwapchainRecreate(VkSwapchain &swapchain)
 	resizeOutput(swapchain.getExtent(), swapchain.getImageFormat(), swapchain.getColorSpace());
 }
 
+ScenePipelineKey WorldRenderer::scenePipelineKey() const
+{
+	return {m_post.hdrFormat(), m_post.depthFormat(), m_post.swapchainFormat(), m_post.swapchainColorSpace()};
+}
+
 void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpaceKHR colorSpace)
 {
 	m_context->waitIdle();
 	m_post.resize(extent.width, extent.height, format, colorSpace);
 	m_water.resize(extent.width, extent.height, m_post.depthFormat());
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
+	// Always refresh the images and water bindings above. Compare with the
+	// last complete batch, not merely the previous (possibly failed) resize.
+	const auto key = scenePipelineKey();
+	if (m_builtSceneKey == key)
+		return;
+	m_builtSceneKey.reset();
 	m_sky.recreatePipeline(m_post.hdrFormat(), m_post.depthFormat());
 	destroyPipelines();
 	createPipelines();
@@ -442,6 +456,8 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 	// configurable.
 	m_mobs.recreatePipelines(m_post.hdrFormat(), m_post.depthFormat());
 	m_items.recreatePipelines(m_post.hdrFormat(), m_post.depthFormat());
+	m_builtSceneKey = key;
+	++m_scenePipelineGeneration;
 }
 
 void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH,
