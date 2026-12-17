@@ -19,6 +19,7 @@
 // no second supported {format, color space} pair, or no validation layer).
 
 #include "Renderer/PostStack.hpp"
+#include "Renderer/ScenePipelineKey.hpp"
 #include "Renderer/FrameUBO.hpp"
 #include "Renderer/ColorSpace.hpp"
 #include "Vulkan/ImageBarrier.hpp"
@@ -40,6 +41,15 @@
 
 namespace
 {
+// #388: a change in any one input must invalidate the scene batch.
+constexpr ScenePipelineKey kScene{VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT,
+								  VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+static_assert(kScene == ScenePipelineKey{kScene.hdr, kScene.depth, kScene.output, kScene.colorSpace});
+static_assert(kScene != ScenePipelineKey{VK_FORMAT_R32G32B32A32_SFLOAT, kScene.depth, kScene.output, kScene.colorSpace});
+static_assert(kScene != ScenePipelineKey{kScene.hdr, VK_FORMAT_D16_UNORM, kScene.output, kScene.colorSpace});
+static_assert(kScene != ScenePipelineKey{kScene.hdr, kScene.depth, VK_FORMAT_R8G8B8A8_SRGB, kScene.colorSpace});
+static_assert(kScene != ScenePipelineKey{kScene.hdr, kScene.depth, kScene.output, VK_COLOR_SPACE_HDR10_ST2084_EXT});
+
 constexpr uint32_t kW = 320;
 constexpr uint32_t kH = 240;
 constexpr uint32_t kBigW = kW * 2;
