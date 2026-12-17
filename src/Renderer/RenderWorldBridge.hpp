@@ -280,7 +280,7 @@ public:
 	/// Sample published local lighting at an integer voxel coordinate.
 	lighting::LocalVoxelLight sampleVoxelLight(const glm::ivec3 &blockPos) const;
 	/// Spatially blended warmth and moisture of nearby published biome columns.
-	glm::vec2 sampleFogClimate(const glm::vec3 &worldPos) const;
+	glm::vec4 sampleEnvironment(const glm::vec3 &worldPos) const;
 	/// Sample smoothed local lighting via trilinear interpolation of the 8 surrounding voxel centers.
 	lighting::LocalVoxelLight sampleSmoothedLight(const glm::vec3 &worldPos) const;
 

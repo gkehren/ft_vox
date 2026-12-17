@@ -762,11 +762,11 @@ void Engine::tickDayCycle(double dt)
 	updateAutomaticAtmosphere(shaderParams, renderSettings.maxRenderDistance);
 	if (shaderParams.automaticAtmosphere && renderBridge)
 	{
-		const glm::vec2 climate = renderBridge->sampleFogClimate(camera.getPosition());
+		const glm::vec4 climate = renderBridge->sampleEnvironment(camera.getPosition());
 		// Ease streamed climate changes over a few frames, independent of frame rate.
 		const float blend = -std::expm1(-static_cast<float>(std::max(0.0, dt)) / 0.2f);
 		m_fogClimate = glm::mix(m_fogClimate.value_or(climate), climate, blend);
-		atmosphere::applyClimate(shaderParams, *m_fogClimate);
+		atmosphere::applyEnvironment(shaderParams, *m_fogClimate);
 	}
 	else
 		m_fogClimate.reset();

@@ -33,8 +33,8 @@ inline float exponentialHeightFogFactor(float distance, float worldY, float came
 /// Density-scale used by the shared atmosphere helper (atmosphere_fog.inc.glsl)
 /// for the exp height fog term (was 0.0018 = too milky).
 inline constexpr float kAtmosphereFogDensityScale = 0.0009f;
-/// Max fog mix toward haze color (was 0.82 → 0.55; lowered again for midground chroma).
-inline constexpr float kAtmosphereFogAmountCap = 0.45f;
+/// Full extinction at the streaming boundary.
+inline constexpr float kAtmosphereFogAmountCap = 1.f;
 /// Desaturation floor at full haze — shared aerial-perspective grade
 /// (atmosphere_fog.inc.glsl applyAtmosphereFog).
 inline constexpr float kAtmosphereDesatMin = 0.72f;
@@ -49,7 +49,7 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 										float fogStart, float fogEnd, float fogDensity,
 										float heightFalloff, float fogBaseY,
 										float densityScale = kAtmosphereFogDensityScale,
-										float amountCap = kAtmosphereFogAmountCap)
+										float amountCap = kAtmosphereFogAmountCap, float range = 512.f)
 {
 	const float dist = std::max(distance, 0.0f);
 	const float start = fogStart;
@@ -58,11 +58,19 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 	// smoothstep-ish via clamp of Hermite — approximate for tests; shader uses smoothstep
 	const float t = linearFog;
 	const float smoothLinear = t * t * (3.0f - 2.0f * t);
-	const float avgY = 0.5f * (cameraY + worldY);
-	const float heightTerm = std::exp(-std::max(heightFalloff, 0.0f) * std::max(0.0f, avgY - fogBaseY));
+	const float low = std::min(cameraY, worldY) - fogBaseY;
+	const float high = std::max(cameraY, worldY) - fogBaseY;
+	const float above = std::max(high, 0.f) - std::max(low, 0.f);
+	const float k = std::max(heightFalloff, 0.f);
+	const float x = k * above;
+	const float mean = std::exp(-k * std::max(low, 0.f)) * (x < 0.001f ? 1.f - 0.5f * x : -std::expm1(-x) / x);
+	const float heightTerm = glm::mix(1.f, mean, high > low ? above / (high - low) : 1.f);
 	const float densDist = std::max(0.0f, dist - fogStart * 0.25f);
 	const float densityFog = 1.0f - std::exp(-densDist * std::max(fogDensity, 0.0f) * densityScale * heightTerm);
-	return std::clamp(std::max(smoothLinear, densityFog), 0.0f, amountCap);
+	const float regional = glm::mix(densityFog, 1.f, 0.42f * smoothLinear);
+	range = std::max(range, 1.f);
+	const float edge = glm::smoothstep(0.65f * range, 0.95f * range, dist);
+	return std::clamp(glm::mix(regional, 1.f, edge), 0.0f, amountCap);
 }
 
 // --- Shared camera-to-surface aerial perspective (issue #159) ----------------
@@ -87,12 +95,12 @@ inline float atmosphereFogAmount(float distance, float worldY, float cameraY,
 								 float heightFalloff, float fogBaseY, float skyReach,
 								 float eyeReach, float airMediumWeight,
 								 float densityScale = kAtmosphereFogDensityScale,
-								 float amountCap = kAtmosphereFogAmountCap)
+								 float amountCap = kAtmosphereFogAmountCap, float range = 512.f)
 {
 	const float outdoorPath = eyeReach * glm::smoothstep(4.f, 48.f, distance);
 	return ungatedAtmosphereFogAmount(distance, worldY, cameraY, fogStart, fogEnd,
 									  fogDensity, heightFalloff, fogBaseY,
-									  densityScale, amountCap) *
+									  densityScale, amountCap, range) *
 		   std::max(std::clamp(skyReach, 0.0f, 1.0f), outdoorPath) *
 		   std::clamp(airMediumWeight, 0.0f, 1.0f);
 }
@@ -114,10 +122,9 @@ inline glm::vec3 atmosphereHazeColor(const glm::vec3 &fogColor, float sunsetFact
 
 /// Shared aerial-perspective composition (atmosphere_fog.inc.glsl
 /// applyAtmosphereFog): desaturate toward the surface's own luminance, then
-/// lift toward the haze while retaining a little surface color so the
-/// midground stays readable. Rec. 709 luminance on linear-light RGB. Exact
+/// lift toward the haze with full extinction at the horizon. Rec. 709 luminance on linear-light RGB. Exact
 /// mirror of the GLSL (no extra clamps; shader-domain inputs).
-inline constexpr float kAtmosphereSelfRetention = 0.22f * 0.40f;
+inline constexpr float kAtmosphereSelfRetention = 0.f;
 
 inline glm::vec3 airTransmittedContribution(const glm::vec3 &color, float amount)
 {

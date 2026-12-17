@@ -147,7 +147,7 @@ int main()
 		RenderWorldBridge bridge(&world, &tp, &pool);
 		CHECK(&bridge.world() == &world, "bridge references the host world (no duplicate truth)");
 		CHECK(bridge.worldGenerationId() == 0, "standalone bridge defaults to epoch 0 (issue #209)");
-		CHECK(bridge.sampleFogClimate({0.f, 100.f, 0.f}) == atmosphere::climate(BIOME_PLAINS),
+		CHECK(bridge.sampleEnvironment({0.f, 100.f, 0.f}) == atmosphere::environment(BIOME_PLAINS, 64),
 			  "empty residency uses neutral fog");
 		populate(bridge, {0.f, 100.f, 0.f});
 		// Put a sharp climate boundary on the negative/positive chunk seam.
@@ -156,12 +156,12 @@ int main()
 			for (int x = -2; x <= 2; ++x)
 				if (auto *chunk = world.getChunk({x, 0, z}))
 					chunk->biomeTypes.fill(x < 0 ? BIOME_GLACIER : BIOME_DESERT);
-		const auto west = bridge.sampleFogClimate({-0.01f, 100.f, 0.f});
-		const auto east = bridge.sampleFogClimate({0.01f, 100.f, 0.f});
-		CHECK(west.x < east.x && glm::length(east - west) < 0.005f,
+		const auto west = bridge.sampleEnvironment({-0.01f, 100.f, 0.f});
+		const auto east = bridge.sampleEnvironment({0.01f, 100.f, 0.f});
+		CHECK(west.x < east.x && glm::length(glm::vec2(east - west)) < 0.005f && std::abs(east.z - west.z) < 0.1f,
 			  "crossing a chunk seam blends fog continuously");
-		CHECK(bridge.sampleFogClimate({-16.f, 100.f, 0.f}).x < -0.5f &&
-			  bridge.sampleFogClimate({16.f, 100.f, 0.f}).x > 0.5f,
+		CHECK(bridge.sampleEnvironment({-16.f, 100.f, 0.f}).x < -0.5f &&
+			  bridge.sampleEnvironment({16.f, 100.f, 0.f}).x > 0.5f,
 			  "nearby biomes dominate distant ones on both sides of zero");
 		CHECK(RenderBridgeProbe::renderHandleCount(bridge) == world.chunkCount(), "render handles mirror world residency");
 		CHECK(bridge.getChunk({0, 0, 0}) != nullptr, "render handle bound at origin");

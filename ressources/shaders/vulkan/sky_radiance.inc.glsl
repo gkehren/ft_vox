@@ -1,3 +1,5 @@
+#ifndef FT_VOX_SKY_RADIANCE
+#define FT_VOX_SKY_RADIANCE
 // Sky gradient identical to skybox.frag.glsl so reflections match the sky
 vec3 analyticSkyRadiance(vec3 R, float day, float sunset, float night) {
     float total = max(day + sunset + night, 0.001);
@@ -27,4 +29,4 @@ vec3 analyticSkyRadiance(vec3 R, float day, float sunset, float night) {
     sky += vec3(0.020, 0.030, 0.055) * night * horizonBand * moonFacing;
     return sky;
 }
-
+#endif

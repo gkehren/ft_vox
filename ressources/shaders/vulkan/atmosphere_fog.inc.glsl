@@ -1,5 +1,6 @@
 #ifndef FT_VOX_ATMOSPHERE_FOG_INC
 #define FT_VOX_ATMOSPHERE_FOG_INC
+#include "sky_radiance.inc.glsl"
 
 // Shared camera-to-surface aerial perspective / air-fog contract (issue #159).
 //
@@ -31,7 +32,7 @@
 // test_render_helpers.cpp.
 
 // Cap must match lighting::kAtmosphereFogAmountCap
-const float kAtmosphereFogCap = 0.45;
+const float kAtmosphereFogCap = 1.0;
 // Density scale of the exponential height term — matches
 // lighting::kAtmosphereFogDensityScale
 const float kAtmosphereFogDensityScale = 0.0009;
@@ -73,8 +74,17 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     float fogBaseY = frame.lightingParams.z;
     float dist = length(worldPos - frame.viewPos.xyz);
     float linearFog = smoothstep(fogStart, max(fogStart + 1.0, fogEnd), dist);
-    float avgY = 0.5 * (worldPos.y + frame.viewPos.y);
-    float heightTerm = exp(-heightFalloff * max(0.0, avgY - fogBaseY));
+    // Integrate exp(-k * max(y-base,0)) along the segment, splitting
+    // where it crosses the layer. The horizontal limit avoids cancellation.
+    float low = min(worldPos.y, frame.viewPos.y) - fogBaseY;
+    float high = max(worldPos.y, frame.viewPos.y) - fogBaseY;
+    float span = high - low;
+    float above = max(high, 0.0) - max(low, 0.0);
+    float k = max(heightFalloff, 0.0);
+    float x = k * above;
+    float mean = exp(-k * max(low, 0.0)) *
+        (x < 0.001 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x);
+    float heightTerm = mix(1.0, mean, span > 0.0 ? above / span : 1.0);
     float densityFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity *
                                  kAtmosphereFogDensityScale * heightTerm);
     float airMediumWeight = 1.0 - clamp(frame.lightingParams.w, 0.0, 1.0);
@@ -83,7 +93,11 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     // Take the maximum so open terrain receives the original curve once.
     float outdoorPath = frame.waterSurfaceParams.z * smoothstep(4.0, 48.0, dist);
     float airReach = max(clamp(skyReach, 0.0, 1.0), outdoorPath);
-    f.amount = clamp(max(linearFog, densityFog), 0.0, kAtmosphereFogCap) *
+    // Keep authored local haze independent of the residency fade.
+    float range = max(frame.lightParams.z, 1.0);
+    float edge = smoothstep(0.65 * range, 0.95 * range, dist);
+    float regional = mix(densityFog, 1.0, 0.42 * linearFog);
+    f.amount = clamp(mix(regional, 1.0, edge), 0.0, kAtmosphereFogCap) *
                airReach * airMediumWeight;
 
     // Sky aerial color: cool blue day → warm sunset → dark-blue night (lifted
@@ -105,15 +119,15 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
         vec3 viewRay = (worldPos - frame.viewPos.xyz) / max(dist, 0.001);
         float forward = max(dot(viewRay, frame.sunDir.xyz), 0.0);
         float aureole = pow(forward, 6.0) * (0.10 * frame.skyParams.y + 0.42 * sunsetFactor);
-        f.color = frame.fogColor.rgb + vec3(1.0, 0.61, 0.29) * aureole;
+        vec3 horizon = analyticSkyRadiance(viewRay, frame.skyParams.y, sunsetFactor, nightFactor);
+        f.color = mix(frame.fogColor.rgb + vec3(1.0, 0.61, 0.29) * aureole, horizon, edge);
     }
     f.desaturation = mix(1.0, kAtmosphereDesatMin, f.amount);
     return f;
 }
 
-// The previous haze blend retained 22% of a 40%-surface / 60%-haze
-// mixture at full fog. Use one transmission factor for HDR and SSAO.
-const float kAtmosphereSelfRetention = 0.22 * 0.40;
+// At the streaming boundary no surface radiance remains.
+const float kAtmosphereSelfRetention = 0.0;
 
 float airTransmissionFactor(AtmosphereFog fog)
 {

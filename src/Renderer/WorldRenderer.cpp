@@ -403,7 +403,7 @@ void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCo
 	const auto extent = swapchain.getExtent();
 	m_water.init(context, imm, extent.width, extent.height, VK_FORMAT_D32_SFLOAT);
 	m_post.init(context, imm, m_setLayout0, swapchain.getImageFormat(), swapchain.getColorSpace(),
-				extent.width, extent.height);
+				extent.width, extent.height, m_setLayout1, m_set1);
 	m_sky.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_overlays.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
     m_mobs.init(context, imm, m_setLayout0, m_shadow.arrayView(), m_shadow.sampler(),
@@ -477,7 +477,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.viewPos = glm::vec4(camera.renderEye(), 1.0f);
 	ubo.lightDirection = glm::vec4(m_lightDir, 0.0f);
 	ubo.fogColor = glm::vec4(params.fogColor, params.automaticAtmosphere ? 1.f : 0.f);
-	ubo.fogParams = glm::vec4(params.fogStart, params.fogEnd, params.fogDensity, params.fogHeightFalloff);
+	ubo.fogParams = glm::vec4(params.fogStart, params.fogEnd, params.fogDensity,
+		params.fogHeightFalloff * (params.automaticAtmosphere ? params.regionalLayer.y : 1.f));
 	packFrameLightVisual(params, ubo.lightParams, ubo.visualParams);
 	ubo.visualParams.z = params.materialDebug;
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
@@ -511,7 +512,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 										 float(gridOffsets[1].x), float(gridOffsets[1].y));
 	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y), 0.f, 0.f);
 	ubo.moonAmbient = glm::vec4(0.22f, 0.30f, 0.48f, params.moonAmbientStrength);
-	ubo.lightingParams = glm::vec4(params.blockLightScale, params.emissiveScale, params.fogBaseY,
+	ubo.lightingParams = glm::vec4(params.blockLightScale, params.emissiveScale,
+		params.fogBaseY + (params.automaticAtmosphere ? params.regionalLayer.x : 0.f),
 								underwater && directionalShadows ? 1.0f : 0.0f);
 	ubo.waterParams = glm::vec4(params.waterWaveStrength, params.waterRefraction, params.waterSpecular,
 								params.waterFoamStrength);
@@ -580,7 +582,13 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 			ubo->projection * ubo->view * glm::vec4(glm::vec3(ubo->sunDir), 0.f);
 		glm::vec2 sunScreen(0.5f, 0.5f);
 		float sunVisibility = 0.f;
-		if (sunClip.w > 0.f && ubo->projection[3][3] == 0.f)
+		if (!m_postSettings.legacyRadialRays)
+		{
+			// Visibility follows the actual solar light, independent of viewport bounds.
+			sunVisibility = glm::smoothstep(0.05f, 0.13f, ubo->sunDir.y) * ubo->waterSurfaceParams.z *
+				glm::max(0.f, glm::dot(glm::vec3(ubo->sunDir), glm::vec3(ubo->lightDirection)));
+		}
+		else if (sunClip.w > 0.f && ubo->projection[3][3] == 0.f)
 		{
 			glm::vec3 ndc = glm::vec3(sunClip) / sunClip.w;
 			// Negative-height scene viewport: ndc.y = +1 is framebuffer row 0,

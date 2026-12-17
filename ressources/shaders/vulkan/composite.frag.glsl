@@ -7,6 +7,7 @@ layout(location = 0) out vec4 outColor;
 #include "frame_ubo.inc.glsl"
 #include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
+#include "atmosphere_fog.inc.glsl"
 
 // Set 0 = FrameUBO (view/projection, camera position, sun/moon, day cycle),
 // bound for the camera-underwater medium transport (issue #144).
@@ -148,7 +149,9 @@ void main()
     // into the full-res ldrColor target and fxaa.frag.glsl (FXAA 3.11) renders
     // the swapchain from it; with AA off this pass targets the swapchain
     // directly. The C++ side picks the pipeline/target and sets p4.z.
-    vec3 hdrColor = texture(hdrBuffer, vUV).rgb;
+    vec4 surface = texelFetch(hdrBuffer, ivec2(gl_FragCoord.xy), 0);
+    vec3 hdrColor = surface.rgb;
+    float surfaceTag = floor(surface.a);
 
     if (ssaoEnabled)
     {
@@ -159,7 +162,6 @@ void main()
         // Safety-only clamp — the horizon-based estimator no longer needs a
         // high global floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
         ao = max(ao, 0.10);
-        float surfaceTag = fetchSurfaceTag(hdrBuffer, vUV);
         if (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava)
         {
             vec4 diffuse = texture(diffuseBuffer, vUV);
@@ -168,6 +170,24 @@ void main()
             float remaining = min(1.0, ao / max(diffuse.a, 0.001));
             hdrColor = max(vec3(0.0), hdrColor - diffuse.rgb * (1.0 - remaining));
         }
+    }
+
+    // Water already composed its column and air. Only tagged opaque
+    // surfaces receive camera air here, after diffuse-only occlusion.
+    float haze = 0.0;
+    if (!underwater && (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava))
+    {
+        float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
+        vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * underwaterViewPos(vUV, raw);
+        AtmosphereFog fog = evaluateAtmosphereFog(position, fract(surface.a) * (512.0 / 255.0));
+        hdrColor = applyAtmosphereFog(hdrColor, fog);
+        haze = fog.amount;
+    }
+    if (pc.p5.y > 0.5)
+    {
+        vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : texture(godRaysBuffer, vUV).rgb * 4.0;
+        outColor = vec4(pc.p4.z > 0.5 ? linearToSrgb(diagnostic) : diagnostic, 1.0);
+        return;
     }
 
     if (bloomEnabled)

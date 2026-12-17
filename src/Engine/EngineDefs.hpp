@@ -17,6 +17,8 @@ struct ShaderParameters
 	/// Height fog falloff (higher = fog thins faster above fogBaseY).
 	float fogHeightFalloff = 0.018f;
 	float fogBaseY = 64.0f;
+	float atmosphereRange = 512.f;
+	glm::vec2 regionalLayer{0.f, 1.f}; // derived altitude offset and falloff scale
 	glm::vec3 fogColor = {0.55f, 0.72f, 0.92f};
 
 	// Lighting
@@ -80,14 +82,13 @@ struct ShaderParameters
 
 /// Packs light + material-grade knobs for FrameUBO std140 (matches the
 /// terrain/mob lit-material shaders).
-/// lightParams  = (ambient, diffuse, reserved, colorBoost) — .z is unused
-///   since #161 removed the dead "Light levels" lane; keep 0 until a real
-///   lighting feature defines it.
+/// lightParams  = (ambient, diffuse, air horizon range, colorBoost).
 /// visualParams = (saturation, contrast, materialDebug, shadowDebug).
 /// WorldRenderer fills the two debug lanes after packing the artist grade.
 inline void packFrameLightVisual(const ShaderParameters &p, glm::vec4 &lightParams, glm::vec4 &visualParams)
 {
-	lightParams = glm::vec4(p.ambientStrength, p.diffuseIntensity, 0.0f, p.materialColorBoost);
+	lightParams = glm::vec4(p.ambientStrength, p.diffuseIntensity,
+		p.automaticAtmosphere ? p.atmosphereRange : p.fogEnd, p.materialColorBoost);
 	visualParams = glm::vec4(p.materialSaturation, p.materialContrast, 0.0f, 0.0f);
 }
 
@@ -297,6 +298,8 @@ struct PostProcessSettings
 
 	// God rays (volumetric light scattering) — depth-aware when depthOcclusion enabled
 	bool godRaysEnabled{true};
+	bool legacyRadialRays{false}; // diagnostic comparison only
+	int atmosphereDebug{0};
 	float godRaysDensity{0.85f};
 	float godRaysWeight{0.022f};
 	float godRaysDecay{0.965f};
@@ -384,6 +387,8 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 	pp.autoExposureMaxEv = 1.0f;
 	pp.autoExposureSpeedUp = 3.0f;
 	pp.autoExposureSpeedDown = 1.25f;
+	pp.legacyRadialRays = false;
+	pp.atmosphereDebug = 0;
 	pp.godRaysBoostPreview = false;
 	pp.godRaysDepthOcclusion = true;
 	// ssaoDebugView deliberately NOT written: debug views belong to Render
@@ -505,6 +510,7 @@ inline bool PostProcessSettings::matchesPreset(const PostProcessSettings &curren
 		   current.bloomBlurIterations == canon.bloomBlurIterations && current.ssaoEnabled == canon.ssaoEnabled &&
 		   current.ssaoRadius == canon.ssaoRadius && current.ssaoIntensity == canon.ssaoIntensity &&
 		   current.ssaoDirections == canon.ssaoDirections && current.ssaoSteps == canon.ssaoSteps &&
+		   current.legacyRadialRays == canon.legacyRadialRays &&
 		   current.godRaysEnabled == canon.godRaysEnabled && current.godRaysDensity == canon.godRaysDensity &&
 		   current.godRaysWeight == canon.godRaysWeight && current.godRaysDecay == canon.godRaysDecay &&
 		   current.godRaysExposure == canon.godRaysExposure &&
@@ -597,7 +603,8 @@ inline void scaleAtmosphereForViewDistance(ShaderParameters &sp, int maxRenderDi
 {
 	if (!sp.automaticAtmosphere || maxRenderDistanceBlocks <= 0)
 		return;
-	const float viewScale = static_cast<float>(maxRenderDistanceBlocks) / 512.0f;
+	sp.atmosphereRange = static_cast<float>(maxRenderDistanceBlocks);
+	const float viewScale = sp.atmosphereRange / 512.0f;
 	if (std::abs(viewScale - 1.0f) <= 1e-4f)
 		return;
 	sp.fogStart *= viewScale;
@@ -669,6 +676,8 @@ inline void resetGraphicsPost(PostProcessSettings &pp)
 	pp.ssaoIntensity = preset.ssaoIntensity;
 	pp.ssaoDirections = preset.ssaoDirections;
 	pp.ssaoSteps = preset.ssaoSteps;
+	pp.legacyRadialRays = false;
+	pp.atmosphereDebug = 0;
 	pp.godRaysEnabled = preset.godRaysEnabled;
 	pp.godRaysDensity = preset.godRaysDensity;
 	pp.godRaysWeight = preset.godRaysWeight;

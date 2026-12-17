@@ -243,9 +243,10 @@ std::vector<uint8_t> VisualHarness::surfaceTags() const
     std::vector<uint8_t> tags(size_t(m_extent.width) * m_extent.height);
     for (size_t i = 0; i < tags.size(); ++i)
     {
-        // Exact fp16 scene codes: 0, 1, 2, and all unexpected encodings.
+        // 1 + n/512 advances two half-ULPs, 2 + n/512 advances one.
         const uint16_t alpha = pixels[i * 4 + 3];
-        tags[i] = alpha == 0 ? 0 : alpha == 0x3c00 ? 1 : alpha == 0x4000 ? 2 : 3;
+        const bool diffuse = alpha >= 0x3c00 && alpha <= 0x3dfe && (alpha & 1) == 0;
+        tags[i] = alpha == 0 ? 0 : diffuse ? 1 : alpha >= 0x4000 && alpha <= 0x40ff ? 2 : 3;
     }
     return tags;
 }
@@ -302,7 +303,7 @@ void VisualHarness::remeshEditedChunks()
 ShaderParameters VisualHarness::effectiveShader() const
 {
 	auto shader = m_shader;
-	atmosphere::applyClimate(shader, m_chunkManager->sampleFogClimate(m_camera.getPosition()));
+	atmosphere::applyEnvironment(shader, m_chunkManager->sampleEnvironment(m_camera.getPosition()));
 	return shader;
 }
 

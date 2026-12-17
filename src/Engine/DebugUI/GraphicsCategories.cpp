@@ -350,8 +350,12 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 	ImGui::SliderFloat("Film grain", &pp.filmGrain, 0.f, 0.12f, "%.3f");
 	ImGui::SliderFloat("Vignette", &pp.vignette, 0.f, 1.f);
 
-	ImGui::Checkbox("God rays", &pp.godRaysEnabled);
-	if (pp.godRaysEnabled)
+	ImGui::Combo("Atmosphere debug", &pp.atmosphereDebug, "Off\0Opaque haze\0Shafts x4\0");
+	ImGui::Checkbox("Light shafts", &pp.godRaysEnabled);
+	ImGui::Checkbox("Legacy radial comparison", &pp.legacyRadialRays);
+	if (pp.godRaysEnabled && !pp.legacyRadialRays)
+		ImGui::SliderFloat("Shaft exposure", &pp.godRaysExposure, 0.f, 1.f);
+	if (pp.godRaysEnabled && pp.legacyRadialRays)
 	{
 		ImGui::SliderFloat("Density", &pp.godRaysDensity, 0.1f, 3.f);
 		ImGui::SliderFloat("Weight", &pp.godRaysWeight, 0.001f, 0.05f, "%.4f");

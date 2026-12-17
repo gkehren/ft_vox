@@ -3031,6 +3031,7 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
 		harness.shader().dayTime = sunset->dayTime;
 		deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
 		sunset->spot(run);
+		harness.post().legacyRadialRays = true; // #158 radial comparison only
 		// Elevated open-sky vantage replacing the forest-floored golden
 		// viewpoint: from y=200 the sky around the sun is unoccluded in the
 		// god-ray source MRT, and pitching down 16 deg pushes the low sunset
@@ -3179,6 +3180,72 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
         need(awayOn.valid() && awayOff.valid(), errors, "away-gating: invalid render");
         need(awayOn.pixels == awayOff.pixels, errors,
              "away-gating: rays produced for an off-frame sun (visibility gating regression)");
+
+        // Production shafts use the shadow map even when the solar disk leaves
+        // the frame. Sweep the right boundary with a fixed, elevated observer.
+        harness.post().legacyRadialRays = false;
+        harness.post().atmosphereDebug = 2;
+        harness.post().fxaaEnabled = false;
+        harness.shader().dayTime = 0.32f;
+        deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
+        harness.shader().fogDensity = 2.f;
+        const glm::vec3 sun = harness.shader().sunDirection;
+        const auto dir = outDir / "shaft_sweep";
+        fs::create_directories(dir);
+        bool crossed = false;
+        double previous = 0.0;
+        for (int step = 0; step <= 16; ++step)
+        {
+            harness.camera().setYawPitch(glm::degrees(std::atan2(sun.z, sun.x)) + 42.f + step * 2.f, 0.f);
+            const glm::vec4 clip = projection * harness.camera().getViewMatrix() * glm::vec4(sun, 0.f);
+            const bool outside = std::abs(clip.x) > clip.w;
+            const auto frame = harness.renderFrame(kTime, {});
+            need(frame.valid() && !harness.lastNonFiniteSamples(), errors, "invalid shaft sweep frame");
+            if (!frame.valid()) break;
+            double energy = 0.0;
+            for (size_t i = 0; i < frame.pixels.size(); i += 4) energy += frame.pixels[i];
+            need(energy > 0.0, errors, "outdoor shafts vanished during rotation");
+            if (previous > 0.0 && outside && !crossed)
+            {
+                need(energy > previous * 0.65 && energy < previous * 1.35, errors,
+                     "shaft energy jumped at viewport boundary");
+                crossed = true;
+            }
+            if (step == 0) need(!outside, errors, "shaft sweep must begin inside frame");
+            previous = energy;
+            need(visual::writePng((dir / (std::to_string(step) + ".png")).string(), frame),
+                 errors, "save shaft sweep");
+        }
+        need(crossed, errors, "shaft sweep never crossed viewport boundary");
+
+        // A floating roof lies above the horizontal measurement ray. It
+        // changes CSM visibility along that ray without shortening its depth
+        // or covering the observer. Compare a small central patch.
+        const glm::ivec3 eye(glm::floor(harness.camera().getPosition()));
+        harness.camera().setYawPitch(-25.f, 0.f);
+        const auto centerEnergy = [&](const char *name) {
+            const auto frame = harness.renderFrame(kTime, {});
+            need(frame.valid() && !harness.lastNonFiniteSamples(), errors, "invalid volume probe");
+            if (!frame.valid()) return 0;
+            need(visual::writePng((dir / name).string(), frame), errors, "save volume probe");
+            int sum = 0;
+            for (int y = -4; y <= 4; ++y)
+                for (int x = -4; x <= 4; ++x)
+                    sum += frame.pixels[4 * ((frame.height / 2 + y) * frame.width + frame.width / 2 + x)];
+            return sum;
+        };
+        const int clear = centerEnergy("open.png");
+        for (int x = 16; x <= 68; ++x)
+            for (int z = -24; z <= 8; ++z)
+                harness.chunks().placeVoxel(glm::vec3(eye + glm::ivec3(x, 10, z)), STONE);
+        harness.remeshEditedChunks();
+        const int shaded = centerEnergy("shaded.png");
+        std::cout << "[shafts] open/shaded center energy " << clear << "/" << shaded << std::endl;
+        need(clear > 0 && shaded < clear * 0.9, errors, "overhead caster must attenuate shaft energy");
+        harness.post().underwater = true;
+        need(centerEnergy("submerged.png") == 0, errors, "water camera must suppress shafts");
+        harness.post().underwater = false;
+        harness.post().atmosphereDebug = 0;
     }
     catch (const std::exception &e)
     {

@@ -133,7 +133,7 @@ inline void view(std::ostream &o, VisualHarness &h, const std::string &name, int
 	  << R"(,"water_indices":)" << work.waterIndices << R"(,"shadow_chunks":)" << work.shadowChunks
 	  << R"(,"distance":[)" << r.minRenderDistance << ',' << r.maxRenderDistance << ','
 	  << r.shadowDistance << ',' << r.shadowCascadeFar << R"(],"fog":[)" << s.fogStart << ',' << s.fogEnd
-	  << ',' << s.fogDensity << ',' << s.fogBaseY << ',' << s.fogHeightFalloff << ','
+	  << ',' << s.fogDensity << ',' << (s.fogBaseY + s.regionalLayer.x) << ',' << (s.fogHeightFalloff * s.regionalLayer.y) << ','
 	  << s.fogColor.x << ',' << s.fogColor.y << ',' << s.fogColor.z << R"(],"exposure":)" << p.exposure
 	  << R"(,"underwater":)" << p.underwater << R"(,"graphics":{"autoExposureEnabled":)" << p.autoExposureEnabled;
 #define CAPTURE_FIELD(obj, field) o << ",\"" #field "\":" << obj.field

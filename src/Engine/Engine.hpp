@@ -467,7 +467,7 @@ private:
 	RenderSettings renderSettings{};
 	RenderTiming renderTiming{};
 	ShaderParameters shaderParams{};
-	std::optional<glm::vec2> m_fogClimate;
+	std::optional<glm::vec4> m_fogClimate;
 
 	std::unique_ptr<VkContext> vkContext;
 	std::unique_ptr<VkSwapchain> swapchain;

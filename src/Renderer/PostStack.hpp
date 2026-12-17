@@ -26,7 +26,8 @@ public:
 
 	void init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameSetLayout,
 			  VkFormat swapchainFormat, VkColorSpaceKHR swapchainColorSpace,
-			  uint32_t width, uint32_t height);
+			  uint32_t width, uint32_t height, VkDescriptorSetLayout sceneLayout = VK_NULL_HANDLE,
+			  VkDescriptorSet sceneSet = VK_NULL_HANDLE);
 	void shutdown();
 	void resize(uint32_t width, uint32_t height, VkFormat swapchainFormat,
 				VkColorSpaceKHR swapchainColorSpace);
@@ -115,7 +116,8 @@ private:
 	/// set goes first, composite sources second — issue #144).
 	void fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout,
 				VkDescriptorSet set, VkImageView outView, VkExtent2D outExt,
-				const void *pc, uint32_t pcSize, VkDescriptorSet set1 = VK_NULL_HANDLE);
+				const void *pc, uint32_t pcSize, VkDescriptorSet set1 = VK_NULL_HANDLE,
+				VkDescriptorSet set2 = VK_NULL_HANDLE);
 	void writeEffectDescriptors();
 	void writeCompositeDescriptors(const PostCompositeSources &src,
 								   uint32_t frameIndex);
@@ -188,6 +190,10 @@ private:
 	VkDescriptorSet m_exposureSets[kFramesInFlight]{};
 
 	VkPipelineLayout m_postLayout1{VK_NULL_HANDLE};
+	VkDescriptorSetLayout m_sceneLayout{VK_NULL_HANDLE};
+	VkDescriptorSet m_sceneSet{VK_NULL_HANDLE};
+	VkPipelineLayout m_shaftLayout{VK_NULL_HANDLE};
+	VkPipeline m_shaftPipe{VK_NULL_HANDLE};
 	VkPipelineLayout m_godLayout{VK_NULL_HANDLE};
 	VkPipelineLayout m_ssaoLayout{VK_NULL_HANDLE};
 	VkPipelineLayout m_ssaoUpPipeLayout{VK_NULL_HANDLE};
