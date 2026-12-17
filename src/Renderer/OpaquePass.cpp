@@ -1,4 +1,6 @@
 #include "Renderer/OpaquePass.hpp"
+#include "Renderer/OpaqueSectionCull.hpp"
+#include "Renderer/FrameUBO.hpp"
 #include "Renderer/MobRenderer.hpp"
 #include "Renderer/ItemEntityRenderer.hpp"
 #include "Renderer/IndirectDrawEmit.hpp"
@@ -10,7 +12,9 @@
 #include "utils.hpp"
 
 #include <cassert>
+#include <cstring>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <cstdlib>
 
@@ -26,6 +30,8 @@ void OpaquePass::init(VkContext &context)
 	// Debug env switches resolved once (review §4.6), not per frame.
 	m_drawDirect = std::getenv("FT_VOX_DRAW_DIRECT") != nullptr;
 	m_validateIndirect = std::getenv("FT_VOX_VALIDATE_INDIRECT") != nullptr;
+	const char *cull = std::getenv("FT_VOX_CULL_OPAQUE_SECTIONS");
+	m_cullSections = cull && std::strcmp(cull, "1") == 0;
 	createIndirectBuffers();
 }
 
@@ -111,7 +117,7 @@ void OpaquePass::destroyPipeline()
 
 void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
 						VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &indirect, AllocatedImage &depth,
-						const std::vector<Chunk *> &chunks, OverlayRenderer &overlays,
+						const std::vector<Chunk *> &chunks, const FrameUBO &frame, OverlayRenderer &overlays,
 						const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 						VkGpuProfiler *gpu, MobRenderer *mobs, ItemEntityRenderer *items)
@@ -169,7 +175,14 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	// Issue #109: one indirect command per live section, grouped by arena
 	// page pair - the shared arenas are bound once per pair (in practice a
 	// handful of binds per frame) instead of two binds per chunk.
-	size_t demandedCount = 0;  // commands the visible chunks want (pre-truncation)
+	std::optional<shadow::CascadeCasterCull<Chunk::kOccupancySections>> cameraCull;
+	if (m_cullSections)
+	{
+		const auto clip = frame.projection * frame.view;
+		if (opaque::validClip(clip))
+			cameraCull.emplace(clip, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
+	}
+	size_t demandedCount = 0;  // after section culling, before capacity truncation
 	size_t count = 0;          // commands actually emitted this frame
 	if (m_scratch.size() < kMaxIndirectCommands)
 		m_scratch.resize(kMaxIndirectCommands);
@@ -178,11 +191,16 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	{
 		if (!chunk || !chunk->hasRenderableOpaqueDraws())
 			continue;
-		const uint32_t n = chunk->getCachedOpaqueDrawCount();
+		std::span retained(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
+		if (cameraCull)
+			retained = opaque::visibleSections(*cameraCull, retained);
+		if (retained.empty())
+			continue;
+		const size_t n = retained.size();
 		demandedCount += n;
 		if (count + n <= kMaxIndirectCommands)
 		{
-			std::memcpy(outPtr + count, chunk->cachedOpaqueDraws(), n * sizeof(Chunk::IndirectDraw));
+			std::memcpy(outPtr + count, retained.data(), retained.size_bytes());
 			count += n;
 		}
 		else

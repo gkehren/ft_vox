@@ -38,6 +38,13 @@ target_compile_definitions(test_foliage_bounds PRIVATE GLM_FORCE_DEPTH_ZERO_TO_O
 target_link_libraries(test_foliage_bounds PRIVATE glm)
 add_test(NAME FoliageBounds COMMAND test_foliage_bounds)
 
+# Camera section clipping uses the same Vulkan clip-space math but no device.
+add_executable(test_opaque_section_cull test_opaque_section_cull.cpp)
+target_include_directories(test_opaque_section_cull PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_opaque_section_cull PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_opaque_section_cull PRIVATE glm)
+add_test(NAME OpaqueSectionCull COMMAND test_opaque_section_cull)
+
 add_executable(test_game_ui_draw_list test_game_ui_draw_list.cpp)
 target_include_directories(test_game_ui_draw_list PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_game_ui_draw_list PRIVATE glm)
