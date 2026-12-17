@@ -909,6 +909,9 @@ if(APPLE)
 endif()
 
 add_test(NAME MeshFaceKey COMMAND test_mesh_facekey)
+add_test(NAME MeshFaceKeyHashCorpus
+    COMMAND ${CMAKE_COMMAND} -DTEST_EXE=$<TARGET_FILE:test_mesh_facekey>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_hash_corpus.cmake)
 
 # ---------------------------------------------------------------------------
 # Mesh upload lifecycle (issue #104, review #114 items 25-28): staging-full
