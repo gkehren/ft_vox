@@ -11,6 +11,7 @@
 #include "Renderer/MobRenderer.hpp"
 #include "Renderer/ItemEntityRenderer.hpp"
 #include "Renderer/PostStack.hpp"
+#include "Renderer/ScenePipelineKey.hpp"
 #include "Renderer/OverlayRenderer.hpp"
 #include "Renderer/ShadowCascades.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
@@ -28,6 +29,7 @@
 #include <vector>
 #include <functional>
 #include <array>
+#include <optional>
 #include <string>
 
 /// Thin world-frame orchestrator: sequences Shadow → Opaque → Water → Sky → Post.
@@ -48,6 +50,9 @@ public:
 	void shutdown();
 	void onSwapchainRecreate(VkSwapchain &swapchain);
 	void resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpaceKHR colorSpace);
+
+	/// Successful scene pipeline batches, not individual Vulkan calls.
+	uint64_t scenePipelineGeneration() const { return m_scenePipelineGeneration; }
 
 	/// Rebuild block texture array from pack root (empty = bundled). Caller must device-idle first.
 	/// Does not store pack path — Engine owns the authoritative path.
@@ -200,6 +205,9 @@ private:
 	ItemEntityRenderer m_items;
 	std::vector<ItemRenderState> m_itemStates;
 	PostStack m_post;
+	ScenePipelineKey scenePipelineKey() const;
+	std::optional<ScenePipelineKey> m_builtSceneKey;
+	uint64_t m_scenePipelineGeneration{0};
 	OverlayRenderer m_overlays;
 	PostProcessSettings m_postSettings{};
 	/// Frame delta for auto-exposure adaptation (issue #140).
