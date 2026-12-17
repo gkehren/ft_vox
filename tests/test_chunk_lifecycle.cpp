@@ -4506,6 +4506,49 @@ int main(int argc, char **argv)
 			}
 		};
 
+		// #390: a pooled halo must forget every stale byte and source even
+		// when an edit empties a section. Reuse the same synthetic backing
+		// for a side and a diagonal; exercise both sides of a Y boundary.
+		{
+			Chunk neighbor(glm::vec3(0.0f), ChunkState::GENERATED);
+			auto halo = std::make_unique<ChunkLightHalo>();
+			halo->voxels.fill(static_cast<uint8_t>(BEDROCK));
+			halo->resetToAir();
+			auto expected = std::make_unique<ChunkLightHalo>();
+			expected->voxels.fill(static_cast<uint8_t>(AIR));
+			auto refill = [&]
+			{
+				fillLightHaloFromNeighbors(*halo, nullptr, &neighbor, nullptr, nullptr, nullptr,
+				                           nullptr, nullptr, nullptr, &neighbor);
+			};
+			auto write = [&](int y, TextureType type)
+			{
+				neighbor.setVoxel(3, y, 4, type);
+				expected->voxels[ChunkLightHalo::hidx(3 - CHUNK_SIZE, y, 4)] = static_cast<uint8_t>(type);
+				expected->voxels[ChunkLightHalo::hidx(3 + CHUNK_SIZE, y, 4 + CHUNK_SIZE)] = static_cast<uint8_t>(type);
+			};
+			write(15, LAVA);
+			write(16, STONE);
+			write(CHUNK_HEIGHT - 1, LAVA);
+			refill();
+			CHECK(halo->voxels == expected->voxels, "halo: empty sections fully replace stale ring bytes");
+			CHECK(halo->emissives.size() == 4 &&
+			          halo->emissives[0].hidx == ChunkLightHalo::hidx(3 - CHUNK_SIZE, 15, 4) &&
+			          halo->emissives[1].hidx == ChunkLightHalo::hidx(3 - CHUNK_SIZE, CHUNK_HEIGHT - 1, 4) &&
+			          halo->emissives[2].hidx == ChunkLightHalo::hidx(3 + CHUNK_SIZE, 15, 4 + CHUNK_SIZE) &&
+			          halo->emissives[3].hidx == ChunkLightHalo::hidx(3 + CHUNK_SIZE, CHUNK_HEIGHT - 1, 4 + CHUNK_SIZE),
+			      "halo: occupied sections preserve region and source order");
+			write(15, AIR);
+			write(CHUNK_HEIGHT - 1, AIR);
+			refill();
+			CHECK(halo->voxels == expected->voxels && halo->emissives.empty(),
+			      "halo: removing the last source in a section clears reused bytes and source list");
+			write(15, LAVA);
+			refill();
+			CHECK(halo->voxels == expected->voxels && halo->emissives.size() == 2,
+			      "halo: reoccupying a section restores its side and diagonal sources");
+		}
+
 		// (A) Minimal targeted check - the exact review scenario: B
 		// snapshots its halo while A's mesh job owns A (in transit).
 		{
