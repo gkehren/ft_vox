@@ -46,16 +46,19 @@ layout(location = 0) out vec4 outColor;
 void swellField(vec2 p, float t, float amp, out float h, out vec2 grad)
 {
     // Long gentle swell (~14 m wavelength)
-    vec2 d1 = vec2(0.809, 0.588); // normalize(0.8, 0.58..)
+    vec2 d1 = prevailing;
     float f1 = 0.45;
-    float p1 = dot(p, d1) * f1 + t * 0.55;
+    float p1 = dot(p, d1) * f1 - t * 0.55;
     // Cross swell (~5 m wavelength)
     vec2 d2 = vec2(-0.514, 0.858);
     float f2 = 1.25;
     float p2 = dot(p, d2) * f2 + t * -0.42;
 
-    h = sin(p1) * 0.62 + sin(p2) * 0.38;
-    grad = (d1 * (f1 * cos(p1) * 0.62) + d2 * (f2 * cos(p2) * 0.38)) * 2.4;
+    // Change the relative energy of two fixed wave trains. Rotating
+    // their phase axes with regional humidity would swim at large XZ.
+    float crossWeight = 0.38 + 0.25 * dot(weatherDirection() - prevailing, d2);
+    h = mix(sin(p1), sin(p2), crossWeight);
+    grad = mix(d1 * (f1 * cos(p1)), d2 * (f2 * cos(p2)), crossWeight) * 2.4;
     h *= amp;
     grad *= amp;
 }
@@ -339,7 +342,7 @@ void main()
         // Sheltered pools have shorter highlights and less wind-driven
         // distortion than open water. Keep the wave-strength control active.
         float shelter = mix(0.45, 1.0, smoothstep(0.0, 0.5, vSkyLight));
-        N = waveSurface(vFragPos.xz, time, waveStr * shelter, foot, waveH);
+        N = waveSurface(vFragPos.xz, time, waveStr * shelter * weatherStrength(), foot, waveH);
         // Overview filtering uses the projected footprint. Fade the base
         // swell as it approaches its shortest wavelength (2*pi/1.25).
         float farFlatten = overview ? smoothstep(1.25, 2.5, foot)
@@ -423,7 +426,7 @@ void main()
             // -V = camera -> surface -> outside. V points at the camera
             // (downward here); sampling the sky with V would read the
             // sub-horizon half of the gradient for every pixel.
-            scene = analyticSkyRadiance(normalize(-V), dayFactor, sunsetFactor, nightFactor);
+            scene = environmentRadiance(vFragPos, normalize(-V));
     }
     else if (bgSky)
     {
@@ -448,7 +451,7 @@ void main()
     if (topMask > 0.001 && frame.waterQuality.w > 0.5 && skyReach > 0.0)
         directVisibility -= sampleDirectionalShadow(vFragPos, geoN,
                             normalize(frame.lightDirection.xyz), surfaceDepth);
-    directVisibility *= skyReach;
+    directVisibility *= skyReach * cloudSunlight(vFragPos);
     vec3 localLight = max(vBlockLightRGB, vec3(0.0));
     localLight *= max(localLight.r, max(localLight.g, localLight.b)) * frame.lightingParams.x;
 
@@ -474,7 +477,7 @@ void main()
 
     // Fresnel + analytic sky reflection
     vec3 R = reflect(-V, Nf);
-    vec3 refl = analyticSkyRadiance(R, dayFactor, sunsetFactor, nightFactor);
+    vec3 refl = environmentRadiance(vFragPos, R);
     // SSR misses must not reveal a blue outdoor sky inside a sealed cave.
     // A dim local diffuse fallback is not a mirror of offscreen geometry.
     vec3 caveReflection = vec3(0.006, 0.008, 0.012) + localLight * 0.014;

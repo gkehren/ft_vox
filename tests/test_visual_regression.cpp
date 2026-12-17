@@ -4442,6 +4442,54 @@ const std::vector<std::string> renderingMatrix = {
 	"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
 	"cave_emissive", "plains", "sunset_open"};
 
+// Separate from timed captures so longer paths and PNG writes never enter
+// benchmark intervals. The first three paths start at the matrix cameras.
+void captureWeatherMotion(VisualHarness &h, const fs::path &out)
+{
+	struct Path
+	{
+		const char *name;
+		int seed;
+		glm::vec3 eye, travel;
+		float yaw, pitch, day, seconds;
+	};
+	const Path paths[] = {
+		{"forest", -54321, {496, 116, -116}, {3, -9, 19}, 90, -30, 0.37f, 4},
+		{"plains", 1337, {-1664, 111, -4128}, {-5, -6, 21}, 110, -31, 0.37f, 90},
+		{"mountains", 1337, {6960, 221, -5240}, {-18, 12, -18}, -135, -31, 0.37f, 30},
+		{"flight", 42, {0, 175, -24}, {45, 114, 30}, 35, 18, 0.37f, 10},
+		{"sunset", 1337, {-1664, 150, -4128}, {-16, 5, 0}, 180, 7, 0.74f, 18},
+		{"night", 42, {0, 150, -24}, {0, 8, 12}, -90, 62, 0.f, 18},
+	};
+	for (const auto &path : paths)
+	{
+		h.beginScene(path.seed);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().exposure = 1.25f;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = path.day;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		h.camera().setPosition(path.eye);
+		h.camera().setYawPitch(path.yaw, path.pitch);
+		h.buildArea(path.eye, 9);
+		const auto dir = out / path.name;
+		fs::create_directories(dir);
+		for (int step = 0; step < 96; ++step)
+		{
+			const float u = float(step) / 95.f;
+			h.camera().setPosition(path.eye + u * path.travel);
+			const auto image = h.renderFrame(11.f + u * path.seconds, {});
+			if (!image.valid() || h.lastNonFiniteSamples() ||
+				!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+				throw std::runtime_error(std::string("invalid weather capture in ") + path.name);
+		}
+	}
+}
+
 // Opt-in only. Reuse the production fixtures without adding golden comparisons.
 int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
 						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
@@ -4679,6 +4727,41 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 	h.shader().fogStart = 400.f;
 	h.shader().fogEnd = 600.f;
 	h.shader().automaticAtmosphere = false;
+	// Isolate a stationary stone receiver from wind, water, grain and
+	// exposure. At noon only the moving bank can change its direct light.
+	cam.setYawPitch(0.f, -80.f);
+	const auto weatherFrame = [&](float time) {
+		auto image = h.renderFrame(time, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid weather probe");
+		return image;
+	};
+	int dim = 255, bright = 0;
+	for (int i = 0; i <= 12; ++i)
+	{
+		const auto image = weatherFrame(25.f * i);
+		const int red = image.pixels[4 * ((image.height / 2) * image.width + image.width / 2)];
+		dim = std::min(dim, red);
+		bright = std::max(bright, red);
+	}
+	std::cout << "[weather] stationary stone red " << dim << ".." << bright << std::endl;
+	if (bright - dim < 4)
+		throw std::runtime_error("missing moving cloud shade on stone");
+
+	// Translate through the world origin at the prevailing velocity. The
+	// sky should track the camera, then drift once the camera stops.
+	cam.setYawPitch(35.f, 48.f);
+	cam.setPosition({-34.f, 232.f, -25.5f});
+	const auto startSky = weatherFrame(0.f);
+	cam.setPosition({34.f, 232.f, 25.5f});
+	const auto tracked = weatherFrame(25.f);
+	const auto drifted = weatherFrame(50.f);
+	const auto trackingError = visual::compareImages(startSky, tracked, 12).meanAbsError;
+	const auto drift = visual::compareImages(tracked, drifted, 12).meanAbsError;
+	std::cout << "[weather] tracking MAE " << trackingError << " drift " << drift << std::endl;
+	if (trackingError > 0.001 || drift < 0.005)
+		throw std::runtime_error("cloud advection lost world lock or motion");
+
 	h.shader().lightDirection = glm::normalize(glm::vec3(-1.f, 0.3f, 0.f));
 	cam.setPosition({-190.f, 210.f, 0.f});
 	cam.setYawPitch(0.f, 0.f);
@@ -4975,6 +5058,19 @@ int main(int argc, char **argv)
 				  << " Vulkan validation error(s) during renderer init\n";
 		harness.shutdown();
 		return 1;
+	}
+
+	if (!renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "weather_motion")
+	{
+		int result = 0;
+		try { captureWeatherMotion(harness, outDir); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "weather capture failed: " << e.what() << "\n";
+			result = 1;
+		}
+		harness.shutdown();
+		return harness.validationErrors() > baselineValidation ? 1 : result;
 	}
 
 	if (renderingBaseline)

@@ -511,6 +511,9 @@ int main()
 		updateAutomaticAtmosphere(coastal, 512);
 		atmosphere::applyEnvironment(inland, glm::vec4(0.f, 0.25f, 48.f, 0.f));
 		atmosphere::applyEnvironment(coastal, glm::vec4(0.f, 0.25f, 144.f, 1.f));
+		if (manualEnv.cloudMoisture != 0.5f || inland.cloudMoisture != 0.25f ||
+			std::abs(coastal.cloudMoisture - 0.94f) > 1e-5f)
+			ok = fail("manual/inland/coastal weather contract");
 		if (std::abs(inland.regionalLayer.x - (-10.4f)) > 1e-4f ||
 			std::abs(coastal.regionalLayer.x - 52.f) > 1e-4f)
 			ok = fail("applyEnvironment altitude blend (0.65) drifted");
@@ -1194,6 +1197,9 @@ int main()
 			ok = fail("stone must not have foliage wind");
 		if (!materials::hasFoliageWind(static_cast<uint8_t>(OAK_LEAVES)))
 			ok = fail("oak leaves must have foliage wind");
+		if (!(materials::windStrength(SPRUCE_LEAVES) < materials::windStrength(OAK_LEAVES) &&
+			  materials::windStrength(OAK_LEAVES) < materials::windStrength(BIRCH_LEAVES)))
+			ok = fail("canopy stiffness ordering");
 		if (materials::windStrength(static_cast<uint8_t>(DIRT)) > 1e-5f)
 			ok = fail("dirt wind must be zero");
 		if (!(materials::emissiveStrength(static_cast<uint8_t>(REDSTONE_ORE)) > 0.5f))

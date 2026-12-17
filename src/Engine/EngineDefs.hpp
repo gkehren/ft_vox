@@ -18,6 +18,7 @@ struct ShaderParameters
 	float fogHeightFalloff = 0.018f;
 	float fogBaseY = 64.0f;
 	float atmosphereRange = 512.f;
+	float cloudMoisture{0.5f}; // presentation only, neutral for manual atmosphere
 	glm::vec2 regionalLayer{0.f, 1.f}; // derived altitude offset and falloff scale
 	glm::vec3 fogColor = {0.55f, 0.72f, 0.92f};
 

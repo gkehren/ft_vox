@@ -1,5 +1,6 @@
 #ifndef FT_VOX_SKY_RADIANCE
 #define FT_VOX_SKY_RADIANCE
+#include "weather.inc.glsl"
 // Sky gradient identical to skybox.frag.glsl so reflections match the sky
 vec3 analyticSkyRadiance(vec3 R, float day, float sunset, float night) {
     float total = max(day + sunset + night, 0.001);
@@ -32,5 +33,12 @@ vec3 analyticSkyRadiance(vec3 R, float day, float sunset, float night) {
     float moonFacing = moonDot2 * moonDot2;
     sky += vec3(0.020, 0.030, 0.055) * night * horizonBand * moonFacing;
     return sky;
+}
+// Single footprint for glossy lobes and SSR misses, no secondary DDA.
+vec3 environmentRadiance(vec3 origin, vec3 ray) {
+    vec3 factors = frame.skyParams.yzw;
+    vec3 sky = analyticSkyRadiance(ray, factors.x, factors.y, factors.z);
+    float bank = projectedBank(origin, ray);
+    return mix(sky, cloudFill(factors), 0.82 * bank);
 }
 #endif

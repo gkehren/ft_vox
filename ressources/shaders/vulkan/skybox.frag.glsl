@@ -60,7 +60,7 @@ float hash3(vec3 p) {
 void main()
 {
     vec3 V = normalize(TexCoords);
-    float h = max(V.y, 0.0);
+    float pixel = max(length(dFdx(V)), length(dFdy(V)));
     float sunHeight = sunDir.y;
     float factorTotal = max(dayFactor + sunsetFactor + nightFactor, 0.001);
     float day = dayFactor / factorTotal;
@@ -79,7 +79,7 @@ void main()
     float sunGlow = max(dot(V, sunDir), 0.0);
     float moonGlow = max(dot(V, moonDir), 0.0);
 
-    // 4. Procedural stars — two layers, per-star tint/brightness/twinkle (night only)
+    // 4. Procedural stars â€” two layers, per-star tint/brightness/twinkle (night only)
     vec3 starsColor = vec3(0.0);
     if (night > 0.0) {
         float horizonFade = smoothstep(-0.02, 0.12, V.y);
@@ -92,10 +92,11 @@ void main()
         if (h1 > 0.992) {
             vec3 c1 = vec3(hash3(g1 + 0.1), hash3(g1 + 0.2), hash3(g1 + 0.3));
             float d = length(f1 - c1);
-            float size = 0.05 + 0.09 * hash3(g1 + 0.7);
-            float intensity = 1.0 - smoothstep(0.0, size, d);
+            float size = 0.07 + 0.09 * hash3(g1 + 0.7);
+            float width = min(0.32, size + 75.0 * pixel);
+            float intensity = (1.0 - smoothstep(0.0, width, d)) * pow(size / width, 2.0);
             float bright = 0.6 + 2.2 * hash3(g1 + 0.5);
-            float tw = 0.55 + 0.45 * sin(time * (1.5 + 3.0 * hash3(g1 + 0.9)) + h1 * 62.8);
+            float tw = 0.87 + 0.13 * sin(time * (1.5 + 3.0 * hash3(g1 + 0.9)) + h1 * 62.8);
             float tintSel = hash3(g1 + 1.3);
             vec3 tint = tintSel < 0.33 ? vec3(0.72, 0.82, 1.0)
                       : (tintSel < 0.66 ? vec3(1.0) : vec3(1.0, 0.86, 0.68));
@@ -110,7 +111,8 @@ void main()
         if (h2 > 0.978) {
             vec3 c2 = vec3(hash3(g2 + 0.1), hash3(g2 + 0.2), hash3(g2 + 0.3));
             float d = length(f2 - c2);
-            float intensity = 1.0 - smoothstep(0.0, 0.05, d);
+            float width = min(0.34, 0.07 + 160.0 * pixel);
+            float intensity = (1.0 - smoothstep(0.0, width, d)) * pow(0.07 / width, 2.0);
             starsColor += vec3(0.75, 0.82, 1.0) * intensity * (0.15 + 0.35 * hash3(g2 + 0.4));
         }
 
@@ -118,8 +120,9 @@ void main()
         starsColor *= 1.0 - 0.55 * pow(moonGlow, 30.0); // washed out near the moon
     }
 
-    // 5. Draw Sun disc — white-yellow high in the sky, deep orange near the horizon
-    float sunDisc = smoothstep(0.9994, 0.9997, sunGlow);
+    // 5. Draw Sun disc â€” white-yellow high in the sky, deep orange near the horizon
+    float sunAA = max(0.00006, 0.024 * pixel);
+    float sunDisc = smoothstep(0.99955 - sunAA, 0.99955 + sunAA, sunGlow);
     float sunLow = 1.0 - smoothstep(0.0, 0.35, sunHeight);
     vec3 sunColor = mix(vec3(1.0, 0.96, 0.72), vec3(1.0, 0.45, 0.12), sunLow * sunLow) * 2.6;
     vec3 sunGlowColor = mix(vec3(1.0, 0.55, 0.18), vec3(1.0, 0.30, 0.06), sunLow) * pow(sunGlow, 140.0) * 0.72;
@@ -132,8 +135,9 @@ void main()
         vec3 moonHalo = vec3(0.35, 0.45, 0.70) * pow(moonGlow, 600.0) * 0.35
                       + vec3(0.10, 0.14, 0.28) * pow(moonGlow, 48.0) * 0.05;
         vec3 moonDiscColor = vec3(0.0);
-        if (moonGlow > 0.99966) {
-            float moonDisc = smoothstep(0.99966, 0.99982, moonGlow);
+        float moonAA = max(0.00004, 0.018 * pixel);
+        if (moonGlow > 0.99974 - moonAA) {
+            float moonDisc = smoothstep(0.99974 - moonAA, 0.99974 + moonAA, moonGlow);
             vec3 moonUpRef = abs(moonDir.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
             vec3 mRight = normalize(cross(moonDir, moonUpRef));
             vec3 mUp = normalize(cross(mRight, moonDir));
@@ -150,40 +154,44 @@ void main()
     }
 
     // Celestial bodies are part of the sky so clouds can occlude them.
-    vec3 baseSky = skyColor + starsColor + sunComposite + moonComposite;
+    vec3 background = skyColor + starsColor + sunComposite + moonComposite;
+    vec3 baseSky = background;
     float sunTransmission = 1.0;
 
     // Trace a moving layer of stepped cumulus in world space. Neighbours
     // share a base and build upward toward the dense centre of each bank.
-    const float cellSize = 32.0;
-    const float farCloud = 1600.0;
-    vec2 gridOrigin = (cameraPos.xz - time * vec2(3.0, 0.9)) / cellSize;
+    vec2 gridOrigin = cloudGrid(cameraPos.xz);
     float enter = 0.0;
-    float leave = farCloud;
+    float leave = cloudRange;
     if (abs(V.y) > 0.00001) {
         float a = (256.0 - cameraPos.y) / V.y;
-        float b = (332.0 - cameraPos.y) / V.y;
+        float b = (340.0 - cameraPos.y) / V.y;
         enter = max(enter, min(a, b));
         leave = min(leave, max(a, b));
-    } else if (cameraPos.y < 256.0 || cameraPos.y > 332.0) {
+    } else if (cameraPos.y < 256.0 || cameraPos.y > 340.0) {
         leave = 0.0;
     }
 
     if (enter < leave) {
-        vec2 start = gridOrigin + V.xz * (enter / cellSize);
+        vec2 start = gridOrigin + V.xz * (enter / cloudCell);
         vec2 cell = floor(start);
         vec2 stepDir = sign(V.xz);
-        vec2 stride = cellSize / max(abs(V.xz), vec2(1e-8));
+        vec2 stride = cloudCell / max(abs(V.xz), vec2(1e-8));
         vec2 edge = mix(fract(start), 1.0 - fract(start), greaterThan(V.xz, vec2(0.0)));
         vec2 next = mix(vec2(1e20), enter + edge * stride, notEqual(stepDir, vec2(0.0)));
         vec3 entryNormal = vec3(0.0, -sign(V.y), 0.0);
-        for (int i = 0; i < 75; ++i) {
+        // At most ceil(sqrt(2)*1280/40) crossings plus the starting cell
+        // and one extra boundary for a corner tie.
+        for (int i = 0; i < 48; ++i) {
             float end = min(leave, min(next.x, next.y));
-            float density = fbm(cell * 0.15);
-            if (density > 0.48) {
-                float core = smoothstep(0.48, 0.68, density);
-                float bottom = 264.0 - 4.0 * floor(core * 2.0);
-                float top = bottom + 12.0 + 8.0 * floor(core * 6.0);
+            float density = bankDensity(cell + 0.5);
+            float excess = density - bankThreshold();
+            if (excess > 0.0) {
+                // Shape uses density alone so weather dissolves banks in
+                // place instead of snapping their roofs between steps.
+                float core = smoothstep(0.51, 0.92, density);
+                float bottom = 272.0 - 4.0 * floor(core * 4.0);
+                float top = bottom + 12.0 + 8.0 * floor(core * 9.0);
                 float hit = enter;
                 vec3 normal = entryNormal;
                 float height = cameraPos.y + V.y * enter;
@@ -198,19 +206,26 @@ void main()
                 if (hit <= end) {
                     float lit = max(dot(normal, sunDir), 0.0);
                     float thin = 1.0 - core;
-                    vec3 fill = vec3(0.55, 0.66, 0.82) * day
-                              + vec3(0.38, 0.29, 0.47) * sunset
-                              + vec3(0.015, 0.024, 0.047) * night;
+                    vec3 fill = cloudFill(frame.skyParams.yzw);
                     vec3 beam = vec3(0.60, 0.55, 0.44) * day
                               + vec3(1.05, 0.54, 0.24) * sunset;
-                    float lining = thin * pow(sunGlow, 10.0);
-                    vec3 cloud = fill * (0.76 + 0.24 * thin)
+                    float lining = thin * (0.25 + pow(sunGlow, 10.0));
+                    float altitude = clamp((cameraPos.y + V.y * hit - bottom) / (top - bottom), 0.0, 1.0);
+                    vec3 cloud = fill * (0.65 + 0.28 * thin + 0.32 * altitude)
                                + beam * (lit + 0.18 * thin + 0.80 * lining)
                                + vec3(0.06, 0.08, 0.13) * night * max(dot(normal, moonDir), 0.0);
-                    float alpha = (0.84 + 0.12 * core) * (1.0 - smoothstep(550.0, farCloud, hit));
-                    baseSky = mix(baseSky, cloud, alpha);
-                    sunTransmission = 1.0 - alpha;
-                    break;
+                    float alpha = (0.74 + 0.25 * core) * cloudFade(hit) * smoothstep(0.0, 0.055, excess);
+                    // As the eye crosses a face, fade the final few blocks
+                    // of optical path instead of popping to a solid wall.
+                    if (hit < 8.0) {
+                        float exitY = V.y > 0.0 ? top - cameraPos.y : cameraPos.y - bottom;
+                        float exitT = min(end, exitY / max(abs(V.y), 1e-6));
+                        alpha *= smoothstep(0.0, 8.0, exitT);
+                        cloud = mix(fill, cloud, smoothstep(0.0, 8.0, hit));
+                    }
+                    baseSky += sunTransmission * alpha * (cloud - background);
+                    sunTransmission *= 1.0 - alpha;
+                    if (sunTransmission < 0.08) break;
                 }
             }
             if (end >= leave) break;

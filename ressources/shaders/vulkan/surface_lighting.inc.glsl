@@ -1,3 +1,4 @@
+#include "weather.inc.glsl"
 #include "csm.inc.glsl"
 #include "colorspace.inc.glsl"
 #include "surface_ambient.inc.glsl"
@@ -34,6 +35,8 @@ SurfaceLight evaluateSurfaceLight(vec3 position, vec3 face, vec3 normal, float v
     light.local = max(voxelLight, vec3(0.0));
     light.local *= max(light.local.r, max(light.local.g, light.local.b)) * frame.lightingParams.x;
     light.visibility *= energy;
+    if (light.visibility > 0.0)
+        light.visibility *= cloudSunlight(position);
     return light;
 }
 

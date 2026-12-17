@@ -19,7 +19,7 @@ struct FrameUBO
 	glm::vec4 fogParams;	 // start, end, density, heightFalloff
 	glm::vec4 lightParams;	 // ambient, diffuse, air horizon range, colorBoost
 	glm::vec4 visualParams;	 // material saturation, contrast, materialDebug, shadowDebug
-	glm::vec4 sunDir;
+	glm::vec4 sunDir; // xyz direction, w regional cloud moisture [0,1]
 	glm::vec4 moonDir;
 	glm::vec4 skyParams;	 // time, day, sunset, night
 	glm::vec4 cascadeSplits; // xyz ends, w = count
