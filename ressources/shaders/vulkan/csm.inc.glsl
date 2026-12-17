@@ -123,6 +123,45 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     // loop and divisor stay valid even with malformed frame data.
     float requestedTaps = frame.cascadeTexelWorldSizes.w;
     int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
+#if defined(FT_VOX_FIXED_PCF_EXPERIMENT)
+    // Keep the accepted prefixes and summation order. Constant indices let
+    // the compiler fold Poisson offsets; the dynamic fallback below still
+    // handles custom counts. No change to rotation, receiver bias, or blend.
+#define CSM_ACCUMULATE_TAP(i) lit += texture(shadowMap, vec4(\
+        projCoords.xy + rot * (CSM_POISSON[i] * radius * 2.5),\
+        float(cascade), currentDepth - bias))
+    if (taps == 4 || taps == 8)
+    {
+        CSM_ACCUMULATE_TAP(1);
+        CSM_ACCUMULATE_TAP(3);
+        CSM_ACCUMULATE_TAP(4);
+        CSM_ACCUMULATE_TAP(7);
+        if (taps == 4)
+            return lit / 4.0;
+        CSM_ACCUMULATE_TAP(2);
+        CSM_ACCUMULATE_TAP(5);
+        CSM_ACCUMULATE_TAP(6);
+        CSM_ACCUMULATE_TAP(10);
+        return lit / 8.0;
+    }
+    if (taps == 12)
+    {
+        CSM_ACCUMULATE_TAP(0);
+        CSM_ACCUMULATE_TAP(1);
+        CSM_ACCUMULATE_TAP(2);
+        CSM_ACCUMULATE_TAP(3);
+        CSM_ACCUMULATE_TAP(4);
+        CSM_ACCUMULATE_TAP(5);
+        CSM_ACCUMULATE_TAP(6);
+        CSM_ACCUMULATE_TAP(7);
+        CSM_ACCUMULATE_TAP(8);
+        CSM_ACCUMULATE_TAP(9);
+        CSM_ACCUMULATE_TAP(10);
+        CSM_ACCUMULATE_TAP(11);
+        return lit / 12.0;
+    }
+#undef CSM_ACCUMULATE_TAP
+#endif
     // Keep each prefix distributed across the disk at lower tiers.
     const int tapOrder[12] = int[](1, 3, 4, 7, 2, 5, 6, 10, 0, 8, 9, 11);
     for (int i = 0; i < taps; ++i)
