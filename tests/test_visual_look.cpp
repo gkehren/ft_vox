@@ -89,9 +89,10 @@ int main()
 	packFrameLightVisual(sp, lightParams, visualParams);
 	if (std::abs(lightParams.w - 1.55f) > 1e-5f || std::abs(visualParams.x - 1.4f) > 1e-5f)
 		ok = fail("packFrameLightVisual does not pass through mutated knobs");
-	// Manual atmospheres use the authored end.
-	if (lightParams.z != sp.fogEnd || std::abs(visualParams.z) > 1e-6f)
-		ok = fail("manual horizon or reserved debug lane changed");
+	// Streaming-boundary horizon range stays in lightParams.z in manual mode
+	// too so manual fog never exposes a hard terrain cutoff (P2-A).
+	if (lightParams.z != sp.atmosphereRange || std::abs(visualParams.z) > 1e-6f)
+		ok = fail("streaming horizon range or reserved debug lane changed in manual mode");
 
 	PostProcessSettings pp{};
 	if (pp.exposure < 1.10f || pp.exposure > 1.40f)

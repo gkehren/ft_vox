@@ -57,7 +57,7 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 	const float densityFog = 1.0f - std::exp(-densDist * std::max(fogDensity, 0.0f) * densityScale * heightTerm);
 	const float regional = glm::mix(densityFog, 1.f, (automaticAtmosphere ? 0.42f : 1.f) * smoothLinear);
 	range = std::max(range, 1.f);
-	const float edge = automaticAtmosphere ? glm::smoothstep(0.65f * range, 0.95f * range, dist) : 0.f;
+	const float edge = glm::smoothstep(0.65f * range, 0.95f * range, dist);
 	return std::clamp(glm::mix(regional, 1.f, edge), 0.0f, amountCap);
 }
 

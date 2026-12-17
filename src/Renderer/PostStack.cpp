@@ -869,9 +869,9 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		}
 		else
 		{
-			// 2x2 Bayer sub-step dithering multiplies effective depth coverage
-			// across each quad (32/24/16 virtual phases), keeping Cinematic
-			// comfortably within the 0.05 ms post floor.
+			// 2x2 Bayer sub-step dithering spans 4 phases across each 2x2
+			// half-res block (4/6/8 real samples per half-res pixel), keeping
+			// Cinematic comfortably within the 0.05 ms post floor.
 			const int steps = settings.qualityPreset == GraphicsQualityPreset::Cinematic ? 8 :
 				settings.qualityPreset == GraphicsQualityPreset::High ? 6 : 4;
 			ShaftPC spc{};

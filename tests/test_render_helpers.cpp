@@ -447,15 +447,19 @@ int main()
 	};
 	if (boundary(100.f, true) != 1.f || std::abs(boundary(512.f, true) - 0.42f) > 1e-5f)
 		ok = fail("automatic regional haze and streaming extinction must remain independent");
-	// Manual mode: fogEnd reaches full fog (1.0) and there is no forced
-	// streaming-boundary extinction when fogEnd is far and density is zero.
+	// Manual mode: fogEnd reaches full fog (1.0), AND the streaming-boundary
+	// fade (65..95% of range) still prevents a hard terrain cutoff when
+	// fogStart < dist < fogEnd (P2-A).
 	if (std::abs(boundary(512.f, false) - 1.f) > 1e-5f)
 		ok = fail("manual fogEnd must reach full fog (1.0), not a 42% cap");
-	const float manualClear = lighting::ungatedAtmosphereFogAmount(
-		512.f, 64.f, 64.f, 1000.f, 2000.f, 0.f, 0.02f, 64.f,
+	const float manualMid = lighting::ungatedAtmosphereFogAmount(
+		350.f, 64.f, 64.f, 320.f, 900.f, 0.f, 0.02f, 64.f,
 		lighting::kAtmosphereFogDensityScale, 1.f, 512.f, false);
-	if (manualClear != 0.f)
-		ok = fail("manual mode must not impose a universal streaming-boundary extinction");
+	const float manualEdge = lighting::ungatedAtmosphereFogAmount(
+		512.f, 64.f, 64.f, 320.f, 900.f, 0.f, 0.02f, 64.f,
+		lighting::kAtmosphereFogDensityScale, 1.f, 512.f, false);
+	if (!(manualMid > 0.f && manualMid < 0.5f) || std::abs(manualEdge - 1.f) > 1e-5f)
+		ok = fail("manual mode must stay smooth mid-range and reach full extinction at streaming edge");
 	// Crossing a thin layer must be symmetric and continuous at grazing angles.
 	for (float end : {-100.f, 63.99999f, 64.f, 64.00001f, 800.f})
 	{

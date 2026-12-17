@@ -18,13 +18,14 @@
 //   above frame.lightingParams.z (fogBaseY) with falloff frame.fogParams.w,
 //   plus a linear smoothstep term over frame.fogParams.xy.
 // - Manual mode (frame.fogColor.w <= 0.5): linearFog carries full weight (1.0)
-//   so fogEnd reaches full fog, with no forced streaming-boundary fade (edge = 0).
-//   Haze color blends frame.fogColor.rgb with the day/sunset/night aerial sky.
+//   so fogEnd reaches full fog, while the residency fade `edge` still dissolves
+//   chunks over 65..95% of frame.lightParams.z (streaming range) so manual
+//   settings cannot expose a hard terrain cutoff. Haze color blends
+//   frame.fogColor.rgb with the day/sunset/night aerial sky.
 // - Automatic mode (frame.fogColor.w > 0.5): regional haze blends densityFog
 //   with 0.42 * linearFog so short regional ranges preserve distant silhouettes;
-//   a separate residency fade `edge = smoothstep(0.65, 0.95)` over
-//   frame.lightParams.z (air horizon range) dissolves geometry into the
-//   horizon. Haze color uses the CPU-resolved frame.fogColor.rgb plus a solar
+//   the same residency fade `edge` dissolves geometry into the horizon. Haze
+//   color uses the CPU-resolved frame.fogColor.rgb plus a solar
 //   forward-scattering aureole, blending toward analyticSkyRadiance (floored
 //   by nightAerial * nightFactor so midnight never swallows distant geometry)
 //   only where edge > 0.
@@ -106,12 +107,12 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     float outdoorPath = frame.waterSurfaceParams.z * smoothstep(4.0, 48.0, dist);
     float airReach = max(clamp(skyReach, 0.0, 1.0), outdoorPath);
     bool autoAtmo = frame.fogColor.w > 0.5;
-    // Manual mode honors the authored fogEnd (full weight, no forced residency
-    // fade). Automatic mode keeps regional haze at 42% linear weight so short
-    // biome ranges preserve silhouettes, and fades chunks over 65..95% of
-    // frame.lightParams.z (air horizon range).
+    // Streaming-boundary fade (65..95% of frame.lightParams.z) applies in both
+    // modes so manual settings never expose a hard terrain cutoff. Manual mode
+    // gives linearFog full weight (1.0) so fogEnd reaches full fog; automatic
+    // mode keeps regional haze at 42% so short biome ranges preserve silhouettes.
     float range = max(frame.lightParams.z, 1.0);
-    float edge = autoAtmo ? smoothstep(0.65 * range, 0.95 * range, dist) : 0.0;
+    float edge = smoothstep(0.65 * range, 0.95 * range, dist);
     float regional = mix(densityFog, 1.0, (autoAtmo ? 0.42 : 1.0) * linearFog);
     f.amount = clamp(mix(regional, 1.0, edge), 0.0, kAtmosphereFogCap) *
                airReach * airMediumWeight;

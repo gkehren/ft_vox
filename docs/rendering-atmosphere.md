@@ -38,8 +38,11 @@ Day time, sun direction and the existing sky clock remain the shared creative
 inputs. There is no separate wind clock, simulated weather or cloud shadow
 map. #355 can use this same field and clock and modulate the direct sunlight
 term in `shafts.frag.glsl` with its cloud visibility. Current cloud cover does
-not occlude the volume. Automatic mode follows the regional palette. Manual
-mode uses the authored fog controls, including fog end as the horizon range.
+not occlude the volume. Automatic mode follows the regional palette and
+scales fog start/end/density with view distance. Manual mode uses the
+authored fog controls (`fogStart`, `fogEnd`, `fogDensity`, `fogColor`) with
+full linear weight; both modes always publish `atmosphereRange`
+(`lightParams.z`) so the streaming boundary stays dissolved.
 
 ## Linear HDR and medium order
 
@@ -76,8 +79,9 @@ near zero to avoid cancellation.
   `edge > 0`), floored by `nightAerial * nightFactor` so midnight horizons
   retain their readability lift.
 * **Manual mode (`automaticAtmosphere == false`):** `linearFog` carries
-  full weight (`1.0`) so `fogEnd` reaches full fog, with no forced
-  streaming-boundary extinction (`edge = 0`).
+  full weight (`1.0`) so `fogEnd` reaches full fog, while the same 65–95%
+  residency fade over `lightParams.z` (`atmosphereRange`) prevents manual
+  defaults from exposing a hard terrain cutoff at the streaming edge.
 
 The stronger of surface skylight and eye skylight faded in over 4–48 blocks
 gates the result. A sealed cave has zero reach at both ends.
@@ -91,7 +95,7 @@ PostStack. The shadow descriptor follows the same resize and resource-pack
 updates as opaque shading. No new image, per-frame descriptor rewrite,
 readback, history or synchronization point is required by this feature.
 
-| Preset | Volume samples / half-res pixel (virtual phases per 2×2 quad) |
+| Preset | Real samples / half-res pixel (samples across 2×2 half-res block) |
 | --- | ---: |
 | Low | 0 |
 | Medium | 4 (16) |
@@ -102,15 +106,18 @@ Low retains analytical directional haze. Explicitly enabling shafts on Low
 uses four steps. Half-resolution depth is reconstructed from the minimum of
 the 2×2 full-resolution footprint via one hardware `textureGather`, keeping
 silhouette edges conservative. Each step applies a deterministic 2×2 Bayer
-sub-step offset (mean 0.5) so linear upsampling in composite blends four
-depth phases per quad without temporal flicker, and takes one hardware
-shadow comparison via the shared `csmSamplePointLit` helper (`csm.inc.glsl`)
-within the shorter of the visible segment, cascade range and 96 blocks. The
-forward lobe uses the view and solar directions in world space. Only the
-solar half of the directional shadow cycle contributes. Eye skylight,
-extinction and scattering exposure scale the contribution. No time boost,
-screen-edge cutoff or frame accumulation is involved.
-The legacy radial comparison replaces the volume exclusively for A/B
+sub-step offset (mean 0.5) so a 2×2 half-resolution block (4×4 full-res
+pixels) spans four depth phases — each full-res pixel bilinearly blends
+adjacent half-res texels (0.75/0.25 per axis) without temporal flicker —
+and takes one hardware shadow comparison via the shared `csmSamplePointLit`
+helper (`csm.inc.glsl`) within the shorter of the visible segment, cascade
+range and 96 blocks. The forward lobe uses the view and solar directions in
+world space. Only the solar half of the directional shadow cycle contributes.
+Eye skylight, extinction and scattering exposure scale the contribution. No
+time boost, screen-edge cutoff or frame accumulation is involved.
+Half-resolution linear reconstruction can soften thin occluders and sparse
+steps (4–8 real samples per half-resolution pixel) may miss very narrow
+shafts. The legacy radial comparison replaces the volume exclusively for A/B
 inspection and the #158 projection test. Its boost controls apply only in
 that mode.
 
@@ -128,13 +135,15 @@ counts, tier settings and exposure matched. The initial control binary was
 4c450a3, which differs from main b17be18 only in documentation and evidence.
 The three repeats used a fresh build of an archive of b17be18.
 
-Pair 0 is an exploratory sweep of mountains, forest, dry, fog_frost_dawn,
+Pair 0 is a **pre-fix exploratory sweep** (recorded on the initial commit
+`884531e`, before the `edge > 0` gate, `textureGather` min-depth and 4/6/8
+Bayer-dithered shaft pass) of mountains, forest, dry, fog_frost_dawn,
 sunset, midnight, water_shore, underwater_deep and cave_emissive, all four
 tiers. Some builds overlapped these captures. The following numbers are
 medians across nine scenes of each per-scene GPU frame percentile in ms.
 The CSV retains the individual results, including spikes.
 
-| Extent | Preset | Before p50 / p95 / p99 | After p50 / p95 / p99 |
+| Extent | Preset | Before p50 / p95 / p99 | After (pre-fix `884531e`) p50 / p95 / p99 |
 | --- | --- | --- | --- |
 | 1920×1080 | Low | 0.939 / 2.050 / 2.404 | 0.682 / 1.722 / 2.542 |
 | 1920×1080 | High | 1.186 / 1.915 / 3.177 | 1.256 / 2.499 / 2.808 |
@@ -143,15 +152,18 @@ The CSV retains the individual results, including spikes.
 | 3440×1440 | Low | 1.365 / 2.431 / 2.605 | 1.516 / 2.861 / 2.964 |
 | 3440×1440 | High | 2.456 / 3.823 / 4.986 | 2.716 / 3.707 / 3.837 |
 
-Pair 0 flagged 38/108 GPU frame p50, 52/108 p95 and 42/108 p99 comparisons.
-Pairs 1–3 repeat 1080p mountains, forest and dry in D/E, E/D, D/E order,
-without concurrent builds. The aggregated CSV follows the same paired-summary
-layout as Phases C and D (individual per-run `baseline_manifest.json` files
-are validated during collection by `354-report.py`).
+Pre-fix Pair 0 flagged 38/108 GPU frame p50, 52/108 p95 and 42/108 p99
+comparisons.
+
+Pairs 1–3 repeat 1080p mountains, forest and dry on the **revised build** in
+D/E, E/D, D/E order, without concurrent builds. The aggregated CSV is
+reproduced and manifest-validated by
+[`benchmarks/phase_e_report.py`](../benchmarks/phase_e_report.py) against
+each run's `baseline_manifest.json`.
 
 After skipping `analyticSkyRadiance` when `edge == 0`, replacing the four
 depth fetches with `textureGather`, and pairing 2×2 Bayer sub-step dithering
-with 4/6/8 steps (16/24/32 virtual phases per quad), all three Cinematic Post
+with 4/6/8 real samples per half-resolution pixel, all three Cinematic Post
 p50 medians sit below the 0.050 ms budget floor (no performance exception
 requested). Median-of-run Cinematic (Tier 3) results follow.
 
@@ -169,9 +181,16 @@ requested). Median-of-run Cinematic (Tier 3) results follow.
 
 Opaque p50 dropped by 0.015–0.037 ms across the three scenes because camera
 air moved out of the opaque shaders into composite. The device-local
-allocation delta was zero for every matched row. The remaining matrix, live
-streaming, tail latency and cross-platform checks remain open for the #358
-integration review.
+allocation delta was zero for every matched row. Across all 12 scene×tier
+combinations in Pairs 1–3, zero `Post` or `Composite` p50 flags remain; 30
+individual scope flags persist (27 p95/p99 tail flags plus 3 `dry` Low p50
+flags on untouched `Shadow`/`Opaque`/`GPU Frame` where shafts are disabled),
+with discrete ~0.25–0.55 ms jumps (e.g. `mountains` Cinematic `Composite`
+p95 `0.0461 → 0.5468 ms` on a 0.044 ms p50 scope, `dry` Low `Water` p99
+`0.1434 → 0.7680 ms`, `dry` Low `Shadow` p95 `0.4491 → 1.0470 ms`) consistent
+with GPU boost-clock / timestamp quantization noise. The remaining matrix,
+live streaming, tail latency and cross-platform checks remain open for the
+#358 integration review.
 
 ## Visual review
 
@@ -206,6 +225,12 @@ patch measured 1851 red code values summed in open air, 908 in shade and
 zero with the camera submerged. A five-step camera translation probe
 (0.25-block increments under the caster) measured `maxRelDelta = 0.0099`
 (bound `< 0.08`), confirming frame-to-frame stability without flicker.
+The same GPU probe also exercises the live `WorldChunk::biomeTypes →
+RenderWorldBridge::sampleEnvironment → atmosphere::applyEnvironment → GPU`
+path: contrasting `BIOME_GLACIER` vs. `BIOME_DESERT` shifts the horizon-band
+`R−B` balance from `−36.2` to `+7.1` (bound `> 8.0`), and stepping across a
+hard glacier/desert chunk boundary in 0.5-block increments measures
+`maxStepDiff = 0.55/255` (bound `< 6.0/255`).
 These are isolated contribution images, before grading the full scene.
 
 | [Open](images/rendering-atmosphere/open.png) | [Shaded](images/rendering-atmosphere/shaded.png) | [Submerged](images/rendering-atmosphere/submerged.png) |

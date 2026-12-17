@@ -88,7 +88,7 @@ struct ShaderParameters
 inline void packFrameLightVisual(const ShaderParameters &p, glm::vec4 &lightParams, glm::vec4 &visualParams)
 {
 	lightParams = glm::vec4(p.ambientStrength, p.diffuseIntensity,
-		p.automaticAtmosphere ? p.atmosphereRange : p.fogEnd, p.materialColorBoost);
+		p.atmosphereRange, p.materialColorBoost);
 	visualParams = glm::vec4(p.materialSaturation, p.materialContrast, 0.0f, 0.0f);
 }
 
@@ -602,9 +602,13 @@ inline void updateAtmosphereFromDayTime(ShaderParameters &sp)
 /// distance at the 512-block baseline (viewScale 1).
 inline void scaleAtmosphereForViewDistance(ShaderParameters &sp, int maxRenderDistanceBlocks)
 {
-	if (!sp.automaticAtmosphere || maxRenderDistanceBlocks <= 0)
+	if (maxRenderDistanceBlocks <= 0)
 		return;
+	// Streaming boundary range is always published so manual fog cannot
+	// expose a hard terrain cutoff at the unload radius.
 	sp.atmosphereRange = static_cast<float>(maxRenderDistanceBlocks);
+	if (!sp.automaticAtmosphere)
+		return;
 	const float viewScale = sp.atmosphereRange / 512.0f;
 	if (std::abs(viewScale - 1.0f) <= 1e-4f)
 		return;
