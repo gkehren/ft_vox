@@ -1071,24 +1071,14 @@ int main()
 			// constants as these C++ mirrors (same file-parse pattern as the
 			// FrameUBO / cutout sync checks above).
 			{
-				namespace fs = std::filesystem;
-				const char *candidates[] = {
-					"ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-					"../ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-					"../../ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-				};
-				std::string glsl;
-				for (const char *c : candidates)
-				{
-					std::ifstream in(c);
-					if (in)
-					{
-						glsl.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-						break;
-					}
-				}
+				const auto shaderPath = std::filesystem::path(FT_VOX_SOURCE_DIR) /
+				                        "ressources/shaders/vulkan/atmosphere_fog.inc.glsl";
+				std::ifstream in(shaderPath);
+				const std::string glsl{std::istreambuf_iterator<char>(in),
+				                       std::istreambuf_iterator<char>()};
 				if (glsl.empty())
-					ok = fail("atmosphere_fog.inc.glsl not found under ressources/shaders/vulkan");
+					ok = fail("Cannot read atmosphere shader (missing, unreadable or empty): " +
+					          shaderPath.string());
 				else
 				{
 					auto assertContains = [&](const std::string &needle, const char *what) {
