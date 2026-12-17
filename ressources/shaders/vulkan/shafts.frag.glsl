@@ -17,9 +17,27 @@ void main()
     // footprint via one hardware textureGather so silhouette edges stay
     // conservative and avoid background bleed.
     ivec2 depthSize = textureSize(depthBuffer, 0);
-    vec2 gatherUv = (vec2(min(2 * ivec2(gl_FragCoord.xy), depthSize - 1)) + 1.0) / vec2(depthSize);
+    ivec2 first = min(2 * ivec2(gl_FragCoord.xy), depthSize - 1);
+    vec2 gatherUv = (vec2(first) + 1.0) / vec2(depthSize);
     vec4 d4 = textureGather(depthBuffer, gatherUv, 0);
     float raw = min(min(d4.x, d4.y), min(d4.z, d4.w));
+
+    // The target stays floor-half-size. The last footprint in an odd axis
+    // needs a third sample along that axis to include the final depth pixel.
+    // Keep the gathered 2x2 for every other texel and clamp singleton axes.
+    bvec2 append = equal(first + 3, depthSize);
+    if (append.x) {
+        int x = first.x + 2;
+        raw = min(raw, texelFetch(depthBuffer, ivec2(x, first.y), 0).r);
+        raw = min(raw, texelFetch(depthBuffer, ivec2(x, min(first.y + 1, depthSize.y - 1)), 0).r);
+    }
+    if (append.y) {
+        int y = first.y + 2;
+        raw = min(raw, texelFetch(depthBuffer, ivec2(first.x, y), 0).r);
+        raw = min(raw, texelFetch(depthBuffer, ivec2(min(first.x + 1, depthSize.x - 1), y), 0).r);
+    }
+    if (append.x && append.y)
+        raw = min(raw, texelFetch(depthBuffer, first + 2, 0).r);
     float limit = min(96.0, frame.cascadeSplits.z);
     float path = isSkyDepth(raw) ? limit : min(limit, viewDepth(raw, frame.projection) / -ray.z);
     vec3 direction = transpose(mat3(frame.view)) * ray;
