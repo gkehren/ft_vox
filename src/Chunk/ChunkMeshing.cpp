@@ -295,10 +295,11 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       };
       auto isSolid = [&](int du, int dv)
       {
-        return !TextureManager::isTransparent(getBlockGeometryForMeshing(
-            (d == 0 ? layerD : (u == 0 ? pu + du : pv + du)),
-            (d == 1 ? layerD : (u == 1 ? pu + du : pv + du)),
-            (d == 2 ? layerD : (u == 2 ? pu + du : pv + du))));
+        const auto cell = cornerCell(du, dv);
+        const auto type = getBlockGeometryForMeshing(cell.x, cell.y, cell.z);
+        // AIR is a sentinel outside the atlas. The texture layer query
+        // alone would classify it as opaque, including empty chunk borders.
+        return type != AIR && !TextureManager::isTransparent(type);
       };
       const bool q1 = isSolid(0, 0);
       const bool q2 = isSolid(-1, 0);
