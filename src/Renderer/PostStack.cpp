@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 #include <algorithm>
 
@@ -36,6 +37,10 @@ struct GodPC
 	glm::vec4 p0;
 	glm::vec4 p1;
 	glm::vec4 p2;
+};
+struct ShaftPC
+{
+	glm::vec4 budget; // x=steps, y=sunVisibility, z=exposure, w=unused
 };
 struct SsaoPC
 {
@@ -629,6 +634,8 @@ void PostStack::init(VkContext &context, ImmediateCommands &imm, VkDescriptorSet
 {
 	m_sceneLayout = sceneLayout;
 	m_sceneSet = sceneSet;
+	if (!m_sceneLayout || !m_sceneSet)
+		std::cerr << "[PostStack] warning: initialized without scene descriptor set; shadow-aware shafts disabled\n";
 	m_context = &context;
 	m_frameSetLayout = frameSetLayout;
 	createSamplers();
@@ -849,22 +856,28 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	{
 		vkbar::cmdTransitionColor(cmd, m_godRays.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		GodPC gpc{};
-		gpc.p0 = glm::vec4(sunScreen.x, sunScreen.y, settings.godRaysDensity, settings.godRaysWeight);
-		gpc.p1 = glm::vec4(settings.godRaysDecay, settings.godRaysExposure, sunVisibility, time);
-		gpc.p2 = glm::vec4(settings.godRaysDramaticBoost,
-						   settings.godRaysDynamicBoostEnabled ? 1.f : 0.f,
-						   settings.godRaysBoostPreview ? 1.f : 0.f,
-						   settings.godRaysDepthOcclusion ? 1.f : 0.f);
 		if (settings.legacyRadialRays)
+		{
+			GodPC gpc{};
+			gpc.p0 = glm::vec4(sunScreen.x, sunScreen.y, settings.godRaysDensity, settings.godRaysWeight);
+			gpc.p1 = glm::vec4(settings.godRaysDecay, settings.godRaysExposure, sunVisibility, time);
+			gpc.p2 = glm::vec4(settings.godRaysDramaticBoost,
+							   settings.godRaysDynamicBoostEnabled ? 1.f : 0.f,
+							   settings.godRaysBoostPreview ? 1.f : 0.f,
+							   settings.godRaysDepthOcclusion ? 1.f : 0.f);
 			fsDraw(cmd, m_godRaysPipe, m_godLayout, m_setGodRays, m_godRays.view, half, &gpc, sizeof(gpc));
+		}
 		else
 		{
-			const int steps = settings.qualityPreset == GraphicsQualityPreset::Cinematic ? 16 :
-				settings.qualityPreset == GraphicsQualityPreset::High ? 10 : 6;
-			gpc.p0 = glm::vec4(float(steps), sunVisibility, settings.godRaysExposure, 0.f);
+			// 2x2 Bayer sub-step dithering multiplies effective depth coverage
+			// across each quad (32/24/16 virtual phases), keeping Cinematic
+			// comfortably within the 0.05 ms post floor.
+			const int steps = settings.qualityPreset == GraphicsQualityPreset::Cinematic ? 8 :
+				settings.qualityPreset == GraphicsQualityPreset::High ? 6 : 4;
+			ShaftPC spc{};
+			spc.budget = glm::vec4(float(steps), sunVisibility, settings.godRaysExposure, 0.f);
 			fsDraw(cmd, m_shaftPipe, m_shaftLayout, frameSet0, m_godRays.view, half,
-				   &gpc, sizeof(glm::vec4), m_sceneSet, m_setGodRays);
+				   &spc, sizeof(spc), m_sceneSet, m_setGodRays);
 		}
 		vkbar::cmdTransitionColor(cmd, m_godRays.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,

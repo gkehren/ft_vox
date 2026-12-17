@@ -512,6 +512,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 										 float(gridOffsets[1].x), float(gridOffsets[1].y));
 	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y), 0.f, 0.f);
 	ubo.moonAmbient = glm::vec4(0.22f, 0.30f, 0.48f, params.moonAmbientStrength);
+	// lightingParams.w = submerged perspective camera (orthographic overview
+	// never enters underwater mode, and directionalShadows == perspective).
 	ubo.lightingParams = glm::vec4(params.blockLightScale, params.emissiveScale,
 		params.fogBaseY + (params.automaticAtmosphere ? params.regionalLayer.x : 0.f),
 								underwater && directionalShadows ? 1.0f : 0.0f);

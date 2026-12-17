@@ -511,6 +511,7 @@ inline bool PostProcessSettings::matchesPreset(const PostProcessSettings &curren
 		   current.ssaoRadius == canon.ssaoRadius && current.ssaoIntensity == canon.ssaoIntensity &&
 		   current.ssaoDirections == canon.ssaoDirections && current.ssaoSteps == canon.ssaoSteps &&
 		   current.legacyRadialRays == canon.legacyRadialRays &&
+		   current.atmosphereDebug == canon.atmosphereDebug &&
 		   current.godRaysEnabled == canon.godRaysEnabled && current.godRaysDensity == canon.godRaysDensity &&
 		   current.godRaysWeight == canon.godRaysWeight && current.godRaysDecay == canon.godRaysDecay &&
 		   current.godRaysExposure == canon.godRaysExposure &&

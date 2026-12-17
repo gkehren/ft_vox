@@ -3183,6 +3183,10 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
 
         // Production shafts use the shadow map even when the solar disk leaves
         // the frame. Sweep the right boundary with a fixed, elevated observer.
+        // Synthetic operating point: fogDensity = 2.0 (~33x derived) isolates
+        // shaft contribution in the 4x diagnostic view; fxaaEnabled is restored
+        // after the probe.
+        const bool savedFxaa = harness.post().fxaaEnabled;
         harness.post().legacyRadialRays = false;
         harness.post().atmosphereDebug = 2;
         harness.post().fxaaEnabled = false;
@@ -3242,10 +3246,35 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
         const int shaded = centerEnergy("shaded.png");
         std::cout << "[shafts] open/shaded center energy " << clear << "/" << shaded << std::endl;
         need(clear > 0 && shaded < clear * 0.9, errors, "overhead caster must attenuate shaft energy");
+
+        // Translation stability check (P2-3): small camera translations under
+        // the overhead caster must not cause frame-to-frame shaft flicker.
+        {
+            const glm::vec3 basePos = harness.camera().getPosition();
+            double prevEnergy = 0.0;
+            double maxRelDelta = 0.0;
+            for (int step = 0; step < 5; ++step)
+            {
+                harness.camera().setPosition(basePos + glm::vec3(0.f, 0.f, step * 0.25f));
+                const auto f = harness.renderFrame(kTime, {});
+                need(f.valid() && !harness.lastNonFiniteSamples(), errors, "invalid stability frame");
+                if (!f.valid()) break;
+                double e = 0.0;
+                for (size_t i = 0; i < f.pixels.size(); i += 4) e += f.pixels[i];
+                if (step > 0 && prevEnergy > 0.0)
+                    maxRelDelta = std::max(maxRelDelta, std::abs(e - prevEnergy) / prevEnergy);
+                prevEnergy = e;
+            }
+            harness.camera().setPosition(basePos);
+            std::cout << "[shafts] translation stability maxRelDelta=" << maxRelDelta << std::endl;
+            need(maxRelDelta < 0.08, errors, "shaft energy flickered under camera translation");
+        }
+
         harness.post().underwater = true;
         need(centerEnergy("submerged.png") == 0, errors, "water camera must suppress shafts");
         harness.post().underwater = false;
         harness.post().atmosphereDebug = 0;
+        harness.post().fxaaEnabled = savedFxaa;
     }
     catch (const std::exception &e)
     {

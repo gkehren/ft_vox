@@ -15,20 +15,7 @@
 
 namespace lighting
 {
-/// Exponential height fog factor in [0, 1] (optical-depth form).
-inline float exponentialHeightFogFactor(float distance, float worldY, float cameraY,
-										float density, float heightFalloff, float fogBaseY = 64.0f)
-{
-	const float d = std::max(distance, 0.0f);
-	const float dens = std::max(density, 0.0f);
-	const float hf = std::max(heightFalloff, 0.0f);
-	const float avgY = 0.5f * (cameraY + worldY);
-	const float heightTerm = std::exp(-hf * std::max(0.0f, avgY - fogBaseY));
-	const float opticalDepth = dens * d * heightTerm;
-	return 1.0f - std::exp(-opticalDepth);
-}
-
-// --- Outdoor look (fog / SSAO) — must match terrain.frag + composite defaults ---
+// --- Outdoor look (fog / SSAO) — must match composite + water defaults ---
 
 /// Density-scale used by the shared atmosphere helper (atmosphere_fog.inc.glsl)
 /// for the exp height fog term (was 0.0018 = too milky).
@@ -49,7 +36,8 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 										float fogStart, float fogEnd, float fogDensity,
 										float heightFalloff, float fogBaseY,
 										float densityScale = kAtmosphereFogDensityScale,
-										float amountCap = kAtmosphereFogAmountCap, float range = 512.f)
+										float amountCap = kAtmosphereFogAmountCap, float range = 512.f,
+										bool automaticAtmosphere = true)
 {
 	const float dist = std::max(distance, 0.0f);
 	const float start = fogStart;
@@ -67,17 +55,17 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 	const float heightTerm = glm::mix(1.f, mean, high > low ? above / (high - low) : 1.f);
 	const float densDist = std::max(0.0f, dist - fogStart * 0.25f);
 	const float densityFog = 1.0f - std::exp(-densDist * std::max(fogDensity, 0.0f) * densityScale * heightTerm);
-	const float regional = glm::mix(densityFog, 1.f, 0.42f * smoothLinear);
+	const float regional = glm::mix(densityFog, 1.f, (automaticAtmosphere ? 0.42f : 1.f) * smoothLinear);
 	range = std::max(range, 1.f);
-	const float edge = glm::smoothstep(0.65f * range, 0.95f * range, dist);
+	const float edge = automaticAtmosphere ? glm::smoothstep(0.65f * range, 0.95f * range, dist) : 0.f;
 	return std::clamp(glm::mix(regional, 1.f, edge), 0.0f, amountCap);
 }
 
-// --- Shared camera-to-surface aerial perspective (issue #159) ----------------
-// Mirrors of ressources/shaders/vulkan/atmosphere_fog.inc.glsl. Terrain,
-// water and dynamic entities evaluate this ONE air-medium contract in GLSL;
-// these C++ mirrors exist so unit tests can pin the numeric policy and catch
-// shader-family drift. They are exact numeric mirrors on their validated
+// --- Shared camera-to-surface aerial perspective (issue #159, #354) ----------
+// Mirrors of ressources/shaders/vulkan/atmosphere_fog.inc.glsl. Composite
+// (tagged opaque surfaces) and water evaluate this ONE air-medium contract in
+// GLSL; these C++ mirrors exist so unit tests can pin the numeric policy and
+// catch shader-family drift. They are exact numeric mirrors on their validated
 // input domain: like the shader path, inputs are assumed bounded (frame sky
 // factors are authored in [0, 1], surface colors non-negative, amount in
 // [0, cap]); the C++ adds no extra clamps so the formulas stay comparable
@@ -86,7 +74,8 @@ inline float ungatedAtmosphereFogAmount(float distance, float worldY, float came
 /// Fog amount of the shared atmosphere contract: the ungated curve gated by
 /// surface and eye skylight reach (FrameUBO::waterSurfaceParams.z)
 /// and by the air-medium weight (1 - underwater, where
-/// `underwater` is the camera-underwater flag of FrameUBO::lightingParams.w).
+/// `underwater` is the perspective camera-underwater flag of
+/// FrameUBO::lightingParams.w).
 /// Same function for every material family: at an equal world position the
 /// amount is identical regardless of which shader evaluates it, and a
 /// submerged camera zeroes the outdoor air term for all of them.
@@ -95,19 +84,23 @@ inline float atmosphereFogAmount(float distance, float worldY, float cameraY,
 								 float heightFalloff, float fogBaseY, float skyReach,
 								 float eyeReach, float airMediumWeight,
 								 float densityScale = kAtmosphereFogDensityScale,
-								 float amountCap = kAtmosphereFogAmountCap, float range = 512.f)
+								 float amountCap = kAtmosphereFogAmountCap, float range = 512.f,
+								 bool automaticAtmosphere = true)
 {
 	const float outdoorPath = eyeReach * glm::smoothstep(4.f, 48.f, distance);
 	return ungatedAtmosphereFogAmount(distance, worldY, cameraY, fogStart, fogEnd,
 									  fogDensity, heightFalloff, fogBaseY,
-									  densityScale, amountCap, range) *
+									  densityScale, amountCap, range, automaticAtmosphere) *
 		   std::max(std::clamp(skyReach, 0.0f, 1.0f), outdoorPath) *
 		   std::clamp(airMediumWeight, 0.0f, 1.0f);
 }
 
-/// Horizon-matched haze color of the shared atmosphere contract: engine fog
-/// color blended with the day/sunset/night aerial sky, plus the warm sunset
-/// push. Exact mirror of the GLSL (unclamped factors, shader-domain inputs).
+/// Manual/base haze color of the shared atmosphere contract: engine fog color
+/// blended with the day/sunset/night aerial sky, plus the warm sunset push.
+/// Mirrors the manual branch (frame.fogColor.w <= 0.5) of atmosphere_fog.inc.glsl.
+/// In automatic mode (frame.fogColor.w > 0.5), GLSL uses the CPU-resolved
+/// frame.fogColor.rgb + solar aureole and blends toward analyticSkyRadiance
+/// (floored by nightAerial * nightFactor) over the streaming-edge band.
 inline glm::vec3 atmosphereHazeColor(const glm::vec3 &fogColor, float sunsetFactor,
 									 float nightFactor)
 {

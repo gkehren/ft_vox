@@ -1473,6 +1473,9 @@ glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const
 	glm::vec4 climate(0.f);
 	float weight = 0.f;
 	const auto fallback = atmosphere::environment(BIOME_PLAINS, 64);
+	// All exclusive writers currently run on the main thread; try_to_lock is a
+	// defensive non-blocking guard so sampling can never stall if a future
+	// worker holds m_mutex exclusively.
 	std::shared_lock<std::shared_mutex> lock(m_mutex, std::try_to_lock);
 	if (!lock.owns_lock()) return fallback;
 	for (int z = -2; z <= 3; ++z)

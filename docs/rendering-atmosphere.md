@@ -7,8 +7,10 @@ pixel.
 
 ## Environment inputs
 
-`RenderWorldBridge::sampleEnvironment` takes a nonblocking shared lock and
-reads at most 36 published columns on the existing eight-block lattice. The
+`RenderWorldBridge::sampleEnvironment` takes a nonblocking shared lock
+(`try_to_lock`, defensive against any future off-thread exclusive writer;
+current exclusive writers run on the main thread) and reads at most 36
+published columns on the existing eight-block lattice. The
 24-block kernel weights each point by the square of one minus normalized
 squared distance. Unknown chunks contribute no weight. Contention, an empty
 neighborhood and zero-height columns use the plains fallback at 64 blocks.
@@ -64,11 +66,19 @@ mode uses the authored fog controls, including fog end as the horizon range.
 The analytic model integrates a constant-density layer below the base and
 an exponential profile above it. A crossing ray splits at the base. The
 upper segment uses the integral mean of the exponential with a short series
-near zero to avoid cancellation. Density and a smooth 42% regional haze
-term combine through transmission. Over 65–95% of the view range
-(`lightParams.z`) the remaining surface contribution fades to zero and the
-automatic palette converges to the same analytic gradient as sky and water.
-This separate fade keeps short artistic fog ranges from erasing silhouettes.
+near zero to avoid cancellation.
+
+* **Automatic mode (`automaticAtmosphere == true`):** density and a smooth
+  42% regional linear haze term combine through transmission so short
+  biome ranges preserve distant silhouettes. Over 65–95% of the view range
+  (`lightParams.z`) the remaining surface contribution fades to zero and
+  the palette blends toward `analyticSkyRadiance` (evaluated only where
+  `edge > 0`), floored by `nightAerial * nightFactor` so midnight horizons
+  retain their readability lift.
+* **Manual mode (`automaticAtmosphere == false`):** `linearFog` carries
+  full weight (`1.0`) so `fogEnd` reaches full fog, with no forced
+  streaming-boundary extinction (`edge = 0`).
+
 The stronger of surface skylight and eye skylight faded in over 4–48 blocks
 gates the result. A sealed cave has zero reach at both ends.
 
@@ -81,24 +91,28 @@ PostStack. The shadow descriptor follows the same resize and resource-pack
 updates as opaque shading. No new image, per-frame descriptor rewrite,
 readback, history or synchronization point is required by this feature.
 
-| Preset | Default volume samples per half-resolution pixel |
+| Preset | Volume samples / half-res pixel (virtual phases per 2×2 quad) |
 | --- | ---: |
 | Low | 0 |
-| Medium | 6 |
-| High | 10 |
-| Cinematic | 16 |
+| Medium | 4 (16) |
+| High | 6 (24) |
+| Cinematic | 8 (32) |
 
 Low retains analytical directional haze. Explicitly enabling shafts on Low
-uses six steps. Each midpoint takes one hardware shadow comparison within
-the shorter of the visible segment, cascade range and 96 blocks. The
+uses four steps. Half-resolution depth is reconstructed from the minimum of
+the 2×2 full-resolution footprint via one hardware `textureGather`, keeping
+silhouette edges conservative. Each step applies a deterministic 2×2 Bayer
+sub-step offset (mean 0.5) so linear upsampling in composite blends four
+depth phases per quad without temporal flicker, and takes one hardware
+shadow comparison via the shared `csmSamplePointLit` helper (`csm.inc.glsl`)
+within the shorter of the visible segment, cascade range and 96 blocks. The
 forward lobe uses the view and solar directions in world space. Only the
 solar half of the directional shadow cycle contributes. Eye skylight,
 extinction and scattering exposure scale the contribution. No time boost,
-screen-edge cutoff, random jitter or frame accumulation is involved.
-Half-resolution linear reconstruction can soften thin occluders and sparse
-steps may miss very narrow shafts. The legacy radial comparison replaces
-the volume exclusively for A/B inspection and the #158 projection test.
-Its boost controls apply only in that mode.
+screen-edge cutoff or frame accumulation is involved.
+The legacy radial comparison replaces the volume exclusively for A/B
+inspection and the #158 projection test. Its boost controls apply only in
+that mode.
 
 ## Evidence on Windows
 
@@ -131,32 +145,33 @@ The CSV retains the individual results, including spikes.
 
 Pair 0 flagged 38/108 GPU frame p50, 52/108 p95 and 42/108 p99 comparisons.
 Pairs 1–3 repeat 1080p mountains, forest and dry in D/E, E/D, D/E order,
-without concurrent builds. All twelve median frame comparisons pass all
-three Phase A margins. Median-of-run High results follow.
+without concurrent builds. The aggregated CSV follows the same paired-summary
+layout as Phases C and D (individual per-run `baseline_manifest.json` files
+are validated during collection by `354-report.py`).
 
-| Scene | Before p50 / p95 / p99 | After p50 / p95 / p99 |
-| --- | --- | --- |
-| Mountains | 1.499 / 2.722 / 2.853 | 1.500 / 2.542 / 2.678 |
-| Forest | 1.732 / 3.130 / 3.255 | 1.708 / 2.740 / 2.874 |
-| Dry | 1.332 / 2.504 / 2.622 | 1.346 / 2.488 / 2.612 |
+After skipping `analyticSkyRadiance` when `edge == 0`, replacing the four
+depth fetches with `textureGather`, and pairing 2×2 Bayer sub-step dithering
+with 4/6/8 steps (16/24/32 virtual phases per quad), all three Cinematic Post
+p50 medians sit below the 0.050 ms budget floor (no performance exception
+requested). Median-of-run Cinematic (Tier 3) results follow.
 
-Across these three scenes, High median CPU Record p50 moved from 0.167 to
-0.154 ms. Opaque moved from 0.566 to 0.530 ms and Post from 0.271 to
-0.312 ms. The local allocation delta was zero for every matched row.
-There are 17 remaining individual scope flags, including noisy tails in
-unchanged passes. The three persistent p50 flags are all Cinematic Post.
+| Scene | Metric | Before p50 (ms) | After p50 (ms) | Delta (ms) | Floor (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mountains | Post | 0.244736 | 0.285696 | +0.040960 | 0.050 |
+| Forest | Post | 0.309248 | 0.353280 | +0.044032 | 0.050 |
+| Dry | Post | 0.311296 | 0.354304 | +0.043008 | 0.050 |
+| Mountains | Composite | 0.035840 | 0.044032 | +0.008192 | 0.050 |
+| Forest | Composite | 0.044032 | 0.054272 | +0.010240 | 0.050 |
+| Dry | Composite | 0.045056 | 0.054272 | +0.009216 | 0.050 |
+| Mountains | GPU Frame | 1.338080 | 1.343420 | +0.005340 | 0.100 |
+| Forest | GPU Frame | 1.564190 | 1.571840 | +0.007650 | 0.100 |
+| Dry | GPU Frame | 1.188000 | 1.229470 | +0.041470 | 0.100 |
 
-| Requested review for #354 | Before ms | After ms | Margin ms |
-| --- | ---: | ---: | ---: |
-| Mountains Cinematic Post p50 | 0.247808 | 0.301056 | 0.050 |
-| Forest Cinematic Post p50 | 0.316416 | 0.370688 | 0.050 |
-| Dry Cinematic Post p50 | 0.314368 | 0.367616 | 0.050 |
-
-The renderer owner requests review for the 16-step shadow sampling and
-composite air cost. High reduces the march to ten samples. Low omits it.
-No exception is assumed. The remaining matrix, live streaming, tail
-latency, cross-platform checks and reviewer approval remain open under
-#354 and the #358 integration review.
+Opaque p50 dropped by 0.015–0.037 ms across the three scenes because camera
+air moved out of the opaque shaders into composite. The device-local
+allocation delta was zero for every matched row. The remaining matrix, live
+streaming, tail latency and cross-platform checks remain open for the #358
+integration review.
 
 ## Visual review
 
@@ -184,11 +199,14 @@ build/forest` for the four-preset motion and timing capture. Add
 
 The validation-enabled strict suite passed all 35 scenes, motion checks
 and the legacy alignment test. A subsequent targeted run added an overhead
-caster above a horizontal ray. The 9×9 center patch in the 4× shaft
-diagnostic measured 1852 red code values summed in open air, 904 in shade
-and zero with the camera submerged. Sparse samples show discrete bands
-under this deliberately sharp test roof. These are isolated contribution
-images, before grading the full scene.
+caster above a horizontal ray at a synthetic operating point
+(`fogDensity = 2.0`, ~33× derived, with `fxaaEnabled` restored afterward)
+to isolate shaft contribution in the 4× diagnostic view. The 9×9 center
+patch measured 1851 red code values summed in open air, 908 in shade and
+zero with the camera submerged. A five-step camera translation probe
+(0.25-block increments under the caster) measured `maxRelDelta = 0.0099`
+(bound `< 0.08`), confirming frame-to-frame stability without flicker.
+These are isolated contribution images, before grading the full scene.
 
 | [Open](images/rendering-atmosphere/open.png) | [Shaded](images/rendering-atmosphere/shaded.png) | [Submerged](images/rendering-atmosphere/submerged.png) |
 | --- | --- | --- |
@@ -199,7 +217,9 @@ and [end](images/rendering-atmosphere/16.png) of the yaw sweep retain
 scattering outside the viewport. The probe checks the energy change at the
 horizontal crossing against a 35% bound per two-degree step.
 
-PostResizeFormats and the six focused CTest checks passed. The validation
-layer reported seven device and swapchain startup errors under the existing
-harness baseline. There were no additional validation errors from renderer
-initialization through the scene checks. Linux and MoltenVK were not tested.
+PostResizeFormats (now covering the shadow-aware shaft pipeline with a
+stand-in shadow array descriptor set) and the focused CTest checks passed
+with zero validation errors. The visual harness validation run reported
+seven device and swapchain startup errors under the existing RTSS harness
+baseline and zero additional errors from renderer initialization through
+the scene checks. Linux and MoltenVK were not tested.
