@@ -1012,6 +1012,7 @@ static int runHashCorpus(int argc, char **argv)
 	const int chunks = (argc > 2) ? std::max(1, std::atoi(argv[2])) : 12;
 	const int stride = (argc > 3) ? std::max(2, std::atoi(argv[3])) : 97;
 	constexpr int kSeeds[] = {1337, 4242, 9001};
+	size_t rows = 0;
 
 	MeshResultPool pool;
 	for (const int seed : kSeeds)
@@ -1027,19 +1028,20 @@ static int runHashCorpus(int argc, char **argv)
 
 			cc.center->generateMesh();
 			const MeshBuildResult *m = ChunkStateProbe::pendingResult(*cc.center);
-			const uint64_t hash = m ? meshHash(*m) : 0;
-			const size_t ov = m ? resultOpaqueVerts(*m) : 0, oi = m ? resultOpaqueIdx(*m) : 0;
-			const size_t wv = m ? resultWaterVerts(*m) : 0, wi = m ? resultWaterIdx(*m) : 0;
+			CHECK(m != nullptr, "full mesh payload missing for seed " << seed << " at " << cx << "," << cz);
+			if (!m)
+				continue;
+			const uint64_t hash = meshHash(*m);
+			const size_t ov = resultOpaqueVerts(*m), oi = resultOpaqueIdx(*m);
+			const size_t wv = resultWaterVerts(*m), wi = resultWaterIdx(*m);
 			cc.center->generateLODMesh();
 			const MeshBuildResult *lod = ChunkStateProbe::pendingResult(*cc.center);
-			if (!m || !lod)
-			{
-				std::cerr << "FAIL: corpus mesh missing\n";
-				++testmain::fails;
+			CHECK(lod != nullptr, "LOD payload missing for seed " << seed << " at " << cx << "," << cz);
+			if (!lod)
 				continue;
-			}
 			// Publishing the LOD replaces the pending opaque result, so the
 			// opaque payload was captured (sizes + hash) before that.
+			++rows;
 			std::cout << "HASH seed=" << seed << " chunk=(" << cx << "," << cz << ")"
 					  << " opaque=" << ov << "/" << oi
 					  << " water=" << wv << "/" << wi
@@ -1067,12 +1069,17 @@ static int runHashCorpus(int argc, char **argv)
 		}
 		cc.center->generateMesh();
 		const MeshBuildResult *m = ChunkStateProbe::pendingResult(*cc.center);
-		if (m)
-			std::cout << "HASH seed=" << seed << " chunk=edited"
+		CHECK(m != nullptr, "edited mesh payload missing for seed " << seed);
+		if (!m)
+			continue;
+		++rows;
+		std::cout << "HASH seed=" << seed << " chunk=edited"
 					  << " opaque=" << resultOpaqueVerts(*m) << "/" << resultOpaqueIdx(*m)
 					  << " water=" << resultWaterVerts(*m) << "/" << resultWaterIdx(*m)
 					  << " hash=0x" << std::hex << meshHash(*m) << std::dec << "\n";
 	}
+	CHECK(rows == std::size(kSeeds) * (static_cast<size_t>(chunks) + 1),
+	      "hash corpus emitted " << rows << " rows instead of the full corpus");
 	return testmain::exitCode();
 }
 
