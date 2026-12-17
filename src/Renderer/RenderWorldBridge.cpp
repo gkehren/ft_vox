@@ -517,24 +517,19 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 		const float distSq = dx * dx + dz * dz;
 		updateEntityLightCacheIntent(*chunk, distSq);
 
-		if (chunk->getState() == ChunkState::MESHED && !chunk->isInTransit())
+		// Promotion and cache intent are local to this handle. Collect the
+		// post-promotion candidate while its distance is hot, but do not
+		// dispatch until every resident has received its intent update.
+		if (chunk->isInTransit())
+			continue;
+		auto state = chunk->getState();
+		if (state == ChunkState::MESHED && chunk->isLODMesh() && distSq < lodThreshSq)
 		{
-			if (chunk->isLODMesh() && distSq < lodThreshSq)
-			{
-				chunk->setState(ChunkState::GENERATED);
-			}
+			chunk->setState(ChunkState::GENERATED);
+			state = ChunkState::GENERATED;
 		}
-	}
-
-	for (Chunk *chunk : m_activeChunks)
-	{
-		if (chunk->getState() == ChunkState::GENERATED && !chunk->isInTransit() && !chunk->isReplicaRetiring())
-		{
-			const glm::vec3 p = chunk->getPosition();
-			const float dx = p.x - camOffsetX;
-			const float dz = p.z - camOffsetZ;
-			queue.push_back({chunk, dx * dx + dz * dz});
-		}
+		if (state == ChunkState::GENERATED && !chunk->isReplicaRetiring())
+			queue.push_back({chunk, distSq});
 	}
 
 	const int n = std::min(budget, static_cast<int>(queue.size()));

@@ -5144,6 +5144,47 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// #398: a near LOD promotion competes in the same selection as
+	// already-GENERATED residents, even when the frame budget is one.
+	{
+		ThreadPool tp(1);
+		TerrainGenerator gen(42);
+		ChunkPool pool(8);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge mgr(&world, &tp, &pool);
+		Chunk *nearby = pool.acquire(glm::vec3(0.f));
+		Chunk *other = pool.acquire(glm::vec3(64.f, 0.f, 0.f));
+		CHECK(nearby && other, "mesh discovery: acquired both handles");
+		if (nearby && other)
+		{
+			RenderSettings settings;
+			settings.minRenderDistance = 48;
+			settings.maxRenderDistance = 256;
+			RenderBridgeProbe::registerChunk(mgr, glm::ivec3(0), nearby);
+			CHECK(mgr.prepareAndGenerateChunk(nearby, gen), "mesh discovery: generated near handle");
+			// Start with a clean LOD: pending section edits would re-arm
+			// GENERATED at publication and bypass the promotion under test.
+			nearby->takeDirtySections();
+			mgr.meshPendingChunks(Camera(glm::vec3(256.f, 40.f, 8.f)), settings, 1);
+			drainManagerJobs(mgr);
+			CHECK(nearby->getState() == ChunkState::MESHED && nearby->isLODMesh(), "mesh discovery: initial far view builds LOD");
+			RenderBridgeProbe::registerChunk(mgr, glm::ivec3(4, 0, 0), other);
+			CHECK(mgr.prepareAndGenerateChunk(other, gen), "mesh discovery: generated second handle");
+			const Camera close(glm::vec3(8.f, 40.f, 8.f));
+			mgr.meshPendingChunks(close, settings, 1);
+			CHECK(nearby->isInTransit() && !other->isInTransit(),
+			      "mesh discovery: promoted nearest handle wins the current frame");
+			CHECK(other->localLightCacheWanted(), "mesh discovery: intent updated beyond the budget");
+			drainManagerJobs(mgr);
+			CHECK(nearby->getState() == ChunkState::MESHED && !nearby->isLODMesh(),
+			      "mesh discovery: promotion completed as a full mesh");
+			mgr.meshPendingChunks(close, settings, 1);
+			drainManagerJobs(mgr);
+			CHECK(other->getState() == ChunkState::MESHED && mgr.meshJobsDispatched() == 3,
+			      "mesh discovery: remaining candidate dispatched once on the next frame");
+		}
+	}
+
 	// 32. ChunkLightPool memory trimming (issue #128 review)
 	{
 		ChunkLightPool pool;
