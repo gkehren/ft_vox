@@ -24,8 +24,8 @@ foreach(_line IN LISTS _lines)
   if(_line MATCHES "^[ \t]*\\};")
     break()
   endif()
-  # glm::mat4 name;  or glm::vec4 name;  with optional // comment
-  if(_line MATCHES "glm::(mat4|vec4)[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
+  # std140 mat4 or vec4, optionally a fixed-size array (both have 16-byte alignment).
+  if(_line MATCHES "^[ \t]*glm::(mat4|vec4)[ \t]+([A-Za-z_][A-Za-z0-9_]*([[][1-9][0-9]*[]])?)[ \t]*;")
     set(_ty "${CMAKE_MATCH_1}")
     set(_nm "${CMAKE_MATCH_2}")
     set(_cmt "")
@@ -42,7 +42,7 @@ foreach(_line IN LISTS _lines)
     # struct's opening brace are not fields — skip them.
   else()
     # Fail closed (review §4.12): the old parser silently ignored any member
-    # it did not recognize (e.g. a future `glm::vec4 x[4]`), producing a GLSL
+    # it did not recognize (e.g. an unsupported matrix type), producing a GLSL
     # layout that diverges from the C++ struct with no error. An unrecognized
     # member line must break the build, not the rendering.
     message(FATAL_ERROR

@@ -1,3 +1,4 @@
+#include <Engine/BenchmarkDistance.hpp>
 #include <Engine/Benchmark.hpp>
 #include <cmath>
 #include <iostream>
@@ -12,6 +13,11 @@ int main()
 {
     try
     {
+        for (const int distance : {64, 256, 512, 1024})
+            require(parseBenchmarkDistance(std::to_string(distance).c_str()) == distance, "CLI distance");
+        for (const char *bad : {"", "63", "-1", "1025", "256.5", "512abc", "9999999999999999999999"})
+            require(!parseBenchmarkDistance(bad), "invalid CLI distance");
+
         // The device-wide timestampComputeAndGraphics flag is deliberately not
         // an input: a selected queue with valid timestamps is sufficient.
         for (uint32_t bits : {36u, 40u, 48u, 56u, 64u})
@@ -100,6 +106,8 @@ int main()
             s.frameMs = 16.f;
             s.scopeStreaming = s.scopeAcquire = s.scopeRecord = s.scopeImGui = 1.f;
             s.scopePresent = s.scopeVisibility = s.scopeMeshUpload = 1.f;
+            s.scopeWaterGrid = float(load + 1) * 0.001f;
+            s.scopeWaterGridLock = s.scopeWaterGrid * 0.25f;
             s.chunks = 100;
             s.drawCount = 10;
             s.pendingLoad = load;
@@ -126,6 +134,10 @@ int main()
         require(benchmark.report().peakPendingLoad == 90 && benchmark.report().peakPendingGen == 8 &&
                     benchmark.report().peakPendingMesh == 7 && benchmark.report().peakPendingLight == 8,
                 "run #1 reports its own queue peaks");
+        require(benchmark.report().waterGridFrames == 1 &&
+                    std::abs(benchmark.report().waterGridMs[0] - 0.091f) < 1e-6f &&
+                    std::abs(benchmark.report().waterGridLockMs[0] - 0.02275f) < 1e-6f,
+                "collection and nested lock timings are independently reported");
 
         // Run #2: far lower peaks - none of run #1's values may survive.
         runToCompletion();
@@ -134,6 +146,9 @@ int main()
         require(benchmark.report().peakPendingLoad == 11 && benchmark.report().peakPendingGen == 1 &&
                     benchmark.report().peakPendingMesh == 2 && benchmark.report().peakPendingLight == 2,
                 "run #2 resets every queue peak");
+        require(benchmark.report().waterGridFrames == 1 &&
+                    std::abs(benchmark.report().waterGridMs[2] - 0.012f) < 1e-6f,
+                "water timing samples reset between runs");
 
         // cancel() -> requestStart(): an abandoned run must not leak either.
         runToCompletion();
@@ -150,7 +165,17 @@ int main()
         // samples, active-step stats describe one growth operation, and the
         // frame contribution averages over EVERY measured frame.
         {
-            auto sampleGrow = [&benchmark](float poolGrow) {
+            // Mirror the host's maintenance dispatch for every synthetic frame
+            // so the streaming-window invariant also holds in assertion builds.
+            StreamingMaintenanceStats maintenance{};
+            auto sampleFrame = [&](const BenchmarkFrameSample &s) {
+                if (benchmark.consumeStreamingWindowStart())
+                    benchmark.beginStreamingMeasurement(maintenance);
+                ++maintenance.zeroWork;
+                benchmark.sampleFrame(s);
+                benchmark.sampleStreamingStats(maintenance);
+            };
+            auto sampleGrow = [&sampleFrame](float poolGrow) {
                 BenchmarkFrameSample s{};
                 s.frameMs = 16.f;
                 s.scopeStreaming = s.scopeAcquire = s.scopeRecord = s.scopeImGui = 1.f;
@@ -158,7 +183,7 @@ int main()
                 s.scopePoolGrow = poolGrow;
                 s.chunks = 1;
                 s.drawCount = 1;
-                benchmark.sampleFrame(s);
+                sampleFrame(s);
             };
             auto runBenchmark = [&benchmark, &camera]() {
                 benchmark.config().warmupSec = 0.f;
@@ -184,6 +209,24 @@ int main()
             require(benchmark.formatReportText().find("PoolGrow") != std::string::npos,
                     "report surfaces the PoolGrow line when growth happened");
 
+            runBenchmark();
+            sampleGrow(0.f);
+            benchmark.tick(.75, camera);
+            sampleFrame({.frameMs = 60.f, .chunks = 2, .pendingMesh = 1});
+            benchmark.tick(.5, camera);
+            sampleGrow(0.f); // only now can the quiet second begin again
+            benchmark.tick(1.1, camera);
+            sampleGrow(0.f);
+            benchmark.sampleIndirectCommands(123);
+            sampleFrame({.frameMs = 30.f, .chunks = 3, .pendingGen = 4, .lodJobs = 2, .lodMs = 3.f});
+            benchmark.tick(6., camera);
+            const auto &windows = benchmark.report();
+            require(windows.loading.frames == 3 && windows.settled.frames == 2 &&
+                        windows.settled.peakIndirect == 123 && windows.settled.peakGen == 4 &&
+                        windows.settled.lod.count == 2 && windows.settled.lod.totalMs == 3. &&
+                        windows.settled.p95Ms == 16.f && windows.loading.peakMesh == 1,
+                    "quiet interval resets on backlog; later spikes stay in settled tail");
+
             // A run with zero growth reports no steps and no PoolGrow line —
             // all-zero averages must not masquerade as measurements.
             runBenchmark();
@@ -205,6 +248,7 @@ int main()
                 benchmark.config().viewDistanceSwitch = 256;
                 benchmark.requestStart();
                 benchmark.onWorldReady(glm::vec3(0.f));
+                sampleGrow(0.f);
                 benchmark.tick(1.3, camera); // 26% of measurement: past the switch point
                 int target = 0;
                 require(benchmark.consumeViewDistanceSwitch(target),
@@ -216,6 +260,10 @@ int main()
                 sampleGrow(0.f);
                 benchmark.tick(4.f, camera);
                 const BenchmarkReport &r = benchmark.report();
+                require(r.beforeSwitch.frames == 1 && r.loading.frames == 1 && !r.settled.frames,
+                        "switch partitions frame samples and clears previous run");
+                require(benchmark.formatReportText().find("settled candidate frames=0 unavailable") != std::string::npos,
+                        "no fabricated settled measurements");
                 require(r.viewDistanceSwitch == 256, "report records actually applied switch");
                 require(r.poolGrowSteps == 0, "downward switch causes no pool growth");
                 const std::string text = benchmark.formatReportText();

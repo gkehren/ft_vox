@@ -141,6 +141,7 @@ add_custom_command(
 add_custom_target(ft_vox_frame_ubo_glsl DEPENDS ${FT_VOX_FRAME_UBO_GLSL})
 
 option(FT_VOX_FIXED_PCF_EXPERIMENT "Compare straight-line receiver PCF for 4/8/12 taps" OFF)
+option(FT_VOX_SSAO_GATHER_EXPERIMENT "Use an AO texture gather in bilateral SSAO upsampling" OFF)
 
 function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     set(GLSL_PATH ${FT_VOX_SHADER_SRC_DIR}/${GLSL_NAME})
@@ -149,6 +150,12 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     if(FT_VOX_FIXED_PCF_EXPERIMENT AND STAGE STREQUAL "frag")
         list(APPEND SHADER_DEFINES -DFT_VOX_FIXED_PCF_EXPERIMENT=1)
     endif()
+    if(FT_VOX_SSAO_GATHER_EXPERIMENT AND GLSL_NAME STREQUAL "ssaoUpsample.frag.glsl")
+        list(APPEND SHADER_DEFINES -DFT_VOX_SSAO_GATHER_EXPERIMENT=1)
+    endif()
+    if(GLSL_NAME STREQUAL "composite.frag.glsl")
+        set(POST_LOOK_DEP ${FT_VOX_SHADER_SRC_DIR}/post_look.inc.glsl)
+    endif()
     if(GLSLC)
         add_custom_command(
             OUTPUT ${SPV_PATH}
@@ -156,7 +163,9 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
+                ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
+                ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl
@@ -180,7 +189,9 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
+                ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
+                ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl

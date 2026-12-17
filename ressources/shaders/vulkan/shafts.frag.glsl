@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "frame_ubo.inc.glsl"
+#include "weather.inc.glsl"
 #include "depth.inc.glsl"
 #include "csm.inc.glsl"
 
@@ -47,6 +48,7 @@ void main()
         scatter += throughput * opacity * csmSamplePointLit(p, -ray.z * t);
         throughput *= 1.0 - opacity;
     }
+    scatter *= cloudSunlight(frame.viewPos.xyz + direction * (0.5 * path));
     vec3 tint = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.52, 0.23), frame.skyParams.z);
     outColor = vec4(tint * scatter * phase * pc.budget.y * pc.budget.z, path);
 }

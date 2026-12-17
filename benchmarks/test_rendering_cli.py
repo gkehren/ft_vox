@@ -18,13 +18,16 @@ class CliTests(unittest.TestCase):
         self.assertIn("--rendering-baseline", result.stdout)
 
     def test_conflicts(self):
-        cases = ["--ultrawide", "--reverse-presets", "--no-png"]
+        cases = ["--no-bloom", "--ultrawide", "--reverse-presets", "--no-png"]
         cases += ["--rendering-baseline " + opt for opt in (
             "--audit-1440 --ultrawide", "--strict", "--smoke", "--water-audit", "--capture-pan",
             "--update-references", "--refs build/none", "--camera-mode adaptive",
             "--scene invalid", "--out --strict", "--scene", "--worldgen-exploration")]
         cases += ["--rendering-baseline --worldgen-" + opt for opt in
                   "baseline ecology hydrology geology vegetation landmarks underground".split()]
+        cases += ["--scene integration_motion " + opt for opt in (
+            "--update-references", "--rendering-baseline", "--scene forest", "--water-audit",
+            "--capture-pan", "--strict", "--audit-1440", "refs out")]
         for case in cases:
             with self.subTest(case=case):
                 result = subprocess.run([self.exe, *case.split()], text=True, capture_output=True)

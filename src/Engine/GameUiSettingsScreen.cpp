@@ -112,7 +112,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	if (screen == Screen::Controls)
 	{
 		text("Controls", {PageTitle});
-		button(Back, "Back to settings", true, Quiet);
+		button(Back, m_screens.contains(Screen::Settings) ? "Back to settings" : "Back to game menu", true, Quiet);
 		m_controlsRows = {"WASD  Move", "Mouse  Look", "Space  Jump or swim up",
 			"Shift  Sprint or swim down", "Left / right click  Break / place block",
 			"Mouse wheel  Cycle hotbar"};

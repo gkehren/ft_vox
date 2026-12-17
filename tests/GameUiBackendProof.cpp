@@ -510,9 +510,13 @@ struct GameUiBackendProbe
 		present();
 		CHECK(sample.screens().top() == Screen::MainMenu, "Back restores the previous screen");
 
-		constexpr auto format = VK_FORMAT_R8G8B8A8_SRGB;
-		engine.worldRenderer->resizeOutput(extent, format, kColorSpace);
-		sample.renderer().setOutput(format, kColorSpace);
+		// This navigation proof alternates offscreen captures and real presents.
+		// Match the live attachment; the separate output-format proof covers
+		// forced sRGB/UNORM. Reusing an sRGB pipeline on UNORM is invalid.
+		const auto format = engine.swapchain->getImageFormat();
+		const auto colorSpace = engine.swapchain->getColorSpace();
+		engine.worldRenderer->resizeOutput(extent, format, colorSpace);
+		sample.renderer().setOutput(format, colorSpace);
 		Readback target{device};
 		const auto allocator = device.getAllocator();
 		target.output = createImage2D(allocator, device.getDevice(), extent.width, extent.height,
@@ -534,7 +538,7 @@ struct GameUiBackendProbe
 			resize(int(dimensions.width), int(dimensions.height));
 			engine.handleEvents();
 			sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, scale});
-			engine.worldRenderer->resizeOutput(dimensions, format, kColorSpace);
+			engine.worldRenderer->resizeOutput(dimensions, format, colorSpace);
 			engine.syncUiInput();
 			sample.prepare(engine.window, 0, dimensions, {}, engine.worldRenderer->getTextureManager(),
 				engine.m_atlasVersion);
@@ -549,7 +553,7 @@ struct GameUiBackendProbe
 			resize(int(extent.width), int(extent.height));
 			engine.handleEvents();
 			sample.m_scale.setPolicy({gameui::ScaleMode::Auto, 1.f});
-			engine.worldRenderer->resizeOutput(extent, format, kColorSpace);
+			engine.worldRenderer->resizeOutput(extent, format, colorSpace);
 		};
 		constexpr std::string_view catalogLimitNotice = "Showing up to 64 worlds from the first 512 entries.";
 		const auto verifyLayouts = [&](bool checkCatalogLimit = false) {
@@ -710,7 +714,8 @@ struct GameUiBackendProbe
 		verifyLayouts();
 		shot("worlds-empty.png");
 		CHECK(sample.m_worldCatalog.state == gameui::WorldCatalog::State::Ready &&
-			sample.m_worldCatalog.names.empty() && !control("Open world").enabled && control("Create world").enabled,
+			sample.m_worldCatalog.names.empty() && control("Create world").enabled &&
+			std::ranges::none_of(sample.m_widgets.widgets(), [](const auto &w) { return w.label == "Open world"; }),
 			"empty catalog can create or refresh while Open is unavailable");
 		using CatalogState = gameui::WorldCatalog::State;
 		const auto invalidRoot = out / "saves-is-a-file";
@@ -936,6 +941,16 @@ struct GameUiBackendProbe
 		CHECK(!engine.nativePause() && engine.mouseCaptured, "Resume releases native suspension and restores capture");
 		sample.openPause();
 		shot("pause.png");
+		clickControl("Controls");
+		engine.handleEvents();
+		present();
+		CHECK(sample.screens().top() == Screen::Controls && control("Back to game menu").enabled,
+			"Pause opens the native controls reference directly");
+		tap(SDLK_ESCAPE);
+		engine.handleEvents();
+		present();
+		CHECK(sample.screens().top() == Screen::Pause && sample.screens().focus() == control("Controls").id,
+			"closing the reference restores the initiating control on Pause");
 		clickControl("Save and return to menu");
 		engine.handleEvents();
 		verifyLayouts();
@@ -1141,6 +1156,16 @@ struct GameUiBackendProbe
 			pressControl(confirmLabel);
 		};
 		engine.running = true;
+		sample.resetScreens(Screen::Pause);
+		sample.setSessionContext(false, false, false);
+		present();
+		pressControl("Exit to desktop");
+		present();
+		CHECK(sample.screens().top() == Screen::ConfirmExit &&
+			sample.m_sessionPage.detail.text.find("temporary world will be discarded") != std::string_view::npos &&
+			sample.screens().focus() == control("Cancel").id,
+			"a temporary solo session warns of discarded progress with Cancel focused");
+		pressKey(SDLK_ESCAPE);
 		for (bool hosted : {false, true})
 		{
 			sample.resetScreens(Screen::Pause);

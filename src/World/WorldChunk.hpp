@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Chunk/DrainageSamples.hpp>
+
 // =============================================================================
 // WorldChunk — the AUTHORITATIVE, CPU-only chunk record (issue #206, Epic #204
 // Phase B). Owns everything gameplay and persistence need from a chunk:
@@ -218,6 +220,7 @@ public:
 	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> biomeGrassColors{};
 	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> biomeFoliageColors{};
 	std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> biomeTypes{};
+	DrainageSamples drainageSamples{};
 	std::array<int, CHUNK_SIZE * CHUNK_SIZE> heightMap{};
 
 	/// Canonical flat voxel index (y-major). Shared by every consumer so the

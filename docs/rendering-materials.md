@@ -271,3 +271,15 @@ review, passing at +9.6 % against the 10 % bound. Three of the four ultrawide
 tiers pass; the fourth crosses by 3.5 % on the noisiest cell of the session. The
 cost is bandwidth — 16 bytes per pixel per frame — so it scales with resolution
 and no shader change removes it. Only the half-resolution follow-up does.
+
+### Atlas reload budget
+
+Terrain albedo tiles normalize to the largest selected first frame, rounded
+up to a power of two. Reload rejects a normalized tile above 512×512 (or the
+device's lower limit), or more than 128 MiB of accumulated decoded albedo
+pixels, including animation strips. An oversized replacement does not replace
+the live atlas. For 107 layers at the cap, nominal base and mapped mip
+payloads are 107 and 142.67 MiB. Upload builds one scratch layer chain at a
+time rather than another 142.67 MiB CPU vector. These are payload estimates,
+not RSS or device heap measurements; decoded images, companions, mip scratch,
+allocator overhead, and the previous live atlas can add to peak usage.
