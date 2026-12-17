@@ -2,6 +2,7 @@
   "schema_version": 2,
   "source": "docs/worldgen-v4-baseline.md#4-target-ranges-for-world-generation-v4",
   "notes": [
+    "WG-J2 (#376): proposed retention of the v4 land-rich identity, pending explicit sign-off; see docs/worldgen-land-profile.md. Existing approvals cover regression bands only.",
     "Executable form of the Epic #338 v4 numeric contract (Phase J, issue #348; review hardening).",
     "Three concepts stay separate and must never be conflated: `original` (the Phase A section 4 objective), `measured_at_closure` (the value recorded when v4 closed) and the entry's own `min`/`max` (the temporary non-regression band).",
     "For `role: target` entries (see the guard exception below), a measurement inside `original` passes as PASS_ORIGINAL_TARGET, so an improvement back towards the agreed objective can never fail the gate. Outside `original` but inside the accepted band it passes as PASS_DOCUMENTED_DEVIATION. Outside both bands it fails. A documented band must touch `original` (closed intervals): a gap between the band and the objective would reject the intermediate improvement that closes it, so it is a document error instead.",
