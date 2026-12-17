@@ -77,7 +77,13 @@ struct ChunkGenerationTarget
 struct TerrainGenerationProfile
 {
   double noise2DMs{0.0};
-  double aquiferNoiseMs{0.0};
+  double aquiferNoiseMs{0.0}; // Includes caveLakeMs for historical comparisons.
+  double caveLakeMs{0.0};
+  // Optional parity audit. Never substitute grid values into the generator.
+  bool auditLakeDensity{false};
+  uint64_t lakeCaveChecks{0}, lakeRavineChecks{0};
+  uint64_t lakeScalarOnly{0}, lakeBitMismatches{0};
+  int lakeCaveSimd{0}, lakeRavineSimd{0};
   double erosionMs{0.0};
   double base3DNoiseMs{0.0};
   double spaghettiNoiseMs{0.0};
@@ -599,7 +605,8 @@ private:
   // =============================================
 
   // Core terrain generation
-  void prepareCaveLakes(int chunkX, int chunkZ);
+  template<bool Audit>
+  void prepareCaveLakes(int chunkX, int chunkZ, int yMin, int ySize);
   void generateChunkBatch(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
   void generateChunkBorders(const ChunkGenerationTarget &chunkData, int chunkX, int chunkZ);
 

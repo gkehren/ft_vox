@@ -4,6 +4,7 @@
 #include <Chunk/StreamHelpers.hpp>
 #include <Block/BlockTraits.hpp>
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -1736,8 +1737,14 @@ BiomeType TerrainGenerator::evaluateBiomeAt(const TerrainColumnBuffers &b, int i
   return worldgen::lowland(t, wet, erosion, flora, b.weirdness[i], h, SEA_LEVEL);
 }
 
-void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
+template<bool Audit>
+void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ, int yMin, int ySize)
 {
+  if constexpr (Audit)
+  {
+    m_activeProfile->lakeCaveSimd = int(m_caveNoise->GetSIMDLevel());
+    m_activeProfile->lakeRavineSimd = int(m_ravineNoise->GetSIMDLevel());
+  }
   // Two independently offset layers of closed basins. One block for the
   // border replicas plus one for their rock lining. Each basin has a
   // single level and tapers toward its shore. Only carve into supported cave floors.
@@ -1800,10 +1807,37 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
         // Test the natural floor before adding any artificial lining so a
         // large open chamber cannot acquire a suspended disk of water.
         const auto openAt = [&](int y) {
+          // Count only probes actually requested by the lazy carve predicate.
+          // GenUniformGrid3D adds local indices *before* converting to float.
+          // Exclude coordinates beyond exact integer float range, including
+          // those which cross that boundary after adding the noise offset.
+          const auto probe = [&](float scalar, const float *grid, bool cave) {
+            if constexpr (Audit)
+            {
+              constexpr int exact = 1 << 24;
+              const auto safe = [&](int origin, int pos) {
+                return origin >= -exact && pos <= exact - int(NOISE_OFFSET);
+              };
+              if (x < 0 || x >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE ||
+                  y < yMin || y >= yMin + ySize ||
+                  !safe(chunkX, worldX) || !safe(chunkZ, worldZ))
+                ++m_activeProfile->lakeScalarOnly;
+              else
+              {
+                const int index = (z * ySize + y - yMin) * CHUNK_SIZE + x;
+                ++(cave ? m_activeProfile->lakeCaveChecks : m_activeProfile->lakeRavineChecks);
+                if (std::bit_cast<uint32_t>(scalar) != std::bit_cast<uint32_t>(grid[index]))
+                  ++m_activeProfile->lakeBitMismatches;
+              }
+            }
+            return scalar;
+          };
           return shouldCarveUnderground(
               y, colHeight,
-              [&]() { return m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000); },
-              [&]() { return m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000); },
+              [&]() { return probe(m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000),
+                                   s_genBuffers.cave.data(), true); },
+              [&]() { return probe(m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000),
+                                   s_genBuffers.ravine.data(), false); },
               true, getRegion,
               [&](const float *field) { return coarseCol.sample(field, y); });
         };
@@ -2035,10 +2069,16 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   }
 
   const auto lakesStart = m_activeProfile ? Clock::now() : Clock::time_point{};
-  prepareCaveLakes(chunkX, chunkZ);
+  if (m_activeProfile && m_activeProfile->auditLakeDensity)
+    prepareCaveLakes<true>(chunkX, chunkZ, caveYMin, caveYSize);
+  else
+    prepareCaveLakes<false>(chunkX, chunkZ, caveYMin, caveYSize);
   if (m_activeProfile)
-    m_activeProfile->aquiferNoiseMs +=
-        std::chrono::duration<double, std::milli>(Clock::now() - lakesStart).count();
+  {
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - lakesStart).count();
+    m_activeProfile->aquiferNoiseMs += ms;
+    m_activeProfile->caveLakeMs += ms;
+  }
 
   // Pass 2: Generate voxel columns
   const auto voxelFillStart =
