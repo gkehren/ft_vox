@@ -65,6 +65,49 @@ def _write_case(directory: Path, width: int, height: int, step: int,
 
 
 class WorldgenGeographyTests(unittest.TestCase):
+    def test_extent_prefers_area_not_length_or_widest_component(self):
+        # Five-cell strip wins over a disconnected 2x2 square; no diagonal join.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            _write_case(directory, 7, 3, 64, lambda x, z:
+                        (0 if (z == 0 and x < 5) or (x >= 5 and z > 0) else 1, 0))
+            result = geo.measure(directory)
+            self.assertEqual(result["land_extent"],
+                             {"width_km": 0.064, "samples": 5, "edge": True})
+            self.assertEqual(result["sea_extent"]["width_km"], 0.128)
+
+    def test_extent_holes_and_absence(self):
+        ring = {(x, z) for x in range(1, 4) for z in range(1, 4)} - {(2, 2)}
+        self.assertEqual(geo.largest_extent(list(geo._regions(ring, 5, 5)), 100),
+                         {"width_km": 0.1, "samples": 8, "edge": False})
+        self.assertIsNone(geo.largest_extent([], 64))
+
+    def test_macro_summary_separates_absent_and_extra(self):
+        from worldgen_analyzer import PROTOCOL_WINDOWS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for spec in PROTOCOL_WINDOWS:
+                if spec["preset"] != "macro":
+                    continue
+                directory = root / spec["id"]
+                half = spec["size"] // 2 * spec["step"]
+                _write_case(directory, spec["size"], spec["size"], spec["step"],
+                            lambda x, z: (0, 0), seed=spec["seed"],
+                            min_x=spec["center"][0]-half, min_z=spec["center"][1]-half)
+                path = directory / "report.json"
+                report = json.loads(path.read_text())
+                report["generator_version"] = 11
+                report["window"]["preset"] = "macro"
+                path.write_text(json.dumps(report))
+            groups = geo.macro_summary(root)["cohorts"]
+            self.assertEqual(groups["fixed"]["land_extent"]["at_least_target"], 5)
+            self.assertEqual(groups["held_out"]["sea_extent"]["total"], 3)
+            self.assertIsNone(groups["fixed_extra"]["sea_extent"]["median_present_km"])
+            report["window"]["world_min_x"] += 1
+            path.write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                geo.macro_summary(root)
+
     def test_four_connectivity_and_island_classification(self):
         # 12x12 grid, step=1000m (1 sample = 1.0 km^2):
         # - Edge-touching land block at x=0..1, z=0..4 (10 samples, boundary -> not an island)
