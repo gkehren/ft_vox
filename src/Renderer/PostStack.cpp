@@ -968,7 +968,8 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		FxaaPC fpc{};
 		fpc.p0 = glm::vec4(1.f / static_cast<float>(extent.width),
 						   1.f / static_cast<float>(extent.height),
-								   m_swapchainRequiresSrgbEncode && !linearUiTarget ? 0.0f : 1.0f, 0.f);
+								   m_swapchainRequiresSrgbEncode && !linearUiTarget ? 0.0f : 1.0f,
+								   settings.fxaaLegacyKernel ? 1.f : 0.f);
 		fsDraw(cmd, linearUiTarget ? m_fxaaUiPipe : m_fxaaPipe, m_postLayout1, m_setFxaa, swapchainView, extent,
 			   &fpc, sizeof(fpc));
 		if (profiler)

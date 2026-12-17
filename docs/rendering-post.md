@@ -14,15 +14,22 @@ from 60 to 24 frames per second.
 2. Apply diffuse-only AO, tagged opaque air, bloom, foreground cloud
    transmission, shafts and submerged camera transport in composite.
    Attenuate bloom by remaining air visibility at the receiving pixel.
-   This is approximate near depth edges. It avoids an extra full-size HDR
-   intermediate, but a bright background can still halo over a silhouette.
+   Opaque pixels evaluate air in composite; water carries the haze already
+   evaluated in the water pass in the existing HDR surface tag. Only the
+   added halo uses that factor, not water's already transported radiance.
+   This remains a receiver-side approximation (bloom can spread across a
+   foreground silhouette), but there is no policy discontinuity simply
+   because terrain and water at the same depth have different tags.
 3. Multiply by the exact manual value or the adapted multiplier. All tiers
    start at 1.25 manual, neutral creative gamma, 1.03 contrast and 1.02
-   saturation. Preserve the fitted ACES midtones. Between exposed peaks
-   of 1 and 3, smoothly introduce up to 65% common RGB scaling to the
-   film curve's peak. This retains more emitter color than per-channel
-   clipping while allowing some desaturation. Neutrals keep the same curve.
-   Apply the creative grade once, then vignette and fixed display-space grain.
+   saturation. Use the fitted ACES channels to establish a nondecreasing
+   Rec.709 luminance. Between exposed peaks of 1 and 3, smoothly introduce
+   up to 65% chroma from the exposed hue scaled to that same luminance.
+   Creative gamma follows luminance on this path. After grading, vignette and
+   fixed display-space grain, the ACES output moves toward neutral at constant
+   luminance until it fits the display gamut. A brighter warm or cool color
+   at fixed hue no longer becomes darker across the shoulder. Neutrals retain
+   their existing curve and Reinhard keeps its existing mapping and grade.
 4. FXAA uses encoded LDR. Decode before a hardware sRGB write or linear UI
    composition. Direct UNORM output keeps the encoded result. With AA off,
    composite targets the destination directly. SSAO and atmosphere diagnostics
@@ -76,12 +83,19 @@ monotonic adaptation, time subdivision, pause and reseeding.
   exponential EV adaptation with dt capped at 100 ms. Readback is confined
   to tests and requested diagnostics.
 
-The camera pans 0.035 degrees per frame at High, fixed exposure, grain off,
-with animation advancing at 60 Hz. Returning to the first pose and time
-must reproduce its pixels exactly. RMS measures the second temporal
-difference of 8-bit luma. Mean absolute horizontal difference tracks
-detail loss. Both include real motion and contrast changes. Lower RMS
-alone cannot distinguish blur from stability.
+The archived comparisons below predate the review fixes and compare the old
+and new pipelines together, so they do not isolate FXAA. The new matched
+capture runs the same executable twice with only the FXAA kernel switched.
+It pins High settings, exact manual exposure, grain off, 0.035° yaw per
+frame and animation at 60 Hz. The shore camera also strafes 0.024 blocks per
+frame, so the waterline test is not only rotation. A return to the first pose
+and timestamp must reproduce its pixels exactly. Both runs write a capture
+manifest with revision, build/device/packing, dimensions, locked settings and
+seed/pose data. The comparison rejects an incompatible pair before emitting
+results. Read the full-frame and feature-region temporal second difference
+together with horizontal detail loss: even for the isolated kernel, lower RMS
+can still mean blur instead of better reconstruction. Review thin leaves and
+shore edges in motion before selecting the look.
 
 | Scene | RMS before / after | Horizontal detail before / after |
 |---|---:|---:|
@@ -139,23 +153,40 @@ No Linux or MoltenVK measurements were taken.
 
 ## Reproduction
 
-Run from the project root. For the motion control, build the previous
-renderer with the new capture function and dispatch in the test harness.
-Keep the same device, asset pack and dimensions. Run the following on the
-candidate and use a separate output directory for each timing variant.
+Run from the project root. Build both motion captures and the semantic check
+from the same clean candidate commit, using the same Vulkan device and pack.
+These commands do not overwrite existing images or checked-in references.
 
 ~~~powershell
 $exe = "build/tests/Release/ft_vox_visual_tests.exe"
-& $exe --scene post_motion --out build/post-after
-python benchmarks/post_motion.py build/post-before build/post-after
-& $exe --strict --out build/post-verified
+& $exe --scene post_review
+& $exe --scene post_motion --legacy-fxaa-kernel --out build/post-legacy
+& $exe --scene post_motion --out build/post-revised
+python benchmarks/post_motion.py build/post-legacy build/post-revised
 $env:FT_VOX_VALIDATION = 0
-& $exe --rendering-baseline --scene forest --scene water_shore --scene cave_emissive --scene sunset_open --out build/post-1080
+& $exe --rendering-baseline --scene forest --scene water_shore --scene cave_emissive --scene sunset_open --no-png --out build/post-1080
 ~~~
 
-Repeat with --no-bloom for the off control. Use --audit-1440 --no-png
-or --ultrawide --no-png for the larger dimensions. Check each partial
-pair with benchmarks/check_rendering.py, disclosing local build provenance
-and the preset grade or disabled bloom difference. The 1080p measurement
-was repeated to avoid concurrent capture work and match PNG settings.
-No synchronous readback or benchmark switches enter the game path.
+Run the semantic `post_review` first: it verifies monotone emissive gain
+through the production composite and matches the water/opaque haze term and
+visible bloom on a coplanar fixture. An 8-frame smoke on one scene can add
+`--post-scene aa_silhouette --post-frames 8` identically to both A/B captures.
+Preserve the short automatic replay from the revised capture, then also
+walk from daylight into a deep cave and out again on the same saved route to
+check exposure recovery and stability in game. The archived replay is not
+evidence of that transition.
+
+Repeat timing with `--no-bloom` for the off control. Use `--audit-1440 --no-png`
+or `--ultrawide --no-png` for larger dimensions (use `--no-png` at 1080p too).
+Run matched baseline / corrected pairs alternately (A/B, B/A, A/B) from clean
+identified commits, no concurrent captures, matching driver, device power,
+quality order, scene and warmup. Keep Post p50/p95/p99 and GPU Frame tails
+separate. Prioritize Low `sunset_open` at 1080p, High `forest` and
+`water_shore` at 1440p, and High ship vs bloom-off at ultrawide. Archive all
+runs; only interpret repeatable deltas, and include streaming/presented-game
+tails in #358. No synchronous readback or benchmark switch enters the game path.
+
+The checked-in gallery, timing CSV and references record the earlier phase H
+revision, not the corrected shoulder/halo. Regenerate native comparatives and
+measurements before treating them as proof, then run `--strict` against the
+reviewed golden assets. Do not populate those results from software Vulkan.

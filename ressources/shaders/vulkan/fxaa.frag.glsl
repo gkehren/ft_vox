@@ -60,7 +60,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 0, binding = 0) uniform sampler2D ldrBuffer;
 
 layout(push_constant) uniform PC {
-    vec4 p0; // xy = 1/frameSize, z = decodeSrgbOut (1.0 = hardware-sRGB swapchain), w unused
+    vec4 p0; // xy = 1/frameSize, z = decodeSrgbOut (1.0 = hardware-sRGB swapchain), w legacy-kernel A/B flag
 } pc;
 
 #include "colorspace.inc.glsl"
@@ -265,12 +265,16 @@ void main()
 
         result = sampleLdr(posM);
 
-        // Dampen direction flips on ambiguous spans with a symmetric
-        // cross. Reuse the four original taps, keeping flat texels and
-        // straight edges on the reference path.
-        vec3 crossMean = (rgbN + rgbS + rgbE + rgbW) * 0.25;
-        float weight = 0.38 * smoothstep(0.15, 0.95, activity);
-        result = mix(result, crossMean, weight);
+        // A/B witness only: the app supplies zero (the revised kernel).
+        if (pc.p0.w < 0.5)
+        {
+            // Dampen direction flips on ambiguous spans with a symmetric
+            // cross. Reuse the four original taps, keeping flat texels and
+            // straight edges on the reference path.
+            vec3 crossMean = (rgbN + rgbS + rgbE + rgbW) * 0.25;
+            float weight = 0.38 * smoothstep(0.15, 0.95, activity);
+            result = mix(result, crossMean, weight);
+        }
     }
 
     // Output transfer: for a hardware-sRGB swapchain the blend result is

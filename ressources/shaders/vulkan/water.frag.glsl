@@ -492,7 +492,7 @@ void main()
         vec3 floorWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * floorView;
         float floorDepth = vFragPos.y - floorWorld.y;
         float up = floorFacing(sceneDepth, pixel, bgRaw);
-        float reach = fract(texelFetch(sceneColor, pixel, 0).a) * (512.0 / 255.0);
+        float reach = unpackSurfaceFactor(texelFetch(sceneColor, pixel, 0).a);
         if (floorDepth > 0.05 && floorDepth < 32.0 && up * reach > 0.0)
             caustics = sunCaustics(floorWorld, floorDepth, time, tier, up * reach * directVisibility);
     }
@@ -590,9 +590,11 @@ void main()
     // (frame.lightingParams.w); the underside test is then a pure early-out —
     // underside transport belongs to the camera-underwater composite either
     // way.
+    float airHaze = 0.0;
     if (!underside)
     {
         AtmosphereFog atmo = evaluateAtmosphereFog(vFragPos, skyReach);
+        airHaze = atmo.amount;
         color = applyAtmosphereFog(color, atmo);
     }
 
@@ -640,5 +642,5 @@ void main()
     // background, absorption, reflection and foam, so the pass writes opaque
     // (blending disabled in WaterPass). Depth write keeps the nearest visible
     // water surface and lets sky/SSAO/underwater paths see the surface.
-    outColor = vec4(color, kSurfaceNone);
+    outColor = vec4(color, packSurface(kSurfaceWater, airHaze));
 }

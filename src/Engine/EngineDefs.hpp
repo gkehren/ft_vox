@@ -264,6 +264,7 @@ struct PostProcessSettings
 	/// in a dedicated post pass, running on the tone-mapped sRGB-encoded LDR
 	/// image instead of the former in-composite linear-HDR approximation.
 	bool fxaaEnabled{true};
+	bool fxaaLegacyKernel{false}; // Harness A/B: same post chain, original FXAA taps only.
 	bool autoExposureEnabled{true};
 	/// Re-baselined for the single sRGB output transfer (issue #135): the old
 	/// double output gamma no longer brightens mid-tones, so exposure lifts.

@@ -143,6 +143,9 @@ add_custom_target(ft_vox_frame_ubo_glsl DEPENDS ${FT_VOX_FRAME_UBO_GLSL})
 function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     set(GLSL_PATH ${FT_VOX_SHADER_SRC_DIR}/${GLSL_NAME})
     set(SPV_PATH ${FT_VOX_SPV_OUT_DIR}/${SPV_NAME})
+    if(GLSL_NAME STREQUAL "composite.frag.glsl")
+        set(POST_LOOK_DEP ${FT_VOX_SHADER_SRC_DIR}/post_look.inc.glsl)
+    endif()
     if(GLSLC)
         add_custom_command(
             OUTPUT ${SPV_PATH}
@@ -150,7 +153,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
@@ -176,7 +179,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl

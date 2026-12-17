@@ -98,8 +98,9 @@ void WaterPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexIn
 	VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
 	depth.depthTestEnable = VK_TRUE;
 	// Single-composition water: the fragment outputs the fully
-	// composited surface color (refraction + absorption + reflection + foam)
-	// with alpha = 1, so blending is disabled and depth write is enabled.
+	// composited surface color (refraction + absorption + reflection + foam).
+	// Alpha carries the exact water tag and its air haze for post, not opacity.
+	// Blending is disabled and depth write is enabled.
 	// The depth write resolves the nearest visible water surface independent
 	// of draw order and lets the sky pass (LESS_OR_EQUAL depth test), SSAO,
 	// god-ray occlusion and the camera-underwater composite see the surface
