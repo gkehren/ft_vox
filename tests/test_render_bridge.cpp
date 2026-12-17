@@ -161,7 +161,24 @@ int main()
 		CHECK(replica.publishReplicaChunk({-1, 0, 0}, water), "publish replica water");
 		drainBridge(bridge);
 		CHECK(bridge.getChunk({-1, 0, 0}) != nullptr, "replica water attached");
-		CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0.f), "neutral multiplayer water");
+		const glm::vec3 eye{-8, 64, 0};
+		const auto neutral = atmosphere::environment(BIOME_PLAINS, 64);
+		CHECK(bridge.sampleWaterGrid(eye) == RenderWorldBridge::WaterGrid{}, "neutral multiplayer water");
+		CHECK(glm::length(bridge.sampleEnvironment(eye) - neutral) < 0.0001f,
+			  "material-only replica and missing neighbors use neutral air");
+
+		// A legacy column can contain a valid-looking biome ordinal and
+		// drainage bytes. Height zero must gate both consumers together.
+		auto *record = replica.getChunk({-1, 0, 0});
+		record->biomeTypes.fill(BIOME_FROZEN_OCEAN);
+		record->drainageSamples.fill({127, 0, true});
+		CHECK(bridge.sampleWaterGrid(eye) == RenderWorldBridge::WaterGrid{} &&
+			  glm::length(bridge.sampleEnvironment(eye) - neutral) < 0.0001f,
+			  "absent heights suppress stale ocean, ice, flow and basin metadata");
+		record->heightMap.fill(64);
+		CHECK(bridge.sampleWaterGrid(eye)[144] == glm::vec4(1, 0, -1, 1) &&
+			  glm::length(bridge.sampleEnvironment(eye) - atmosphere::environment(BIOME_FROZEN_OCEAN, 64)) < 0.0001f,
+			  "valid height activates both samples at the same negative coordinate");
 	}
 
 	// --- 2. Bridge attach: derived projection, single source of truth --------

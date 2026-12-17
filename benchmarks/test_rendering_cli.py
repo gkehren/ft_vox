@@ -25,6 +25,9 @@ class CliTests(unittest.TestCase):
             "--scene invalid", "--out --strict", "--scene", "--worldgen-exploration")]
         cases += ["--rendering-baseline --worldgen-" + opt for opt in
                   "baseline ecology hydrology geology vegetation landmarks underground".split()]
+        cases += ["--scene integration_motion " + opt for opt in (
+            "--update-references", "--rendering-baseline", "--scene forest", "--water-audit",
+            "--capture-pan", "--strict", "--audit-1440", "refs out")]
         for case in cases:
             with self.subTest(case=case):
                 result = subprocess.run([self.exe, *case.split()], text=True, capture_output=True)

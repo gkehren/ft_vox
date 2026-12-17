@@ -2,6 +2,8 @@
 
 Authoritative description of **how ft_vox draws frames today**: device setup, frame sync, the pass graph, shaders, lighting, materials, and post-processing.
 
+The [Rendering V2 integration report](rendering-integration.md) maps current presets to work limits, debug views, matched camera paths and timing evidence.
+
 For engine loop, streaming, and world generation, see [`engine-architecture.md`](engine-architecture.md).
 
 ---
@@ -217,7 +219,7 @@ after SSAO to tagged opaque terrain and entities. Water reads pre-air history
 and applies the same air model after optics. A submerged observer uses only
 the underwater composite.
 
-- Low/Medium use sky-only reflection; all tiers use depth-safe refraction. Quality is carried in the std140 `waterQuality` vector (steps, range, thickness, signed tier); the surface model in `waterSurfaceParams` (roughness, debug view: 0 off / 1 wave normal / 2 optical path / 3 Fresnel / 4 SSR confidence / 5-7 footprint checks / 8 current / 9 type / 10 foam / 11 medium — also exposed in the Graphics > Water panel and via `FT_VOX_WATER_DEBUG` in the audit). No additional images or vertex-format changes. See [issue #139 measurements](benchmarks/issue139-water/README.md).
+- Low/Medium use sky-only reflection; all tiers use depth-safe refraction. Quality is carried in the std140 `waterQuality` vector (steps, range, thickness, signed tier); the surface model in `waterSurfaceParams` (roughness, debug view: 0 off / 1 wave normal / 2 optical path / 3 Fresnel / 4 SSR confidence / 5-7 footprint checks / 8 current / 9 type / 10 foam / 11 medium — also exposed under Render Debug > Water view and via `FT_VOX_WATER_DEBUG` in the audit). No additional images or vertex-format changes. See [issue #139 measurements](benchmarks/issue139-water/README.md).
 
 ### SkyPass (`Renderer/SkyPass.*`)
 
@@ -294,7 +296,7 @@ The distance falloff is applied per sample before the side-local maximum, so far
   | Cinematic | on | 1.0 | 0.62 | 8 × 4 |
 
   GPU cost per enabled tier (RTX 4070 Ti, 1920×1080, `--seed 42 --quality <tier> --benchmark 30 --vsync off`, clean tree at the final commit; the `GpuPass::Ssao` interval covers SSAO + upsample; High/Cinematic include the #148 2048 shadow maps and #149's anisotropic atlas): **Medium 4×3 = 0.058 ms**, **High 6×4 = 0.088 ms**, **Cinematic 8×4 = 0.098 ms** (Post chain 0.176 / 0.229 / 0.249 ms respectively; raw reports are not committed — retention policy in `docs/benchmarks/README.md`). Temporal stability: the harness renders `noon_terrain` at two poses 0.125 units apart under SSAO on / SSAO off / isolated final-AO buffer; the isolated AO buffer must satisfy mean ≤ 20/255, p99 ≤ 40/255 and ≤ 1 % of pixels above 20/255 — measured **mean 1.300, p99 11.0, frac>20 0.03 %** — and the composited AO-on delta must stay within the SSAO-off parallax baseline (measured ratio 0.998).
-- **Debug views:** Graphics panel → Post-processing → **SSAO debug view** (Off / AO (final) / AO (raw) / Normals (view)); passed to composite as push constant `p4.w`. Debug output bypasses tonemap/grade but still applies the swapchain output-transfer contract (`linearToSrgb` on UNORM + SRGB_NONLINEAR). The selector resets to Off whenever SSAO is disabled; presets also reset it. The encoded normal is `gb = xy`, `a = z` (the z sign is stored, not reconstructed).
+- **Debug views:** Render Debug → **SSAO view** (Off / AO (final) / AO (raw) / Normals (view)); passed to composite as push constant `p4.w`. Debug output bypasses tonemap/grade but still applies the swapchain output-transfer contract (`linearToSrgb` on UNORM + SRGB_NONLINEAR). Render Debug owns the selector. Disabling SSAO gates the effective view to Off while preset changes preserve the stored selection. The encoded normal is `gb = xy`, `a = z` (the z sign is stored, not reconstructed).
 HDR RGBA16F -> 64x64 -> 16x16 -> 4x4 R32F log-luminance   luminance_downsample.frag.glsl
 4x4 -> 1x1 R32F (debug) + 16-byte state SSBO write         exposure_adapt.frag.glsl
 - **Metering — clipped log-average:** each downsample stage averages 16 spread taps of log2 luminance, every sample clipped to [−8, +8] EV so sun-disc/emissive pixels cannot dominate the mean. The HDR stage samples through the linear sampler (RGBA16F is always filterable); the smaller stages use nearest. `exposure_adapt` averages the 4×4 into the meter reading and derives `targetEv = clamp(log2(middleGrey) − meteredLogLum + compensationEv, minEv, maxEv)`, `exposure = 2^targetEv`.

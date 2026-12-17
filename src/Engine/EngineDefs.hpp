@@ -72,7 +72,8 @@ struct ShaderParameters
 	/// Wave-normal spread for the specular lobe / SSR blur (0.04 mirror … 0.35 choppy).
 	float waterRoughness = 0.12f;
 	/// Water surface diagnostics: 0 off, 1 wave normal, 2 optical distance,
-	/// 3 Fresnel, 4 SSR confidence (renders raw values through the water pass).
+	/// 3 Fresnel, 4 SSR confidence, 5/6 footprint taps, 7 rejection, 8 current,
+	/// 9 type, 10 foam, 11 medium. View 12 is the harness current witness.
 	float waterDebugView = 0.0f;
 
 	/// Shadow debug visualization (issue #137): 0 off, 1 cascade index color,
