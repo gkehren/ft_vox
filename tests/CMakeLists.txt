@@ -171,6 +171,8 @@ add_test(NAME Items COMMAND test_items)
 # (BUILD_TESTING): the guard is an acceptance gate and must not silently
 # disappear on a machine without an interpreter.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME SsaoSliceReference
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_ssao_reference.py)
 add_test(NAME CoreIncludeGuard
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_core_includes.py)
 
