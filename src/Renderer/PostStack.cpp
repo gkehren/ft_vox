@@ -458,7 +458,13 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	VkShaderModule godF = load("godRays.frag.spv");
 	VkShaderModule ssaoF = load("ssao.frag.spv");
 	VkShaderModule ssaoUpF = load("ssaoUpsample.frag.spv");
+#ifdef FT_VOX_POST_FINITE_TEST_SPV
+	VkShaderModule compF = m_injectNonFinitePost >= 0
+		? loadShaderModule(m_context->getDevice(), FT_VOX_POST_FINITE_TEST_SPV)
+		: load("composite.frag.spv");
+#else
 	VkShaderModule compF = load("composite.frag.spv");
+#endif
 	VkShaderModule fxaaF = load("fxaa.frag.spv");
 	VkShaderModule downF = load("luminance_downsample.frag.spv");
 	// exposure_adapt.frag writes SSBOs from the fragment stage: without
@@ -930,6 +936,10 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   ((m_swapchainRequiresSrgbEncode && !linearUiTarget) || aaEnabled) ? 1.0f : 0.0f,
 					   static_cast<float>(ssaoDebugView));
 	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
+#ifdef FT_VOX_POST_FINITE_TEST_SPV
+	if (m_injectNonFinitePost > 0)
+		cpc.p5.z = static_cast<float>(m_injectNonFinitePost);
+#endif
 	// Camera-underwater medium transport (issue #144): local surface height
 	// for the submersion blend, and the caustic quality tier from the preset
 	// (Low off / Medium submerged / High both sides / Cinematic finer).

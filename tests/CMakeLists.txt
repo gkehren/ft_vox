@@ -1431,13 +1431,27 @@ if(APPLE)
     target_link_libraries(test_post_resize PRIVATE
         "-framework Metal" "-framework Foundation" "-framework QuartzCore" "-framework IOKit" "-framework IOSurface")
 endif()
+# Build the probes outside the retail shader asset tree. Compile the same
+# composite source and includes; only the test executable selects the variant.
+function(add_post_finite_probe)
+    set(FT_VOX_SPV_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+    set(FT_VOX_SPV_FILES "")
+    ft_vox_compile_shader(frag composite.frag.glsl composite.finite-test.frag.spv -DFT_VOX_POST_FINITE_PROBE=1)
+    add_custom_target(ft_vox_post_finite_probe DEPENDS ${FT_VOX_SPV_FILES})
+    add_dependencies(ft_vox_post_finite_probe ft_vox_frame_ubo_glsl)
+    add_dependencies(test_post_resize ft_vox_post_finite_probe)
+    target_compile_definitions(test_post_resize PRIVATE
+        FT_VOX_POST_FINITE_TEST_SPV="${CMAKE_CURRENT_BINARY_DIR}/composite.finite-test.frag.spv")
+endfunction()
+add_post_finite_probe()
 add_dependencies(test_post_resize ft_vox_shaders)
 add_custom_command(TARGET test_post_resize POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:test_post_resize>/ressources/shaders/spv
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FT_VOX_SPV_FILES}
             $<TARGET_FILE_DIR:test_post_resize>/ressources/shaders/spv)
 add_test(NAME PostResizeFormats COMMAND test_post_resize)
-set_tests_properties(PostResizeFormats PROPERTIES
+add_test(NAME PostFiniteProbe COMMAND test_post_resize --finite-probe)
+set_tests_properties(PostResizeFormats PostFiniteProbe PROPERTIES
     ENVIRONMENT "FT_VOX_VALIDATION=1"
     SKIP_RETURN_CODE 77)
 endif() # FT_VOX_GRAPHICS (mob textures .. post resize)
