@@ -31,6 +31,11 @@ target_include_directories(test_physics PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_physics PRIVATE glm)
 add_test(NAME PlayerPhysics COMMAND test_physics)
 
+# WSI synchronization policy only; no Vulkan device required.
+add_executable(test_swapchain_image_fences test_swapchain_image_fences.cpp)
+target_include_directories(test_swapchain_image_fences PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME SwapchainImageFences COMMAND test_swapchain_image_fences)
+
 # Camera section clipping uses the same Vulkan clip-space math but no device.
 add_executable(test_opaque_section_cull test_opaque_section_cull.cpp)
 target_include_directories(test_opaque_section_cull PRIVATE ${CMAKE_SOURCE_DIR}/src)
