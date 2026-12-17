@@ -38,7 +38,13 @@ inline MaterialInfo infoFor(TextureType t)
 	if (blockIsFoliage(t))
 	{
 		m.flags |= FoliageWind;
-		m.windStrength = 0.14f;
+		// Stiff needles and dense crowns bend less than fine deciduous sprays.
+		switch (t)
+		{
+		case SPRUCE_LEAVES: case DARK_OAK_LEAVES: m.windStrength = 0.095f; break;
+		case BIRCH_LEAVES: case CHERRY_LEAVES: m.windStrength = 0.16f; break;
+		default: m.windStrength = 0.14f; break;
+		}
 	}
 	else if (blockShape(t) == BlockShape::Cross && t != SEAGRASS)
 	{

@@ -1005,7 +1005,7 @@ void testRoutingAndReplay()
 		const int i = drainageCell(x), j = drainageCell(z);
 		const float h = i == 0 && j == 0 ? 110.f : i == 1 && j == 0 ? 80.f :
 			i == 0 && j == 1 ? 95.f : 130.f;
-		return DrainageSample{h, 0.f};
+		return worldgen::DrainageSample{h, 0.f};
 	};
 	const auto pass = [](int x, int) { return x > 220 ? 160.f : 100.f; };
 	const auto route = Drainage(8123, 64, synthetic, pass).link(0,0);
@@ -1024,7 +1024,7 @@ void testRoutingAndReplay()
 			else if (i == 0 && j == -1) h = 110.f; // gentlest downhill (rank ~880)
 			else if (i == 0 && j == 1) h = 95.f;   // third valid downhill exit
 			else if (i == 1 && j == 1) h = 90.f;   // blocked by crossing diagonal against (1,0)
-			return DrainageSample{h, 0.f};
+			return worldgen::DrainageSample{h, 0.f};
 		};
 
 		// Case A: Both low (1,0) and gentle (0,-1) exceed threshold 35 -> adaptive probes third exit (0,1).

@@ -31,6 +31,25 @@ target_include_directories(test_physics PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_physics PRIVATE glm)
 add_test(NAME PlayerPhysics COMMAND test_physics)
 
+# Keep broad-phase foliage bounds conservative without a GPU dependency.
+add_executable(test_foliage_bounds test_foliage_bounds.cpp)
+target_include_directories(test_foliage_bounds PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_foliage_bounds PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_foliage_bounds PRIVATE glm)
+add_test(NAME FoliageBounds COMMAND test_foliage_bounds)
+
+# WSI synchronization policy only; no Vulkan device required.
+add_executable(test_swapchain_image_fences test_swapchain_image_fences.cpp)
+target_include_directories(test_swapchain_image_fences PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME SwapchainImageFences COMMAND test_swapchain_image_fences)
+
+# Camera section clipping uses the same Vulkan clip-space math but no device.
+add_executable(test_opaque_section_cull test_opaque_section_cull.cpp)
+target_include_directories(test_opaque_section_cull PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_opaque_section_cull PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_opaque_section_cull PRIVATE glm)
+add_test(NAME OpaqueSectionCull COMMAND test_opaque_section_cull)
+
 add_executable(test_game_ui_draw_list test_game_ui_draw_list.cpp)
 target_include_directories(test_game_ui_draw_list PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_game_ui_draw_list PRIVATE glm)
@@ -164,6 +183,12 @@ add_executable(test_items test_items.cpp)
 target_link_libraries(test_items PRIVATE ft_vox_core)
 add_test(NAME Items COMMAND test_items)
 
+# Dropped-item light anchor and explicit overrides, without Vulkan or SDL.
+add_executable(test_item_render_light test_item_render_light.cpp)
+target_include_directories(test_item_render_light PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_item_render_light PRIVATE glm)
+add_test(NAME ItemRenderLight COMMAND test_item_render_light)
+
 # Forbidden-include-chain guard (issue #205 acceptance criterion #3): the
 # CPU-only public headers must never transitively include Renderer/, Vulkan/,
 # Camera/, SDL3, ImGui, or the render-coupled / not-yet-migrated Chunk headers.
@@ -171,6 +196,8 @@ add_test(NAME Items COMMAND test_items)
 # (BUILD_TESTING): the guard is an acceptance gate and must not silently
 # disappear on a machine without an interpreter.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME SsaoSliceReference
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_ssao_reference.py)
 add_test(NAME CoreIncludeGuard
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_core_includes.py)
 
@@ -474,6 +501,10 @@ target_link_libraries(test_terrain PRIVATE
 )
 
 add_test(NAME TerrainGeneration COMMAND test_terrain)
+add_test(NAME WorldgenRasterConnectivity
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_raster.py
+            $<TARGET_FILE:test_terrain>)
+set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE)
 
 # ---------------------------------------------------------------------------
 # Worldgen Analyzer unit tests (issue #339, Epic #338 Phase A). CPU-only and
@@ -502,8 +533,13 @@ target_link_libraries(test_worldgen_analyzer PRIVATE
 )
 
 add_test(NAME WorldgenAnalyzer COMMAND test_worldgen_analyzer)
+add_test(NAME WorldgenLowlandSlope
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_lowland.py
+            $<TARGET_FILE:test_terrain>)
 add_test(NAME WorldgenComparator
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_comparator.py)
+add_test(NAME WorldgenPatchBounds
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_patch_bounds.py)
 add_test(NAME WorldgenGeography
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_geography.py)
 add_test(NAME WorldgenRelief
@@ -893,6 +929,9 @@ if(APPLE)
 endif()
 
 add_test(NAME MeshFaceKey COMMAND test_mesh_facekey)
+add_test(NAME MeshFaceKeyHashCorpus
+    COMMAND ${CMAKE_COMMAND} -DTEST_EXE=$<TARGET_FILE:test_mesh_facekey>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_mesh_hash_corpus.cmake)
 
 # ---------------------------------------------------------------------------
 # Mesh upload lifecycle (issue #104, review #114 items 25-28): staging-full
@@ -1719,7 +1758,7 @@ endif()
 # ---------------------------------------------------------------------------
 foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
-    test_gameplay test_player_sessions test_player_streaming test_actor_interactions test_items
+    test_gameplay test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs

@@ -14,6 +14,7 @@
 #include <Engine/Profiler.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/ShadowCascades.hpp>
+#include <Renderer/FoliageBounds.hpp>
 #include <Renderer/BiomeFog.hpp>
 #include <Renderer/MinecraftTextures.hpp>
 #include <Vulkan/VkCommands.hpp>
@@ -517,24 +518,19 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 		const float distSq = dx * dx + dz * dz;
 		updateEntityLightCacheIntent(*chunk, distSq);
 
-		if (chunk->getState() == ChunkState::MESHED && !chunk->isInTransit())
+		// Promotion and cache intent are local to this handle. Collect the
+		// post-promotion candidate while its distance is hot, but do not
+		// dispatch until every resident has received its intent update.
+		if (chunk->isInTransit())
+			continue;
+		auto state = chunk->getState();
+		if (state == ChunkState::MESHED && chunk->isLODMesh() && distSq < lodThreshSq)
 		{
-			if (chunk->isLODMesh() && distSq < lodThreshSq)
-			{
-				chunk->setState(ChunkState::GENERATED);
-			}
+			chunk->setState(ChunkState::GENERATED);
+			state = ChunkState::GENERATED;
 		}
-	}
-
-	for (Chunk *chunk : m_activeChunks)
-	{
-		if (chunk->getState() == ChunkState::GENERATED && !chunk->isInTransit() && !chunk->isReplicaRetiring())
-		{
-			const glm::vec3 p = chunk->getPosition();
-			const float dx = p.x - camOffsetX;
-			const float dz = p.z - camOffsetZ;
-			queue.push_back({chunk, dx * dx + dz * dz});
-		}
+		if (state == ChunkState::GENERATED && !chunk->isReplicaRetiring())
+			queue.push_back({chunk, distSq});
 	}
 
 	const int n = std::min(budget, static_cast<int>(queue.size()));
@@ -1236,7 +1232,8 @@ void RenderWorldBridge::updateVisibility(const Camera &camera, int windowWidth, 
 			p.y >= 0.f ? static_cast<float>(CHUNK_HEIGHT) : 0.f,
 			p.z >= 0.f ? static_cast<float>(CHUNK_SIZE) : 0.f
 		);
-		planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset);
+		planeOffsets[i] = p.w + glm::dot(planeNormals[i], optOffset) +
+		                  foliage::planeMargin(planeNormals[i]);
 	}
 
 	const glm::vec3 camPos = camera.getPosition();
@@ -1462,6 +1459,40 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const g
 	const auto c1 = lighting::lerpLocalVoxelLight(c01, c11, fy);
 
 	return lighting::lerpLocalVoxelLight(c0, c1, fz);
+}
+
+RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 &eye) const
+{
+	PROFILE_SCOPE("Water grid");
+	WaterGrid grid{};
+	const glm::ivec2 base(glm::floor(glm::vec2(eye.x, eye.z) / 8.f));
+	std::shared_lock lock(m_mutex, std::defer_lock);
+	{
+		PROFILE_SCOPE("Water grid lock");
+		lock.lock();
+	}
+	for (int z = 0; z < 17; ++z)
+		for (int x = 0; x < 17; ++x)
+		{
+			const glm::ivec2 p = (base + glm::ivec2(x - 8, z - 8)) * 8;
+			const int cx = floorDivChunk(p.x), cz = floorDivChunk(p.y);
+			const auto it = m_chunks.find({cx, 0, cz});
+			if (it == m_chunks.end() || !it->second || !it->second->isVoxelBackingReadable())
+				continue;
+			const auto &chunk = *it->second->worldChunk();
+			const int u = p.x - cx * CHUNK_SIZE, v = p.y - cz * CHUNK_SIZE;
+			const int i = v * CHUNK_SIZE + u;
+			if (chunk.heightMap[i] <= 0) continue;
+			const auto flow = chunk.drainageSamples[v / 8 * 2 + u / 8];
+			const auto b = chunk.biomeTypes[i];
+			const bool sea = b == BIOME_OCEAN || b == BIOME_FROZEN_OCEAN ||
+							 b == BIOME_CORAL_REEF || b == BIOME_BEACH;
+			const bool ice = b == BIOME_GLACIER || b == BIOME_FROZEN_RIVER || b == BIOME_FROZEN_OCEAN;
+			const bool marsh = b == BIOME_SWAMP || b == BIOME_MANGROVE_SWAMP;
+			grid[z * 17 + x] = {flow.x / 127.f, flow.z / 127.f, flow.basin ? -1.f : sea ? 1.f : 0.f,
+								ice ? 1.f : marsh ? -1.f : 0.f};
+		}
+	return grid;
 }
 
 glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const

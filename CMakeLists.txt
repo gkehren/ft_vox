@@ -163,9 +163,19 @@ if(NOT FT_VOX_USE_SHADER_DEPFILES)
         "${FT_VOX_SHADER_SRC_DIR}/*.inc.glsl")
 endif()
 
+option(FT_VOX_FIXED_PCF_EXPERIMENT "Compare straight-line receiver PCF for 4/8/12 taps" OFF)
+option(FT_VOX_SSAO_GATHER_EXPERIMENT "Use an AO texture gather in bilateral SSAO upsampling" OFF)
+
 function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     set(GLSL_PATH ${FT_VOX_SHADER_SRC_DIR}/${GLSL_NAME})
     set(SPV_PATH ${FT_VOX_SPV_OUT_DIR}/${SPV_NAME})
+    set(SHADER_DEFINES)
+    if(FT_VOX_FIXED_PCF_EXPERIMENT AND STAGE STREQUAL "frag")
+        list(APPEND SHADER_DEFINES -DFT_VOX_FIXED_PCF_EXPERIMENT=1)
+    endif()
+    if(FT_VOX_SSAO_GATHER_EXPERIMENT AND GLSL_NAME STREQUAL "ssaoUpsample.frag.glsl")
+        list(APPEND SHADER_DEFINES -DFT_VOX_SSAO_GATHER_EXPERIMENT=1)
+    endif()
     set(DEPFILE_FLAGS)
     set(DEPFILE_ARGS)
     set(SHADER_DEPENDS ${GLSL_PATH})
@@ -193,7 +203,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
         OUTPUT ${SPV_PATH}
         COMMAND ${SHADER_COMPILER} ${DEPFILE_FLAGS}
             -I${FT_VOX_GENERATED_SHADER_DIR}
-            -I${FT_VOX_SHADER_SRC_DIR}
+            -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
             ${GLSL_PATH} -o ${SPV_PATH}
         DEPENDS ${SHADER_DEPENDS}
         ${DEPFILE_ARGS}

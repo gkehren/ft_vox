@@ -1253,6 +1253,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 	if (W >= 3 && H >= 3)
 	{
 		std::vector<double> slopeMaxDeltas;
+		std::vector<double> plainsSlopeMaxDeltas;
 		std::vector<double> slopeGradients;
 		slopeMaxDeltas.reserve(landCount);
 		slopeGradients.reserve(landCount);
@@ -1277,6 +1278,9 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 				const double gz = (hd - hu) / (2.0 * static_cast<double>(config.step));
 				const double grad = std::hypot(gx, gz);
 				slopeMaxDeltas.push_back(maxD);
+				// Keep cross-biome neighbors: the player still encounters that step.
+				if (config.step == 1 && samples[idx].biome == BIOME_PLAINS)
+					plainsSlopeMaxDeltas.push_back(maxD);
 				slopeGradients.push_back(grad);
 				if (maxD >= 1.0) ++steep1;
 				if (maxD >= 2.0) ++steep2;
@@ -1289,6 +1293,7 @@ bool runAnalysis(const AnalyzerConfig &config, AnalyzerReport &outReport, std::s
 		}
 		rel.slopeAvailable = !slopeMaxDeltas.empty();
 		rel.slopeMaxDelta = computeQuantiles(std::move(slopeMaxDeltas));
+		rel.plainsSlopeMaxDelta = computeQuantiles(std::move(plainsSlopeMaxDeltas));
 		rel.slopeGradient = computeQuantiles(std::move(slopeGradients));
 		if (rel.slopeMaxDelta.count > 0)
 		{
@@ -2640,7 +2645,13 @@ std::string formatReportJson(const AnalyzerReport &r)
 	   << "    \"slope_available\": " << (r.relief.slopeAvailable ? "true" : "false") << ",\n"
 	   << "    \"slope_measurement_kind\": \""
 	   << (r.relief.slopeIsExactBlockStep ? "exact_block_step" : "sampled_macro_gradient") << "\",\n"
-	   << "    \"slope_max_delta\": "; writeQuantilesJson(os, r.relief.slopeMaxDelta, 4); os << ",\n"
+	   << "    \"slope_max_delta\": "; writeQuantilesJson(os, r.relief.slopeMaxDelta, 4); os << ",\n";
+	os << "    \"plains_slope_max_delta_step1\": ";
+	if (r.relief.plainsSlopeMaxDelta.count)
+		writeQuantilesJson(os, r.relief.plainsSlopeMaxDelta, 4);
+	else
+		os << "null";
+	os << ",\n"
 	   << "    \"slope_gradient\": "; writeQuantilesJson(os, r.relief.slopeGradient, 4); os << ",\n"
 	   << "    \"steep_ge_1_pct\": " << fmtNum(r.relief.steepGe1Pct, 4) << ",\n"
 	   << "    \"steep_ge_2_pct\": " << fmtNum(r.relief.steepGe2Pct, 4) << ",\n"
@@ -2998,6 +3009,12 @@ std::string formatReportMarkdown(const AnalyzerReport &r)
 	{
 		os << "| Slope | unavailable |\n";
 	}
+	if (r.relief.plainsSlopeMaxDelta.count)
+		os << "| Plains slope (step 1) p50, blocks/block | "
+		   << fmtNum(r.relief.plainsSlopeMaxDelta.p50, 3)
+		   << " (n=" << r.relief.plainsSlopeMaxDelta.count << ") |\n";
+	else
+		os << "| Plains slope (step 1) p50 | unavailable |\n";
 	os << "| Dominant relief (roll/plat/mass/cany/clif/bas) | ";
 	for (size_t k = 0; k < r.relief.dominantProfilePct.size(); ++k)
 		os << fmtNum(r.relief.dominantProfilePct[k], 1) << "%" << (k + 1 < 6 ? " / " : " |\n\n");

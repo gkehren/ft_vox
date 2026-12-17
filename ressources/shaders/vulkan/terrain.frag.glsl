@@ -201,6 +201,9 @@ void main()
     roughness = mix(max(roughness, 0.45), roughness, resolved);
 
     if (surface.w > 0.0) {
+        // Vary whole sprays in rest space, keeping the pack alpha untouched.
+        float crown = sin(dot(rest, vec3(0.39, 0.24, -0.31)) + 1.6 * patchField);
+        color *= vec3(1.0) + vec3(0.19, 0.085, -0.09) * crown * surface.w;
         vec3 tilt = vec3(vWindOffset.x, vWindOffset.z, -vWindOffset.y) * 1.65;
         shadingNormal = normalize(shadingNormal + tilt + vec3(0.0, 0.20, 0.0));
     }
@@ -212,7 +215,7 @@ void main()
         float tissue = smoothstep(0.025, 0.48, dot(texColor.rgb, kRec709Luma));
         float scatter = pow(max(dot(-V, light.direction), 0.0), 3.0);
         float back = 0.5 - 0.5 * dot(norm, light.direction);
-        float transmission = surface.w * (0.32 + tissue) * (0.22 + 0.96 * scatter);
+        float transmission = surface.w * (0.32 + tissue) * (0.18 + 1.18 * scatter);
         direct += vec3(1.34, 1.05, 0.53) * transmission * back * light.visibility *
                   (1.0 - nightFactor);
         light.indirect += vec3(0.075, 0.094, 0.032) * surface.w * sky * dayFactor;
@@ -246,7 +249,7 @@ void main()
         float grazing = 1.0 - clamp(dot(shadingNormal, V), 0.0, 1.0);
         float fresnel = surface.z + (1.0 - surface.z) * pow(grazing, 5.0);
         float skyWeight = smoothstep(-0.05, 0.35, reflected.y) * sky * sky;
-        vec3 radiance = analyticSkyRadiance(reflected, dayFactor, sunsetFactor, nightFactor);
+        vec3 radiance = environmentRadiance(vFragPos, reflected);
         other += radiance * fresnel * skyWeight * (1.0 - roughness) *
                  (1.0 - smoothstep(0.40, 0.50, roughness));
     }

@@ -52,6 +52,14 @@ void main()
     vec2 pHalf = vUV * halfSize - 0.5;
     ivec2 base = ivec2(floor(pHalf));
     vec2 f = fract(pHalf);
+#if defined(FT_VOX_SSAO_GATHER_EXPERIMENT)
+    // Sample the middle of the *chosen* 2x2 footprint, not its original
+    // interpolation coordinate. Address rounding cannot move its base by a
+    // texel even when vUV * halfSize - 0.5 lands close to an integer.
+    // GLSL gather components are (0,1), (1,1), (1,0), (0,0). Reorder them
+    // to the existing dy-major loop. The linear sampler clamps to edge.
+    vec4 aoTaps = textureGather(ssaoHalfRes, (vec2(base) + 1.0) / halfSize, 0).wzxy;
+#endif
 
     float aoAcc = 0.0;
     float wAcc = 0.0;
@@ -66,7 +74,11 @@ void main()
             vec2 w2 = mix(vec2(1.0) - f, f, vec2(float(dx), float(dy)));
             float spatial = w2.x * w2.y;
 
-            vec4 tap = texelFetch(ssaoHalfRes, tc, 0);
+#if defined(FT_VOX_SSAO_GATHER_EXPERIMENT)
+            float tap = aoTaps[dy * 2 + dx];
+#else
+            float tap = texelFetch(ssaoHalfRes, tc, 0).r;
+#endif
 
             // Representative full-res depth at this half-res texel's CENTER,
             // so the depth weight and the fetched AO describe the same patch.
@@ -84,11 +96,11 @@ void main()
                 if (depthDiff < bestDepthDiff)
                 {
                     bestDepthDiff = depthDiff;
-                    bestAo = tap.r;
+                    bestAo = tap;
                 }
             }
 
-            aoAcc += w * tap.r;
+            aoAcc += w * tap;
             wAcc += w;
         }
     }
