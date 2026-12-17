@@ -3782,6 +3782,7 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 		 "normal-gated caustics missing on submerged floor");
 
 	const auto originalExtent = harness.extent();
+	const auto pipelines = harness.renderer().scenePipelineGeneration();
 	harness.resizeOutput({1, 1});
 	harness.post().underwaterCaustics = false;
 	const auto noCaustic = harness.renderFrame(kTime, {});
@@ -3790,6 +3791,8 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	need(degenerate.valid() && !harness.lastNonFiniteSamples() &&
 		 noCaustic.pixels == degenerate.pixels, errors, "caustics leaked through a missing depth derivative");
 	harness.resizeOutput(originalExtent);
+	need(pipelines > 0 && harness.renderer().scenePipelineGeneration() == pipelines, errors,
+		 "extent-only resize rebuilt scene pipelines");
 
 	// Isolate the middle of a submerged vertical wall from its floor and
 	// silhouette. Only the caustic term varies between the two frames.
