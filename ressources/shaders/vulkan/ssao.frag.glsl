@@ -162,6 +162,10 @@ void main()
     const int dirs = clamp(int(pc.p1.x), 1, 8);
     const int steps = clamp(int(pc.p1.y), 1, 4);
 
+    // At and beyond this radius the linear falloff is zero. Fold the
+    // cutoff into each side's existing forward gate (do not skip the
+    // opposite tap), and defer sqrt until a horizon actually contributes.
+    const float radius2 = pc.p0.z * pc.p0.z;
     vec3 V = normalize(P); // camera -> P
     float sum = 0.0;
 
@@ -234,9 +238,9 @@ void main()
                 {
                     vec3 SP = viewPosFromDepth(suv, sd, pc.invProj);
                     vec3 v = SP - P;
-                    float dist = length(v);
+                    float dist2 = dot(v, v);
                     float lat = dot(v, xi); // in-slice horizontal run
-                    if (lat > 1e-4)         // keeps (lat, b) non-degenerate
+                    if (lat > 1e-4 && dist2 < radius2)
                     {
                         float b = dot(v, eta); // in-slice elevation run
                         float rho = sqrt(lat * lat + b * b);
@@ -246,7 +250,7 @@ void main()
                         {
                             // m * (1 + sin(h - thetaN)): exact integral of
                             // dot(N, d) from the tangent plane to the horizon.
-                            float w = 1.0 - clamp(dist / pc.p0.z, 0.0, 1.0); // linear distance falloff
+                            float w = 1.0 - clamp(sqrt(dist2) / pc.p0.z, 0.0, 1.0); // linear distance falloff
                             arcPos = max(arcPos, projLen * (1.0 + (sinH * cosN - cosH * sinN)) * w);
                         }
                     }
@@ -262,9 +266,9 @@ void main()
                 {
                     vec3 SP = viewPosFromDepth(suv, sd, pc.invProj);
                     vec3 v = SP - P;
-                    float dist = length(v);
+                    float dist2 = dot(v, v);
                     float lat = -dot(v, xi);
-                    if (lat > 1e-4)
+                    if (lat > 1e-4 && dist2 < radius2)
                     {
                         float b = dot(v, eta);
                         float rho = sqrt(lat * lat + b * b);
@@ -272,7 +276,7 @@ void main()
                         float cosH = lat / rho;
                         if (sinH > sinLowerNeg)
                         {
-                            float w = 1.0 - clamp(dist / pc.p0.z, 0.0, 1.0);
+                            float w = 1.0 - clamp(sqrt(dist2) / pc.p0.z, 0.0, 1.0);
                             arcNeg = max(arcNeg, projLen * (1.0 + (sinH * cosNneg - cosH * sinN)) * w);
                         }
                     }
