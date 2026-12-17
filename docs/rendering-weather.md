@@ -20,18 +20,19 @@ world-space lattice at (2.72, 2.04) blocks/s in XZ. Floor before signed
 integer conversion keeps negative coordinates continuous. Four hashed
 anchors per cell replace two rotated four-corner noise evaluations. The
 continuous field has roughly 174 blocks between anchors. Humidity changes
-the coverage threshold from 0.68 to 0.51. The first 0.055 of excess fades
-in rather than switching a bank on at full opacity. Roof and underside
-steps depend on density alone. The visible volume spans y=256..340.
+the coverage threshold from 0.68 to 0.51. Columns fade in over 0.035 above
+the threshold. The bank has a shared base at y=264 and a stepped roof
+at y=276..340. The conservative traversal slab remains y=256..340.
 
 Perspective rays clip to that slab and a 1,280-block range. A 40-block
-grid takes at most 48 iterations even across the diagonal, including
-the starting cell and a corner tie. The previous limit was 75. A ray
-composites sunlit, moonlit and translucent faces front to back until
-less than 8% remains. A grid corner advances both axes; each contribution
-uses the actual intersection with the cell's vertical interval. The
-opacity of a grazing segment tends to zero (four blocks of fade, rising
-to eight close to the eye). The celestial background and legacy ray
+grid takes at most 48 iterations even across the diagonal. A corner tie
+advances both axes. Each bank accumulates covered distance until the
+next empty column. A dip in the stepped roof contributes no length
+and does not restart the lighting. Opacity saturates over 12 blocks.
+The shader samples continuous density and broad variation up to six
+blocks inside the front of the bank. It composites distinct banks
+front to back until less than 1% of the background remains.
+The celestial background and legacy ray
 source share transmission. Angular pixel width filters discs and stars.
 A fixed margin for star centres keeps even the largest angular kernel
 inside its owning cell without changing its centre with resolution.
@@ -105,11 +106,11 @@ $exe = 'build/tests/Release/ft_vox_visual_tests.exe'
 Add --audit-1440 or --ultrawide with distinct output directories.
 The screen_space probe uses the final 641×359 resize. At fixed noon,
 stone under a moving bank ranged from 150 to 180 red code values.
-Moving with the bank through the origin for 25 seconds gave zero mean
-absolute image error. Stopping for another 25 seconds gave 0.0166368.
+Moving with the bank through the origin for 25 seconds gave 5.68e−9 mean
+absolute image error. Stopping for another 25 seconds gave 0.0114226.
 The parallel sky remains identical at heights 100 and 300 with zoom
 8 and 512. The existing probe also checks zoom 64. These results use
-revision 665dd7e.
+the unified underside renderer.
 
 The opt-in `weather_coherence` check pairs the off-zenith solar disc
 with a stationary stone surface and still water near the same solar
@@ -119,19 +120,24 @@ frames for review without comparing or updating goldens. It does not
 replace a live walk across a streamed climate boundary or a native
 foliage silhouette and caster pass.
 
-The 26 refreshed images cover cloud silhouettes at dawn, noon, dusk
+The 26 Phase F reference images cover cloud silhouettes at dawn, noon, dusk
 and night, moving cutouts and canopy light in terrain, mob, item and
 river views, and changed swell, highlights and sky transmission in
 water views. The cave pool and cave lava controls retained their
 references. No thresholds changed.
 
-The paired stills and video compare 130767a with 665dd7e. The strict
-comparison against the previous references found one mismatch in
-`sunset`. The updated bank removes the internal grid from the cloud
-underside. Only this reference was regenerated after visual review.
+The underside fix changed six references after visual review (shore,
+grazing water, deep horizon, both AA silhouettes and cave entrance).
+The underside probe looks up at the bank from (−375, 129, 343), yaw
+43°, pitch 60°. The fixed 640×360 view keeps the silhouette and sun
+outside the measurement patch. In 18,000 horizontal pixel pairs, the
+number of green-channel changes of at least three code values fell
+from 344 to zero. The test allows up to 18 to accommodate rounding.
+
+![Same bank before and after the underside fix](images/weather/underside.png)
 
 The High coherence capture shows 50, 150 and 225 seconds from left to
-right. Red-channel values were 252 / 225.4 / 252 for the sun,
+right. Red-channel values were 252 / 232.2 / 252 for the sun,
 111.12 / 89.20 / 111.12 for stone and 145.20 / 118.88 / 145.20 for water.
 Low passed the same test.
 
@@ -140,12 +146,12 @@ Low passed the same test.
 The depth test looks down from y=346. The columns show clear and cloudy
 conditions, with rows for open sky, a stone deck below the bank and an
 entity in front of it. Mean absolute RGB8 differences in the central 5×5
-patch were 14.67, 178.79 and 0 respectively. The cloud hides the distant
+patch were 18.33, 185.12 and 0 respectively. The cloud hides the distant
 deck while leaving the foreground sample unchanged.
 
 ![Depth test with a clear and a cloudy column](images/weather/depth-order.png)
 
-## Measurements
+## Measurements before the underside fix
 
 [Pair 6](../benchmarks/results/rendering-phase-f-depth.csv) compares
 130767a and 665dd7e. The benchmark-only copies of both harnesses change

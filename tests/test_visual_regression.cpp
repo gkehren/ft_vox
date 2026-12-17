@@ -4646,6 +4646,29 @@ void checkWeatherDepthOrder(VisualHarness &h, const fs::path &out)
 		return (d.r + d.g + d.b) / 3.0;
 	};
 	constexpr float cloudy = 0.f, clear = 125.f;
+	// Look back up through the same bank before adding any geometry.
+	// At an oblique angle the old internal cell faces formed a visible grid.
+	cam.setPosition({-375.f, 129.f, 343.f});
+	cam.setYawPitch(43.f, 60.f);
+	capture("underside", cloudy, 0);
+	// The central patch excludes the silhouette and solar disc. Count
+	// abrupt changes in adjacent pixels across the diagonal grid lines.
+	const auto underside = h.renderFrame(cloudy, {});
+	if (!underside.valid() || underside.width < 391 || underside.height < 185 || h.lastNonFiniteSamples())
+		throw std::runtime_error("invalid cloud underside");
+	int seams = 0;
+	for (uint32_t y = 85; y < 185; ++y)
+		for (uint32_t x = 210; x < 390; ++x)
+		{
+			const auto i = 4 * (y * underside.width + x) + 1;
+			if (std::abs(int(underside.pixels[i]) - int(underside.pixels[i + 4])) >= 3)
+				++seams;
+		}
+	std::cout << "[weather-depth] underside sharp steps: " << seams << std::endl;
+	if (seams > 18)
+		throw std::runtime_error("visible grid inside cloud bank");
+	cam.setPosition(eye);
+	cam.setYawPitch(0.f, -89.f);
 	const auto skyCloudy = capture("sky_cloudy", cloudy, 0);
 	const auto skyClear = capture("sky_clear", clear, 0);
 
