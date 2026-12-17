@@ -93,10 +93,10 @@ Add --audit-1440 or --ultrawide with distinct output directories.
 The screen_space probe uses the final 641×359 resize. At fixed noon,
 stone under a moving bank ranged from 150 to 180 red code values.
 Moving with the bank through the origin for 25 seconds gave zero mean
-absolute image error. Stopping for another 25 seconds gave 0.01787.
+absolute image error. Stopping for another 25 seconds gave 0.0175978.
 The parallel sky remains identical at heights 100 and 300 with zoom
-8 and 512. The existing probe also checks zoom 64. These screen-space
-values are from the initial Phase F submission.
+8 and 512. The existing probe also checks zoom 64. These results use
+revision 44a3797.
 
 The opt-in `weather_coherence` check pairs the off-zenith solar disc
 with a stationary stone surface and still water near the same solar
@@ -112,15 +112,24 @@ river views, and changed swell, highlights and sky transmission in
 water views. The cave pool and cave lava controls retained their
 references. No thresholds changed.
 
-The published captures and 26 refreshed references predate the
-review fixes to grazing rays, overhead projection and star filtering.
-Regenerate the affected captures on the final revision; the changes
-do not modify comparison tolerances.
+The paired stills and video were regenerated with 44a3797 against
+130767a. The strict run passed all 35 scenes using the existing references
+and tolerances. The High coherence capture below shows 50, 150 and 225
+seconds from left to right. The middle sample dims the sun, stone and
+water together. High red-channel values were 252 / 228 / 252 for the sun,
+111.12 / 89.20 / 111.12 for stone and 145.20 / 118.88 / 145.20 for water.
+Low passed the same test.
+
+![High preset, clear sky then cloud cover then clear sky](images/weather/coherence.png)
 
 ## Measurements
 
-The following GPU measurements predate the review fixes; a matched
-final-revision campaign is needed before treating them as current.
+[Pair 5](../benchmarks/results/rendering-phase-f-review.csv) compares
+130767a and 44a3797 on the same host, with one run per build at each
+resolution for sky and forest across all four presets. This spot check
+is separate from the earlier repeated measurements below.
+
+### Historical measurements before the cloud edge and star fixes
 
 Windows Release, Ryzen 7 9800X3D, RTX 4070 Ti, Vulkan driver 2605432832,
 default pack, fixed exposure, 30 warmup and 200 timestamped frames per
