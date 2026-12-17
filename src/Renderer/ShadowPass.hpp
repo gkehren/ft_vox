@@ -64,6 +64,11 @@ private:
 	AllocatedImage m_shadowMap{};
 	std::array<VkImageView, kCascadeCount> m_shadowLayerViews{};
 	VkSampler m_shadowSampler{VK_NULL_HANDLE};
+	// True after recording a neutral map in shader-read layout on the
+	// same ordered queue used by all shadow consumers. Resource recreation
+	// and normal perspective recording invalidate the cached contents.
+	bool m_reuseNeutralOverview{false};
+	bool m_neutralOverviewReady{false};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
 	VkPipelineLayout m_layout{VK_NULL_HANDLE};
 
