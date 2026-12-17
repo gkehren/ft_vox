@@ -2683,7 +2683,8 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
                << medianPass(size_t(GpuPass::Post)) << ','
                << totalSamples << '\n';
     }
-    // Hold post and shadow quality fixed: only toggle SSR to prove scene contribution.
+    // Isolate SSR from the High+ floor caustics.
+    h.post().underwaterCaustics = false;
     h.post().qualityPreset = GraphicsQualityPreset::Medium;
     const auto skyOnly = h.renderFrame(11.f, {});
     h.post().qualityPreset = GraphicsQualityPreset::High;
@@ -2787,6 +2788,7 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
     visual::writePng((out / "ssr_wave045_difference.png").string(),
                      visual::makeDiffImage(highWaveSsr, highWaveSky));
 
+    h.post().underwaterCaustics = true;
     const char *names[] = {"lake", "river_edge", "bridge", "shore", "foreground", "sunset", "moon", "surface_crossing", "kelp"};
     for (int scene = 0; scene < 9; ++scene) {
         h.shader().dayTime = scene == 5 ? 0.77f : scene == 6 ? 0.0f : 0.35f;
@@ -3585,6 +3587,16 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	harness.shader().waterRefraction = 0.1f;
 	need(flat.valid() && flat.pixels == harness.renderFrame(kTime, {}).pixels, errors,
 		 "zero distortion altered a lake silhouette");
+	harness.post().qualityPreset = GraphicsQualityPreset::High;
+	harness.post().underwaterCaustics = false;
+	harness.camera().setPosition({12.5f, 108.f, -8.5f});
+	harness.camera().setYawPitch(180.f, -80.f);
+	const auto aboveOff = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
+	const auto aboveOn = harness.renderFrame(kTime, {});
+	need(aboveOn.valid() && !harness.lastNonFiniteSamples() &&
+		 visual::compareImages(aboveOff, aboveOn, 1).hotPixels > 10, errors,
+		 "normal-gated caustics missing through surface");
 	harness.camera().setPosition({12.5f, 102.f, -8.5f});
 	harness.camera().setYawPitch(180.f, -80.f);
 	harness.post().underwater = true;
@@ -4443,7 +4455,93 @@ const std::vector<std::string> renderingMatrix = {
 	"cave_emissive", "plains", "sunset_open"};
 
 // Separate from timed captures so longer paths and PNG writes never enter
-// benchmark intervals. The first three paths start at the matrix cameras.
+// benchmark intervals.
+// Matched poses isolate water from geography. Real reaches below exercise
+// the generator, publication and lighting path without metadata overrides.
+void captureWaterMotion(VisualHarness &h, const fs::path &out)
+{
+	auto capture = [&](const std::string &name, glm::vec3 travel) {
+		const auto dir = out / name;
+		fs::create_directories(dir);
+		const auto start = h.camera().getPosition();
+		for (int step = 0; step < 48; ++step)
+		{
+			h.camera().setPosition(start + travel * (float(step) / 47.f));
+			const auto image = h.renderFrame(11.f + float(step) / 24.f, {});
+			if (!image.valid() || h.lastNonFiniteSamples() ||
+				!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+				throw std::runtime_error("invalid water frame in " + name);
+		}
+		h.camera().setPosition(start);
+	};
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (name != "water_reflect_edge" && name != "water_cave_pool" &&
+			name != "river_steps" && name != "water_flight" &&
+			name != "water_shore" && name != "underwater_deep") continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().underwater = scene.underwater;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), name == "water_shore" ? 14 : scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		capture(name, name == "water_cave_pool" ? glm::vec3(-1, 0, 0) : glm::vec3(0, 0, 3));
+		if (name == "water_shore")
+		{
+			h.camera().setMode(CameraMode::ISOMETRIC);
+			h.camera().setPosition(h.camera().getPosition() + glm::vec3(4, -9, 16));
+			// The far bank faces the isometric view. Disable animated
+			// grain to isolate foam from unrelated post-process noise.
+			h.post().filmGrain = 0.f;
+			for (int zoom : {8, 64, 512})
+			{
+				h.camera().setIsometricZoom(float(zoom));
+				capture("fixed" + std::to_string(zoom), glm::vec3(0));
+				capture("pan" + std::to_string(zoom), {6, 0, 0});
+				h.shader().waterDebugView = 10.f;
+				capture("foam" + std::to_string(zoom), glm::vec3(0));
+				h.shader().waterDebugView = 0.f;
+			}
+		}
+		if (name == "river_steps")
+		{
+			bool found = false;
+			for (auto *chunk : h.chunks().activeChunksSnapshot())
+				for (auto flow : chunk->worldChunk()->drainageSamples)
+					found |= flow.x != 0 || flow.z != 0;
+			if (!found) throw std::runtime_error("generated reach has no downstream samples");
+		}
+		if (name != "water_reflect_edge") continue;
+
+		struct Profile { const char *name; BiomeType biome; DrainageSample sample; };
+		for (const auto &profile : std::array<Profile, 5>{{
+			{"lake", BIOME_PLAINS, {0, 0, true}}, {"ocean", BIOME_OCEAN, {}},
+			{"marsh", BIOME_SWAMP, {}}, {"mineral", BIOME_GLACIER, {}},
+			{"torrent", BIOME_RIVER, {-110, 63, false}}}})
+		{
+			for (auto *chunk : h.chunks().activeChunksSnapshot())
+			{
+				chunk->worldChunk()->drainageSamples.fill(profile.sample);
+				chunk->worldChunk()->biomeTypes.fill(profile.biome);
+			}
+			h.camera().setPosition({5.f, 108.f, 6.f});
+			h.camera().setYawPitch(196.f, -19.f);
+			capture(profile.name, glm::vec3(0));
+		}
+	}
+}
+
 void captureWeatherMotion(VisualHarness &h, const fs::path &out)
 {
 	struct Path
@@ -5277,13 +5375,15 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		(onlyScenes.front() == "water_motion" || onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
 		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
 		try
 		{
-			if (onlyScenes.front() == "weather_depth_order")
+			if (onlyScenes.front() == "water_motion")
+				captureWaterMotion(harness, outDir);
+			else if (onlyScenes.front() == "weather_depth_order")
 				checkWeatherDepthOrder(harness, outDir);
 			else if (onlyScenes.front() == "weather_coherence")
 				checkWeatherCoherence(harness, outDir);
@@ -5292,7 +5392,7 @@ int main(int argc, char **argv)
 		}
 		catch (const std::exception &e)
 		{
-			std::cerr << "weather test failed: " << e.what() << "\n";
+			std::cerr << "motion or weather test failed: " << e.what() << "\n";
 			result = 1;
 		}
 		harness.shutdown();
@@ -5365,7 +5465,7 @@ int main(int argc, char **argv)
 			harness.post().autoExposureEnabled = false;
 			harness.post().underwater = scene.underwater;
 			harness.post().fxaaEnabled = scene.fxaa; // dedicated spatial-AA pass (issue #143)
-			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..4): render
+			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..11): render
 			// the water pass diagnostic views instead of the shaded surface.
 			if (const char *sceneWaterDbg = std::getenv("FT_VOX_WATER_DEBUG"))
 				harness.shader().waterDebugView = float(std::atoi(sceneWaterDbg));

@@ -1500,8 +1500,9 @@ void TerrainGenerator::resetDiagnosticCaches()
 // back into a channel. Positive river values are integer water levels,
 // negative values are dry bank influence. Reuse erosion scratch for relief.
 void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0,
-                                   int w, int h) const
+                                   int w, int h, DrainageSamples *samples) const
 {
+  if (samples) *samples = {};
   // Relief has consumed its raw accents and ridge axis. Reuse the three
   // dead grids for regional air, moisture and an independent floristic field.
   const int nx = x0 + int(NOISE_OFFSET), nz = z0 + int(NOISE_OFFSET);
@@ -1645,6 +1646,14 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
             {
               b.heightMap[i] = float(level - depth);
               b.river[i] = float(level);
+              // Follow exactly the winning stage, including overlap ties.
+              const int lx = x - x0 - EXT_CORE_OFFSET, lz = z - z0 - EXT_CORE_OFFSET;
+              if (samples && (lx == 0 || lx == 8) && (lz == 0 || lz == 8))
+              {
+                const float speed = lake ? 0.f : std::clamp(50.f + 4.f * drop, 50.f, 127.f);
+                (*samples)[lz / 8 * 2 + lx / 8] = {
+                    int8_t(std::round(ux * speed)), int8_t(std::round(uz * speed)), lake};
+              }
             }
             else if (level == b.river[i])
               b.heightMap[i] = std::min(b.heightMap[i], float(level - depth));
@@ -1872,7 +1881,8 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       EXTENDED_SIZE, EXTENDED_SIZE);
   calculateTerrainHeights(buffers, EXTENDED_SIZE, EXTENDED_SIZE);
   applyCanonicalErosion(buffers.heightMap, EXTENDED_SIZE, EXTENDED_SIZE, buffers.erosionTemp);
-  shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE);
+  shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE,
+              chunkData.drainageSamples);
 
   const auto aquiferStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};

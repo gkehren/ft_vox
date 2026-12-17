@@ -432,7 +432,8 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 							  static_cast<float>(m_extent.height), farPlane, time, shader,
 							  m_renderSettings.shadowCascadeFar, underwater,
 							  m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight,
-							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)));
+							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)),
+							m_chunkManager->sampleWaterGrid(m_camera.getPosition()));
 
 	m_chunkManager->updateVisibility(m_camera, static_cast<int>(m_extent.width),
 									 static_cast<int>(m_extent.height), m_renderSettings);
