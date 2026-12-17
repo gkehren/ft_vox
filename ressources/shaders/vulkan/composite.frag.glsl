@@ -8,6 +8,7 @@ layout(location = 0) out vec4 outColor;
 #include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
 #include "atmosphere_fog.inc.glsl"
+#include "cloud_volume.inc.glsl"
 
 // Set 0 = FrameUBO (view/projection, camera position, sun/moon, day cycle),
 // bound for the camera-underwater medium transport (issue #144).
@@ -192,6 +193,29 @@ void main()
 
     if (bloomEnabled)
         hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity;
+    // The depth-tested sky still owns clear pixels. For a camera in/above
+    // the layer, admit cloud radiance over actual scene hits only, clipping
+    // at the frontmost opaque/water depth. Ordinary below-cloud views,
+    // underwater transport and the parallel overview keep their old path.
+    if (!underwater && frame.viewPos.y >= cloudLayerBottom && !orthographic(frame.projection))
+    {
+        float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
+        if (!isSkyDepth(raw))
+        {
+            vec3 viewHit = underwaterViewPos(vUV, raw);
+            vec3 offset = transpose(mat3(frame.view)) * viewHit;
+            // Do not enter the walker if a foreground peak stopped the ray
+            // above the slab. The volume handles rays starting within it.
+            if (min(frame.viewPos.y, frame.viewPos.y + offset.y) < cloudLayerTop)
+            {
+                float distanceToHit = length(viewHit);
+                vec3 ray = offset / max(distanceToHit, 1e-4);
+                CloudVolume clouds = traceCloudVolume(frame.viewPos.xyz, ray, distanceToHit);
+                hdrColor = clouds.radiance + clouds.transmission * hdrColor;
+            }
+        }
+    }
+
     if (godRaysEnabled)
         hdrColor += texture(godRaysBuffer, vUV).rgb * 0.85;
 

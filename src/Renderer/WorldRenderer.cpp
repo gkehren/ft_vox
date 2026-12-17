@@ -482,7 +482,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	packFrameLightVisual(params, ubo.lightParams, ubo.visualParams);
 	ubo.visualParams.z = params.materialDebug;
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
-	ubo.sunDir = glm::vec4(sunDir, 0.0f);
+	ubo.sunDir = glm::vec4(sunDir, params.automaticAtmosphere ? params.cloudMoisture : 0.5f);
 	ubo.moonDir = glm::vec4(moonDir, 0.0f);
 	ubo.skyParams = glm::vec4(time, params.dayFactor, params.sunsetFactor, params.nightFactor);
 	ubo.cascadeSplits = splits;
