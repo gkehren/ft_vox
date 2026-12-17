@@ -461,7 +461,7 @@ int main(int argc, char **argv)
 
 		PostProcessSettings settings{}; // bloom/SSAO/god rays/FXAA/auto-exposure on
 		const glm::vec2 sunScreen{0.5f, 0.35f};
-		const glm::mat4 projection =
+		glm::mat4 projection =
 			glm::perspective(glm::radians(70.f), float(kW) / float(kH), 0.1f, 1000.f);
 		uint32_t frameSlot = 0;
 		// First frame of each target batch seeds the scene targets with valid
@@ -469,7 +469,8 @@ int main(int argc, char **argv)
 		// SHADER_READ_ONLY_OPTIMAL, exactly as the production pass graph
 		// leaves them.
 		bool sceneFresh = true;
-		auto recordFrame = [&](AllocatedImage &out, VkExtent2D extent) {
+		enum class DepthEdge { None, Right, Bottom, Corner };
+		auto recordFrame = [&](AllocatedImage &out, VkExtent2D extent, DepthEdge edge = DepthEdge::None) {
 			imm.submitAndWait([&](VkCommandBuffer cmd) {
 				const bool fresh = sceneFresh;
 				sceneFresh = false;
@@ -536,6 +537,20 @@ int main(int argc, char **argv)
 					dri.layerCount = 1;
 					dri.pDepthAttachment = &da;
 					beginRendering(cmd, &dri);
+					if (edge != DepthEdge::None)
+					{
+						const bool right = edge != DepthEdge::Bottom;
+						const bool bottom = edge != DepthEdge::Right;
+						VkClearAttachment occluder{};
+						occluder.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+						occluder.clearValue.depthStencil = {0.f, 0};
+						VkClearRect rect{};
+						rect.rect = {{right ? int(extent.width) - 1 : 0,
+									  bottom ? int(extent.height) - 1 : 0},
+									 {right ? 1u : extent.width, bottom ? 1u : extent.height}};
+						rect.layerCount = 1;
+						vkCmdClearAttachments(cmd, 1, &occluder, 1, &rect);
+					}
 					endRendering(cmd);
 				}
 				post.recordPost(cmd, out.image, out.view, extent, frameSlot % 2,
@@ -636,6 +651,42 @@ int main(int argc, char **argv)
 			if (!(mean > 0.01))
 				failTest(std::string(when) + " produced a near-black frame (mean " +
 						 std::to_string(mean) + ")");
+		}
+
+		// In the shaft-only diagnostic, a near occluder confined to the last
+		// odd row/column must change the result, including a corner-only hit.
+		// Keep every other depth sample at the sky sentinel.
+		settings.atmosphereDebug = 2;
+		settings.godRaysEnabled = true;
+		settings.godRaysExposure = 1.f;
+		settings.fxaaEnabled = settings.ssaoEnabled = settings.bloomEnabled = false;
+		settings.autoExposureEnabled = false;
+		for (VkExtent2D extent : {VkExtent2D{5, 3}, VkExtent2D{321, 241}, VkExtent2D{1, 1}})
+		{
+			destroyImage(context.getAllocator(), context.getDevice(), imgBig);
+			imgBig = {};
+			imgBig = makeOutput(extent.width, extent.height, pairA.format);
+			post.resize(extent.width, extent.height, pairA.format, pairA.colorSpace);
+			projection = glm::perspective(glm::radians(70.f), float(extent.width) / extent.height, 0.1f, 1000.f);
+			FrameUBO frame{};
+			frame.view = glm::mat4(1.f);
+			frame.projection = projection;
+			frame.cascadeSplits = {8.f, 24.f, 64.f, 3.f};
+			frame.sunDir = {0.f, 0.f, -1.f, 0.f};
+			frame.fogParams = {0.f, 64.f, 2.f, 0.f};
+			std::memcpy(frameSet.ubo0.info.pMappedData, &frame, sizeof(frame));
+			vmaFlushAllocation(context.getAllocator(), frameSet.ubo0.allocation, 0, sizeof(frame));
+			const auto renderShaft = [&](DepthEdge edge) {
+				sceneFresh = true;
+				recordFrame(imgBig, extent, edge);
+				return meanBrightness(context, imm, imgBig, extent.width, extent.height, readback);
+			};
+			const double sky = renderShaft(DepthEdge::None);
+			if (!(sky > 0.01))
+				failTest("shaft footprint control rendered black");
+			for (auto edge : {DepthEdge::Right, DepthEdge::Bottom, DepthEdge::Corner})
+				if (!(renderShaft(edge) < sky))
+					failTest("shaft footprint ignored near depth at the last image row/column/corner");
 		}
 
 		// Validation errors observed DURING this body are counted after the
