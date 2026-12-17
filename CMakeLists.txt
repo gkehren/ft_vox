@@ -149,6 +149,9 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     if(FT_VOX_SSAO_GATHER_EXPERIMENT AND GLSL_NAME STREQUAL "ssaoUpsample.frag.glsl")
         list(APPEND SHADER_DEFINES -DFT_VOX_SSAO_GATHER_EXPERIMENT=1)
     endif()
+    if(GLSL_NAME STREQUAL "composite.frag.glsl")
+        set(POST_LOOK_DEP ${FT_VOX_SHADER_SRC_DIR}/post_look.inc.glsl)
+    endif()
     if(GLSLC)
         add_custom_command(
             OUTPUT ${SPV_PATH}
@@ -156,7 +159,9 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
+                ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
+                ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl
@@ -180,7 +185,9 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
+            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL} ${POST_LOOK_DEP}
+                ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
+                ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl

@@ -1,0 +1,33 @@
+diff --git a/tests/test_visual_regression.cpp b/tests/test_visual_regression.cpp
+index 157326a..2196eb9 100644
+--- a/tests/test_visual_regression.cpp
++++ b/tests/test_visual_regression.cpp
+@@ -4026,6 +4026,8 @@ const std::vector<std::string> renderingMatrix = {
+ 	"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
+ 	"cave_emissive", "plains", "sunset_open"};
+ 
++#include "IntegrationMotion.inl"
++
+ // Opt-in only. Reuse the production fixtures without adding golden comparisons.
+ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
+ 						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
+@@ -4357,6 +4359,19 @@ int main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 
++	if (!renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "integration_motion")
++	{
++		int result = 0;
++		try { captureIntegrationMotion(harness, outDir); }
++		catch (const std::exception &e)
++		{
++			std::cerr << "integration capture failed: " << e.what() << "\n";
++			result = 1;
++		}
++		harness.shutdown();
++		return harness.validationErrors() > baselineValidation ? 1 : result;
++	}
++
+ 	if (renderingBaseline)
+ 	{
+ 		int result = 1;

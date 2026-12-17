@@ -13,7 +13,7 @@ enum ScreenControl : ControlId
 {
 	Resume = 1, Showcase, Quit, Return, Confirm, Name, Option, Amount, Choices,
 	SecondaryName, EnableSecond, SecondaryAmount, SecondaryChoices, Disabled, Gallery, HudMock, ToggleHud, Worlds, NewWorld, OpenWorld, CreateWorld, WorldList, WorldName, WorldSeed,
-	Save, Leave, ConfirmLeave, Multiplayer, Settings, Retry, CancelFailure, ForceStop, ConfirmForceStop, FailedQuit, Refresh
+	Save, Leave, ConfirmLeave, Multiplayer, Settings, Retry, CancelFailure, ForceStop, ConfirmForceStop, FailedQuit, Refresh, ControlsReference
 };
 constexpr std::array<std::string_view, 8> kBiomes{
 	"Grassland", "Forest", "Desert", "Tundra", "Swamp", "Savanna", "Taiga", "Ocean"};
@@ -281,7 +281,8 @@ void GameUiSample::paintScreen(PointerPresentation pointer)
 	const auto screen = m_screens.top();
 	const auto &viewport = m_widgets.viewport();
 	const float visibleHeight = size(viewport.clip).y;
-	if ((screen == Screen::Settings || screen == Screen::Controls || multiplayerScreen(screen)) &&
+	if ((screen == Screen::Settings || screen == Screen::Controls || multiplayerScreen(screen) ||
+		!m_sessionPage.title.text.empty()) && !m_sessionPage.confirmation &&
 		visibleHeight > 0.f && viewport.contentHeight > visibleHeight + 0.01f)
 	{
 		const float width = paint.px(theme.space.xxs);
@@ -598,7 +599,8 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 			? (m_persistentSession ? "Your world will be saved and the hosted server will save and stop."
 				: "The hosted server will save and stop before the game closes.")
 			: (m_remoteSession ? "You will disconnect from the server and close the game."
-				: (m_persistentSession ? "Your world will be saved before the game closes." : "The game window will close.")),
+				: (m_persistentSession ? "Your world will be saved before the game closes." : (m_screens.contains(Screen::Pause) ? "This temporary world will be discarded when you exit."
+					: "The game window will close."))),
 			Confirm, "Cancel", "Exit");
 		return true;
 	}
@@ -689,15 +691,16 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 			pair({Resume, "Resume", Primary}, {Save, "Save world"});
 		else
 			actions({{Resume, "Resume", Primary}});
-		pair({Multiplayer, "Multiplayer"}, {Settings, "Settings"});
+		pair({Settings, "Settings"}, {ControlsReference, "Controls"});
+		pair({Multiplayer, "Multiplayer"}, {ToggleHud, m_hudVisible ? "Hide HUD" : "Show HUD"});
 		pair({Leave, m_remoteSession ? "Leave server" :
 			(m_persistentSession ? "Save and return to menu" : "Return to menu"), Quiet}, {Quit, "Exit to desktop", Quiet});
 		m_sessionPage.divider = row(dividerHeight);
+		if (!compact)
+			add({0, row(px(style::lineHeight(Heading) + theme.space.xs)), "Interface samples", {}, Label{LabelStyle::Section}});
 		pair({Showcase, "Widget showcase", Quiet}, {Gallery, "Design system", Quiet});
 		if (m_previewStrip)
-			pair({HudMock, "HUD mock", Quiet}, {ToggleHud, m_hudVisible ? "Hide HUD" : "Show HUD", Quiet});
-		else
-			actions({{ToggleHud, m_hudVisible ? "Hide HUD" : "Show HUD", Quiet}});
+			actions({{HudMock, "HUD mock", Quiet}});
 		break;
 	case Screen::Worlds:
 	{
@@ -752,7 +755,14 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		const bool canOpen = !selectedWorldName().empty();
 		const PageButton open{OpenWorld, "Open world", canOpen ? Primary : Secondary, canOpen};
 		const PageButton create{NewWorld, "Create world", populated ? Secondary : Primary};
-		if (compactFooter)
+		if (m_worldCatalog.state == WorldCatalog::State::Ready && !populated)
+		{
+			// A fresh installation has nothing to open. Make its first useful
+			// action full-width and first in keyboard order, even at 200%.
+			actions({create});
+			pair({Refresh, "Refresh"}, {Return, "Back", Quiet});
+		}
+		else if (compactFooter)
 			actions({open, create, {Refresh, "Refresh"}, {Return, "Back", Quiet}});
 		else
 		{
@@ -858,7 +868,25 @@ void GameUiSample::paintSessionScreen()
 	const auto &viewport = m_widgets.viewport();
 	const auto paint = surface(viewport.clip);
 	const auto &palette = paint.theme().palette;
-	paint.sectionHeader(viewport.place(page.title.bounds), page.title.text, style::TextRole::Title);
+	const auto title = viewport.place(page.title.bounds);
+	paint.sectionHeader(title, page.title.text, style::TextRole::Title);
+	if (m_screens.top() == Screen::MainMenu)
+	{
+		// A single stepped ridgeline gives the launch screen a voxel identity;
+		// functional controls retain the accent. Never overlap text or focus.
+		constexpr std::array<int, 9> heights{1, 2, 2, 3, 5, 4, 2, 3, 1};
+		const float unit = paint.px(3.f);
+		const float left = title.rect.z - float(heights.size()) * unit;
+		const float titleWidth = paint.font().forRole(style::TextRole::Title).measure(
+			page.title.text, paint.glyphScale(style::TextRole::Title));
+		if (left >= title.rect.x + titleWidth + paint.px(paint.theme().space.md))
+			for (size_t i = 0; i < heights.size(); ++i)
+			{
+				const float bottom = title.rect.w - paint.px(paint.theme().space.xs);
+				const float height = unit * float(heights[i]);
+				paint.fill(rectangle({left + float(i) * unit, bottom - height}, {unit, height}), palette.borderStrong, 0.f);
+			}
+	}
 	if (!page.description.text.empty())
 		paint.wrappedLabel(viewport.place(page.description.bounds), page.description.text,
 			style::TextRole::Body, palette.inkMuted, 3);
@@ -895,6 +923,7 @@ bool GameUiSample::activateSessionControl(ControlId id)
 	};
 	switch (id)
 	{
+	case ControlsReference: openScreen(Screen::Controls); break;
 	case Worlds: openScreen(Screen::Worlds); request(SessionAction::List); break;
 	case Refresh: request(SessionAction::List); break;
 	case NewWorld: m_worldName = {}; m_worldSeed = {}; openScreen(Screen::CreateWorld); break;

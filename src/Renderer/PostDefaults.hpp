@@ -26,8 +26,14 @@ inline PostCompositeSources postCompositeSources(bool bloomEnabled, bool ssaoEna
 	return s;
 }
 
+inline bool bloomActive(const PostProcessSettings &settings)
+{
+	return settings.bloomEnabled && settings.bloomIntensity > 0.f &&
+		   effectiveSsaoDebugView(settings) == 0 && settings.atmosphereDebug == 0;
+}
+
 /// Overload from settings + god-ray production flag.
 inline PostCompositeSources postCompositeSources(const PostProcessSettings &settings, bool godRaysProduced)
 {
-	return postCompositeSources(settings.bloomEnabled, settings.ssaoEnabled, godRaysProduced);
+	return postCompositeSources(bloomActive(settings), settings.ssaoEnabled, godRaysProduced);
 }
