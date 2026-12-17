@@ -106,10 +106,10 @@ Add --audit-1440 or --ultrawide with distinct output directories.
 The screen_space probe uses the final 641×359 resize. At fixed noon,
 stone under a moving bank ranged from 150 to 180 red code values.
 Moving with the bank through the origin for 25 seconds gave zero mean
-absolute image error. Stopping for another 25 seconds gave 0.0175978.
+absolute image error. Stopping for another 25 seconds gave 0.0166368.
 The parallel sky remains identical at heights 100 and 300 with zoom
 8 and 512. The existing probe also checks zoom 64. These results use
-revision 44a3797.
+revision 665dd7e.
 
 The opt-in `weather_coherence` check pairs the off-zenith solar disc
 with a stationary stone surface and still water near the same solar
@@ -125,19 +125,36 @@ river views, and changed swell, highlights and sky transmission in
 water views. The cave pool and cave lava controls retained their
 references. No thresholds changed.
 
-The paired stills and video were regenerated with 44a3797 against
-130767a and precede the unified bank shading and depth-clipped composite.
-Re-capture the flight and sunset views and re-time sky and the high-altitude
-composite before using the existing evidence for this revision. The strict run passed all 35 scenes using the existing references
-and tolerances. The High coherence capture below shows 50, 150 and 225
-seconds from left to right. The middle sample dims the sun, stone and
-water together. High red-channel values were 252 / 228 / 252 for the sun,
+The paired stills and video compare 130767a with 665dd7e. The strict
+comparison against the previous references found one mismatch in
+`sunset`. The updated bank removes the internal grid from the cloud
+underside. Only this reference was regenerated after visual review.
+
+The High coherence capture shows 50, 150 and 225 seconds from left to
+right. Red-channel values were 252 / 225.4 / 252 for the sun,
 111.12 / 89.20 / 111.12 for stone and 145.20 / 118.88 / 145.20 for water.
 Low passed the same test.
 
 ![High preset, clear sky then cloud cover then clear sky](images/weather/coherence.png)
 
+The depth test looks down from y=346. The columns show clear and cloudy
+conditions, with rows for open sky, a stone deck below the bank and an
+entity in front of it. Mean absolute RGB8 differences in the central 5×5
+patch were 14.67, 178.79 and 0 respectively. The cloud hides the distant
+deck while leaving the foreground sample unchanged.
+
+![Depth test with a clear and a cloudy column](images/weather/depth-order.png)
+
 ## Measurements
+
+[Pair 6](../benchmarks/results/rendering-phase-f-depth.csv) compares
+130767a and 665dd7e. The benchmark-only copies of both harnesses change
+the mountains camera to (6960, 346, −5240), yaw −135°, pitch −80° to
+exercise the depth-clipped composite over opaque terrain and water.
+Forest and sky use their standard cameras. The motion video keeps the
+original paths. Each resolution has one run per revision, four presets,
+30 warmup and 200 measured frames per view. This is a spot check and
+does not establish the stability of tail percentiles.
 
 [Pair 5](../benchmarks/results/rendering-phase-f-review.csv) compares
 130767a and 44a3797 on the same host, with one run per build at each
