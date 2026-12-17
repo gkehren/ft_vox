@@ -160,7 +160,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
             COMMAND ${GLSLC} -fshader-stage=${STAGE}
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
-                ${GLSL_PATH} -o ${SPV_PATH}
+                ${ARGN} ${GLSL_PATH} -o ${SPV_PATH}
             DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
@@ -186,7 +186,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
             COMMAND ${GLSLANG_VALIDATOR} -V -S ${STAGE}
                 -I${FT_VOX_GENERATED_SHADER_DIR}
                 -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
-                ${GLSL_PATH} -o ${SPV_PATH}
+                ${ARGN} ${GLSL_PATH} -o ${SPV_PATH}
             DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
                 ${FT_VOX_SHADER_SRC_DIR}/cloud_volume.inc.glsl
@@ -221,6 +221,7 @@ ft_vox_compile_shader(vert shadow.vert.glsl shadow.vert.spv)
 ft_vox_compile_shader(frag shadow.frag.glsl shadow.frag.spv)
 ft_vox_compile_shader(vert skybox.vert.glsl skybox.vert.spv)
 ft_vox_compile_shader(frag skybox.frag.glsl skybox.frag.spv)
+ft_vox_compile_shader(frag skybox.frag.glsl skybox_legacy.frag.spv -DFT_VOX_LEGACY_RAYS=1)
 ft_vox_compile_shader(vert fullscreen.vert.glsl fullscreen.vert.spv)
 ft_vox_compile_shader(frag bloomExtract.frag.glsl bloomExtract.frag.spv)
 ft_vox_compile_shader(frag bloomBlur.frag.glsl bloomBlur.frag.spv)

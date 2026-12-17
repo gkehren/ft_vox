@@ -1,7 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 layout (location = 0) out vec4 FragColor;
+#ifdef FT_VOX_LEGACY_RAYS
 layout (location = 1) out vec4 GodRaysSource;
+#endif
 
 layout(location = 0) in vec3 TexCoords;
 
@@ -73,7 +75,9 @@ void main()
     if (frame.projection[3][3] == 1.0)
     {
         FragColor = vec4(skyColor, kSurfaceNone);
+#ifdef FT_VOX_LEGACY_RAYS
         GodRaysSource = vec4(0.0);
+#endif
         return;
     }
 
@@ -164,6 +168,8 @@ void main()
     vec3 background = skyColor + starsColor + sunComposite + moonComposite;
     CloudVolume clouds = traceCloudVolume(cameraPos, V, cloudRange);
     vec3 baseSky = clouds.radiance + clouds.transmission * background;
+    FragColor = vec4(baseSky, kSurfaceNone);
+#ifdef FT_VOX_LEGACY_RAYS
     float sunTransmission = clouds.transmission;
 
     float raySource = sunDisc * 2.0;
@@ -171,6 +177,6 @@ void main()
     raySource += pow(sunGlow, 16.0) * sunset * 0.20;
     float rayVisibility = smoothstep(-0.10, 0.04, sunHeight);
 
-    FragColor = vec4(baseSky, kSurfaceNone);
     GodRaysSource = vec4(vec3(1.0, 0.62, 0.28) * raySource * rayVisibility * sunTransmission, 1.0);
+#endif
 }
