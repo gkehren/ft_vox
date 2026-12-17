@@ -28,9 +28,14 @@ Perspective rays clip to that slab and a 1,280-block range. A 40-block
 grid takes at most 48 iterations even across the diagonal, including
 the starting cell and a corner tie. The previous limit was 75. A ray
 composites sunlit, moonlit and translucent faces front to back until
-less than 8% remains. The celestial background and legacy ray source
-share transmission. Angular pixel width filters disc edges and star
-footprints. Lunar texture work stays within the filtered disc.
+less than 8% remains. A grid corner advances both axes; each contribution
+uses the actual intersection with the cell's vertical interval. The
+opacity of a grazing segment tends to zero (four blocks of fade, rising
+to eight close to the eye). The celestial background and legacy ray
+source share transmission. Angular pixel width filters discs and stars.
+A fixed margin for star centres keeps even the largest angular kernel
+inside its owning cell without changing its centre with resolution.
+Lunar texture work stays within the filtered disc.
 The parallel overview keeps its analytic sky and skips cloud projection.
 
 The same function evaluated continuously along the sun ray at y=284
@@ -38,6 +43,9 @@ gives the ground footprint. Relative to the stepped view this smooths
 up to half a cell per axis at the sample plane. Vertical parallax adds
 a horizontal offset of |y−284| times the horizontal/vertical ray slope.
 The shared distance fade and a grazing-ray fade limit horizon error.
+At and above the mean plane, the footprint samples the local column
+instead of disappearing. It fades over the final 12 blocks under a
+smooth, density-dependent roof, with no projection above y=340.
 The smooth threshold spans −0.09..+0.14 about the weather cutoff.
 At most 39% of exposed directional light is removed after terrain
 shadows, once per receiver. Local light, cave fill, indirect AO and
@@ -77,6 +85,7 @@ Run the Release visual harness from the repository root.
 $exe = 'build/tests/Release/ft_vox_visual_tests.exe'
 & $exe --strict --out build/weather-check
 & $exe --scene weather_motion --out build/weather-motion
+& $exe --scene weather_coherence --out build/weather-coherence
 & $exe --rendering-baseline --scene forest --scene sky --no-png --out build/weather-1080
 ~~~
 
@@ -86,7 +95,16 @@ stone under a moving bank ranged from 150 to 180 red code values.
 Moving with the bank through the origin for 25 seconds gave zero mean
 absolute image error. Stopping for another 25 seconds gave 0.01787.
 The parallel sky remains identical at heights 100 and 300 with zoom
-8 and 512. The existing probe also checks zoom 64.
+8 and 512. The existing probe also checks zoom 64. These screen-space
+values are from the initial Phase F submission.
+
+The opt-in `weather_coherence` check pairs the off-zenith solar disc
+with a stationary stone surface and still water near the same solar
+projection. The same obscured time must dim all three samples relative
+to the clear times on either side, on both Low and High; it writes the
+frames for review without comparing or updating goldens. It does not
+replace a live walk across a streamed climate boundary or a native
+foliage silhouette and caster pass.
 
 The 26 refreshed images cover cloud silhouettes at dawn, noon, dusk
 and night, moving cutouts and canopy light in terrain, mob, item and
@@ -94,7 +112,15 @@ river views, and changed swell, highlights and sky transmission in
 water views. The cave pool and cave lava controls retained their
 references. No thresholds changed.
 
+The published captures and 26 refreshed references predate the
+review fixes to grazing rays, overhead projection and star filtering.
+Regenerate the affected captures on the final revision; the changes
+do not modify comparison tolerances.
+
 ## Measurements
+
+The following GPU measurements predate the review fixes; a matched
+final-revision campaign is needed before treating them as current.
 
 Windows Release, Ryzen 7 9800X3D, RTX 4070 Ti, Vulkan driver 2605432832,
 default pack, fixed exposure, 30 warmup and 200 timestamped frames per

@@ -6,6 +6,9 @@
 const vec2 prevailing = vec2(0.8, 0.6);
 const float cloudCell = 40.0;
 const float cloudRange = 1280.0;
+const float cloudLayerBottom = 256.0;
+const float cloudLayerTop = 340.0;
+const float cloudProjectionHeight = 284.0;
 vec2 weatherDirection() {
     float turn = (frame.sunDir.w - 0.5) * 0.48;
     return normalize(prevailing + turn * vec2(-prevailing.y, prevailing.x));
@@ -32,17 +35,26 @@ float bankDensity(vec2 grid) {
 float bankThreshold() { return mix(0.68, 0.51, frame.sunDir.w); }
 float cloudFade(float t) { return 1.0 - smoothstep(550.0, cloudRange, t); }
 
-// Continuous version of the stepped bank, projected to its mean altitude.
-// Smooth the threshold to approximate penumbra and glossy filtering.
+// Keep the low-altitude footprint, but continue along the vertical
+// column inside the bank instead of switching it off at its mean height.
+// The smooth analytical roof avoids introducing the visible DDA steps
+// into the lighting and reflection approximation.
 float projectedBank(vec3 origin, vec3 ray) {
-    if (ray.y <= 0.04 || origin.y >= 284.0 || frame.projection[3][3] == 1.0)
+    if (ray.y <= 0.04 || origin.y >= cloudLayerTop || frame.projection[3][3] == 1.0)
         return 0.0;
-    float t = (284.0 - origin.y) / ray.y;
+    float t = max(0.0, cloudProjectionHeight - origin.y) / ray.y;
     if (t >= cloudRange) return 0.0;
     float d = bankDensity(cloudGrid(origin.xz + ray.xz * t));
+    float overhead = 1.0;
+    // Ground and water below every analytical roof need no vertical fade.
+    if (origin.y > cloudProjectionHeight - 12.0) {
+        float roof = mix(cloudProjectionHeight, cloudLayerTop, smoothstep(0.51, 0.92, d));
+        overhead -= smoothstep(roof - 12.0, roof, origin.y);
+    }
     return smoothstep(-0.09, 0.14, d - bankThreshold()) * cloudFade(t)
-         * smoothstep(0.04, 0.16, ray.y);
+         * smoothstep(0.04, 0.16, ray.y) * overhead;
 }
+
 float cloudSunlight(vec3 position) {
     return 1.0 - 0.39 * projectedBank(position, frame.sunDir.xyz);
 }

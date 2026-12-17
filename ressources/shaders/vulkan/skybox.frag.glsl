@@ -79,7 +79,7 @@ void main()
     float sunGlow = max(dot(V, sunDir), 0.0);
     float moonGlow = max(dot(V, moonDir), 0.0);
 
-    // 4. Procedural stars â€” two layers, per-star tint/brightness/twinkle (night only)
+    // 4. Procedural stars: two layers, per-star tint/brightness/twinkle (night only)
     vec3 starsColor = vec3(0.0);
     if (night > 0.0) {
         float horizonFade = smoothstep(-0.02, 0.12, V.y);
@@ -90,10 +90,14 @@ void main()
         vec3 f1 = fract(p1);
         float h1 = hash3(g1);
         if (h1 > 0.992) {
-            vec3 c1 = vec3(hash3(g1 + 0.1), hash3(g1 + 0.2), hash3(g1 + 0.3));
+            const float maxWidth = 0.32;
+            vec3 jitter = vec3(hash3(g1 + 0.1), hash3(g1 + 0.2), hash3(g1 + 0.3));
+            // Only this cell is evaluated. Keep even the widest AA kernel
+            // inside it, with a centre independent of the pixel footprint.
+            vec3 c1 = mix(vec3(maxWidth), vec3(1.0 - maxWidth), jitter);
             float d = length(f1 - c1);
             float size = 0.07 + 0.09 * hash3(g1 + 0.7);
-            float width = min(0.32, size + 75.0 * pixel);
+            float width = min(maxWidth, size + 75.0 * pixel);
             float intensity = (1.0 - smoothstep(0.0, width, d)) * pow(size / width, 2.0);
             float bright = 0.6 + 2.2 * hash3(g1 + 0.5);
             float tw = 0.87 + 0.13 * sin(time * (1.5 + 3.0 * hash3(g1 + 0.9)) + h1 * 62.8);
@@ -109,9 +113,11 @@ void main()
         vec3 f2 = fract(p2);
         float h2 = hash3(g2);
         if (h2 > 0.978) {
-            vec3 c2 = vec3(hash3(g2 + 0.1), hash3(g2 + 0.2), hash3(g2 + 0.3));
+            const float maxWidth = 0.34;
+            vec3 jitter = vec3(hash3(g2 + 0.1), hash3(g2 + 0.2), hash3(g2 + 0.3));
+            vec3 c2 = mix(vec3(maxWidth), vec3(1.0 - maxWidth), jitter);
             float d = length(f2 - c2);
-            float width = min(0.34, 0.07 + 160.0 * pixel);
+            float width = min(maxWidth, 0.07 + 160.0 * pixel);
             float intensity = (1.0 - smoothstep(0.0, width, d)) * pow(0.07 / width, 2.0);
             starsColor += vec3(0.75, 0.82, 1.0) * intensity * (0.15 + 0.35 * hash3(g2 + 0.4));
         }
@@ -163,16 +169,18 @@ void main()
     vec2 gridOrigin = cloudGrid(cameraPos.xz);
     float enter = 0.0;
     float leave = cloudRange;
-    if (abs(V.y) > 0.00001) {
-        float a = (256.0 - cameraPos.y) / V.y;
-        float b = (340.0 - cameraPos.y) / V.y;
+    float invY = abs(V.y) > 1e-8 ? 1.0 / V.y : 0.0;
+    if (invY != 0.0) {
+        float a = (cloudLayerBottom - cameraPos.y) * invY;
+        float b = (cloudLayerTop - cameraPos.y) * invY;
         enter = max(enter, min(a, b));
         leave = min(leave, max(a, b));
-    } else if (cameraPos.y < 256.0 || cameraPos.y > 340.0) {
+    } else if (cameraPos.y < cloudLayerBottom || cameraPos.y > cloudLayerTop) {
         leave = 0.0;
     }
 
     if (enter < leave) {
+        float threshold = bankThreshold();
         vec2 start = gridOrigin + V.xz * (enter / cloudCell);
         vec2 cell = floor(start);
         vec2 stepDir = sign(V.xz);
@@ -185,25 +193,30 @@ void main()
         for (int i = 0; i < 48; ++i) {
             float end = min(leave, min(next.x, next.y));
             float density = bankDensity(cell + 0.5);
-            float excess = density - bankThreshold();
-            if (excess > 0.0) {
+            float excess = density - threshold;
+            if (end > enter && excess > 0.0) {
                 // Shape uses density alone so weather dissolves banks in
                 // place instead of snapping their roofs between steps.
                 float core = smoothstep(0.51, 0.92, density);
                 float bottom = 272.0 - 4.0 * floor(core * 4.0);
                 float top = bottom + 12.0 + 8.0 * floor(core * 9.0);
                 float hit = enter;
+                float exitT = end;
                 vec3 normal = entryNormal;
-                float height = cameraPos.y + V.y * enter;
-                if (height < bottom || height > top) {
-                    if ((height < bottom && V.y > 0.0) || (height > top && V.y < 0.0)) {
-                        hit += ((V.y > 0.0 ? bottom : top) - height) / V.y;
+                if (invY != 0.0) {
+                    float tBottom = (bottom - cameraPos.y) * invY;
+                    float tTop = (top - cameraPos.y) * invY;
+                    float slabEnter = min(tBottom, tTop);
+                    if (slabEnter > hit) {
+                        hit = slabEnter;
                         normal = vec3(0.0, -sign(V.y), 0.0);
-                    } else {
-                        hit = end + 1.0;
                     }
+                    exitT = min(exitT, max(tBottom, tTop));
+                } else if (cameraPos.y < bottom || cameraPos.y > top) {
+                    exitT = hit;
                 }
-                if (hit <= end) {
+                // A corner touch or a vertical graze has no optical path.
+                if (exitT > hit) {
                     float lit = max(dot(normal, sunDir), 0.0);
                     float thin = 1.0 - core;
                     vec3 fill = cloudFill(frame.skyParams.yzw);
@@ -215,14 +228,11 @@ void main()
                                + beam * (lit + 0.18 * thin + 0.80 * lining)
                                + vec3(0.06, 0.08, 0.13) * night * max(dot(normal, moonDir), 0.0);
                     float alpha = (0.74 + 0.25 * core) * cloudFade(hit) * smoothstep(0.0, 0.055, excess);
-                    // As the eye crosses a face, fade the final few blocks
-                    // of optical path instead of popping to a solid wall.
-                    if (hit < 8.0) {
-                        float exitY = V.y > 0.0 ? top - cameraPos.y : cameraPos.y - bottom;
-                        float exitT = min(end, exitY / max(abs(V.y), 1e-6));
-                        alpha *= smoothstep(0.0, 8.0, exitT);
-                        cloud = mix(fill, cloud, smoothstep(0.0, 8.0, hit));
-                    }
+                    float nearFace = smoothstep(0.0, 8.0, hit);
+                    float path = exitT - hit;
+                    alpha *= smoothstep(0.0, mix(8.0, 4.0, nearFace), path);
+                    if (hit < 8.0)
+                        cloud = mix(fill, cloud, nearFace);
                     baseSky += sunTransmission * alpha * (cloud - background);
                     sunTransmission *= 1.0 - alpha;
                     if (sunTransmission < 0.08) break;
@@ -230,14 +240,20 @@ void main()
             }
             if (end >= leave) break;
             enter = end;
-            if (next.x < next.y) {
+            // On a tie step into the diagonal cell, not a side cell
+            // intersected only at the corner. Use X as the normal tie-break.
+            bool crossX = next.x <= next.y;
+            bool crossZ = next.y <= next.x;
+            if (crossX) {
                 next.x += stride.x;
                 cell.x += stepDir.x;
                 entryNormal = vec3(-stepDir.x, 0.0, 0.0);
-            } else {
+            }
+            if (crossZ) {
                 next.y += stride.y;
                 cell.y += stepDir.y;
-                entryNormal = vec3(0.0, 0.0, -stepDir.y);
+                if (!crossX)
+                    entryNormal = vec3(0.0, 0.0, -stepDir.y);
             }
         }
     }

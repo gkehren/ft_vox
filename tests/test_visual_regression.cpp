@@ -4490,6 +4490,107 @@ void captureWeatherMotion(VisualHarness &h, const fs::path &out)
 	}
 }
 
+// Opt-in native weather test. Aim all three samples through the same patch
+// of cloud: directly at the sun, then at a stone receiver and the sun's
+// mirror direction on still water, all near the same world-space point.
+void checkWeatherCoherence(VisualHarness &h, const fs::path &out)
+{
+	constexpr float times[] = {50.f, 150.f, 225.f}; // clear, obscured, clear
+	const glm::vec3 receiver{0.5f, 201.9f, 0.5f};
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	fs::create_directories(out);
+
+	const auto aim = [&](const glm::vec3 &eye, const glm::vec3 &direction) {
+		cam.setPosition(eye);
+		cam.setYawPitch(glm::degrees(std::atan2(direction.z, direction.x)),
+						glm::degrees(std::asin(direction.y)));
+	};
+	for (const auto preset : {GraphicsQualityPreset::Low, GraphicsQualityPreset::High})
+	{
+		const std::string tier = preset == GraphicsQualityPreset::Low ? "low" : "high";
+		h.beginScene(4217);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		auto &post = h.post();
+		post.applyPreset(preset);
+		post.autoExposureEnabled = post.ssaoEnabled = post.fxaaEnabled = post.godRaysEnabled = false;
+		post.bloomEnabled = false;
+		post.filmGrain = 0.f;
+		post.exposure = 0.75f;
+		h.renderer().applyShadowMapSize(post.shadowMapSize);
+		auto &shader = h.shader();
+		shader.dayTime = 0.37f;
+		deriveSceneAtmosphere(shader, h.renderSettings().maxRenderDistance);
+		shader.automaticAtmosphere = false; // neutral humidity, no streaming input
+		shader.waterWaveStrength = shader.waterRefraction = shader.waterFoamStrength = 0.f;
+		shader.waterSpecular = 0.02f; // do not clip the center of the test reflection
+		const glm::vec3 sun = shader.sunDirection;
+		const glm::vec3 mirrorEye{-sun.x, sun.y, -sun.z};
+		h.buildArea(receiver, 2);
+
+		const auto measure = [&](const char *name) {
+			double samples[3]{};
+			for (size_t i = 0; i < 3; ++i)
+			{
+				const auto image = h.renderFrame(times[i], {});
+				if (!image.valid() || h.lastNonFiniteSamples() != 0 ||
+					!visual::writePng((out / (tier + "_" + name + "_" + std::to_string(int(times[i])) + ".png")).string(), image))
+					throw std::runtime_error(std::string("invalid weather coherence capture: ") + name);
+				for (uint32_t y = image.height / 2 - 2; y <= image.height / 2 + 2; ++y)
+					for (uint32_t x = image.width / 2 - 2; x <= image.width / 2 + 2; ++x)
+						samples[i] += image.pixels[4 * (size_t(y) * image.width + x)];
+				samples[i] /= 25.0;
+			}
+			std::cout << "[weather-coherence] " << tier << ' ' << name << " red: "
+					  << samples[0] << " / " << samples[1] << " / " << samples[2] << '\n';
+			// A broad bank at t=150 dims the disc and the two receivers. The
+			// fade/penumbra need not match pixel-for-pixel between materials.
+			if (samples[1] + 1 <= std::min(samples[0], samples[2]))
+				return;
+			throw std::runtime_error(tier + " " + name + " did not follow the common cloud bank");
+		};
+
+		aim(receiver, sun);
+		measure("sun");
+		for (int z = -5; z <= 5; ++z)
+			for (int x = -5; x <= 5; ++x)
+			{
+				h.chunks().placeVoxel({x, 200, z}, STONE);
+				h.chunks().placeVoxel({x, 201, z}, STONE);
+			}
+		h.remeshEditedChunks();
+		aim(receiver + mirrorEye * 6.f, -mirrorEye);
+		measure("stone");
+		// Remove the stone shelf entirely. Leaving it just below the water
+		// would let cloud shade from opaque history masquerade as a water
+		// response. The underlying generated terrain is far below the pool.
+		for (int z = -5; z <= 5; ++z)
+			for (int x = -5; x <= 5; ++x)
+				if (!h.chunks().deleteVoxel({x, 201, z}) ||
+					!h.chunks().deleteVoxel({x, 200, z}) ||
+					!h.chunks().placeVoxel({x, 201, z}, WATER))
+					throw std::runtime_error("could not fill weather coherence fixture with water");
+		h.remeshEditedChunks();
+		// Prove the central region is actually water, not just nearby opaque
+		// geometry or a water draw somewhere outside the sample.
+		shader.waterDebugView = 1.f;
+		const auto normal = h.renderFrame(times[0], {});
+		shader.waterDebugView = 0.f;
+		if (!normal.valid() || h.lastNonFiniteSamples() != 0 || !h.eligibleWaterDraws())
+			throw std::runtime_error("weather coherence fixture did not render water");
+		for (uint32_t y = normal.height / 2 - 2; y <= normal.height / 2 + 2; ++y)
+			for (uint32_t x = normal.width / 2 - 2; x <= normal.width / 2 + 2; ++x)
+			{
+				const auto *rgb = &normal.pixels[4 * (size_t(y) * normal.width + x)];
+				if (rgb[1] < std::max(rgb[0], rgb[2]) + 15)
+					throw std::runtime_error("weather coherence sample missed the flat water surface");
+			}
+		measure("water");
+	}
+}
+
 // Opt-in only. Reuse the production fixtures without adding golden comparisons.
 int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
 						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
@@ -5060,13 +5161,20 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (!renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "weather_motion")
+	if (!renderingBaseline && onlyScenes.size() == 1 &&
+		(onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence"))
 	{
 		int result = 0;
-		try { captureWeatherMotion(harness, outDir); }
+		try
+		{
+			if (onlyScenes.front() == "weather_coherence")
+				checkWeatherCoherence(harness, outDir);
+			else
+				captureWeatherMotion(harness, outDir);
+		}
 		catch (const std::exception &e)
 		{
-			std::cerr << "weather capture failed: " << e.what() << "\n";
+			std::cerr << "weather test failed: " << e.what() << "\n";
 			result = 1;
 		}
 		harness.shutdown();
