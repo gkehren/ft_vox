@@ -2,7 +2,7 @@
 
 Phase H of [Rendering V2](rendering-v2.md), #357. Windows Release on a
 Ryzen 7 9800X3D and RTX 4070 Ti. The [matched pan](images/rendering-post/pan.mp4)
-plays the previous renderer on the left and Phase H on the right, slowed
+plays legacy FXAA on the left and revised FXAA on the right, slowed
 from 60 to 24 frames per second.
 
 ## Color and exposure
@@ -49,9 +49,9 @@ synthetic 25% bright (+4 EV), 75% dark (-4 EV) test gives -2 EV. A median
 histogram would give -4 EV and switch abruptly at majority coverage.
 Double weighting the bright quarter would give -0.8 EV, making exposure
 depend more on framing. Neither change was justified by these captures.
-Across each 48-frame automatic replay the largest consecutive target change
-was 0.0026 EV or less. The dark cave remained at its target ceiling and
-adapted from 1.262 to 1.682, the shore from 1.221 to 0.803. These are short
+Across the [48-frame automatic replays](images/rendering-post/exposure.csv) the largest consecutive target change
+was approximately 0.0026 EV at most. The dark cave remained at its target ceiling and
+adapted from 1.262 to 1.682, the shore from 1.221 to 0.812. These are short
 pans and include initial settling. The separate dark-room test checks
 monotonic adaptation, time subdivision, pause and reseeding.
 
@@ -83,10 +83,11 @@ monotonic adaptation, time subdivision, pause and reseeding.
   exponential EV adaptation with dt capped at 100 ms. Readback is confined
   to tests and requested diagnostics.
 
-The archived comparisons below predate the review fixes and compare the old
-and new pipelines together, so they do not isolate FXAA. The new matched
-capture runs the same executable twice with only the FXAA kernel switched.
-It pins High settings, exact manual exposure, grain off, 0.035° yaw per
+The matched capture uses the clean Windows Release build at `f9e943d`.
+The [legacy](images/rendering-post/legacy.json) and [revised](images/rendering-post/revised.json)
+manifests match except for the FXAA kernel. Both use the corrected shoulder
+and water haze. The [full and regional results](images/rendering-post/motion.csv)
+come from the original PNGs before video encoding. It pins High settings, exact manual exposure, grain off, 0.035° yaw per
 frame and animation at 60 Hz. The shore camera also strafes 0.024 blocks per
 frame, so the waterline test is not only rotation. A return to the first pose
 and timestamp must reproduce its pixels exactly. Both runs write a capture
@@ -97,13 +98,19 @@ together with horizontal detail loss: even for the isolated kernel, lower RMS
 can still mean blur instead of better reconstruction. Review thin leaves and
 shore edges in motion before selecting the look.
 
-| Scene | RMS before / after | Horizontal detail before / after |
+| Scene | RMS legacy / revised | Horizontal detail legacy / revised |
 |---|---:|---:|
-| Staircase and leaves | 13.305 / 11.961 | 8.630 / 7.774 |
-| Shadow cascade | 6.580 / 6.096 | 3.712 / 3.363 |
-| Cave emission | 4.775 / 4.128 | 3.582 / 3.353 |
-| Sunset through trees | 11.113 / 10.405 | 3.715 / 3.549 |
-| Moving shore | 8.364 / 7.482 | 7.034 / 6.624 |
+| cascade_transition | 6.518 / 6.096 | 3.677 / 3.363 |
+| cave_emissive | 4.805 / 4.323 | 3.598 / 3.450 |
+| water_shore | 14.000 / 12.484 | 7.073 / 6.715 |
+| sunset | 11.046 / 10.410 | 3.713 / 3.551 |
+| aa_silhouette | 13.179 / 11.963 | 8.560 / 7.775 |
+
+Full-frame temporal RMS fell by 5.8 to 10.8%. Distant foliage lost 11.1%
+of its horizontal detail metric while waterline glitter lost 3.4%.
+The native post review verified monotone emissive gain on 112 pixels.
+Coplanar terrain and water measured 0.469584 and 0.468720 haze, with visible
+bloom on 304 and 300 pixels respectively.
 
 Fine foliage softens, especially on the staircase. The AA-on/off close-up
 and silhouette references pass unchanged. Residual subpixel motion is
@@ -111,7 +118,7 @@ visible at high-contrast cutouts. [Reference review](images/rendering-post/refer
 shows previous, new and amplified differences for sunset, item entities,
 item population, shallow water and river steps, in order.
 
-## GPU measurements
+## GPU measurements from the initial Phase H build
 
 The continuous quadratic knee now thresholds the maximum channel. One
 scalar gain preserves channel ratios. A normalized half-to-quarter tent
@@ -186,7 +193,7 @@ separate. Prioritize Low `sunset_open` at 1080p, High `forest` and
 runs; only interpret repeatable deltas, and include streaming/presented-game
 tails in #358. No synchronous readback or benchmark switch enters the game path.
 
-The checked-in gallery, timing CSV and references record the earlier phase H
-revision, not the corrected shoulder/halo. Regenerate native comparatives and
-measurements before treating them as proof, then run `--strict` against the
-reviewed golden assets. Do not populate those results from software Vulkan.
+The gallery and motion results were recaptured at `f9e943d`. The reference
+sheet compares the base branch images with that build. The checked-in test
+references remain unchanged. The timing CSV predates the shoulder and halo
+fixes. Use the paired procedure above for fresh performance conclusions.

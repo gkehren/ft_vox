@@ -1,0 +1,8 @@
+{
+  "schema":1,"kernel":"legacy","width":640,"height":360,"target_format":50,"device":"NVIDIA GeForce RTX 4070 Ti","driver":2605432832,"revision":"f9e943d5e94f","build_utc":"2026-12-17T15:17:28Z","dirty":false,"pack_crc32":3008251139,"samples":48,"yaw_step":0.035,"time_step":"1/60","preset":"High","auto_exposure":false,"grain":0,"scenes":[
+{"name":"cascade_transition","seed":4217,"time":7,"eye":[2864,115,8],"yaw":0,"pitch":-40,"strafe_per_frame":[0,0,0],"fixture_crc32":60376289,"bloom":true,"bloom_intensity":0.16,"tone":0,"contrast":1.03,"saturation":1.02,"gamma":1,"exposure":1.25},
+{"name":"cave_emissive","seed":9001,"time":3,"eye":[132.8,39.5,4.8],"yaw":45,"pitch":-12,"strafe_per_frame":[0,0,0],"fixture_crc32":3952610324,"bloom":true,"bloom_intensity":0.16,"tone":0,"contrast":1.03,"saturation":1.02,"gamma":1,"exposure":1.25},
+{"name":"water_shore","seed":4217,"time":11,"eye":[11492,74,16],"yaw":180,"pitch":-16,"strafe_per_frame":[2.09815e-09,0,-0.024],"fixture_crc32":3645202035,"bloom":true,"bloom_intensity":0.16,"tone":0,"contrast":1.03,"saturation":1.02,"gamma":1,"exposure":1.25},
+{"name":"sunset","seed":4217,"time":21,"eye":[2870,82,8],"yaw":180,"pitch":0,"strafe_per_frame":[0,0,0],"fixture_crc32":60376289,"bloom":true,"bloom_intensity":0.16,"tone":0,"contrast":1.03,"saturation":1.02,"gamma":1,"exposure":1.25},
+{"name":"aa_silhouette","seed":4217,"time":13,"eye":[2900,82,12],"yaw":-135,"pitch":-4,"strafe_per_frame":[0,0,0],"fixture_crc32":2434442712,"bloom":true,"bloom_intensity":0.16,"tone":0,"contrast":1.03,"saturation":1.02,"gamma":1,"exposure":1.25}
+]}
