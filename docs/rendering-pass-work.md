@@ -163,3 +163,21 @@ Removing only the explicit early-fragment-test qualifier left the water ordering
 - `CoreIncludeGuard`, `HeadlessDeps`, `RenderHelpers`, `MobVulkanRender` and `PostResizeFormats` passed. The post resize check exercised A→B→A output format/color-space changes, extent resize, and full post frames under Khronos synchronization validation.
 - `RenderHelpers` exercises the production caster cull for partial and fully clipped sections, the foliage margin, full-height LOD, and tall sunward casters across cascade overlaps. `MobVulkanRender` uses an unset receiver tap budget. The rendering capture derives expected water history copies from the renderer's emitted command count.
 - The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)
+
+## Bilateral SSAO gather experiment (#407)
+
+Configure a separate Release tree with `-DFT_VOX_SSAO_GATHER_EXPERIMENT=ON`.
+Only the AO inputs of the full-resolution upsampler change: one gather
+replaces four texel fetches. The representative depths are two full-size
+texels apart, so cannot be read with the same gather. Depth acceptance,
+weighting, fallback, and AO/normal production are unchanged. OFF is the
+default.
+
+For A/B, use the same executable with the matched default vs. candidate
+`ssaoUpsample.frag.spv`, or build both trees. Run
+`ft_vox_visual_tests --strict --scene screen_space` for the even/odd extent
+and plane/crease probes, then take matched High/Cinematic captures at 1080p
+and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
+combines horizon and upsample under `SSAO`; capture the upsample draw
+separately in a GPU profiler before attributing the result to this change.
+This experiment does not yet test a scalar view-depth reconstruction.
