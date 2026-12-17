@@ -128,6 +128,12 @@ public:
 	/// maximum in StreamHelpers.hpp). Call after construction, before run();
 	/// writes RenderSettings directly so the value is live for this session.
 	void setStreamFrontBias(float bias) { renderSettings.streamFrontBias = normalizedStreamFrontBias(bias); }
+	/// Set before initializeNoiseGenerator so initial ChunkPool capacity follows the benchmark.
+	void setBenchmarkViewDistance(int blocks)
+	{
+		renderSettings.maxRenderDistance = blocks;
+		renderSettings.minRenderDistance = clampedNearRenderDistance(renderSettings.minRenderDistance, blocks);
+	}
 
 	/// Apply a named graphics quality preset (Low/Medium/High/Cinematic) to
 	/// the post stack. Applies immediately when the renderer exists,

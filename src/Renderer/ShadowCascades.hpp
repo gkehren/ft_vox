@@ -3,6 +3,8 @@
 /// Cascaded shadow map math: splits, frustum-slice light matrices, bias/blend helpers.
 /// Used by WorldRenderer / ShadowPass and unit tests.
 
+#include "Renderer/FoliageBounds.hpp"
+
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_access.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -47,9 +49,8 @@ public:
 			m_normals[i] = glm::vec3(p);
 			const glm::vec3 support(p.x >= 0.f ? width : 0.f, p.y >= 0.f ? height : 0.f,
 			                        p.z >= 0.f ? width : 0.f);
-			m_chunkOffsets[i] = p.w + glm::dot(m_normals[i], support);
-			// A one-block expansion in each axis covers foliage wind and raster precision.
-			const float padding = glm::dot(glm::abs(m_normals[i]), glm::vec3(1.f));
+			const float padding = foliage::planeMargin(m_normals[i]);
+			m_chunkOffsets[i] = p.w + glm::dot(m_normals[i], support) + padding;
 			const float horizontal = glm::dot(m_normals[i], glm::vec3(support.x, 0.f, support.z));
 			for (std::size_t section = 0; section < SectionCount; ++section)
 			{
@@ -102,7 +103,7 @@ struct CasterFootprint
 
 	CasterFootprint(glm::vec3 light, float farSplit, float extra, float chunkSize)
 		: axis(light.x, light.z), reach(std::clamp(extra, 0.f, kMaxCasterReach)),
-		  radius(std::max(farSplit, 64.f) + 0.708f * chunkSize + 16.f)
+		  radius(std::max(farSplit, 64.f) + 0.708f * chunkSize + 16.f + foliage::kHorizontalRadiusPad)
 	{
 		axis /= std::max(glm::length(axis), 1e-6f);
 	}

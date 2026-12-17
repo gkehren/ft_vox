@@ -9,6 +9,7 @@
 #include "Vulkan/MeshArena.hpp"
 
 class MobRenderer;
+struct FrameUBO;
 
 #include <glm/glm.hpp>
 #include <array>
@@ -46,7 +47,7 @@ public:
 	};
 	void record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Chunk *> &shadowChunks,
 				const std::array<glm::mat4, kCascadeCount> &cascades, float time,
-				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
+				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true);
 
@@ -64,6 +65,11 @@ private:
 	AllocatedImage m_shadowMap{};
 	std::array<VkImageView, kCascadeCount> m_shadowLayerViews{};
 	VkSampler m_shadowSampler{VK_NULL_HANDLE};
+	// True after recording a neutral map in shader-read layout on the
+	// same ordered queue used by all shadow consumers. Resource recreation
+	// and normal perspective recording invalidate the cached contents.
+	bool m_reuseNeutralOverview{false};
+	bool m_neutralOverviewReady{false};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
 	VkPipelineLayout m_layout{VK_NULL_HANDLE};
 
@@ -74,4 +80,5 @@ private:
 
 	std::vector<Chunk::IndirectDraw> m_scratch{};
 	uint32_t m_lastCommands{0};
+	bool m_cullFarReceivers{false};
 };

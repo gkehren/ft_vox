@@ -108,6 +108,7 @@ CHUNK_CPU_ALLOWED = {
     "TerrainProfiles.hpp",
     "TerrainEcology.hpp",
     "Drainage.hpp",
+    "DrainageSamples.hpp",
     "Geology.hpp",
     "Vegetation.hpp",
 }

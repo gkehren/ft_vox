@@ -12,6 +12,7 @@
 #include <vector>
 #include <cstdint>
 
+struct FrameUBO;
 class MobRenderer;
 class ItemEntityRenderer;
 
@@ -28,7 +29,7 @@ public:
 
 	void record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
 				VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &indirect, AllocatedImage &depth,
-				const std::vector<Chunk *> &chunks, OverlayRenderer &overlays,
+				const std::vector<Chunk *> &chunks, const FrameUBO &frame, OverlayRenderer &overlays,
 				const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 				VkGpuProfiler *gpu = nullptr, MobRenderer *mobs = nullptr,
@@ -57,6 +58,7 @@ private:
 	// run in the per-frame record hot path (2+ calls/frame).
 	bool m_drawDirect{false};
 	bool m_validateIndirect{false};
+	bool m_cullSections{false};
 	std::array<IndirectBatch, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 	// Reused per-frame scratch: collecting ~15k commands must not
 	// reallocate every frame (issue #109).

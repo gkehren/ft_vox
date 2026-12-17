@@ -3,6 +3,7 @@
 // the graphics-panel scoped resets. Pure logic — no ImGui, no window, no GPU.
 
 #include <Engine/EngineDefs.hpp>
+#include <Renderer/Lighting.hpp>
 
 #include <cstdlib>
 #include <iostream>
@@ -378,6 +379,19 @@ int main()
 		if (manual.sunDirection == glm::vec3(9.0f, 9.0f, 9.0f))
 			ok = fail("sunDirection must be re-derived from dayTime even in manual mode");
 	}
+
+	// The panel and the shader upload share this safety range. Presets must
+	// remain unchanged at the CPU clamp, not merely fall near it.
+	for (const auto preset : {GraphicsQualityPreset::Low, GraphicsQualityPreset::Medium,
+	                          GraphicsQualityPreset::High, GraphicsQualityPreset::Cinematic})
+	{
+		const auto settings = PostProcessSettings::presetValues(preset);
+		if (lighting::clampSsaoIntensity(settings.ssaoIntensity) != settings.ssaoIntensity)
+			ok = fail("SSAO preset intensity is outside the effective range");
+	}
+	if (lighting::clampSsaoIntensity(-0.2f) != 0.f ||
+	    lighting::clampSsaoIntensity(2.f) != lighting::kSsaoIntensityMax)
+		ok = fail("Manual SSAO intensity must clamp at both ends");
 
 	if (!ok)
 	{

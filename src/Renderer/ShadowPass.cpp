@@ -1,10 +1,16 @@
 #include "Renderer/ShadowPass.hpp"
+#include "Renderer/FrameUBO.hpp"
+#include "Renderer/FarCascadeReceiverCull.hpp"
 #include "Renderer/MobRenderer.hpp"
 #include "Renderer/IndirectDrawEmit.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
 #include "Vulkan/MeshArena.hpp"
+#include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include "Vulkan/ImageBarrier.hpp"
 #include "Vulkan/GraphicsPipelineBuilder.hpp"
@@ -24,6 +30,10 @@ auto endR() { return vkCmdEndRendering ? vkCmdEndRendering : vkCmdEndRenderingKH
 void ShadowPass::init(VkContext &context)
 {
 	m_context = &context;
+	const char *reuse = std::getenv("FT_VOX_REUSE_NEUTRAL_SHADOW_MAP");
+	m_reuseNeutralOverview = reuse && std::strcmp(reuse, "1") == 0;
+	const char *cull = std::getenv("FT_VOX_CULL_FAR_SHADOW_RECEIVERS");
+	m_cullFarReceivers = cull && std::strcmp(cull, "1") == 0;
 	createResources();
 	createIndirectBuffers();
 }
@@ -68,6 +78,7 @@ void ShadowPass::shutdown()
 
 void ShadowPass::createResources()
 {
+	m_neutralOverviewReady = false;
 	m_shadowMap = createImage2DArray(
 		m_context->getAllocator(), m_context->getDevice(), m_mapSize, m_mapSize,
 		static_cast<uint32_t>(kCascadeCount), m_depthFormat,
@@ -168,10 +179,17 @@ void ShadowPass::destroyPipeline()
 
 void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Chunk *> &shadowChunks,
 						const std::array<glm::mat4, kCascadeCount> &cascades, float time,
-						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
+						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows)
 {
+	m_lastCommands = 0;
+	// Shared image access is ordered by the frame chain (or submitAndWait
+	// in the capture harness). An already neutral read-only image needs
+	// no barriers or depth attachment passes on subsequent overview frames.
+	if (m_reuseNeutralOverview && !directionalShadows && m_neutralOverviewReady)
+		return;
+
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
 
@@ -196,7 +214,6 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 	};
 	static_assert(sizeof(ShadowPC) == 80, "ShadowPC must match shadow.vert");
 
-	m_lastCommands = 0;
 	for (int c = 0; c < kCascadeCount; ++c)
 	{
 		VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -232,6 +249,11 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		const shadow::CascadeCasterCull<Chunk::kOccupancySections> casterCull(
 			pc.lightSpace, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
+		shadow::FarCascadeReceiverCull receiverCull;
+		if (m_cullFarReceivers && c == kCascadeCount - 1)
+			receiverCull = shadow::FarCascadeReceiverCull(frame.projection, frame.view, glm::vec3(frame.viewPos),
+				pc.lightSpace, frame.cascadeSplits.z, m_mapSize, CHUNK_SIZE, CHUNK_HEIGHT);
+
 		if (m_scratch.size() < kMaxIndirectCommands)
 			m_scratch.resize(kMaxIndirectCommands);
 		size_t scratchCount = 0;      // commands actually emitted this cascade
@@ -247,7 +269,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 				continue;
 
 			const auto distances = casterCull.planeDistances(chunk->getPosition());
-			if (!casterCull.intersectsChunk(distances))
+			if (!casterCull.intersectsChunk(distances) || !receiverCull.accepts(chunk->getPosition()))
 				continue;
 
 			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
@@ -365,4 +387,5 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 							  static_cast<uint32_t>(kCascadeCount));
+	m_neutralOverviewReady = !directionalShadows;
 }

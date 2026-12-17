@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <glm/glm.hpp>
 
 namespace debugui
@@ -270,12 +271,33 @@ struct DebugHealth
 	void update(const class UiState &state, float dt);
 };
 
+enum class DetailPanel { None, Performance, Streaming, Memory };
+
 /// Per-domain snapshot container + bounded histories. Owned by DeveloperUi;
 /// refreshed by updateDebugUiState().
 class UiState
 {
 public:
 	PanelState panels;
+	// Overview drill-downs are idempotent and bring an existing/folded tile forward.
+	void inspect(DetailPanel target)
+	{
+		switch (target)
+		{
+		case DetailPanel::Performance: panels.performance = true; break;
+		case DetailPanel::Streaming: panels.streaming = true; break;
+		case DetailPanel::Memory: panels.memory = true; break;
+		default: return;
+		}
+		pendingDetail = target;
+	}
+	bool takeDetailFocus(DetailPanel target)
+	{
+		if (target == DetailPanel::None || pendingDetail != target)
+			return false;
+		pendingDetail = DetailPanel::None;
+		return true;
+	}
 
 	FrameDebugSnapshot frame;
 	StreamingDebugSnapshot streaming;
@@ -303,6 +325,7 @@ public:
 	// Scope table for the Performance panel (bounded by kMaxScopeStats).
 	std::array<ScopeStats, kMaxScopeStats> scopeStats{};
 	size_t scopeStatCount{0};
+	std::array<char, 64> scopeFilter{}; // view preference; independent of capture resets
 	int selectedScopeGraph{-1}; // row highlighted/plotted, -1 = none
 	uint64_t lastProfilerEpoch{};
 	uint64_t lastCpuFrameSerial{};
@@ -338,7 +361,13 @@ public:
 
 	// Resource-pack browser state (Graphics panel section + file dialog).
 	ResourcePackUiState resourcePackUi{};
+private:
+	DetailPanel pendingDetail{DetailPanel::None};
 };
+
+/// ASCII case-insensitive substring search for the bounded compile-time
+/// scope names. Operates on existing views, never on profiler state.
+bool scopeMatches(std::string_view name, std::string_view filter);
 
 /// Drop the accumulated CPU scope table (call on a profiler capture-epoch
 /// change: Clear history, world reload). Also clears the plot selection.

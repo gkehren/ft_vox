@@ -3208,11 +3208,18 @@ static int runTerrainProfile(int argc, char **argv)
 	const int seed = (argc > 3) ? std::atoi(argv[3]) : 1337;
 	TerrainGenerator gen(seed);
 	TerrainGenerationProfile profile;
+	profile.auditLakeDensity = std::strcmp(argv[1], "--lake-parity") == 0;
+	std::vector<double> durations;
 	const int start = -(grid / 2);
 	for (int z = 0; z < grid; ++z)
 		for (int x = 0; x < grid; ++x)
+		{
+			const double before = profile.totalMs;
 			gen.generateChunkProfiled((start + x) * CHUNK_SIZE,
 									 (start + z) * CHUNK_SIZE, profile);
+			durations.push_back(profile.totalMs - before);
+		}
+	std::sort(durations.begin(), durations.end());
 
 	const double chunks = static_cast<double>(profile.chunks);
 	auto print = [&](const char *name, double ms) {
@@ -3226,7 +3233,15 @@ static int runTerrainProfile(int argc, char **argv)
 	std::cout << "Terrain profile (seed " << seed << ", " << grid << 'x'
 			  << grid << " chunks, " << profile.chunks << " total)\n";
 	print("2D terrain + biome noise", profile.noise2DMs);
-	print("Aquifer field", profile.aquiferNoiseMs);
+	print("Aquifer field", profile.aquiferNoiseMs - profile.caveLakeMs);
+	print("Cave lakes", profile.caveLakeMs);
+	std::cout << "  Generation p95 (ms): " << durations[durations.size() - 1 - durations.size() / 20] << '\n';
+	if (profile.auditLakeDensity)
+		std::cout << "  Lake parity (audit overhead included; scalar output retained)"
+				  << " SIMD cave/ravine: " << profile.lakeCaveSimd << '/' << profile.lakeRavineSimd
+				  << " checked cave/ravine: " << profile.lakeCaveChecks << '/' << profile.lakeRavineChecks
+				  << " scalar-only: " << profile.lakeScalarOnly
+				  << " bit mismatches: " << profile.lakeBitMismatches << '\n';
 	print("Thermal erosion", profile.erosionMs);
 	print("Base cave/ravine/surface 3D", profile.base3DNoiseMs);
 	print("Spaghetti 3D fields", profile.spaghettiNoiseMs);
@@ -3239,6 +3254,9 @@ static int runTerrainProfile(int argc, char **argv)
 	std::cout << "  total: "
 			  << (chunks > 0.0 ? profile.totalMs / chunks : 0.0)
 			  << " ms/chunk\n";
+	if (profile.auditLakeDensity &&
+		(profile.lakeBitMismatches || !profile.lakeCaveChecks || !profile.lakeRavineChecks))
+		return 1;
 	return 0;
 }
 
@@ -7220,7 +7238,8 @@ int main(int argc, char **argv)
 		return runHistogram(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--height-histogram") == 0)
 		return runHeightHistogram(argc, argv);
-	if (argc > 1 && std::strcmp(argv[1], "--profile") == 0)
+	if (argc > 1 && (std::strcmp(argv[1], "--profile") == 0 ||
+					 std::strcmp(argv[1], "--lake-parity") == 0))
 		return runTerrainProfile(argc, argv);
 	if (argc > 1 && std::strcmp(argv[1], "--gen-perf") == 0)
 		return runGenPerf(argc, argv);

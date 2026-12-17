@@ -29,6 +29,7 @@
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+#include <Renderer/TextureAtlasBudget.hpp>
 #include <Engine/EngineDefs.hpp>
 #include <fstream>
 #include <filesystem>
@@ -63,6 +64,22 @@ bool isFiniteMat(const glm::mat4 &m)
 int main()
 {
 	bool ok = true;
+    {
+        using namespace texture_atlas;
+        const auto rejected = [](auto call) {
+            try { call(); }
+            catch (const std::runtime_error &) { return true; }
+            return false;
+        };
+        if (checkedLayerSize(0, 4096) != 16 || checkedLayerSize(257, 4096) != 512 ||
+            !rejected([] { checkedLayerSize(513, 4096); }) ||
+            !rejected([] { checkedLayerSize(257, 300); }))
+            ok = fail("terrain atlas normalization cap and device rounding");
+        if (checkedDecodedBytes(4, 4, kMaxDecodedBytes - 64) != 64 ||
+            !rejected([] { checkedDecodedBytes(4, 4, kMaxDecodedBytes - 63); }) ||
+            !rejected([] { checkedDecodedBytes(UINT32_MAX, UINT32_MAX, 0); }))
+            ok = fail("terrain atlas decode budget must reject cumulative overflow");
+    }
 	using CasterCull = shadow::CascadeCasterCull<kChunkSectionCount>;
 	constexpr float bandHeight = static_cast<float>(CHUNK_HEIGHT / kChunkSectionCount);
 	{
@@ -1074,24 +1091,14 @@ int main()
 			// constants as these C++ mirrors (same file-parse pattern as the
 			// FrameUBO / cutout sync checks above).
 			{
-				namespace fs = std::filesystem;
-				const char *candidates[] = {
-					"ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-					"../ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-					"../../ressources/shaders/vulkan/atmosphere_fog.inc.glsl",
-				};
-				std::string glsl;
-				for (const char *c : candidates)
-				{
-					std::ifstream in(c);
-					if (in)
-					{
-						glsl.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-						break;
-					}
-				}
+				const auto shaderPath = std::filesystem::path(FT_VOX_SOURCE_DIR) /
+				                        "ressources/shaders/vulkan/atmosphere_fog.inc.glsl";
+				std::ifstream in(shaderPath);
+				const std::string glsl{std::istreambuf_iterator<char>(in),
+				                       std::istreambuf_iterator<char>()};
 				if (glsl.empty())
-					ok = fail("atmosphere_fog.inc.glsl not found under ressources/shaders/vulkan");
+					ok = fail("Cannot read atmosphere shader (missing, unreadable or empty): " +
+					          shaderPath.string());
 				else
 				{
 					auto assertContains = [&](const std::string &needle, const char *what) {
@@ -1191,8 +1198,8 @@ int main()
 
 	// FrameUBO contract + material table (shipped helpers, not test re-implementation)
 	{
-		if (sizeof(FrameUBO) != 624)
-			ok = fail(std::string("FrameUBO sizeof must be 624 (got ") + std::to_string(sizeof(FrameUBO)) + ")");
+		if (sizeof(FrameUBO) != 5248)
+			ok = fail(std::string("FrameUBO sizeof must be 5248 (got ") + std::to_string(sizeof(FrameUBO)) + ")");
 		if (materials::hasFoliageWind(static_cast<uint8_t>(STONE)))
 			ok = fail("stone must not have foliage wind");
 		if (!materials::hasFoliageWind(static_cast<uint8_t>(OAK_LEAVES)))
@@ -1228,6 +1235,20 @@ int main()
 		const auto fromSettings = postCompositeSources(pp, true);
 		if (!fromSettings.bloomUseDefault || fromSettings.ssaoUseDefault || fromSettings.godRaysUseDefault)
 			ok = fail("postCompositeSources(settings) must map flags correctly");
+		pp.bloomEnabled = true;
+		pp.bloomIntensity = 0.f;
+		if (!postCompositeSources(pp, true).bloomUseDefault)
+			ok = fail("zero intensity must skip bloom and bind black");
+		pp.bloomIntensity = 1.f;
+		pp.ssaoDebugView = 1;
+		if (bloomActive(pp))
+			ok = fail("raw AO diagnostics should skip bloom");
+		pp.ssaoEnabled = false;
+		if (!bloomActive(pp))
+			ok = fail("inactive AO diagnostics must not suppress bloom");
+		pp.atmosphereDebug = 2;
+		if (bloomActive(pp))
+			ok = fail("shaft diagnostics should skip bloom");
 	}
 
 	// Block layer table: single source for basenames + transparency (shipped kBlockLayers)
@@ -1423,7 +1444,7 @@ int main()
 			if (glsl.find("AUTO-GENERATED") == std::string::npos)
 				ok = fail("frame_ubo.inc.glsl must be marked AUTO-GENERATED");
 			// Spot-check fields from FrameUBO.hpp
-			for (const char *field : {"mat4 view", "mat4 projection", "vec4 lightingParams", "vec4 waterParams",
+			for (const char *field : {"vec4 waterGrid[289]", "mat4 view", "mat4 projection", "vec4 lightingParams", "vec4 waterParams",
 									  "vec4 cascadeSplits", "vec4 moonAmbient", "vec4 cascadeBiasScales",
 									  "vec4 cascadeTexelWorldSizes", "vec4 cascadeGridOffsets01",
 									  "vec4 cascadeGridOffsets2"})

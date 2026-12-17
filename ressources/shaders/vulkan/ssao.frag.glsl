@@ -284,8 +284,11 @@ void main()
     }
 
     // Raw AO out — composite applies intensity and the safety-only floor.
-    // Each side's arc is in [0, 2], so the fully-enclosed normalization is
-    // 4 * directions.
+    // Retain the shipped 4 * directions gain. The two sides share a
+    // camera-facing normal, with opposite cosN and identical sinN >= 0.
+    // Their paired upper bound is 2 * projLen <= 2 before falloff, not 4.
+    // Raw AO therefore approaches 0.5 in the analytically enclosed limit
+    // (#403, tests/test_ssao_reference.py). This is not a separate clamp.
     float ao = clamp(1.0 - sum / (4.0 * float(dirs)), 0.0, 1.0);
 
     outColor = vec4(ao, N.x * 0.5 + 0.5, N.y * 0.5 + 0.5, N.z * 0.5 + 0.5);

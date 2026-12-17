@@ -8,6 +8,7 @@ import zlib
 from pathlib import Path
 
 import check_rendering as check
+import integration_report as integration
 
 
 class RenderingTests(unittest.TestCase):
@@ -240,6 +241,60 @@ class RenderingTests(unittest.TestCase):
                 b.rows[key] = changed
                 self.assertEqual(len(list(check.flags(a, b))), 1)
                 self.assertIn(label, next(check.flags(a, b)))
+
+    def test_integration_matrix(self):
+        self.m.update(build="Release", validation=False, generator=11)
+        root = self.csv.parent
+        for size, extent in integration.EXTENTS.items():
+            for side, revision in (("a", "1234567"), ("i", "abcdeff")):
+                for index in range(1, 4):
+                    directory = root / f"{size}-{index}-{side}"
+                    directory.mkdir()
+                    self.csv = directory / "baseline.csv"
+                    self.manifest = directory / "baseline_manifest.json"
+                    self.m.update(extent=extent, campaign=directory.name, engine=revision, harness=revision)
+                    self.m["views"][0]["opaque_draws"] = 120 if size == "3440" else 100
+                    rows = copy.deepcopy(self.rows)
+                    for row in rows:
+                        row[:2] = extent
+                        if side == "i" and row[5] == "GPU Frame":
+                            row[4] += check.MEMORY + 1
+                            row[7:] = ([1, 2, 200] if index == 1 else [1.2, 2, 3])
+                        elif side == "i":
+                            row[4] += check.MEMORY + 1
+                    self.write(rows)
+        report = list(integration.compare(root))
+        self.assertEqual(len(report), 3 * len(self.rows))
+        self.assertEqual(report[0][8:11], (1.2, 2, 3))
+        self.assertEqual(report[0][-1], "p50 memory")
+        self.assertEqual(report[1][-1], "")
+        self.m["campaign"] = "1080-1-a"
+        self.manifest.write_text(json.dumps(self.m))
+        with self.assertRaisesRegex(ValueError, "duplicate campaign"):
+            list(integration.compare(root))
+
+    def test_integration_contract(self):
+        self.write()
+        a = check.load(self.csv)
+        b = copy.deepcopy(a)
+        view = b.meta["views"][2]
+        view["fog"][3] += 12
+        view["shadow_chunks"] += 1
+        integration.match(a, b)
+        with self.assertRaisesRegex(ValueError, "incompatible fog"):
+            check.compatible(a, b)
+        for key in ("seed", "fixture", "opaque_indices", "day", "eye", "exposure"):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(b)
+                changed.meta["views"][2][key] = None
+                with self.assertRaisesRegex(ValueError, key):
+                    integration.match(a, changed)
+        for key in ("bloomIntensity", "postContrast", "postSaturation"):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(b)
+                changed.meta["views"][2]["graphics"][key] += 1
+                with self.assertRaisesRegex(ValueError, key):
+                    integration.match(a, changed)
 
     def test_memory(self):
         a = check.Campaign({}, {}, {("dry", 0): 1})

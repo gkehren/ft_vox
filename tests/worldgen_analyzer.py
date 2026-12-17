@@ -3752,6 +3752,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="ft_vox multi-scale Worldgen Analyzer CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    from worldgen_patch_bounds import run as patch_bounds
+    bounds = sub.add_parser("patch-bounds", help="WG-J4 supplemental regional halo estimator")
+    bounds.add_argument("--halo-dir", required=True, help="Separate halo CSV root (not baseline windows)")
+    bounds.add_argument("--exe", help="Capture fresh halo grids; omit to read existing CSVs")
+    bounds.set_defaults(func=lambda args: patch_bounds(args, PROTOCOL_WINDOWS))
+
     p_base = sub.add_parser("baseline", help="Capture full multi-scale baseline + perf")
     p_base.add_argument("--exe", required=True, help="Path to test_terrain executable")
     p_base.add_argument("--out-dir", required=True, help="Output directory")

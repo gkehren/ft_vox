@@ -103,7 +103,8 @@ void drawRenderDebug(UiState &s, DeveloperUiFrame &frame)
 		if (ImGui::Combo("Shadow view", &shadowDebugIdx, shadowDebugNames, IM_ARRAYSIZE(shadowDebugNames)))
 			sp.shadowDebug = float(shadowDebugIdx);
 
-		const char *waterDebugNames[] = {"Off", "Wave normal", "Optical distance", "Fresnel", "SSR confidence"};
+		const char *waterDebugNames[] = {"Off", "Wave normal", "Optical distance", "Fresnel", "SSR confidence",
+			"SSR taps", "Refraction taps", "Rejection reasons", "Current", "Water type", "Foam", "Medium"};
 		int waterDebugIdx = int(sp.waterDebugView);
 		if (ImGui::Combo("Water view", &waterDebugIdx, waterDebugNames, IM_ARRAYSIZE(waterDebugNames)))
 			sp.waterDebugView = float(waterDebugIdx);

@@ -260,6 +260,8 @@ void Engine::resetWorldProjection()
 	m_itemStates.clear();
 	m_itemEventsScratch.clear();
 	m_atmosphereEnv.reset();
+	if (worldRenderer)
+		worldRenderer->resetExposure();
 	clearGameplayInput();
 	m_inputRouter.cancelPlayerUi();
 	m_inventoryResult.reset();
@@ -1407,9 +1409,7 @@ void Engine::tickItems(double dt)
 		const float age = static_cast<float>(s.ageTicks) + alpha;
 		st.rotation = age * 0.05f;
 		st.bob = std::sin(age * 0.1f) * 0.05f;
-		const auto light = renderBridge->sampleSmoothedLight(st.position);
-		st.localSkylight = light.skylight;
-		st.localBlockRgb = light.blockRgb;
+		resolveItemRenderLight(st, *renderBridge);
 		m_itemStates.push_back(st);
 	}
 	if (worldRenderer)
@@ -1488,9 +1488,7 @@ void Engine::tickBenchmark(double dt)
 		// runs later in the frame), and the near range follows the slider rule.
 		if (int switchTo = 0; m_benchmark.consumeViewDistanceSwitch(switchTo))
 		{
-			renderSettings.maxRenderDistance = switchTo;
-			renderSettings.minRenderDistance =
-				clampedNearRenderDistance(renderSettings.minRenderDistance, switchTo);
+			setBenchmarkViewDistance(switchTo);
 			std::cout << "[benchmark] view distance -> " << switchTo << " blocks" << std::endl;
 		}
 	}
@@ -1649,6 +1647,8 @@ void Engine::sampleBenchmarkFrame()
 		.scopeStreaming = prof.lastScopeMs("Streaming"),
 		.scopeAcquire = prof.lastScopeMs("Acquire"),
 		.scopeRecord = prof.lastScopeMs("Record"),
+		.scopeWaterGrid = prof.lastScopeMs("Water grid"),
+		.scopeWaterGridLock = prof.lastScopeMs("Water grid lock"),
 		.scopeImGui = prof.lastScopeMs("DevUIBuild"),
 		.scopePresent = prof.lastScopeMs("Present"),
 		.scopeVisibility = prof.lastScopeMs("Visibility"),
@@ -2001,7 +2001,8 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 							static_cast<float>(currentFrame), shaderParams,
 							renderSettings.shadowCascadeFar, underwater,
 							renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f,
-							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)));
+							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)),
+							renderBridge ? renderBridge->sampleWaterGrid(camera.getPosition()) : RenderWorldBridge::WaterGrid{});
 }
 
 gameui::HudView Engine::playerHudView() const
@@ -2436,7 +2437,7 @@ void Engine::run()
 		const int uploadBudget = uploadBudgetThisFrame;
 		// Auto-exposure adaptation runs on the GPU with the real frame delta
 		// (issue #140); clamped inside PostStack against long stalls.
-		worldRenderer->setFrameDt(static_cast<float>(deltaTime));
+		worldRenderer->setFrameDt(paused || nativePause() || !windowFocused ? 0.f : static_cast<float>(deltaTime));
 		// (14) Record: passes + the frame's mesh uploads (no device idle).
 		recordFrame(frameIndex, imageIndex, uploadBudget);
 

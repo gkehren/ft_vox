@@ -50,7 +50,7 @@ public:
 	/// Stage 1: SDL window + Vulkan device + swapchain + immediate commands.
 	/// Returns false when the environment cannot provide a usable Vulkan
 	/// device/surface or the golden-image contract — the caller must SKIP.
-	bool initDevice(std::ostream &log, uint32_t width = kWidth, uint32_t height = kHeight);
+	bool initDevice(std::ostream &log, uint32_t width = kWidth, uint32_t height = kHeight, bool canonicalFormat = true);
 	const GpuFrameSample &gpuSample() const { return m_gpu.latest(); }
 
 	/// Stage 2: production renderer + offscreen composite target + readback
@@ -74,10 +74,18 @@ public:
 	bool isValidationEnabled() const { return m_context.isValidationEnabled(); }
 	/// Center RGB after a synchronous frame with HDR readback.
 	glm::vec3 centerHdr() const;
-	std::array<size_t, 4> surfaceTagCounts() const;
+	std::array<size_t, 5> surfaceTagCounts() const;
 	/// Exact scene surface codes, using the same readback as centerHdr().
 	std::vector<uint8_t> surfaceTags() const;
 	std::array<unsigned, 4> waterDiagnostics() const;
+	struct WaterCurrentReadback
+	{
+		size_t waterPixels{}, flowingPixels{};
+		glm::dvec2 sumDirection{};
+	};
+	/// Requires the internal current marker (debug view 12), using an on-screen ROI.
+	WaterCurrentReadback waterCurrentReadback(int x0, int y0, int x1, int y1) const;
+	void setWaterGridEnabled(bool enabled) { m_waterGridEnabled = enabled; }
 	/// Non-finite fp16 samples found in the HDR target during the last
 	/// renderFrame (NaN/Inf must be checked pre-tonemap: compositing
 	/// quantizes them into undefined bytes).
@@ -152,6 +160,7 @@ public:
 	long long m_lastNonFinite{0};
 	uint64_t m_frameCounter{0};
 	uint32_t m_frameSlot{0};
+	bool m_waterGridEnabled{true};
 	bool m_deviceReady{false};
 	bool m_rendererReady{false};
 
