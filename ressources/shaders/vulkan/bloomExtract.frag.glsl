@@ -6,29 +6,13 @@ layout(push_constant) uniform PC { float bloomThreshold; } pc;
 
 void main()
 {
-    vec3 color = texture(hdrBuffer, vUV).rgb;
-    float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    // A single channel can carry a saturated emitter. Use the same
+    // continuous knee for every hue, with no chromatic gain or suppression.
+    vec3 color = max(texture(hdrBuffer, vUV).rgb, vec3(0.0));
     float peak = max(color.r, max(color.g, color.b));
-
-    // Sharper soft-knee threshold — only bright sun / emissive peaks contribute
     float thr = max(pc.bloomThreshold, 0.5);
-    float soft = thr * 0.35; // narrower knee than typical → less soft wash bloom
-    // Value and slope meet the linear branch at thr + soft.
-    float x = clamp(lum - thr + soft, 0.0, 2.0 * soft);
-    float contrib = max(lum - thr, x * x / (4.0 * soft));
-
-    float warm = max(0.0, color.r - color.b) + max(0.0, 0.5 * (color.r + color.g) - color.b);
-    float warmBoost = 1.0 + clamp(warm * 1.8, 0.0, 2.5);
-    // Peak channel boost for sun disk / specular spikes
-    float peakBoost = 1.0 + clamp((peak - thr) * 0.8, 0.0, 1.5);
-
-    // Suppress soft green/blue midtones (sky, foliage) so bloom is sun/lava-biased
-    float greenness = color.g - max(color.r, color.b);
-    float coolSky = max(0.0, color.b - color.r) * max(0.0, 1.0 - peak * 0.5);
-    float suppress = 1.0 - clamp(greenness * 2.2, 0.0, 0.75) - clamp(coolSky * 1.5, 0.0, 0.55);
-    suppress = clamp(suppress, 0.15, 1.0);
-
-    float scale = contrib * warmBoost * peakBoost * suppress / max(lum, 1e-4);
-    vec3 bloom = max(color * scale, vec3(0.0));
-    outColor = vec4(bloom, 1.0);
+    float soft = thr * 0.35;
+    float x = clamp(peak - thr + soft, 0.0, 2.0 * soft);
+    float contribution = max(peak - thr, x * x / (4.0 * soft));
+    outColor = vec4(color * (contribution / max(peak, 1e-4)), 1.0);
 }

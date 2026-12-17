@@ -74,7 +74,7 @@ public:
 	bool isValidationEnabled() const { return m_context.isValidationEnabled(); }
 	/// Center RGB after a synchronous frame with HDR readback.
 	glm::vec3 centerHdr() const;
-	std::array<size_t, 4> surfaceTagCounts() const;
+	std::array<size_t, 5> surfaceTagCounts() const;
 	/// Exact scene surface codes, using the same readback as centerHdr().
 	std::vector<uint8_t> surfaceTags() const;
 	std::array<unsigned, 4> waterDiagnostics() const;

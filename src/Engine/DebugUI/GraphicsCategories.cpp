@@ -327,7 +327,7 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 		ImGui::SliderFloat("Threshold", &pp.bloomThreshold, 0.f, 5.f);
 		// "##bloom"/"##ssao" disambiguate the shared visible labels.
 		ImGui::SliderFloat("Intensity##bloom", &pp.bloomIntensity, 0.f, 2.f);
-		ImGui::SliderInt("Blur iterations", &pp.bloomBlurIterations, 1, 5);
+		ImGui::SliderInt("Halo radius", &pp.bloomBlurIterations, 1, 5);
 	}
 	ImGui::Text("Spatial AA (FXAA 3.11): %s", pp.fxaaEnabled ? "On" : "Off");
 	if (ImGui::IsItemHovered())

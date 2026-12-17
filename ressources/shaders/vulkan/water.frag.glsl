@@ -492,7 +492,7 @@ void main()
         vec3 floorWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * floorView;
         float floorDepth = vFragPos.y - floorWorld.y;
         float up = floorFacing(sceneDepth, pixel, bgRaw);
-        float reach = fract(texelFetch(sceneColor, pixel, 0).a) * (512.0 / 255.0);
+        float reach = unpackSurfaceFactor(texelFetch(sceneColor, pixel, 0).a);
         if (floorDepth > 0.05 && floorDepth < 32.0 && up * reach > 0.0)
             caustics = sunCaustics(floorWorld, floorDepth, time, tier, up * reach * directVisibility);
     }
@@ -535,7 +535,12 @@ void main()
     // Sun glitter: one roughness-controlled GGX lobe (distance-filtered
     // roughness keeps the far-field highlight from breaking up per pixel).
     float broaden = overview ? smoothstep(0.25, 2.5, foot) : smoothstep(40.0, 260.0, dist);
-    float roughEff = min(roughness + 0.30 * broaden, 0.6);
+    // Fold unresolved normal variance into GGX width. Bound it at
+    // primitive edges and keep resolved, calm reflections unchanged.
+    vec3 nx = dFdx(Nf), ny = dFdy(Nf);
+    float variance = min(0.012, 0.25 * (dot(nx, nx) + dot(ny, ny)));
+    float baseWidth = roughness + 0.30 * broaden;
+    float roughEff = min(sqrt(baseWidth * baseWidth + variance), 0.6);
     float sunVis = smoothstep(-0.04, 0.08, frame.sunDir.y);
     float sunLow = 1.0 - smoothstep(0.0, 0.35, frame.sunDir.y);
     vec3 sunTint = mix(vec3(1.0, 0.96, 0.72), vec3(1.0, 0.45, 0.12), sunLow * sunLow);
@@ -585,9 +590,11 @@ void main()
     // (frame.lightingParams.w); the underside test is then a pure early-out —
     // underside transport belongs to the camera-underwater composite either
     // way.
+    float airHaze = 0.0;
     if (!underside)
     {
         AtmosphereFog atmo = evaluateAtmosphereFog(vFragPos, skyReach);
+        airHaze = atmo.amount;
         color = applyAtmosphereFog(color, atmo);
     }
 
@@ -635,5 +642,5 @@ void main()
     // background, absorption, reflection and foam, so the pass writes opaque
     // (blending disabled in WaterPass). Depth write keeps the nearest visible
     // water surface and lets sky/SSAO/underwater paths see the surface.
-    outColor = vec4(color, kSurfaceNone);
+    outColor = vec4(color, packSurface(kSurfaceWater, airHaze));
 }

@@ -237,9 +237,9 @@ glm::vec3 VisualHarness::centerHdr() const
 	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
-std::array<size_t, 4> VisualHarness::surfaceTagCounts() const
+std::array<size_t, 5> VisualHarness::surfaceTagCounts() const
 {
-    std::array<size_t, 4> counts{};
+    std::array<size_t, 5> counts{};
     for (uint8_t tag : surfaceTags())
         ++counts[tag];
     return counts;
@@ -254,7 +254,9 @@ std::vector<uint8_t> VisualHarness::surfaceTags() const
         // 1 + n/512 advances two half-ULPs, 2 + n/512 advances one.
         const uint16_t alpha = pixels[i * 4 + 3];
         const bool diffuse = alpha >= 0x3c00 && alpha <= 0x3dfe && (alpha & 1) == 0;
-        tags[i] = alpha == 0 ? 0 : diffuse ? 1 : alpha >= 0x4000 && alpha <= 0x40ff ? 2 : 3;
+        const bool lava = alpha >= 0x4000 && alpha <= 0x40ff;
+        const bool water = alpha >= 0x4200 && alpha <= 0x42ff;
+        tags[i] = alpha == 0 ? 0 : diffuse ? 1 : lava ? 2 : water ? 3 : 4;
     }
     return tags;
 }

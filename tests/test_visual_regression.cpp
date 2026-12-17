@@ -1875,7 +1875,7 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
     setTime(0.52f);
     const auto lit = h.renderFrame(5.f, {});
     const auto tags = h.surfaceTagCounts();
-    need(lit.valid() && tags[0] > 0 && tags[1] > 0 && tags[2] > 0 && tags[3] == 0,
+    need(lit.valid() && tags[0] > 0 && tags[1] > 0 && tags[2] > 0 && tags[3] == 0 && tags[4] == 0,
          errors, "gallery writes only exact clear/sky, diffuse and lava tags");
     need(visual::writePng((dir / "gallery_day.png").string(), lit), errors, "capture day gallery");
     need(h.renderFrame(5.f, {}).pixels == lit.pixels, errors, "gallery repeat including negative chunk seams");
@@ -3909,6 +3909,10 @@ int runAdaptationCheck(VisualHarness &harness)
 			errors.push_back("dt<=0 frames changed the exposure (" +
 							 std::to_string(frozenA) + ", " + std::to_string(frozenB) + ", " +
 							 std::to_string(frozenC) + "): zero steps must be strict no-ops");
+		harness.post().exposure = 0.75f;
+		harness.renderer().resetExposure();
+		if (std::abs(step(0.f).adaptedExposure - 0.75f) > 1e-5f)
+			errors.push_back("world transition retained exposure from the previous session");
 	}
 
 	for (const std::string &error : errors)
@@ -4591,6 +4595,238 @@ void checkWaterReview(VisualHarness &h)
 		throw std::runtime_error("Vulkan validation failed during water review");
 }
 
+// Direct SDR data used only by the semantic checks, never by goldens.
+float postProofLuma(const uint8_t *pix)
+{
+	const auto toLinear = [](int v) {
+		const float x = float(v) / 255.f;
+		return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+	};
+	return 0.2126f * toLinear(pix[0]) + 0.7152f * toLinear(pix[1]) + 0.0722f * toLinear(pix[2]);
+}
+
+void checkPostReview(VisualHarness &h)
+{
+	const long validation = h.validationErrors();
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = h.post().fxaaEnabled = h.post().godRaysEnabled = false;
+	h.post().ssaoEnabled = h.post().underwaterCaustics = false;
+	h.post().filmGrain = h.post().vignette = 0.f;
+	h.shader().dayTime = 0.5f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.shader().waterWaveStrength = h.shader().waterRefraction = h.shader().waterSpecular = 0.f;
+	h.shader().waterFoamStrength = 0.f;
+	h.shader().automaticAtmosphere = false;
+	h.shader().fogStart = h.shader().fogDensity = 0.f;
+	h.shader().fogColor = glm::vec3(0.03f);
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	h.camera().setPosition({-0.18f, 231.5f, 0.f});
+	h.camera().setYawPitch(0.f, -89.f);
+	h.buildArea(h.camera().getPosition(), 2);
+
+	// Horizontal opaque and water tops share the exact same plane and face
+	// the same open sky. The lava strip crosses the join, feeding both sides.
+	for (int z = -8; z <= 7; ++z)
+		for (int x = -8; x <= 7; ++x)
+		{
+			if (!h.chunks().placeVoxel({x, 219, z}, STONE) ||
+				!h.chunks().placeVoxel({x, 220, z}, x == 0 ? LAVA : z < 0 ? STONE : WATER))
+				throw std::runtime_error("could not build coplanar bloom proof");
+		}
+	h.remeshEditedChunks();
+	const auto render = [&] {
+		const auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("non-finite output in post review");
+		return image;
+	};
+	const auto extent = h.extent();
+	const auto indexOf = [&](int x, int y) { return size_t(y) * extent.width + x; };
+
+	// The production composite, including its actual creative gamma,
+	// saturation, contrast, output gamut and transfer, must not reverse the
+	// brightness of a fixed emissive sample as the exact manual gain rises.
+	h.shader().fogEnd = 5000.f;
+	h.post().bloomEnabled = false;
+	h.post().gamma = 1.65f;
+	h.post().postContrast = 1.2f;
+	h.post().postSaturation = 1.4f;
+	std::vector<size_t> lavaPixels;
+	std::vector<float> prev;
+	for (float exposure : {0.02f, 0.08f, 0.18f, 0.3f, 0.45f, 0.65f, 0.9f, 1.3f, 1.8f, 2.5f, 4.f, 8.f})
+	{
+		h.post().exposure = exposure;
+		const auto output = render();
+		if (lavaPixels.empty())
+		{
+			const auto tags = h.surfaceTags();
+			for (int y = int(extent.height) / 2 - 7; y < int(extent.height) / 2 + 7; ++y)
+				for (int x = int(extent.width) / 2 - 8; x < int(extent.width) / 2 + 8; ++x)
+				{
+					const auto i = indexOf(x, y);
+					if (tags[i] == 2) lavaPixels.push_back(i);
+				}
+			if (lavaPixels.size() < 60) throw std::runtime_error("post look proof missed emissive strip");
+			prev.assign(lavaPixels.size(), 0.f);
+		}
+		for (size_t j = 0; j < lavaPixels.size(); ++j)
+		{
+			const float y = postProofLuma(&output.pixels[4 * lavaPixels[j]]);
+			if (y + 0.006f < prev[j])
+				throw std::runtime_error("emissive output luminance reversed along the manual gain ramp");
+			prev[j] = y;
+		}
+	}
+	std::cout << "[post review] monotone emissive gain ramp on " << lavaPixels.size() << " pixels\n";
+
+	// Inspect the exact receiver multiplier without confounding the base
+	// radiance of different materials. A following ON/OFF pair ensures the
+	// same visible coplanar fixtures also get a real bloom contribution.
+	h.post().gamma = h.post().postContrast = h.post().postSaturation = 1.f;
+	h.post().toneMapper = 1;
+	h.post().exposure = 0.8f;
+	h.shader().fogEnd = 22.f;
+	h.post().atmosphereDebug = 1;
+	const auto fog = render();
+	const auto tags = h.surfaceTags();
+	h.post().atmosphereDebug = 0;
+	h.post().bloomThreshold = 1.f;
+	h.post().bloomIntensity = 2.f;
+	const auto off = render();
+	h.post().bloomEnabled = true;
+	const auto on = render();
+	std::array<size_t, 2> count{}, halo{};
+	std::array<double, 2> haze{};
+	for (int y = int(extent.height) / 2 - 28; y < int(extent.height) / 2 + 28; ++y)
+		for (int x = int(extent.width) / 2 - 22; x < int(extent.width) / 2 + 22; ++x)
+		{
+			const auto i = indexOf(x, y);
+			if (tags[i] != 1 && tags[i] != 3) continue;
+			const size_t m = tags[i] == 3 ? 1 : 0;
+			const float factor = postProofLuma(&fog.pixels[4 * i]);
+			haze[m] += factor;
+			++count[m];
+			if (postProofLuma(&on.pixels[4 * i]) > postProofLuma(&off.pixels[4 * i]) + 0.004f)
+				++halo[m];
+		}
+	for (size_t m = 0; m < count.size(); ++m)
+	{
+		if (count[m] < 100 || halo[m] < 5) throw std::runtime_error("coplanar bloom proof missed a receiver");
+		haze[m] /= double(count[m]);
+	}
+	std::cout << "[post review] equal-depth receiver haze terrain/water=" << haze[0] << '/' << haze[1]
+			  << " with visible bloom on " << halo[0] << '/' << halo[1] << " pixels\n";
+	if (haze[0] < 0.25 || haze[0] > 0.8 || std::abs(haze[0] - haze[1]) > 0.025 ||
+		h.validationErrors() != validation)
+		throw std::runtime_error("water bloom receiver did not share the coplanar air contract");
+}
+
+// Slow subpixel yaw with animation, followed by a hard cut back to the
+// identical first sample. Motion measurements exclude artistic grain.
+inline bool isPostMotionScene(std::string_view name)
+{
+	return name == "aa_silhouette" || name == "water_shore" || name == "sunset" ||
+		   name == "cascade_transition" || name == "cave_emissive";
+}
+
+void capturePostMotion(VisualHarness &h, const fs::path &out, bool legacyKernel,
+					   const std::string &selection, int frames)
+{
+	fs::create_directories(out);
+	std::ofstream manifest;
+	manifest.exceptions(std::ios::failbit | std::ios::badbit);
+	manifest.open(out / "capture.json");
+	const auto size = h.extent();
+	manifest << "{\n  \"schema\":1,\"kernel\":\"" << (legacyKernel ? "legacy" : "revised")
+			 << "\",\"width\":" << size.width << ",\"height\":" << size.height
+			 << ",\"target_format\":" << int(h.targetFormat())
+			 << ",\"device\":\"" << jsonEscapeVisual(h.deviceProperties().deviceName)
+			 << "\",\"driver\":" << h.deviceProperties().driverVersion
+			 << ",\"revision\":\"" << FT_VOX_GIT_HASH << "\",\"build_utc\":\"" << FT_VOX_BUILD_UTC
+			 << "\",\"dirty\":" << (FT_VOX_GIT_DIRTY ? "true" : "false")
+			 << ",\"pack_crc32\":" << capture::checksum(resourceRootPath() + "default-resource-pack.zip")
+			 << ",\"samples\":" << frames << ",\"yaw_step\":0.035,\"time_step\":\"1/60\",\"preset\":\"High\","
+				"\"auto_exposure\":false,\"grain\":0,\"scenes\":[\n";
+	bool first = true;
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (!isPostMotionScene(name) || (!selection.empty() && name != selection)) continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().filmGrain = 0.f;
+		h.post().fxaaLegacyKernel = legacyKernel;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		const auto dir = out / name;
+		fs::create_directories(dir);
+		const float yaw = h.camera().getYaw(), pitch = h.camera().getPitch();
+		const auto p = h.camera().getPosition();
+		const glm::vec3 strafe = name == "water_shore" ? 0.024f * glm::normalize(
+			glm::cross(h.camera().renderFront(), glm::vec3(0, 1, 0))) : glm::vec3(0.f);
+		auto frame = [&](int step) {
+			h.camera().setPosition(p + float(step) * strafe);
+			h.camera().setYawPitch(yaw + float(step) * 0.035f, pitch);
+			auto image = h.renderFrame(scene.time + float(step) / 60.f, run.mobs, run.items);
+			if (!image.valid() || h.lastNonFiniteSamples())
+				throw std::runtime_error("invalid post frame in " + name);
+			return image;
+		};
+		if (!first) manifest << ",\n";
+		first = false;
+		manifest << "{\"name\":\"" << name << "\",\"seed\":" << scene.seed << ",\"time\":" << scene.time
+				 << ",\"eye\":[" << p.x << ',' << p.y << ',' << p.z << "],\"yaw\":" << yaw << ",\"pitch\":" << pitch
+				 << ",\"strafe_per_frame\":[" << strafe.x << ',' << strafe.y << ',' << strafe.z << ']'
+				 << ",\"fixture_crc32\":" << h.fixtureChecksum()
+				 << ",\"bloom\":" << (h.post().bloomEnabled ? "true" : "false")
+				 << ",\"bloom_intensity\":" << h.post().bloomIntensity << ",\"tone\":" << h.post().toneMapper
+				 << ",\"contrast\":" << h.post().postContrast << ",\"saturation\":" << h.post().postSaturation
+				 << ",\"gamma\":" << h.post().gamma << ",\"exposure\":" << h.post().exposure << '}';
+		const auto firstFrame = frame(0);
+		for (int step = 0; step < frames; ++step)
+			if (!visual::writePng((dir / (std::to_string(step) + ".png")).string(), frame(step)))
+				throw std::runtime_error("cannot save post frame in " + name);
+		if (frame(0).pixels != firstFrame.pixels)
+			throw std::runtime_error("stale post frame after cut in " + name);
+		if (legacyKernel) continue;
+		h.post().toneMapper = 1;
+		if (!visual::writePng((dir / "reinhard.png").string(), frame(0)))
+			throw std::runtime_error("cannot save tone comparison");
+		h.post().toneMapper = 0;
+		if (!h.renderer().autoExposureSupported()) continue;
+		h.post().autoExposureEnabled = true;
+		h.renderer().setFrameDt(1.f / 60.f);
+		std::ofstream meter;
+		meter.exceptions(std::ios::failbit | std::ios::badbit);
+		meter.open(dir / "exposure.csv");
+		meter << "step,log_luminance,target,adapted\n";
+		for (int step = 0; step < frames; ++step)
+		{
+			frame(step);
+			h.refreshExposureReadout();
+			const auto &state = h.renderer().exposureReadout();
+			meter << step << ',' << state.meteredLogLum << ',' << state.targetExposure
+				  << ',' << state.adaptedExposure << '\n';
+		}
+	}
+	manifest << "\n]}\n";
+}
+
 void captureWaterMotion(VisualHarness &h, const fs::path &out)
 {
 	auto capture = [&](const std::string &name, glm::vec3 travel) {
@@ -4933,7 +5169,7 @@ void checkWeatherDepthOrder(VisualHarness &h, const fs::path &out)
 
 // Opt-in only. Reuse the production fixtures without adding golden comparisons.
 int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
-						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
+						 const std::vector<std::string> &selection, bool reverse, bool saveImages, bool disableBloom)
 {
 	const long validation = h.validationErrors();
 	auto scenes = buildSceneTable();
@@ -5021,6 +5257,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 			h.post().applyPreset(static_cast<GraphicsQualityPreset>(tier));
 			h.post().autoExposureEnabled = false;
 			h.post().exposure = 1.25f;
+			if (disableBloom) h.post().bloomEnabled = false;
 			h.post().underwater = scene.underwater;
 			h.renderer().applyShadowMapSize(h.post().shadowMapSize);
 			const auto dir = out / name / std::to_string(tier);
@@ -5324,16 +5561,23 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 	post.bloomEnabled = true;
 	post.bloomIntensity = 2.f;
 	frame();
-	const float lum = glm::dot(h.centerHdr(), glm::vec3(0.2126f, 0.7152f, 0.0722f));
+	const auto rgb = h.centerHdr();
+	const float peak = std::max({rgb.r, rgb.g, rgb.b});
 	auto bloom = [&](float scale) {
-		post.bloomThreshold = lum * scale;
+		post.bloomThreshold = peak * scale;
 		const auto img = frame();
 		return int(img.pixels[4 * ((img.height / 2) * img.width + img.width / 2)]);
 	};
 	const int below = bloom(0.998f), above = bloom(1.002f), off = bloom(2.f);
-	std::cout << "[screen-space] bloom at " << lum << ": " << below << "/" << above << "/" << off << std::endl;
-	if (lum < 0.51f || below < above || below - above > 2 || above <= off)
+	std::cout << "[screen-space] bloom at " << peak << ": " << below << "/" << above << "/" << off << std::endl;
+	if (peak < 0.51f || below < above || below - above > 2 || above <= off)
 		throw std::runtime_error("bloom threshold step or missing contribution");
+	post.bloomEnabled = false;
+	const auto disabled = frame();
+	post.bloomEnabled = true;
+	post.bloomIntensity = 0.f;
+	if (disabled.pixels != frame().pixels)
+		throw std::runtime_error("zero bloom sampled stale extraction");
 }
 
 } // namespace
@@ -5341,7 +5585,10 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 int main(int argc, char **argv)
 {
 	bool updateReferences = false;
-	bool renderingBaseline = false, ultrawide = false;
+	bool disableBloom = false, renderingBaseline = false, ultrawide = false;
+	bool legacyPostKernel = false;
+	std::string postSelection;
+	int postFrames = 48;
 	bool reverse = false, saveImages = true, comparison = false, cameraOption = false;
 	bool waterAudit = false;
 	bool panCapture = false;
@@ -5370,13 +5617,30 @@ int main(int argc, char **argv)
 		if (arg == "--help")
 		{
 			std::cout << "--rendering-baseline [--audit-1440 | --ultrawide] [--scene NAME ...] "
-						 "[--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "[--no-bloom] [--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "--scene post_motion [--legacy-fxaa-kernel] [--post-scene NAME] [--post-frames 3..48] | --scene post_review\n"
 						 "--water-audit | --capture-pan | --worldgen-baseline | --worldgen-exploration [--camera-mode fixed|adaptive]\n"
 						 "Regression: [--strict|--smoke] [--scene NAME] [--refs DIR] [--out DIR] [--update-references]\n";
 			return 0;
 		}
 		if (arg == "--reverse-presets")
 			reverse = true;
+		else if (arg == "--no-bloom")
+			disableBloom = true;
+		else if (arg == "--legacy-fxaa-kernel")
+			legacyPostKernel = true;
+		else if (arg == "--post-scene" && i + 1 < argc)
+			postSelection = argv[++i];
+		else if (arg == "--post-frames" && i + 1 < argc)
+		{
+			const std::string value = argv[++i];
+			if (value.empty() || value.size() > 2 || value.find_first_not_of("0123456789") != std::string::npos ||
+				(postFrames = std::stoi(value)) < 3 || postFrames > 48)
+			{
+				std::cerr << "--post-frames requires 3 through 48\n";
+				return 1;
+			}
+		}
 		else if (arg == "--no-png")
 			saveImages = false;
 		else if (arg == "--rendering-baseline")
@@ -5438,8 +5702,17 @@ int main(int argc, char **argv)
 		else
 			positional.push_back(arg);
 	}
+	const bool postMotion = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "post_motion";
+	const bool postReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "post_review";
+	if ((!postSelection.empty() && !isPostMotionScene(postSelection)) ||
+		((legacyPostKernel || !postSelection.empty() || postFrames != 48) &&
+		 (!postMotion || updateReferences || waterAudit || panCapture)))
+	{
+		std::cerr << "invalid --scene post_motion comparison options\n";
+		return 1;
+	}
 	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration;
-	if ((!renderingBaseline && (reverse || !saveImages || ultrawide)) ||
+	if ((!renderingBaseline && (disableBloom || reverse || !saveImages || ultrawide)) ||
 		(renderingBaseline && (waterAudit || panCapture || worldgen || cameraOption || comparison ||
 							   !positional.empty() || (ultrawide && auditHeight == 1440))))
 	{
@@ -5471,7 +5744,8 @@ int main(int argc, char **argv)
 	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
 	const bool waterReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "water_review";
 	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth,
-							hiResMode ? auditHeight : VisualHarness::kHeight, !waterReview))
+							hiResMode ? auditHeight : VisualHarness::kHeight,
+							!waterReview && !postReview && !postMotion))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -5504,7 +5778,8 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(waterReview || onlyScenes.front() == "water_motion" || onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		(waterReview || postReview || postMotion || onlyScenes.front() == "water_motion" ||
+		 onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
 		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
@@ -5512,6 +5787,10 @@ int main(int argc, char **argv)
 		{
 			if (waterReview)
 				checkWaterReview(harness);
+			else if (postReview)
+				checkPostReview(harness);
+			else if (postMotion)
+				capturePostMotion(harness, outDir, legacyPostKernel, postSelection, postFrames);
 			else if (onlyScenes.front() == "water_motion")
 				captureWaterMotion(harness, outDir);
 			else if (onlyScenes.front() == "weather_depth_order")
@@ -5533,7 +5812,7 @@ int main(int argc, char **argv)
 	if (renderingBaseline)
 	{
 		int result = 1;
-		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes, reverse, saveImages); }
+		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes, reverse, saveImages, disableBloom); }
 		catch (const std::exception &e) { std::cerr << "rendering baseline failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		if (harness.validationErrors() > baselineValidation)

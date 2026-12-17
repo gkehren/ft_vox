@@ -3,7 +3,7 @@
 layout(location = 0) in vec2 vUV;
 layout(location = 0) out vec4 outColor;
 
-#include "colorspace.inc.glsl"
+#include "post_look.inc.glsl"
 #include "frame_ubo.inc.glsl"
 #include "depth.inc.glsl"
 #include "water_optics.inc.glsl"
@@ -49,22 +49,11 @@ float resolveExposure()
     return pc.p5.x > 0.5 ? uExposure.adaptedExposure : pc.p0.x;
 }
 
-vec3 acesFilm(vec3 x)
+// Stable display-space grain. No temporal excitation at the AA threshold.
+float filmNoise(vec2 uv)
 {
-    float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-vec3 reinhard(vec3 x)
-{
-    return x / (x + vec3(1.0));
-}
-
-// Cheap animated film grain
-float filmNoise(vec2 uv, float time)
-{
-    vec2 p = uv / pc.p2.xy + vec2(time * 37.0, time * 19.0);
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 p = floor(uv / pc.p2.xy);
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 vec3 underwaterViewPos(vec2 uv, float depth)
@@ -157,10 +146,12 @@ void main()
     {
         float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
         vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * underwaterViewPos(vUV, raw);
-        AtmosphereFog fog = evaluateAtmosphereFog(position, fract(surface.a) * (512.0 / 255.0));
+        AtmosphereFog fog = evaluateAtmosphereFog(position, unpackSurfaceFactor(surface.a));
         hdrColor = applyAtmosphereFog(hdrColor, fog);
         haze = fog.amount;
     }
+    else if (!underwater && surfaceTag == kSurfaceWater)
+        haze = unpackSurfaceFactor(surface.a); // air is already part of water radiance
     if (pc.p5.y > 0.5)
     {
         vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : texture(godRaysBuffer, vUV).rgb * 4.0;
@@ -169,7 +160,7 @@ void main()
     }
 
     if (bloomEnabled)
-        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity;
+        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity * (1.0 - haze);
     // The depth-tested sky still owns clear pixels. For a camera in/above
     // the layer, admit cloud radiance over actual scene hits only, clipping
     // at the frontmost opaque/water depth. Ordinary below-cloud views,
@@ -260,7 +251,7 @@ void main()
                 depthBelow > 0.05 && depthBelow < 32.0)
             {
                 float up = floorFacing(sceneDepthBuffer, texel, depth);
-                float reach = fract(texelFetch(hdrBuffer, texel, 0).a) * (512.0 / 255.0);
+                float reach = unpackSurfaceFactor(texelFetch(hdrBuffer, texel, 0).a);
                 if (up * reach > 0.0)
                 {
                     float ao = clamp(textureLod(ssaoBuffer, vUV, 0.0).r, 0.0, 1.0);
@@ -274,20 +265,8 @@ void main()
         }
     }
 
-    vec3 mapped = max(hdrColor * exposure, vec3(0.0));
-    mapped = toneMapper == 0 ? acesFilm(mapped) : reinhard(mapped);
-
-    // Creative midtone gamma grading (1.0 = neutral display-linear)
-    if (abs(gamma - 1.0) > 0.001)
-        mapped = pow(mapped, vec3(1.0 / gamma));
-
-    float postContrast = max(pc.p2.z, 0.01);
-    float postSat = max(pc.p1.w, 0.0);
-    if (abs(postContrast - 1.0) > 0.001)
-        mapped = gradeContrast(mapped, postContrast);
-    if (abs(postSat - 1.0) > 0.001) {
-        mapped = gradeSaturation(mapped, postSat);
-    }
+    vec3 mapped = mapPostLook(max(hdrColor * exposure, vec3(0.0)), toneMapper);
+    mapped = creativePostLook(mapped, toneMapper, gamma, max(pc.p2.z, 0.01), max(pc.p1.w, 0.0));
 
     // Global vignette (subtle edge darkening)
     if (vignetteStrength > 0.001)
@@ -301,11 +280,11 @@ void main()
     // absolute noise scales down with value and near-black night sky stays clean
     if (grainStrength > 0.0005)
     {
-        float n = filmNoise(vUV, time);
+        float n = filmNoise(vUV);
         mapped *= 1.0 + (n - 0.5) * grainStrength;
     }
 
-    mapped = clamp(mapped, 0.0, 1.0);
+    mapped = finishPostLook(mapped, toneMapper);
 
     // Format-dependent output transfer (decided CPU-side from the
     // {VkFormat, VkColorSpaceKHR} pair — see colorspace::classifyOutputTransfer;

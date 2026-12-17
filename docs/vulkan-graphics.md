@@ -234,7 +234,7 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 | SSAO (half-res RGBA8) | `ssao.frag` | Skip; upsample + composite sample **1×1 white** AO |
 | AO bilateral upsample (full-res R8) | `ssaoUpsample.frag` | Skip; composite samples **1×1 white** AO |
 | Exposure metering (auto, issue #140) | `luminance_downsample.frag`, `exposure_adapt.frag` | Skip all metering passes; composite uses the exact manual exposure |
-| Bloom extract + blur | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
+| [Bloom extraction and half/quarter/half filtering](rendering-post.md) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
 | Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`R8G8B8A8_UNORM`) when it is on |
 | Spatial AA (issue #143) | `fxaa.frag` | Skip; composite renders straight to the swapchain (no LDR intermediate) |
@@ -385,7 +385,8 @@ composite.frag (tonemap + grade + underwater medium, sRGB-encoded)
   `FXAA3_11.h` (Fxaa3_11, © 2014 NVIDIA CORPORATION, BSD-3-Clause): the full
   license notice is preserved at the top of `fxaa.frag.glsl` and must also be
   reproduced in documentation accompanying any binary distribution.
-- **Debug views:** the SSAO debug views (Graphics panel) bypass the AA pass —
+- **Phase H** adds a bounded symmetric blend on edges with contrast along both axes. See [post and motion](rendering-post.md).
+- **Debug views:** the SSAO and atmosphere debug views (Graphics panel) bypass the AA pass —
   diagnostics render straight to the swapchain unfiltered.
 - **Output transfer:** the pass mirrors composite's contract — when the
   swapchain is a hardware-sRGB attachment it decodes the sRGB-encoded input
@@ -408,15 +409,17 @@ sRGB-authored albedo PNG
   --hardware sRGB decode (sRGB image format)-->
 linear RGB
   -> all lighting / fog / HDR post in linear space
-  -> tone mapping to display-linear [0, 1]
-  --sRGB swapchain conversion-->
+  -> exposure, tone mapping and creative grade in display-linear space
+  -> optional perceptual FXAA with decode for linear destinations
+  -> linear Game UI composition when active
+  --hardware sRGB or explicit UNORM conversion-->
 display
 ```
 
 - **Albedo textures** (block atlas + mob textures, bundled or resource-pack) are uploaded as `VK_FORMAT_R8G8B8A8_SRGB` (`colorspace::kAlbedoTextureFormat`) so Vulkan decodes sRGB→linear on sample. Alpha is untouched (sRGB affects RGB only). Non-color data (depth, AO, masks, HDR targets) stays UNORM/float — never sRGB. `test_mob_render` asserts the *actually created* GPU images are sRGB for both the atlas and mob textures.
 - **Biome tint colors are sRGB-authored**: `BiomeConfig` grass/foliage colors are display-domain values quantized to RGB8 (like texture pixels); `terrain.vert` decodes them via `srgbToLinear` before `terrain.frag` mixes the tint with the linear-decoded albedo.
 - **Output transfer is decided from the {`VkFormat`, `VkColorSpaceKHR`} pair** (`colorspace::classifyOutputTransfer`), not the format alone: the presentation engine interprets pixel values through the color space. Policy is strictly SDR — `VkSwapchain` prefers an sRGB image format + `SRGB_NONLINEAR` (hardware encode on attachment write), accepts the UNORM equivalent + `SRGB_NONLINEAR` (composite encodes via `linearToSrgb`), and *refuses* anything else (HDR10/PQ, Display-P3, extended sRGB…) instead of guessing a transfer. `PostStack::createPipelines` throws on `OutputTransfer::Unsupported` and passes the shader-encode flag to `composite.frag` as push-constant `p4.z`. No double transfer either way; both paths converge on exactly one linear→sRGB encode (asserted by `simulateDisplayOutput` parity tests).
-- **Luminance weights are per-domain**: physical luminance on *linear* RGB uses Rec. 709 weights (`kRec709Luma` — terrain saturation, scotopic night, biome tint luminance); film grain keeps the Rec. 601-on-perceptual (sqrt) convention. FXAA (issue #143) runs on the sRGB-encoded post-tonemap LDR intermediate — edge detection and blending happen in that perceptual space through Rec. 601 luma, never on linear HDR. Shared GLSL transfers live in `colorspace.inc.glsl`.
+- **Luminance weights are per-domain**: physical luminance on *linear* RGB uses Rec. 709 weights (`kRec709Luma` — terrain saturation, scotopic night, biome tint luminance); grain uses a fixed screen-space pattern after grading. FXAA (issue #143) runs on the sRGB-encoded post-tonemap LDR intermediate — edge detection and blending happen in that perceptual space through Rec. 601 luma, never on linear HDR. Shared GLSL transfers live in `colorspace.inc.glsl`.
 - **`gamma` setting is a creative midtone grade** (default 1.0 = neutral display-linear), applied after tone mapping and before the final sRGB transfer — it is *not* a framebuffer transfer function and must not be used to compensate format semantics. The neutral epsilon (|γ−1| ≤ 0.001 skips the grade) is mirrored exactly between `ColorSpace.hpp` and `composite.frag`.
 
 ### OverlayRenderer (`Renderer/OverlayRenderer.*`)

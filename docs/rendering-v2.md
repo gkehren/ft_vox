@@ -7,6 +7,8 @@ code. Keep the existing golden images throughout baseline review.
 
 Phase F records [sky, cloud lighting and wind evidence](rendering-weather.md) for #355.
 
+Phase H records [post-processing, motion and GPU comparisons](rendering-post.md) for #357.
+
 ## Art review
 
 A distant ridge should read first as a stepped silhouette, then as bands of

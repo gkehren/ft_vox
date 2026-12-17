@@ -249,6 +249,16 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Phase H (#357)** refreshed only `sunset`, `item_entities`, `item_population`,
+  `water_shallow_top` and `river_steps`. See the [previous, new and amplified
+  difference sheet](images/rendering-post/references.png) in that order.
+  The spatial filter changes leaf gaps, distant trees and dropped-item edges.
+  Highlights change in clouds and shallow water with the new shoulder,
+  neutral bloom and filtered glitter. The sheet includes accumulated drift
+  since the last reference generation. The [motion comparison](rendering-post.md)
+  isolates this phase. Tolerances stay fixed.
+
+
 - **`cave_emissive` — issue #213 (driver refresh).** The golden committed in
   `99c05d5` (2026-09-08, issue #141, blob `4b80cd0a`) was captured on an older
   NVIDIA driver; on the canonical RTX 4070 Ti at driver `32.0.16.2114` /

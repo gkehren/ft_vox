@@ -260,6 +260,8 @@ void Engine::resetWorldProjection()
 	m_itemStates.clear();
 	m_itemEventsScratch.clear();
 	m_atmosphereEnv.reset();
+	if (worldRenderer)
+		worldRenderer->resetExposure();
 	clearGameplayInput();
 	m_inputRouter.cancelPlayerUi();
 	m_inventoryResult.reset();
@@ -2410,7 +2412,7 @@ void Engine::run()
 		const int uploadBudget = uploadBudgetThisFrame;
 		// Auto-exposure adaptation runs on the GPU with the real frame delta
 		// (issue #140); clamped inside PostStack against long stalls.
-		worldRenderer->setFrameDt(static_cast<float>(deltaTime));
+		worldRenderer->setFrameDt(paused || nativePause() || !windowFocused ? 0.f : static_cast<float>(deltaTime));
 		// (14) Record: passes + the frame's mesh uploads (no device idle).
 		recordFrame(frameIndex, imageIndex, uploadBudget);
 
