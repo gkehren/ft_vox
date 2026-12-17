@@ -472,6 +472,10 @@ int main()
 													  : VK_ACCESS_SHADER_READ_BIT;
 				for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
 				{
+					// Match SkyPass: only the legacy path produces a radial mask.
+					// Production frames never transition or clear that image.
+					if (!settings.legacyRadialRays && image == post.godSource().image)
+						continue;
 					vkbar::cmdTransitionColor(cmd, image, sceneLayout,
 											  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 											  srcAccess, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -495,6 +499,8 @@ int main()
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
 					for (VkImageView view : {post.hdrColor().view, post.indirectDiffuse().view, post.godSource().view})
 					{
+						if (!settings.legacyRadialRays && view == post.godSource().view)
+							continue;
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 						ca.imageView = view;
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -561,7 +567,17 @@ int main()
 			throw std::runtime_error("extent-only resize must recreate the post targets");
 		recordFrame(imgBig, {kBigW, kBigH});
 
-		// 5. Rendered frames must carry actual content (a null-layout or
+		// 5. Re-enter legacy after a production frame. The mask has not
+		// been initialized yet, so discard and seed the synthetic scene.
+		// Reuse its shader-read layout once, then return to production.
+		settings.legacyRadialRays = true;
+		sceneFresh = true;
+		recordFrame(imgBig, {kBigW, kBigH});
+		recordFrame(imgBig, {kBigW, kBigH});
+		settings.legacyRadialRays = false;
+		recordFrame(imgBig, {kBigW, kBigH});
+
+		// 6. Rendered frames must carry actual content (a null-layout or
 		// mismatched pipeline leaves the target cleared/garbage-free).
 		for (const auto &[when, mean] : {std::pair<const char *, double>{"frame at A", meanA0},
 										 {"frame at B", meanB},
