@@ -170,9 +170,21 @@ columns stay in this table and in the CSV for tail inspection, not as pass/fail.
 Every p50 above passes. The 1080p forest and dry rows are medians of three
 pairs; the remaining rows are single-pair samples and carry that caveat. One
 case outside the table does not pass: ultrawide Dry at tier 1 measured
-1.533 → 1.705 ms against a bound of 1.686 ms, a 1.1 % overshoot on a **single
-pair**. The contract requires three alternating pairs before a p50 flag is
-attributable to the patch, and that repeat is outstanding rather than waived.
+1.533 → 1.705 ms against a bound of 1.686 ms, a 1.1 % overshoot on a single
+pair.
+
+The contract's three-pair repeat was run and did not resolve that cell. Ten
+alternating runs of both revisions in one session — captured in
+[the repeat data](../benchmarks/results/rendering-phase-d-ultrawide-repeat.csv)
+— put the *same* binary on the *same* cell anywhere between 1.998 and 3.087 ms,
+a 54 % spread from clock state against a ~10 % effect. The control alone drifted
+43 % upward across the session while the GPU sat at 2805 of 3120 MHz and 55 °C,
+so that drift is clock contention, not thermal throttling. Three pairs cannot
+separate this patch from the host in those conditions, and the cell therefore
+stays open as an environment-limited measurement rather than a suspected
+regression; settling it needs a quiet host with the GPU held in sustained boost.
+The allocation evidence is unaffected and reproduces exactly: 42,384,400 bytes
+in every run of both sessions, identical to the recorded campaign.
 
 The added cost is bandwidth, not shading. The attachment writes 8 bytes per
 pixel in the opaque pass and reads them again in composite, so per-frame traffic
