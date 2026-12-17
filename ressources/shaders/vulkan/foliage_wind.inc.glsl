@@ -1,5 +1,6 @@
 #include "weather.inc.glsl"
 // Foliage wind from material table (FoliageWind flag bit 0). Keep in sync with shadow.vert.
+// Displacement must fit the CPU culling envelope in Renderer/FoliageBounds.hpp.
 vec3 applyFoliageWind(vec3 pos, uint texIdx, float time, vec2 uv)
 {
     vec4 m = materialTable.mats[texIdx];

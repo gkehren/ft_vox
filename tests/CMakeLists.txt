@@ -31,6 +31,13 @@ target_include_directories(test_physics PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_physics PRIVATE glm)
 add_test(NAME PlayerPhysics COMMAND test_physics)
 
+# Keep broad-phase foliage bounds conservative without a GPU dependency.
+add_executable(test_foliage_bounds test_foliage_bounds.cpp)
+target_include_directories(test_foliage_bounds PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_foliage_bounds PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_foliage_bounds PRIVATE glm)
+add_test(NAME FoliageBounds COMMAND test_foliage_bounds)
+
 # WSI synchronization policy only; no Vulkan device required.
 add_executable(test_swapchain_image_fences test_swapchain_image_fences.cpp)
 target_include_directories(test_swapchain_image_fences PRIVATE ${CMAKE_SOURCE_DIR}/src)
