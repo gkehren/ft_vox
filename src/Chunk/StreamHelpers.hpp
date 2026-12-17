@@ -246,6 +246,28 @@ inline ChunkYFillBounds computeChunkYFillBounds(int maxSurfaceHeight, int seaLev
 	return b;
 }
 
+/// The surface perturbation term only contributes at integer densities
+/// -8 < height - y < 12. Keep the union for one core or border strip
+/// separate from the full-depth cave/ravine grid. A zero size skips noise.
+struct SurfaceNoiseBand
+{
+	static constexpr int kBelow = 11;
+	static constexpr int kAbove = 7;
+
+	int yMin = CHUNK_HEIGHT;
+	int yEnd = 0;
+
+	void include(int height, float amplitude)
+	{
+		if (amplitude <= 0.f)
+			return;
+		yMin = std::min(yMin, std::max(0, height - kBelow));
+		yEnd = std::max(yEnd, std::min(CHUNK_HEIGHT, height + kAbove + 1));
+	}
+
+	int size() const { return std::max(0, yEnd - yMin); }
+};
+
 /// Remaining work items allowed given elapsed ms and a frame time cap.
 /// Returns 0 when the time budget is exhausted.
 inline int remainingCountBudget(int requested, double elapsedMs, double maxStreamMs)
