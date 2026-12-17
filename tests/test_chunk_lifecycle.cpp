@@ -5467,6 +5467,35 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// #415: consecutive builds on one worker must not leak RGB through
+	// skipped sections, even after the chunk handle is recycled.
+	{
+		Chunk chunk(glm::vec3(0.f), ChunkState::GENERATED);
+		auto out = std::make_unique<ChunkLightStorage>();
+		auto dark = [&] {
+			return std::all_of(out->voxels.begin(), out->voxels.end(),
+			                   [](uint16_t cell) { return (cell & 0x0fffu) == 0; });
+		};
+		chunk.setVoxel(0, 15, 0, REDSTONE_ORE);
+		chunk.setVoxel(15, 16, 15, LAPIS_ORE);
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, LAVA);
+		chunk.buildLightCache(*out);
+		CHECK((out->voxels[15 * CHUNK_SIZE] & 15u) == 14u, "RGB seed at last row in section");
+		CHECK(((out->voxels[15 + CHUNK_SIZE * (16 + 15 * CHUNK_HEIGHT)] >> 8) & 15u) == 7u,
+		      "blue seed at first row of next section");
+		chunk.setVoxel(0, 15, 0, AIR);
+		chunk.setVoxel(15, 16, 15, AIR);
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, AIR);
+		chunk.buildLightCache(*out);
+		CHECK(dark(), "removing last emitters clears all skipped sections");
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, LAVA);
+		chunk.buildLightCache(*out);
+		CHECK(!dark(), "reoccupying highest section restores block light");
+		chunk.reset(glm::vec3(16.f, 0.f, 0.f));
+		chunk.buildLightCache(*out);
+		CHECK(dark(), "a recycled handle without storage never retains previous RGB");
+	}
+
 	// 38. Light-cache equivalence: full mesh build vs light-only path
 	//     (issue #172; cross-chunk halo per issue #173 review)
 	{
