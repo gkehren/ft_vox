@@ -680,10 +680,27 @@ void testStreamingHealthSubset()
 	std::cout << "PASS\n";
 }
 
+static void testScopeFilter()
+{
+	using debugui::scopeMatches;
+	debugui::UiState state;
+	using enum debugui::DetailPanel;
+	state.inspect(Memory);
+	CHECK(state.panels.memory && !state.takeDetailFocus(Performance) && state.takeDetailFocus(Memory) &&
+		!state.takeDetailFocus(Memory), "only the requested detail panel consumes one focus request");
+	state.inspect(Memory);
+	CHECK(state.panels.memory && state.takeDetailFocus(Memory), "reopening a visible diagnostic never toggles it closed");
+	CHECK(scopeMatches("World.MeshUpload", ""), "empty filter includes all rows");
+	CHECK(scopeMatches("World.MeshUpload", "mEsHuP"), "filter is case insensitive within a name");
+	CHECK(!scopeMatches("Mesh", "meshes") && !scopeMatches("", "gpu"), "nonmatching names are excluded");
+	CHECK(scopeMatches("", "") && scopeMatches("draw.2", ".2"), "empty name and punctuation are literal");
+}
+
 int main()
 {
 	try
 	{
+		testScopeFilter();
 		testFormatBytes();
 		testFormatCountAndMs();
 		testMetricHistory();

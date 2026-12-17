@@ -16,7 +16,7 @@
 #include <cstring>
 #include <stdexcept>
 
-bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t height)
+bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t height, bool canonicalFormat)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO))
 	{
@@ -62,6 +62,14 @@ bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t heigh
 	case VK_FORMAT_R8G8B8A8_SRGB:
 	case VK_FORMAT_B8G8R8A8_SRGB:
 		break;
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_B8G8R8A8_UNORM:
+		if (!canonicalFormat)
+		{
+			log << "Non-canonical SDR output: semantic comparisons only\n";
+			break;
+		}
+		[[fallthrough]];
 	default:
 		log << "SKIP: swapchain chose non-sRGB8 format " << m_targetFormat
 			<< ", the golden contract requires R8G8B8A8_SRGB/B8G8R8A8_SRGB\n";
@@ -229,9 +237,9 @@ glm::vec3 VisualHarness::centerHdr() const
 	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
-std::array<size_t, 4> VisualHarness::surfaceTagCounts() const
+std::array<size_t, 5> VisualHarness::surfaceTagCounts() const
 {
-    std::array<size_t, 4> counts{};
+    std::array<size_t, 5> counts{};
     for (uint8_t tag : surfaceTags())
         ++counts[tag];
     return counts;
@@ -246,7 +254,9 @@ std::vector<uint8_t> VisualHarness::surfaceTags() const
         // 1 + n/512 advances two half-ULPs, 2 + n/512 advances one.
         const uint16_t alpha = pixels[i * 4 + 3];
         const bool diffuse = alpha >= 0x3c00 && alpha <= 0x3dfe && (alpha & 1) == 0;
-        tags[i] = alpha == 0 ? 0 : diffuse ? 1 : alpha >= 0x4000 && alpha <= 0x40ff ? 2 : 3;
+        const bool lava = alpha >= 0x4000 && alpha <= 0x40ff;
+        const bool water = alpha >= 0x4200 && alpha <= 0x42ff;
+        tags[i] = alpha == 0 ? 0 : diffuse ? 1 : lava ? 2 : water ? 3 : 4;
     }
     return tags;
 }
@@ -265,6 +275,25 @@ std::array<unsigned, 4> VisualHarness::waterDiagnostics() const
 		counts[2] += glm::unpackHalf1x16(rgba[2]) == 1.f;
 	}
 	return counts;
+}
+
+VisualHarness::WaterCurrentReadback VisualHarness::waterCurrentReadback(int x0, int y0, int x1, int y1) const
+{
+	WaterCurrentReadback out;
+	const auto *rgba = static_cast<const uint16_t *>(m_hdrReadback.info.pMappedData);
+	for (int y = std::max(y0, 0); y < std::min(y1, int(m_extent.height)); ++y)
+		for (int x = std::max(x0, 0); x < std::min(x1, int(m_extent.width)); ++x)
+		{
+			const auto *p = rgba + (size_t(y) * m_extent.width + x) * 4;
+			const glm::vec2 m{glm::unpackHalf1x16(p[0]), glm::unpackHalf1x16(p[1])};
+			if (m.x < 7.f || m.x > 9.f || m.y < 7.f || m.y > 9.f || p[3] != 0) continue;
+			++out.waterPixels;
+			if (glm::unpackHalf1x16(p[2]) <= 0.04f) continue;
+			++out.flowingPixels;
+			const glm::vec2 v = m - glm::vec2(8.f);
+			out.sumDirection += glm::dvec2(v);
+		}
+	return out;
 }
 
 void VisualHarness::beginScene(int seed)
@@ -405,14 +434,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 	if (m_chunkManager)
 	{
 		for (auto &item : resolvedItems)
-		{
-			if (item.localSkylight < 0.0f)
-			{
-				const auto light = m_chunkManager->sampleSmoothedLight(item.position + glm::vec3(0.0f, 0.125f, 0.0f));
-				item.localSkylight = light.skylight;
-				item.localBlockRgb = light.blockRgb;
-			}
-		}
+			resolveItemRenderLight(item, *m_chunkManager);
 	}
 	m_renderer.setItemEntities(resolvedItems);
 	// Single source of truth: the same far plane Engine / RenderWorldBridge use,
@@ -432,7 +454,9 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 							  static_cast<float>(m_extent.height), farPlane, time, shader,
 							  m_renderSettings.shadowCascadeFar, underwater,
 							  m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight,
-							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)));
+							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)),
+							m_waterGridEnabled ? m_chunkManager->sampleWaterGrid(m_camera.getPosition())
+								  : RenderWorldBridge::WaterGrid{});
 
 	m_chunkManager->updateVisibility(m_camera, static_cast<int>(m_extent.width),
 									 static_cast<int>(m_extent.height), m_renderSettings);

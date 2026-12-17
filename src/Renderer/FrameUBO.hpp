@@ -19,7 +19,7 @@ struct FrameUBO
 	glm::vec4 fogParams;	 // start, end, density, heightFalloff
 	glm::vec4 lightParams;	 // ambient, diffuse, air horizon range, colorBoost
 	glm::vec4 visualParams;	 // material saturation, contrast, materialDebug, shadowDebug
-	glm::vec4 sunDir;
+	glm::vec4 sunDir; // xyz direction, w regional cloud moisture [0,1]
 	glm::vec4 moonDir;
 	glm::vec4 skyParams;	 // time, day, sunset, night
 	glm::vec4 cascadeSplits; // xyz ends, w = count
@@ -29,10 +29,11 @@ struct FrameUBO
 	glm::vec4 cascadeBiasScales; // xyz = normalized-depth units per world texel (worldUnitsPerTexel/depthSpan), w = map resolution
 	glm::vec4 cascadeTexelWorldSizes; // xyz = world units per texel XY per cascade (debug density), w = receiver PCF taps
 	glm::vec4 cascadeGridOffsets01;   // xy = cascade0 absolute grid offset, zw = cascade1 (ints as floats)
-	glm::vec4 cascadeGridOffsets2;	  // xy = cascade2 absolute grid offset, zw unused
-	glm::vec4 waterQuality; // SSR steps, range, view thickness, directional shadows
+	glm::vec4 cascadeGridOffsets2;	  // xy = cascade2 absolute grid offset, zw water lattice center XZ (also in overview)
+	glm::vec4 waterGrid[289]; // XZ current, ocean minus basin, ice minus marsh
+	glm::vec4 waterQuality; // SSR steps, range, view thickness, signed tier (negative disables caustics)
 	glm::vec4 waterSurfaceParams; // roughness, debug view, camera skylight reach, full seabed range in blocks
 };
 
-// 19 vec4 slots after the 5 matrices: 5*64 + 19*16 = 320+304 = 624
-static_assert(sizeof(FrameUBO) == 624, "FrameUBO std140 size must match GLSL (no dead postParams)");
+// 624 bytes of frame parameters plus a 17 x 17 std140 water lattice.
+static_assert(sizeof(FrameUBO) == 5248, "FrameUBO std140 size must match GLSL (no dead postParams)");

@@ -63,6 +63,8 @@ public:
 					VkGpuProfiler *profiler = nullptr,
 					bool linearUiTarget = false);
 
+	/// Start the next automatic frame from manual EV after a world change.
+	void resetExposure() { m_forceSeed = true; }
 	/// Debug readout: last value pulled from the frame slot's exposure
 	/// snapshot. Populated ONLY by refreshExposureReadout - the render path
 	/// performs no per-frame GPU->CPU traffic.

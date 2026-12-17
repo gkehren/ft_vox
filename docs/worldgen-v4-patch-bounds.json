@@ -1,0 +1,148 @@
+{
+  "generator_version": 11,
+  "halo_samples": 64,
+  "cohorts": {
+    "fixed": {
+      "eligible": 2,
+      "total": 5,
+      "p50": {
+        "lower": 630432.0,
+        "upper": null,
+        "target": 1000,
+        "verdict": "supported_by_lower_bound"
+      },
+      "p90": {
+        "lower": 1175904.0,
+        "upper": null,
+        "target": 15000,
+        "verdict": "supported_by_lower_bound"
+      }
+    },
+    "held_out": {
+      "eligible": 3,
+      "total": 3,
+      "p50": {
+        "lower": 283648,
+        "upper": 283648,
+        "target": 1000,
+        "verdict": "supported_by_lower_bound"
+      },
+      "p90": {
+        "lower": 775744,
+        "upper": null,
+        "target": 15000,
+        "verdict": "supported_by_lower_bound"
+      }
+    }
+  },
+  "windows": {
+    "fixed": {
+      "regional_s1337_origin": {
+        "core_land": 12546,
+        "censored_land": 6548,
+        "eligible": false,
+        "p50": {
+          "lower": 160576,
+          "upper": null
+        },
+        "p90": {
+          "lower": 507008,
+          "upper": null
+        }
+      },
+      "regional_s42_origin": {
+        "core_land": 65536,
+        "censored_land": 6098,
+        "eligible": true,
+        "p50": {
+          "lower": 317952,
+          "upper": 402176
+        },
+        "p90": {
+          "lower": 989248,
+          "upper": 989248
+        }
+      },
+      "regional_s4217_origin": {
+        "core_land": 15462,
+        "censored_land": 1046,
+        "eligible": false,
+        "p50": {
+          "lower": 111680,
+          "upper": 111680
+        },
+        "p90": {
+          "lower": 428992,
+          "upper": 428992
+        }
+      },
+      "regional_s863251_origin": {
+        "core_land": 4294,
+        "censored_land": 3653,
+        "eligible": false,
+        "p50": {
+          "lower": 135488,
+          "upper": null
+        },
+        "p90": {
+          "lower": 476352,
+          "upper": null
+        }
+      },
+      "regional_s9001_origin": {
+        "core_land": 65505,
+        "censored_land": 34777,
+        "eligible": true,
+        "p50": {
+          "lower": 942912,
+          "upper": null
+        },
+        "p90": {
+          "lower": 1362560,
+          "upper": null
+        }
+      }
+    },
+    "held_out": {
+      "regional_s202607_origin": {
+        "core_land": 60575,
+        "censored_land": 23623,
+        "eligible": true,
+        "p50": {
+          "lower": 283648,
+          "upper": 283648
+        },
+        "p90": {
+          "lower": 701184,
+          "upper": null
+        }
+      },
+      "regional_s733199_origin": {
+        "core_land": 42800,
+        "censored_land": 14773,
+        "eligible": true,
+        "p50": {
+          "lower": 201088,
+          "upper": 283072
+        },
+        "p90": {
+          "lower": 775744,
+          "upper": null
+        }
+      },
+      "regional_s-54321_origin": {
+        "core_land": 65536,
+        "censored_land": 41690,
+        "eligible": true,
+        "p50": {
+          "lower": 1595520,
+          "upper": null
+        },
+        "p90": {
+          "lower": 1695680,
+          "upper": null
+        }
+      }
+    }
+  }
+}

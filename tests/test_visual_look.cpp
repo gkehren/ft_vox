@@ -185,7 +185,7 @@ int main()
 		if (!(low.bloomBlurIterations < med.bloomBlurIterations &&
 			  med.bloomBlurIterations < high.bloomBlurIterations &&
 			  high.bloomBlurIterations <= cine.bloomBlurIterations))
-			ok = fail("bloom blur budget must not decrease with higher presets");
+			ok = fail("bloom halo radius must not decrease with higher presets");
 		if (!(low.bloomIntensity < med.bloomIntensity && med.bloomIntensity < high.bloomIntensity))
 			ok = fail("bloom intensity should rise Low < Medium < High");
 		if (low.godRaysEnabled)
@@ -197,6 +197,10 @@ int main()
 			ok = fail("Low/Medium presets must target a 1024 shadow map");
 		if (high.shadowMapSize != 2048 || cine.shadowMapSize != 2048)
 			ok = fail("High/Cinematic presets must target a 2048 shadow map");
+		for (const auto &look : {low, high, cine})
+			if (look.exposure != med.exposure || look.gamma != med.gamma || look.toneMapper != med.toneMapper ||
+				look.postSaturation != med.postSaturation || look.postContrast != med.postContrast)
+				ok = fail("quality must preserve manual exposure, tone curve and creative grade");
 		if (!(cine.filmGrain > med.filmGrain && cine.vignette > med.vignette))
 			ok = fail("Cinematic should push film grain and vignette above Medium");
 		// Underwater runtime state preserved

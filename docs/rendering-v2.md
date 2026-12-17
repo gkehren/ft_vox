@@ -5,6 +5,13 @@ Phase A of #349, proposed for art and performance review in #350. Use
 control after World Generation v4. The capture adapter changes only test
 code. Keep the existing golden images throughout baseline review.
 
+Phase F records [sky, cloud lighting and wind evidence](rendering-weather.md) for #355.
+
+Phase H records [post-processing, motion and GPU comparisons](rendering-post.md) for #357.
+
+Phase I compares the integrated renderer to Phase A in the [review report](rendering-integration.md).
+The settings and timings below describe the historical control.
+
 ## Art review
 
 A distant ridge should read first as a stepped silhouette, then as bands of

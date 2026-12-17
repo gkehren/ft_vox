@@ -272,7 +272,7 @@ public:
 		uint32_t vertexPage{MeshArena::kNoPage};
 		uint32_t indexPage{MeshArena::kNoPage};
 		glm::ivec3 chunkOrigin{0};
-		// Y-band index for opaque caster culling. The section count denotes a
+		// Y-band index for camera and shadow culling. The section count denotes a
 		// full-height LOD range. Water draws do not use this field.
 		uint32_t opaqueSection{kChunkSectionCount};
 	};

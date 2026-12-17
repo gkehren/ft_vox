@@ -372,7 +372,8 @@ bool WorldChunk::generateTerrain(TerrainGenerator &generator)
 		.biomes = biomeTypes,
 		.heightMap = heightMap,
 		.grassColors = biomeGrassColors,
-		.foliageColors = biomeFoliageColors};
+		.foliageColors = biomeFoliageColors,
+		.drainageSamples = &drainageSamples};
 	generator.generateChunkInto(genX, genZ, target);
 
 	// Compact occupancy metadata (issue #105): one canonical pass over the
@@ -426,6 +427,7 @@ void WorldChunk::reset(const glm::vec3 &newPosition, ResetMode mode)
 	// Reset biome colors and per-column generation state.
 	biomeGrassColors.fill(0);
 	biomeFoliageColors.fill(0);
+	drainageSamples = {};
 	biomeTypes.fill(static_cast<BiomeType>(0));
 	heightMap.fill(0);
 }
@@ -442,7 +444,7 @@ void WorldChunk::publishCpuTelemetry()
 		m_borders ? sizeof(ChunkNeighborBorders) : 0,
 		m_borders ? sizeof(ChunkNeighborBorders) : 0,
 		0, 0, 0, 0, 0, 0, 0, 0,
-		sizeof(biomeGrassColors) + sizeof(biomeFoliageColors) + sizeof(biomeTypes) + sizeof(heightMap),
+		sizeof(biomeGrassColors) + sizeof(biomeFoliageColors) + sizeof(biomeTypes) + sizeof(drainageSamples) + sizeof(heightMap),
 		sizeof(m_sectionNonAir)};
 	telemetry::registry().replaceCpu(m_cpuTelemetry, current);
 	m_cpuTelemetry = current;

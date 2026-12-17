@@ -1,4 +1,6 @@
 #include "Renderer/ShadowPass.hpp"
+#include "Renderer/FrameUBO.hpp"
+#include "Renderer/FarCascadeReceiverCull.hpp"
 #include "Renderer/MobRenderer.hpp"
 #include "Renderer/IndirectDrawEmit.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
@@ -7,6 +9,8 @@
 #include <cstring>
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include "Vulkan/ImageBarrier.hpp"
 #include "Vulkan/GraphicsPipelineBuilder.hpp"
@@ -28,6 +32,8 @@ void ShadowPass::init(VkContext &context)
 	m_context = &context;
 	const char *reuse = std::getenv("FT_VOX_REUSE_NEUTRAL_SHADOW_MAP");
 	m_reuseNeutralOverview = reuse && std::strcmp(reuse, "1") == 0;
+	const char *cull = std::getenv("FT_VOX_CULL_FAR_SHADOW_RECEIVERS");
+	m_cullFarReceivers = cull && std::strcmp(cull, "1") == 0;
 	createResources();
 	createIndirectBuffers();
 }
@@ -173,7 +179,7 @@ void ShadowPass::destroyPipeline()
 
 void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Chunk *> &shadowChunks,
 						const std::array<glm::mat4, kCascadeCount> &cascades, float time,
-						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas,
+						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows)
 {
@@ -243,6 +249,11 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		const shadow::CascadeCasterCull<Chunk::kOccupancySections> casterCull(
 			pc.lightSpace, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
+		shadow::FarCascadeReceiverCull receiverCull;
+		if (m_cullFarReceivers && c == kCascadeCount - 1)
+			receiverCull = shadow::FarCascadeReceiverCull(frame.projection, frame.view, glm::vec3(frame.viewPos),
+				pc.lightSpace, frame.cascadeSplits.z, m_mapSize, CHUNK_SIZE, CHUNK_HEIGHT);
+
 		if (m_scratch.size() < kMaxIndirectCommands)
 			m_scratch.resize(kMaxIndirectCommands);
 		size_t scratchCount = 0;      // commands actually emitted this cascade
@@ -258,7 +269,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 				continue;
 
 			const auto distances = casterCull.planeDistances(chunk->getPosition());
-			if (!casterCull.intersectsChunk(distances))
+			if (!casterCull.intersectsChunk(distances) || !receiverCull.accepts(chunk->getPosition()))
 				continue;
 
 			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();

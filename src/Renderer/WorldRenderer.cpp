@@ -9,6 +9,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <iostream>
@@ -446,7 +447,8 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 
 void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH,
 									 float farPlane, float time, const ShaderParameters &params,
-									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange)
+									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange,
+						const std::array<glm::vec4, 289> &waterGrid)
 {
 	m_time = time;
 	const bool directionalShadows = camera.getMode() == CameraMode::PERSPECTIVE;
@@ -469,6 +471,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets);
 
 	FrameUBO ubo{};
+	std::copy(waterGrid.begin(), waterGrid.end(), ubo.waterGrid);
 	ubo.view = camera.getViewMatrix();
 	ubo.projection = camera.getProjectionMatrix(aspectW, aspectH, farPlane);
 	ubo.cascadeMatrix0 = m_cascadeMatrices[0];
@@ -482,7 +485,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	packFrameLightVisual(params, ubo.lightParams, ubo.visualParams);
 	ubo.visualParams.z = params.materialDebug;
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
-	ubo.sunDir = glm::vec4(sunDir, 0.0f);
+	ubo.sunDir = glm::vec4(sunDir, params.automaticAtmosphere ? params.cloudMoisture : 0.5f);
 	ubo.moonDir = glm::vec4(moonDir, 0.0f);
 	ubo.skyParams = glm::vec4(time, params.dayFactor, params.sunsetFactor, params.nightFactor);
 	ubo.cascadeSplits = splits;
@@ -510,7 +513,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	// across cascade recentering. Exact integers as floats (|offset| << 2^24).
 	ubo.cascadeGridOffsets01 = glm::vec4(float(gridOffsets[0].x), float(gridOffsets[0].y),
 										 float(gridOffsets[1].x), float(gridOffsets[1].y));
-	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y), 0.f, 0.f);
+	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y),
+									  camera.getPosition().x, camera.getPosition().z);
 	ubo.moonAmbient = glm::vec4(0.22f, 0.30f, 0.48f, params.moonAmbientStrength);
 	// lightingParams.w = submerged perspective camera (orthographic overview
 	// never enters underwater mode, and directionalShadows == perspective).
@@ -523,9 +527,9 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), seabedRange);
 
 	ubo.waterQuality = glm::vec4(
-		qualityTier == GraphicsQualityPreset::Cinematic ? 48.f : qualityTier == GraphicsQualityPreset::High ? 24.f : 0.f,
+		qualityTier == GraphicsQualityPreset::Cinematic ? 26.f : qualityTier == GraphicsQualityPreset::High ? 14.f : 0.f,
 		qualityTier == GraphicsQualityPreset::Cinematic ? 64.f : 40.f, 0.35f,
-		qualityTier == GraphicsQualityPreset::Low ? 0.f : 1.f);
+		m_postSettings.underwaterCaustics ? float(qualityTier) : -float(qualityTier));
 
 	std::memcpy(m_frameUbos[frameIndex].uboMapped, &ubo, sizeof(FrameUBO));
 	// Explicit flush (review M16): VMA usually picks HOST_COHERENT memory for
@@ -551,14 +555,14 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Shadow");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Shadow);
-		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas,
+		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas, *ubo,
 		                drawDataMapped, drawDataBuffer, directionalShadows ? &m_mobs : nullptr, gpu, directionalShadows);
 		if (gpu) gpu->endPass(cmd, GpuPass::Shadow);
 	}
 	{
 		PROFILE_SCOPE("Scene");
 		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout, m_post.hdrColor(),
-						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks,
+						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks, *ubo,
 						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
 						&m_items);
 	}
@@ -575,7 +579,9 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Sky");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Sky);
-		m_sky.record(cmd, set0, extent, m_post.hdrColor(), m_post.godSource(), m_post.sceneDepth());
+		m_sky.record(cmd, set0, extent, m_post.hdrColor(),
+                     m_postSettings.legacyRadialRays ? &m_post.godSource() : nullptr,
+                     m_post.sceneDepth());
 		if (gpu) gpu->endPass(cmd, GpuPass::Sky);
 	}
 	{

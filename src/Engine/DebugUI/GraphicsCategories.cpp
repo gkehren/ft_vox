@@ -9,6 +9,7 @@
 #include <Engine/DeveloperUi.hpp>
 #include <Engine/UiScale.hpp>
 #include <Engine/UiTheme.hpp>
+#include <Renderer/Lighting.hpp>
 
 #include <imgui/imgui.h>
 
@@ -327,7 +328,7 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 		ImGui::SliderFloat("Threshold", &pp.bloomThreshold, 0.f, 5.f);
 		// "##bloom"/"##ssao" disambiguate the shared visible labels.
 		ImGui::SliderFloat("Intensity##bloom", &pp.bloomIntensity, 0.f, 2.f);
-		ImGui::SliderInt("Blur iterations", &pp.bloomBlurIterations, 1, 5);
+		ImGui::SliderInt("Halo radius", &pp.bloomBlurIterations, 1, 5);
 	}
 	ImGui::Text("Spatial AA (FXAA 3.11): %s", pp.fxaaEnabled ? "On" : "Off");
 	if (ImGui::IsItemHovered())
@@ -338,12 +339,15 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 	// dismisses the AO debug view the user was looking at.
 	if (ImGui::Checkbox("SSAO", &pp.ssaoEnabled) && !pp.ssaoEnabled)
 		pp.ssaoDebugView = 0;
+	// Normalize legacy or manually entered settings, not just drag input.
+	pp.ssaoIntensity = lighting::clampSsaoIntensity(pp.ssaoIntensity);
 	if (pp.ssaoEnabled)
 	{
 		ImGui::SliderFloat("Radius", &pp.ssaoRadius, 0.05f, 3.0f);
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Occluder search radius in view-space meters at the pixel's depth (isotropic)");
-		ImGui::SliderFloat("Intensity##ssao", &pp.ssaoIntensity, 0.f, 2.f);
+		ImGui::SliderFloat("Intensity##ssao", &pp.ssaoIntensity, 0.f, lighting::kSsaoIntensityMax,
+		                   "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderInt("Directions", &pp.ssaoDirections, 4, 8);
 		ImGui::SliderInt("Steps", &pp.ssaoSteps, 1, 4);
 	}
