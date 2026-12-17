@@ -361,10 +361,28 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       // Also seed emitter cell for face sampling
       seedCell(x, y, z, emR, emG, emB);
     };
-    for (int z = 0; z < CHUNK_SIZE; ++z)
-      for (int y = 0; y < CHUNK_HEIGHT; ++y)
-        for (int x = 0; x < CHUNK_SIZE; ++x)
-          seedSource(x, y, z, lighting::blockLightEmissionRGB4(getVoxel(x, y, z).type));
+    // Keep source order z/y/x, including across section boundaries. Only
+    // published records have authoritative occupancy. Standalone builds that
+    // have storage but no published state retain the exhaustive scan; a
+    // missing backing is all AIR. Halo sources are independent of this mask.
+    if (center)
+    {
+      const uint16_t occupied = isVoxelBackingReadable() ? occupiedSectionMask() : kAllSectionMask;
+      for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int section = 0; section < kOccupancySections; ++section)
+        {
+          if ((occupied & (1u << section)) == 0)
+            continue;
+          const int first = section * kOccupancySectionSize;
+          for (int y = first; y < first + kOccupancySectionSize; ++y)
+          {
+            const Voxel *row = center + (y * CHUNK_SIZE + z) * CHUNK_SIZE;
+            for (int x = 0; x < CHUNK_SIZE; ++x)
+              if (lighting::isBlockLightSource(row[x].type))
+                seedSource(x, y, z, lighting::blockLightEmissionRGB4(row[x].type));
+          }
+        }
+    }
     if (halo)
     {
       for (const ChunkLightHalo::Emissive &e : halo->emissives)
