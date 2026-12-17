@@ -91,7 +91,12 @@ void main()
     vec3 norm = normalize(vNormal);
     vec3 rest = vFragPos - vWindOffset;
     float voxelTone = blockTone(rest, norm);
-    if (texColor.a < kAlphaCutoutThreshold)
+    // Lava advection affects RGB/detail only. Alpha-cutout resource packs
+    // must use the same authored UV as the depth-only shadow caster.
+    bool cutout = lavaSurface
+        ? authoredTerrainCutout(textureArray, vTexCoord, vTextureIndex)
+        : texColor.a < kAlphaCutoutThreshold;
+    if (cutout)
         discard;
 
     vec3 color = texColor.rgb;

@@ -6,6 +6,6 @@ layout(location = 1) flat in uint vTextureIndex;
 layout(set = 1, binding = 0) uniform sampler2DArray textureArray;
 void main()
 {
-    if (texture(textureArray, vec3(vTexCoord, float(vTextureIndex))).a < kAlphaCutoutThreshold)
+    if (authoredTerrainCutout(textureArray, vTexCoord, float(vTextureIndex)))
         discard;
 }

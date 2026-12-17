@@ -9,4 +9,9 @@
 #ifndef FT_VOX_CUTOUT_INC
 #define FT_VOX_CUTOUT_INC
 const float kAlphaCutoutThreshold = 0.5;
+// Terrain and its shadow caster use authored, unadvected UVs for coverage.
+bool authoredTerrainCutout(sampler2DArray atlas, vec2 uv, float layer)
+{
+    return texture(atlas, vec3(uv, layer)).a < kAlphaCutoutThreshold;
+}
 #endif
