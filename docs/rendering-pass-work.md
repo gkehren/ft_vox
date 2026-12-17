@@ -20,6 +20,23 @@ The control for this Phase C comparison is the Phase B merge on main, `a17b41a`.
 | Caster variants | The shadow fragment shader still alpha-tests the active atlas. A depth-only batch needs an opacity guarantee for every selected texture mip, including after a custom resource pack reload. A section can contain both kinds of faces, so partitioning could add indirect commands or require more mesh ranges. This change keeps the same uploaded mesh and front-face culling and measures conservative section rejection first. |
 | Frames in flight | Scene attachments, shadow maps and history are shared. Duplicating only the scene HDR, scene depth and both history targets costs another 47.46 MiB at 1080p per extra slot and leaves other shared producer/consumer hazards. The existing synchronization stays in place. A slot-local proposal needs measurements that isolate the remaining waits and budget the required images and descriptors. |
 
+## Experimental far-cascade receiver footprint (#393)
+
+`FT_VOX_CULL_FAR_SHADOW_RECEIVERS=1` adds a second test on terrain
+columns for cascade 2. It operates in light XY only, using the convex
+projection of the full receiver pyramid from the eye to the last split,
+expanded for PCF taps and moving foliage. This retains offscreen sunward
+casters and accounts for the preceding cascade blend and atmospheric air
+samples. Normal depth admission, mob casters, earlier cascades and map
+matrices are unchanged. Invalid/unsupported projections use the original
+admission. Revisit these bounds if a new receiver samples off screen
+or changes the far PCF radius.
+
+Run matched on/off Release trials with identical camera paths, including
+low sun, forest, mountains, offscreen occluders and shaft-heavy views.
+Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
+frame percentiles before changing the default.
+
 ## Experimental opaque camera culling (#387)
 
 The default still submits every live opaque section of each visible column.
@@ -212,4 +229,3 @@ and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
 combines horizon and upsample under `SSAO`; capture the upsample draw
 separately in a GPU profiler before attributing the result to this change.
 This experiment does not yet test a scalar view-depth reconstruction.
->>>>>>> origin/main

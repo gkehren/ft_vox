@@ -31,6 +31,13 @@ target_include_directories(test_physics PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_physics PRIVATE glm)
 add_test(NAME PlayerPhysics COMMAND test_physics)
 
+# Only the conservative light-space geometry; no graphics device required.
+add_executable(test_far_cascade_receivers test_far_cascade_receivers.cpp)
+target_include_directories(test_far_cascade_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_far_cascade_receivers PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_far_cascade_receivers PRIVATE glm)
+add_test(NAME FarCascadeReceivers COMMAND test_far_cascade_receivers)
+
 # Keep broad-phase foliage bounds conservative without a GPU dependency.
 add_executable(test_foliage_bounds test_foliage_bounds.cpp)
 target_include_directories(test_foliage_bounds PRIVATE ${CMAKE_SOURCE_DIR}/src)
