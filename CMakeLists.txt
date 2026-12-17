@@ -140,15 +140,21 @@ add_custom_command(
 )
 add_custom_target(ft_vox_frame_ubo_glsl DEPENDS ${FT_VOX_FRAME_UBO_GLSL})
 
+option(FT_VOX_SSAO_GATHER_EXPERIMENT "Use an AO texture gather in bilateral SSAO upsampling" OFF)
+
 function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     set(GLSL_PATH ${FT_VOX_SHADER_SRC_DIR}/${GLSL_NAME})
     set(SPV_PATH ${FT_VOX_SPV_OUT_DIR}/${SPV_NAME})
+    set(SHADER_DEFINES)
+    if(FT_VOX_SSAO_GATHER_EXPERIMENT AND GLSL_NAME STREQUAL "ssaoUpsample.frag.glsl")
+        list(APPEND SHADER_DEFINES -DFT_VOX_SSAO_GATHER_EXPERIMENT=1)
+    endif()
     if(GLSLC)
         add_custom_command(
             OUTPUT ${SPV_PATH}
             COMMAND ${GLSLC} -fshader-stage=${STAGE}
                 -I${FT_VOX_GENERATED_SHADER_DIR}
-                -I${FT_VOX_SHADER_SRC_DIR}
+                -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
             DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
@@ -174,7 +180,7 @@ function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
             OUTPUT ${SPV_PATH}
             COMMAND ${GLSLANG_VALIDATOR} -V -S ${STAGE}
                 -I${FT_VOX_GENERATED_SHADER_DIR}
-                -I${FT_VOX_SHADER_SRC_DIR}
+                -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
                 ${GLSL_PATH} -o ${SPV_PATH}
             DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
                 ${FT_VOX_SHADER_SRC_DIR}/weather.inc.glsl
