@@ -37,6 +37,11 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 		return;
 	const float scale = ui::effectiveScale(frame.uiScale);
 	ImGui::SetNextWindowSize(ImVec2(ui::scaled(520.f, scale), ui::scaled(620.f, scale)), ImGuiCond_FirstUseEver);
+	if (s.takeDetailFocus(DetailPanel::Performance))
+	{
+		ImGui::SetNextWindowCollapsed(false);
+		ImGui::SetNextWindowFocus();
+	}
 	if (!ImGui::Begin(ui::windows::kPerformance, &s.panels.performance))
 	{
 		ImGui::End();
@@ -82,7 +87,10 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 	const float p1 = s.frame.onePercentLowMs;
 
 	ImGui::SeparatorText("CPU frame (visible workspace)");
-	ImGui::Text("%.1f FPS  |  %.2f ms  |  avg %.2f ms", fpsEst, frameMs, avgMs);
+	if (s.cpuFrameTimes.count() && avgMs > 0.f)
+		ImGui::Text("%s%.1f FPS  |  %.2f ms  |  avg %.2f ms", capturing ? "" : "Last capture: ", fpsEst, frameMs, avgMs);
+	else
+		ImGui::TextDisabled(capturing ? "Waiting for a completed CPU sample." : "No active CPU measurement.");
 	if (p1 > 0.f)
 		ImGui::Text("1%% low (slow frames): %.2f ms  (~%.0f FPS)", p1, 1000.f / p1);
 
@@ -105,14 +113,29 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 	}
 	else
 	{
-		if (ImGui::BeginTable("scopestats", 5,
+		ImGui::SetNextItemWidth(-ui::scaled(69.f, scale));
+		ImGui::InputTextWithHint("##scope-filter", "Filter scopes by name", s.scopeFilter.data(), s.scopeFilter.size());
+		ImGui::SameLine();
+		if (ImGui::Button("Clear##filter"))
+			s.scopeFilter[0] = '\0';
+		std::array<int, kMaxScopeStats> order{};
+		size_t orderSize = 0;
+		const std::string_view query{s.scopeFilter.data()};
+		for (size_t i = 0; i < s.scopeStatCount; ++i)
+			if (scopeMatches(s.scopeStats[i].name ? s.scopeStats[i].name : "", query))
+				order[orderSize++] = int(i);
+		if (!query.empty() && orderSize)
+			ImGui::TextDisabled("Showing %zu of %zu scopes", orderSize, s.scopeStatCount);
+		if (!orderSize)
+			ImGui::TextDisabled("No scopes match the filter.");
+		else if (ImGui::BeginTable("scopestats", 5,
 							  ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
 								  ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollY,
 							  ImVec2(0.f, ui::scaled(200.f, scale))))
 		{
 			ImGui::TableSetupColumn("Scope", ImGuiTableColumnFlags_WidthStretch, 0.f, 0);
 			ImGui::TableSetupColumn("last ms", ImGuiTableColumnFlags_WidthFixed, ui::scaled(60.f, scale), 1);
-			ImGui::TableSetupColumn("avg ms", ImGuiTableColumnFlags_WidthFixed, ui::scaled(60.f, scale), 2);
+			ImGui::TableSetupColumn("avg ms", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_PreferSortDescending, ui::scaled(60.f, scale), 2);
 			ImGui::TableSetupColumn("peak ms", ImGuiTableColumnFlags_WidthFixed, ui::scaled(60.f, scale), 3);
 			ImGui::TableSetupColumn("frames", ImGuiTableColumnFlags_WidthFixed, ui::scaled(56.f, scale), 4);
 			ImGui::TableHeadersRow();
@@ -121,10 +144,6 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 			// Panel-local, not function-static (review §4.8): no process-
 			// global state in a UI surface; rebuilding <= 96 indices is
 			// negligible next to the sort itself.
-			std::array<int, kMaxScopeStats> order{};
-			const size_t orderSize = s.scopeStatCount;
-			for (size_t i = 0; i < orderSize; ++i)
-				order[i] = int(i);
 			if (ImGuiTableSortSpecs *sortSpecs = ImGui::TableGetSortSpecs())
 			{
 				if (sortSpecs->SpecsCount > 0)
@@ -166,10 +185,8 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 				const ScopeStats &st = s.scopeStats[size_t(slot)];
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				char label[96];
-				std::snprintf(label, sizeof(label), "%s%s", st.name ? st.name : "?",
-							  s.selectedScopeGraph == slot ? "  <<" : "");
-				if (ImGui::Selectable(label, s.selectedScopeGraph == slot,
+				ImGui::PushID(slot);
+				if (ImGui::Selectable(st.name ? st.name : "?", s.selectedScopeGraph == slot,
 									  ImGuiSelectableFlags_SpanAllColumns))
 				{
 					s.selectedScopeGraph = (s.selectedScopeGraph == slot) ? -1 : slot;
@@ -188,6 +205,7 @@ void drawPerformance(UiState &s, DeveloperUiFrame &frame)
 				ImGui::Text("%.2f", st.peakMs);
 				ImGui::TableNextColumn();
 				ImGui::Text("%llu", static_cast<unsigned long long>(st.frames));
+				ImGui::PopID();
 			}
 			ImGui::EndTable();
 		}
