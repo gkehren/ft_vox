@@ -228,3 +228,19 @@ inspect both compiled shader size and driver register pressure. Include
 low-sun and moving cascade-boundary views, and compare strict images on the
 reference GPU before promoting a variant. This is separate from changing
 the number of taps or optimizing the caster draw list.
+
+## Incremental SPIR-V builds (#389)
+
+On Ninja or CMake ≥3.20 Makefile generators, the shader target uses the
+chosen compiler's depfile when available. `glslc` uses `-MD -MF`, and
+`glslangValidator` must advertise `--depfile`. Other configurations and
+`-DFT_VOX_SHADER_DEPFILES=OFF` retain the conservative all-include rule.
+The generated FrameUBO is ordered ahead of the shader commands on first
+build, then tracked per shader alongside other transitive includes.
+
+Measure build time, not FPS. In a disposable checkout, build
+`ft_vox_shaders` twice, touch only `water_optics.inc.glsl`, and build again.
+The first build should compile 32 modules, the no-op none, and the leaf
+touch only `water.frag` and `composite.frag` with depfiles enabled. Test a
+touch of the generated block's input `src/Renderer/FrameUBO.hpp` as well.
+Repeat with each available compiler and a clean build for byte parity.
