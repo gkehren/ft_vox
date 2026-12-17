@@ -72,6 +72,14 @@ public:
     }
     void advance(double dt, const PlayerInput &input, const VoxelCollisionWorld &world)
     {
+        advanceWithPolicy(dt, input, world, [] {});
+    }
+    // A solo ruleset can derive motion modifiers from support at each
+    // executed physics tick, not once per render frame (or dropped step).
+    template <class BeforeTick>
+    void advanceWithPolicy(double dt, const PlayerInput &input, const VoxelCollisionWorld &world,
+                           BeforeTick beforeTick)
+    {
         metrics.steps = 0;
         metrics.queries = {};
         if (!std::isfinite(dt) || dt < 0) return;
@@ -80,6 +88,7 @@ public:
         accumulator += std::min(dt, 60.0);
         while (accumulator + 1e-12 >= fixedStep && metrics.steps < maxSteps)
         {
+            beforeTick();
             previous = body.position;
             tick(input, world);
             accumulator = std::max(0.0, accumulator - fixedStep);

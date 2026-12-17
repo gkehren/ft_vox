@@ -117,6 +117,13 @@ Press **Escape** in play to pause, save, or return to the menu. To start
 directly, use `--world <name>` for a persistent world or `--seed <n>` for a
 transient world.
 
+### Experimental solo trail
+
+Run `ft_vox --expedition --seed 42` for [High Trail](docs/high-trail.md).
+Mine four dirt blocks, make two bricks, call a ram and turn the spoils into a
+springboard. Can you land eight metres from takeoff? **R** cycles recipes;
+**F** makes the displayed recipe. Normal startup is unchanged.
+
 ## Multiplayer quick start
 
 From the main menu or Pause, choose **Multiplayer** to open the native Host

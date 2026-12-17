@@ -100,6 +100,7 @@
 #include <Items/ItemEntitySystem.hpp>
 #include <Physics/PlayerController.hpp>
 #include <Sim/PlayerId.hpp>
+#include <Sim/Expedition.hpp>
 #include <World/VoxelWorld.hpp>
 #include <World/WorldPersistence.hpp>
 
@@ -226,6 +227,7 @@ struct VoxelTargetTrace
 {
     glm::ivec3 block{}, adjacent{};
     bool hit{}, hasPlaceFace{}, terrainUnavailable{};
+    double distance{}; // first obstructing grid plane, including unknown terrain
 };
 
 class GameSimulation
@@ -288,6 +290,7 @@ public:
         std::filesystem::path savesRoot{"saves"};
         bool dedicatedServer{false};
         bool existingWorldOnly{false};
+        bool expedition{false};
     };
 
     /// Result of finalizePlayerSpawn(): where the host camera should look
@@ -910,6 +913,13 @@ public:
     void setSelectedBlock(PlayerId id, TextureType type);
 
     /// Spawn/retire/interest settings — plain values, no Camera/RenderSettings.
+    // Solo experiment: a walk-mode action supplies aim only. Grid and mob
+    // targeting, costs, physics, cooldowns and loot stay in the authority.
+    const trail::State &expedition() const { return m_trail; }
+    bool onTrail() const;
+    trail::Focus trailFocus(glm::dvec3 direction) const;
+    trail::Result trailAction(trail::Action action, glm::dvec3 direction, WorldEditResult *edit = nullptr);
+
     entities::MobSettings &mobSettings() { return m_mobs.settings; }
     const entities::MobSettings &mobSettings() const { return m_mobs.settings; }
     /// Gameplay toggle (authoritative): disabled mobs do not populate/step.
@@ -1048,6 +1058,9 @@ private:
     std::vector<items::PickupCandidate> m_pickupCandidates;
     std::vector<VoxelWorld::PlayerInterest> m_streamingInterests;
 
+    void advanceTrail(const PlayerCommand &input, const WorldCollisionView &world);
+    trail::Result craftTrail(const trail::Focus &target);
+    trail::State m_trail;
     entities::MobSystem m_mobs;
     // Dropped item entities (issue #226): owns the monotonic id allocator,
     // the fixed-step accumulator and the bounded event stream. Plain values

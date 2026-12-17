@@ -31,6 +31,7 @@
 #include <Engine/DeveloperUi.hpp>
 #include <Core/ThreadPool.hpp>
 #include <Engine/EngineDefs.hpp>
+#include <Engine/ExpeditionHud.hpp>
 #include <Engine/Benchmark.hpp>
 #include <Chunk/Chunk.hpp>
 #include <Chunk/ChunkPool.hpp>
@@ -71,7 +72,7 @@ public:
 	void setDeveloperWorkspaceVisible(bool visible);
 	bool developerWorkspaceVisible() const { return m_showDeveloperUi; }
 	void setShowPlayerHud(bool visible) { m_showPlayerHud = visible; }
-	void initializeNoiseGenerator(int seed);
+	void initializeNoiseGenerator(int seed, bool expedition = false);
 	void connectRemote(net::udp::Address address, std::optional<uint32_t> expectedSeed,
 					   const net::wire::PlayerKey &key);
 
@@ -486,6 +487,7 @@ private:
 	bool m_showDeveloperUi{};
 	bool m_showHudHints{true};
 	bool m_showPlayerHud{true};
+	mutable gameui::TrailText m_trailText;
 	std::unique_ptr<ThreadPool> threadPool;
 	std::unique_ptr<ChunkPool> chunkPool;
 	bool m_chunkTraceEnabled{};

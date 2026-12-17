@@ -273,6 +273,8 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 		{
 			if (view.creative)
 				hint = "Creative flight  |  T cycle  |  V walk";
+			else if (!view.actionHint.empty())
+				hint = view.actionHint;
 			else if (view.target)
 				hint = view.hotbar.canPlace ? "LMB break  |  RMB place  |  Q drop" : "LMB break  |  E inventory";
 			else
