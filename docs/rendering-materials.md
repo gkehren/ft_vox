@@ -168,23 +168,36 @@ columns stay in this table and in the CSV for tail inspection, not as pass/fail.
 | 3440×1440 | Dry | 1.896 / 1.912 / 2.143 | 2.063 / 2.270 / 2.340 | pass, +8.8 %, bound 2.086 |
 
 Every p50 above passes. The 1080p forest and dry rows are medians of three
-pairs; the remaining rows are single-pair samples and carry that caveat. One
-case outside the table does not pass: ultrawide Dry at tier 1 measured
-1.533 → 1.705 ms against a bound of 1.686 ms, a 1.1 % overshoot on a single
-pair.
+pairs; the remaining rows are single-pair samples and carry that caveat.
 
-The contract's three-pair repeat was run and did not resolve that cell. Ten
-alternating runs of both revisions in one session — captured in
-[the repeat data](../benchmarks/results/rendering-phase-d-ultrawide-repeat.csv)
-— put the *same* binary on the *same* cell anywhere between 1.998 and 3.087 ms,
-a 54 % spread from clock state against a ~10 % effect. The control alone drifted
-43 % upward across the session while the GPU sat at 2805 of 3120 MHz and 55 °C,
-so that drift is clock contention, not thermal throttling. Three pairs cannot
-separate this patch from the host in those conditions, and the cell therefore
-stays open as an environment-limited measurement rather than a suspected
-regression; settling it needs a quiet host with the GPU held in sustained boost.
-The allocation evidence is unaffected and reproduces exactly: 42,384,400 bytes
-in every run of both sessions, identical to the recorded campaign.
+One cell did not pass in that campaign: ultrawide Dry at tier 1 measured
+1.533 → 1.705 ms against a bound of 1.686 ms. The contract's three-pair repeat
+was run twice. A first attempt on a contended host is kept in
+[the aborted capture](../benchmarks/results/rendering-phase-d-ultrawide-repeat.csv):
+the same binary ranged 1.998 → 3.087 ms on one cell, a 54 % spread from clock
+state, with the control drifting 43 % across the session at 2805 of 3120 MHz and
+55 °C. It could not separate the patch from the host and is recorded so the
+attempt is auditable rather than silently retried.
+
+A second attempt on a quiet host settled it. Six alternating runs of both
+revisions, intra-configuration spread 4.8 %, in
+[the quiet-host capture](../benchmarks/results/rendering-phase-d-ultrawide-quiet-host.csv):
+
+| Tier | Phase C p50 (ms) | Material V2 p50 (ms) | Delta | Bound | p50 |
+| --- | --- | --- | --- | --- | --- |
+| Low | 1.182 | 1.268 | +7.3 % | 1.300 | pass |
+| Medium | 1.596 | 1.749 | +9.6 % | 1.756 | **pass** |
+| High | 1.960 | 2.140 | +9.2 % | 2.156 | pass |
+| Cinematic | 2.061 | 2.347 | +13.9 % | 2.267 | **over** |
+
+Medium, the cell under review, passes by 0.36 %. Cinematic crosses its bound by
+3.5 % — and it is the noisiest cell of the session at 4.8 % spread, with its
+lowest candidate run at 2.249 ms, which would pass. The honest reading is that
+the attachment costs about +10 % p50 at ultrawide, which sits on the 10 % margin
+rather than clearly inside or outside it. The timing side is therefore recorded
+as an accepted overrun in the section below rather than as a pass, and #385 is
+the way to remove it: at half resolution the attachment's bandwidth falls by 4×,
+which is worth roughly 0.16 ms of the ultrawide delta.
 
 The added cost is bandwidth, not shading. The attachment writes 8 bytes per
 pixel in the opaque pass and reads them again in composite, so per-frame traffic
@@ -198,13 +211,17 @@ CSV retains all runs including that spike. QHD and ultrawide use one pair each.
 The matched captures cover fixed-camera recording and GPU cost. Live streaming
 and cross-platform GPU cost still need measurement.
 
-### Accepted allocation overrun
+### Accepted overruns
+
+Two gates cross their margin: allocations at every extent, and GPU Frame p50 on
+the ultrawide Cinematic tier. Both are explicit reviewer exceptions under
+[the measurement contract](rendering-v2.md#measurement-contract-and-review-budgets),
+not passing gates.
+
+#### Allocations
 
 The VMA device-local delta was 16.98 MiB, 30.11 MiB and 40.42 MiB, which crosses
-the 16 MiB delta margin at every measured extent. That is an explicit reviewer
-exception under
-[the measurement contract](rendering-v2.md#measurement-contract-and-review-budgets),
-not a passing gate.
+the 16 MiB delta margin at every measured extent.
 
 | Field | Value |
 | --- | --- |
@@ -234,3 +251,22 @@ into the exact feature under review, because the composite still classifies the
 surface tag at full resolution. The memory figures above measure the original
 comparison; the review moved the small detail buffer to device-preferred memory
 without changing the diffuse attachment or its 8-byte-per-pixel cost.
+
+#### GPU Frame p50
+
+| Field | Value |
+| --- | --- |
+| Scene | dry |
+| Preset | Cinematic (tier 3) at 3440×1440 |
+| Metric | GPU Frame p50, median of three alternating paired runs |
+| Before → after | 2.061 → 2.347 ms (+13.9 %, bound 2.267 ms) |
+| Visible benefit | Shared surface radiance across terrain, mobs and drops with exact AO/SSAO separation; same cause as the allocation above |
+| Fallback | Phase C at `2c417ae` |
+| Owner | @gkehren |
+| Follow-up | #385 — a 4× cut in attachment bandwidth removes roughly 0.16 ms of it |
+
+The ultrawide table in the measurement section shows Medium, the cell under
+review, passing at +9.6 % against the 10 % bound. Three of the four ultrawide
+tiers pass; the fourth crosses by 3.5 % on the noisiest cell of the session. The
+cost is bandwidth — 16 bytes per pixel per frame — so it scales with resolution
+and no shader change removes it. Only the half-resolution follow-up does.
