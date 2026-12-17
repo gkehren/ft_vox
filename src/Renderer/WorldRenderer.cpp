@@ -579,7 +579,9 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Sky");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Sky);
-		m_sky.record(cmd, set0, extent, m_post.hdrColor(), m_post.godSource(), m_post.sceneDepth());
+		m_sky.record(cmd, set0, extent, m_post.hdrColor(),
+                     m_postSettings.legacyRadialRays ? &m_post.godSource() : nullptr,
+                     m_post.sceneDepth());
 		if (gpu) gpu->endPass(cmd, GpuPass::Sky);
 	}
 	{

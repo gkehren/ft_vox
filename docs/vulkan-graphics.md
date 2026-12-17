@@ -224,7 +224,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
-- Dual color attachments: HDR scene + **god-ray source**.
+- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag` (same GLSL, `FT_VOX_LEGACY_RAYS`).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
 ### PostStack (`Renderer/PostStack.*`)
