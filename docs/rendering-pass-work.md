@@ -20,6 +20,21 @@ The control for this Phase C comparison is the Phase B merge on main, `a17b41a`.
 | Caster variants | The shadow fragment shader still alpha-tests the active atlas. A depth-only batch needs an opacity guarantee for every selected texture mip, including after a custom resource pack reload. A section can contain both kinds of faces, so partitioning could add indirect commands or require more mesh ranges. This change keeps the same uploaded mesh and front-face culling and measures conservative section rejection first. |
 | Frames in flight | Scene attachments, shadow maps and history are shared. Duplicating only the scene HDR, scene depth and both history targets costs another 47.46 MiB at 1080p per extra slot and leaves other shared producer/consumer hazards. The existing synchronization stays in place. A slot-local proposal needs measurements that isolate the remaining waits and budget the required images and descriptors. |
 
+## Experimental overview shadow-map reuse (#420)
+
+Set `FT_VOX_REUSE_NEUTRAL_SHADOW_MAP=1` to skip repeated clears in
+isometric overview after all shadow layers have been cleared to neutral
+depth and transitioned to shader-read layout. Shadow resource recreation or
+a perspective shadow pass invalidates that neutral state. The default,
+perspective caster path, descriptor contents and meaning of the draw counters
+are unchanged. This opt-in assumes the existing frame-chain/submit-and-wait
+ordering of the shared shadow map.
+
+Compare the same Release binary with the switch unset and set, including
+consecutive overview frames, repeated overview/perspective switches, output
+resize and shadow quality changes. Report CPU record and Shadow/frame GPU
+timing under Vulkan validation and compare captures before making it default.
+
 ## Experimental far-cascade receiver footprint (#393)
 
 `FT_VOX_CULL_FAR_SHADOW_RECEIVERS=1` adds a second test on terrain
