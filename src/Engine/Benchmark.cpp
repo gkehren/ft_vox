@@ -39,6 +39,8 @@ void Benchmark::requestStart()
 	m_backgroundWork = {};
 	m_frameMs.clear();
 	m_recordMs.clear();
+	m_waterGridMs.clear();
+	m_waterGridLockMs.clear();
 	m_poolGrowMs.clear();
 	m_sumStreaming = m_sumAcquire = m_sumRecord = m_sumImGui = m_sumPresent = 0;
 	m_sumVisibility = m_sumMeshUpload = 0;
@@ -73,6 +75,8 @@ void Benchmark::requestStart()
 	const size_t est = static_cast<size_t>(std::ceil((dur + 5.f) * 120.f));
 	m_frameMs.reserve(est);
 	m_recordMs.reserve(est);
+	m_waterGridMs.reserve(est);
+	m_waterGridLockMs.reserve(est);
 }
 
 void Benchmark::cancel()
@@ -174,6 +178,11 @@ void Benchmark::sampleFrame(const BenchmarkFrameSample &s)
 
 	m_frameMs.push_back(s.frameMs);
 	m_recordMs.push_back(s.scopeRecord);
+	if (s.scopeWaterGrid > 0.f)
+	{
+		m_waterGridMs.push_back(s.scopeWaterGrid);
+		m_waterGridLockMs.push_back(s.scopeWaterGridLock);
+	}
 	m_sumStreaming += s.scopeStreaming;
 	m_sumAcquire += s.scopeAcquire;
 	m_sumRecord += s.scopeRecord;
@@ -370,6 +379,18 @@ void Benchmark::finalize()
 		r.p99RecordMs = percentileSorted(sortedRecord, 0.99f);
 	}
 
+	r.waterGridFrames = m_waterGridMs.size();
+	if (r.waterGridFrames)
+	{
+		auto summarize = [](std::vector<float> samples) {
+			std::sort(samples.begin(), samples.end());
+			return std::array{percentileSorted(samples, 0.50f), percentileSorted(samples, 0.95f),
+							  percentileSorted(samples, 0.99f)};
+		};
+		r.waterGridMs = summarize(m_waterGridMs);
+		r.waterGridLockMs = summarize(m_waterGridLockMs);
+	}
+
 	// PoolGrow stats describe ACTIVE growth steps only; the frame
 	// contribution averages over every measured frame (review round 3).
 	// The reported switch is the APPLIED one (consumeViewDistanceSwitch
@@ -505,6 +526,13 @@ std::string Benchmark::formatReportText() const
 	  << r.avgMeshUpload << "\n";
 	o << "  Record p50 " << r.p50RecordMs << "  p95 " << r.p95RecordMs << "  p99 "
 	  << r.p99RecordMs << "\n";
+	if (r.waterGridFrames)
+	{
+		o << "  Water grid p50 " << r.waterGridMs[0] << "  p95 " << r.waterGridMs[1]
+		  << "  p99 " << r.waterGridMs[2] << " ms (n=" << r.waterGridFrames << ")\n";
+		o << "  Water grid lock (included) p50 " << r.waterGridLockMs[0]
+		  << "  p95 " << r.waterGridLockMs[1] << "  p99 " << r.waterGridLockMs[2] << " ms\n";
+	}
 	o << "  ImGui " << r.avgImGui << "  Present " << r.avgPresent << "\n";
 	if (r.poolGrowSteps > 0)
 	{

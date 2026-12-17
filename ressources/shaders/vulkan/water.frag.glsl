@@ -482,19 +482,24 @@ void main()
     // Beer-Lambert absorption: red dies first -> teal body (shared constants)
     float surfaceTag = bgSky ? kSurfaceNone : fetchSurfaceTag(sceneColor, refrUV);
     float tier = frame.waterQuality.w;
+    vec3 caustics = vec3(0.0);
     if (tier > 1.5 && topMask > 0.95 && !underside && surfaceTag == kSurfaceDiffuse &&
         depthBelow > 0.05 && depthBelow < 32.0 && directVisibility > 0.0 && frame.sunDir.y > 0.02)
     {
-        ivec2 pixel = ivec2(refrUV * vec2(textureSize(sceneDepth, 0)));
-        float up = floorFacing(sceneDepth, pixel, backgroundView);
+        ivec2 size = textureSize(sceneDepth, 0);
+        ivec2 pixel = clamp(ivec2(refrUV * vec2(size)), ivec2(0), size - 1);
+        vec3 floorView = depthTexelViewPosition(pixel, size, bgRaw);
+        vec3 floorWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * floorView;
+        float floorDepth = vFragPos.y - floorWorld.y;
+        float up = floorFacing(sceneDepth, pixel, bgRaw);
         float reach = fract(texelFetch(sceneColor, pixel, 0).a) * (512.0 / 255.0);
-        scene += sunCaustics(backgroundWorld, depthBelow, time, tier, up * reach * directVisibility);
+        if (floorDepth > 0.05 && floorDepth < 32.0 && up * reach > 0.0)
+            caustics = sunCaustics(floorWorld, floorDepth, time, tier, up * reach * directVisibility);
     }
-    vec3 transmitted = transmittedRadiance(scene, column, surfaceTag, medium);
-    float scatterAmt = 1.0 - exp(-column * medium.rate);
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
     scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);
-    vec3 waterBody = transmitted + medium.tint * scatterAmt * (vec3(scatterLight) + localLight * 0.2);
+    vec3 waterBody = waterColumnRadiance(scene, caustics, column, surfaceTag, medium,
+                                         vec3(scatterLight) + localLight * 0.2);
 
     // Distant meshes only retain the top of each water column. Fade the
     // floor into the same deep-water scatter before that chunk boundary.
@@ -618,7 +623,9 @@ void main()
         else if (debugView < 8.5) dbg = vec3(region.xy * 0.5 + 0.5, current);
         else if (debugView < 9.5) dbg = vec3(current + marsh, lake + marsh, sea + max(region.w, 0.0)) * skyReach;
         else if (debugView < 10.5) dbg = vec3(foam);
-        else dbg = vec3(underside ? 1.0 : 0.0, skyReach, 1.0 - exp(-column * medium.rate));
+        else if (debugView < 11.5) dbg = vec3(underside ? 1.0 : 0.0, skyReach, 1.0 - exp(-column * medium.rate));
+        // Fixture-only HDR marker: signed current plus water coverage, no LDR/tonemap dependency.
+        else dbg = vec3(8.0 + region.x, 8.0 + region.y, current);
         if (debugView >= 4.5 && debugView < 7.5) dbg += vec3(8.0, 0.0, 0.0);
         outColor = vec4(dbg, kSurfaceNone);
         return;

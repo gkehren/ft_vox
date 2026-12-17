@@ -1466,9 +1466,14 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const g
 
 RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 &eye) const
 {
+	PROFILE_SCOPE("Water grid");
 	WaterGrid grid{};
 	const glm::ivec2 base(glm::floor(glm::vec2(eye.x, eye.z) / 8.f));
-	std::shared_lock lock(m_mutex);
+	std::shared_lock lock(m_mutex, std::defer_lock);
+	{
+		PROFILE_SCOPE("Water grid lock");
+		lock.lock();
+	}
 	for (int z = 0; z < 17; ++z)
 		for (int x = 0; x < 17; ++x)
 		{

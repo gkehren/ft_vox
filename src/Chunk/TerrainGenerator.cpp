@@ -1634,6 +1634,9 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
             {
               b.river[i] = float(SEA_LEVEL);
               b.heightMap[i] = raw;
+              // The submerged mouth belongs to generic marine optics.
+              // Clear any earlier overlapping inland-flow sample.
+              publishDrainageLatticeSample(samples, x - x0 - EXT_CORE_OFFSET, z - z0 - EXT_CORE_OFFSET, {});
             }
             continue;
           }
@@ -1646,13 +1649,17 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
             {
               b.heightMap[i] = float(level - depth);
               b.river[i] = float(level);
-              // Follow exactly the winning stage, including overlap ties.
-              const int lx = x - x0 - EXT_CORE_OFFSET, lz = z - z0 - EXT_CORE_OFFSET;
-              if (samples && (lx == 0 || lx == 8) && (lz == 0 || lz == 8))
+              // Equal-stage ties preserve the first published flow,
+              // just as an equal-stage overlap keeps its water level.
+              if (samples)
               {
-                const float speed = lake ? 0.f : std::clamp(50.f + 4.f * drop, 50.f, 127.f);
-                (*samples)[lz / 8 * 2 + lx / 8] = {
-                    int8_t(std::round(ux * speed)), int8_t(std::round(uz * speed)), lake};
+                const int lx = x - x0 - EXT_CORE_OFFSET, lz = z - z0 - EXT_CORE_OFFSET;
+                if ((lx == 0 || lx == 8) && (lz == 0 || lz == 8))
+                {
+                  const float speed = lake ? 0.f : std::clamp(50.f + 4.f * drop, 50.f, 127.f);
+                  publishDrainageLatticeSample(samples, lx, lz,
+                      {int8_t(std::round(ux * speed)), int8_t(std::round(uz * speed)), lake});
+                }
               }
             }
             else if (level == b.river[i])

@@ -100,6 +100,8 @@ int main()
             s.frameMs = 16.f;
             s.scopeStreaming = s.scopeAcquire = s.scopeRecord = s.scopeImGui = 1.f;
             s.scopePresent = s.scopeVisibility = s.scopeMeshUpload = 1.f;
+            s.scopeWaterGrid = float(load + 1) * 0.001f;
+            s.scopeWaterGridLock = s.scopeWaterGrid * 0.25f;
             s.chunks = 100;
             s.drawCount = 10;
             s.pendingLoad = load;
@@ -126,6 +128,10 @@ int main()
         require(benchmark.report().peakPendingLoad == 90 && benchmark.report().peakPendingGen == 8 &&
                     benchmark.report().peakPendingMesh == 7 && benchmark.report().peakPendingLight == 8,
                 "run #1 reports its own queue peaks");
+        require(benchmark.report().waterGridFrames == 1 &&
+                    std::abs(benchmark.report().waterGridMs[0] - 0.091f) < 1e-6f &&
+                    std::abs(benchmark.report().waterGridLockMs[0] - 0.02275f) < 1e-6f,
+                "collection and nested lock timings are independently reported");
 
         // Run #2: far lower peaks - none of run #1's values may survive.
         runToCompletion();
@@ -134,6 +140,9 @@ int main()
         require(benchmark.report().peakPendingLoad == 11 && benchmark.report().peakPendingGen == 1 &&
                     benchmark.report().peakPendingMesh == 2 && benchmark.report().peakPendingLight == 2,
                 "run #2 resets every queue peak");
+        require(benchmark.report().waterGridFrames == 1 &&
+                    std::abs(benchmark.report().waterGridMs[2] - 0.012f) < 1e-6f,
+                "water timing samples reset between runs");
 
         // cancel() -> requestStart(): an abandoned run must not leak either.
         runToCompletion();

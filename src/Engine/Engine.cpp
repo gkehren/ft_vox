@@ -1622,6 +1622,8 @@ void Engine::sampleBenchmarkFrame()
 		.scopeStreaming = prof.lastScopeMs("Streaming"),
 		.scopeAcquire = prof.lastScopeMs("Acquire"),
 		.scopeRecord = prof.lastScopeMs("Record"),
+		.scopeWaterGrid = prof.lastScopeMs("Water grid"),
+		.scopeWaterGridLock = prof.lastScopeMs("Water grid lock"),
 		.scopeImGui = prof.lastScopeMs("DevUIBuild"),
 		.scopePresent = prof.lastScopeMs("Present"),
 		.scopeVisibility = prof.lastScopeMs("Visibility"),

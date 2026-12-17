@@ -84,6 +84,9 @@ struct BenchmarkReport
 	float p50RecordMs{0.f};
 	float p95RecordMs{0.f};
 	float p99RecordMs{0.f};
+	// Collection includes its nested lock-acquire scope, so never sum the two.
+	std::array<float, 3> waterGridMs{}, waterGridLockMs{};
+	size_t waterGridFrames{0};
 	float avgImGui{0.f};
 	float avgPresent{0.f};
 	float avgVisibility{0.f};
@@ -199,6 +202,8 @@ struct BenchmarkFrameSample
 	float scopeStreaming{0.f};
 	float scopeAcquire{0.f};
 	float scopeRecord{0.f};
+	float scopeWaterGrid{0.f};
+	float scopeWaterGridLock{0.f};
 	float scopeImGui{0.f};
 	float scopePresent{0.f};
 	float scopeVisibility{0.f};
@@ -326,6 +331,7 @@ private:
 	std::array<BenchmarkWorkTiming, kGpuPassCount> m_gpuPasses{};
 	std::vector<float> m_frameMs;
 	std::vector<float> m_recordMs;
+	std::vector<float> m_waterGridMs, m_waterGridLockMs;
 	double m_sumStreaming{0}, m_sumAcquire{0}, m_sumRecord{0}, m_sumImGui{0}, m_sumPresent{0};
 	double m_sumVisibility{0}, m_sumMeshUpload{0};
 	/// PoolGrow samples of frames that actually grew the pool (zero-cost

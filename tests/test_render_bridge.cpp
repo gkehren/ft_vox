@@ -138,6 +138,18 @@ int main()
 		CHECK(!world.hasPendingLogicalEdits(), "no stranded edits in headless world");
 	}
 
+	// A submerged mouth overwrites a previous reach, not neighboring samples.
+	{
+		DrainageSamples samples{};
+		publishDrainageLatticeSample(&samples, 8, 0, {34, -72, false});
+		publishDrainageLatticeSample(&samples, 8, 8, {0, 0, true});
+		publishDrainageLatticeSample(&samples, 6, 0, {});
+		CHECK(samples[1].x == 34 && samples[1].z == -72, "off-grid mouth cannot erase lattice flow");
+		publishDrainageLatticeSample(&samples, 8, 0, {});
+		CHECK(samples[1].x == 0 && samples[1].z == 0 && !samples[1].basin &&
+			  samples[3].basin, "ocean-stage mouth neutralizes overlapping inland flow only");
+	}
+
 	// A material-only replica has no local drainage authority.
 	{
 		ThreadPool tp(1);

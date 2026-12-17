@@ -4458,6 +4458,139 @@ const std::vector<std::string> renderingMatrix = {
 // benchmark intervals.
 // Matched poses isolate water from geography. Real reaches below exercise
 // the generator, publication and lighting path without metadata overrides.
+void checkGeneratedWaterCurrent(VisualHarness &h)
+{
+	// This frame's water must come from the generated stepped reach around
+	// the center of the image, not just some resident chunk behind the camera.
+	h.shader().waterDebugView = 12.f;
+	const auto check = [&](bool enabled) {
+		h.setWaterGridEnabled(enabled);
+		const auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid generated river current witness");
+		return h.waterCurrentReadback(int(image.width * 0.40f), int(image.height * 0.24f),
+									  int(image.width * 0.60f), int(image.height * 0.88f));
+	};
+	const auto actual = check(true);
+	const auto neutral = check(false);
+	h.setWaterGridEnabled(true);
+	h.shader().waterDebugView = 0.f;
+	std::cout << "[generated water] visible=" << actual.waterPixels
+			  << " flowing=" << actual.flowingPixels << " neutral=" << neutral.flowingPixels
+			  << " mean current (XZ)=" << actual.sumDirection.x / std::max<size_t>(1, actual.flowingPixels)
+			  << ',' << actual.sumDirection.y / std::max<size_t>(1, actual.flowingPixels) << '\n';
+	// The v11 reach drains toward positive X and negative Z at this pose.
+	// Use a broad signed tolerance rather than freezing driver-specific pixels.
+	const double n = static_cast<double>(actual.flowingPixels);
+	if (actual.waterPixels < 100 || actual.waterPixels != neutral.waterPixels ||
+		actual.flowingPixels < 100 || neutral.flowingPixels != 0 ||
+		actual.sumDirection.x < 0.15 * n || actual.sumDirection.y > -0.15 * n)
+		throw std::runtime_error("the visible generated reach did not show the expected downstream current");
+}
+
+void checkWaterReview(VisualHarness &h)
+{
+	const long validation = h.validationErrors();
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = h.post().fxaaEnabled = h.post().godRaysEnabled = false;
+	h.post().bloomEnabled = false;
+	h.post().filmGrain = 0.f;
+	h.shader().dayTime = 0.5f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.shader().fogStart = 300.f;
+	h.shader().fogEnd = 900.f;
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	h.camera().setPosition({20.f, 108.f, 0.f});
+	h.buildArea(h.camera().getPosition(), 3);
+	buildAuditLake(h);
+	// Submerged wall, at an oblique angle under the centre of the frame.
+	for (int z = -11; z <= 11; ++z)
+		for (int y = 99; y <= 103; ++y)
+		{
+			h.chunks().placeVoxel({13, y, z}, AIR);
+			if (!h.chunks().placeVoxel({13, y, z}, STONE))
+				throw std::runtime_error("could not build submerged wall");
+		}
+	h.remeshEditedChunks();
+	const float time = 3.25f;
+	const auto original = h.extent();
+	auto toggle = [&](bool on) {
+		h.post().underwaterCaustics = on;
+		auto image = h.renderFrame(time, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid caustic review frame");
+		return image;
+	};
+	auto redDelta = [](const RgbaImage &off, const RgbaImage &on) {
+		int maxDelta = 0, sumDelta = 0;
+		constexpr int r = 9;
+		for (int y = int(off.height) / 2 - r; y < int(off.height) / 2 + r; ++y)
+			for (int x = int(off.width) / 2 - r; x < int(off.width) / 2 + r; ++x)
+			{
+				const auto i = (size_t(y) * off.width + x) * 4;
+				const int d = int(on.pixels[i]) - int(off.pixels[i]);
+				maxDelta = std::max(maxDelta, std::abs(d));
+				sumDelta += d;
+			}
+		return std::pair{maxDelta, float(sumDelta) / (4 * r * r)};
+	};
+	for (const auto extent : {original, VkExtent2D{641, 359}})
+	{
+		h.resizeOutput(extent);
+		h.post().underwater = false;
+		h.camera().setPosition({20.0f, 108.f, 0.19f});
+		h.camera().setYawPitch(180.f, -46.f);
+		h.shader().waterWaveStrength = 0.33f;
+		h.shader().waterRefraction = 0.13f;
+		const auto wallOff = toggle(false);
+		const auto wall = redDelta(wallOff, toggle(true));
+
+		// Near-vertical rays see the same volume of flat floor at the same
+		// world XZ on both sides. Compare incremental red, not whole frames.
+		h.camera().setYawPitch(180.f, -89.f);
+		h.shader().waterWaveStrength = 0.f;
+		// The surface must stay beyond the perspective near clip (0.1 m).
+		h.camera().setPosition({22.5f, 105.25f, 5.5f});
+		const auto aboveOff = toggle(false);
+		const auto above = redDelta(aboveOff, toggle(true));
+		h.post().underwater = true;
+		h.camera().setPosition({22.5f, 104.49f, 5.5f});
+		const auto belowOff = toggle(false);
+		const auto below = redDelta(belowOff, toggle(true));
+		std::cout << "[caustic review] " << extent.width << 'x' << extent.height
+				  << " wall max=" << wall.first << " floor mean red above/below=" << above.second
+				  << '/' << below.second << '\n';
+		if (wall.first > 1 || above.second < 1.f || below.second < 1.f ||
+			below.second > 2.15f * above.second)
+			throw std::runtime_error("caustic floor/wall/transition contract failed");
+	}
+	h.resizeOutput(original);
+	// A covered emissive patch must not start receiving floor caustics.
+	for (int z = 4; z <= 7; ++z)
+		for (int x = 21; x <= 24; ++x)
+		{
+			h.chunks().placeVoxel({x, 98, z}, AIR);
+			if (!h.chunks().placeVoxel({x, 98, z}, LAVA))
+				throw std::runtime_error("could not build submerged lava witness");
+		}
+	h.remeshEditedChunks();
+	const auto lavaOff = toggle(false);
+	if (redDelta(lavaOff, toggle(true)).first > 1)
+		throw std::runtime_error("caustics reached emissive lava");
+	h.post().underwater = false;
+	h.beginScene(-54321);
+	h.camera().setPosition({331.f, 129.f, 588.f});
+	h.camera().setYawPitch(135.f, -37.f);
+	h.buildArea(h.camera().getPosition(), 4);
+	checkGeneratedWaterCurrent(h);
+	if (h.validationErrors() != validation)
+		throw std::runtime_error("Vulkan validation failed during water review");
+}
+
 void captureWaterMotion(VisualHarness &h, const fs::path &out)
 {
 	auto capture = [&](const std::string &name, glm::vec3 travel) {
@@ -4515,13 +4648,7 @@ void captureWaterMotion(VisualHarness &h, const fs::path &out)
 			}
 		}
 		if (name == "river_steps")
-		{
-			bool found = false;
-			for (auto *chunk : h.chunks().activeChunksSnapshot())
-				for (auto flow : chunk->worldChunk()->drainageSamples)
-					found |= flow.x != 0 || flow.z != 0;
-			if (!found) throw std::runtime_error("generated reach has no downstream samples");
-		}
+			checkGeneratedWaterCurrent(h);
 		if (name != "water_reflect_edge") continue;
 
 		struct Profile { const char *name; BiomeType biome; DrainageSample sample; };
@@ -5342,7 +5469,9 @@ int main(int argc, char **argv)
 	if (renderingBaseline && ultrawide)
 		auditHeight = 1440;
 	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
-	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
+	const bool waterReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "water_review";
+	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth,
+							hiResMode ? auditHeight : VisualHarness::kHeight, !waterReview))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -5375,13 +5504,15 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(onlyScenes.front() == "water_motion" || onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		(waterReview || onlyScenes.front() == "water_motion" || onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
 		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
 		try
 		{
-			if (onlyScenes.front() == "water_motion")
+			if (waterReview)
+				checkWaterReview(harness);
+			else if (onlyScenes.front() == "water_motion")
 				captureWaterMotion(harness, outDir);
 			else if (onlyScenes.front() == "weather_depth_order")
 				checkWeatherDepthOrder(harness, outDir);
@@ -5667,7 +5798,7 @@ int main(int argc, char **argv)
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
 					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
-					 " river_steps, river_lake, river_confluence, river_mouth,"
+					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, material_surface, resize_check, screen_space)\n";

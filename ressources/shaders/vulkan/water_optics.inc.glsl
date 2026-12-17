@@ -63,6 +63,16 @@ WaterMedium mediumAt(vec4 region, float reach)
                        WATER_SCATTER_RATE * (1.0 + reach * (silt + 0.55 * mineral + 0.25 * current)));
 }
 
+// Caustics are light reflected by the floor. Like its base radiance they
+// must traverse the water column to the observer; sunCaustics attenuates
+// the incoming sun-to-floor leg only.
+vec3 waterColumnRadiance(vec3 source, vec3 caustics, float metres, float surfaceTag,
+                        WaterMedium medium, vec3 scatterLight)
+{
+    return transmittedRadiance(source + caustics, metres, surfaceTag, medium) +
+           medium.tint * (1.0 - exp(-metres * medium.rate)) * scatterLight;
+}
+
 // Column distance used for sky/far-plane pixels so the water surface seen
 // from below stays readable instead of collapsing to pure scatter color.
 const float WATER_SKY_COLUMN = 28.0;
@@ -104,6 +114,11 @@ float causticPattern(vec2 p, float t)
 
 // Gate both derivatives at silhouettes. Missing axes (including a 1px
 // extent) have no reliable normal and contribute no caustic light.
+vec3 depthTexelViewPosition(ivec2 pixel, ivec2 size, float raw)
+{
+    return viewPosAt((vec2(pixel) + 0.5) / vec2(size), viewDepth(raw, frame.projection), frame.projection);
+}
+
 vec3 floorDelta(sampler2D depths, ivec2 pixel, ivec2 axis, vec3 center)
 {
     ivec2 size = textureSize(depths, 0);
@@ -115,7 +130,7 @@ vec3 floorDelta(sampler2D depths, ivec2 pixel, ivec2 axis, vec3 center)
         if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
         float raw = texelFetch(depths, q, 0).r;
         if (isSkyDepth(raw)) continue;
-        vec3 delta = viewPosAt((vec2(q) + 0.5) / vec2(size), viewDepth(raw, frame.projection), frame.projection) - center;
+        vec3 delta = depthTexelViewPosition(q, size, raw) - center;
         if (abs(delta.z) < limit)
         {
             best = float(signStep) * delta;
@@ -125,8 +140,11 @@ vec3 floorDelta(sampler2D depths, ivec2 pixel, ivec2 axis, vec3 center)
     return best;
 }
 
-float floorFacing(sampler2D depths, ivec2 pixel, vec3 center)
+// Do not accept a position reconstructed at a filtered, sub-texel UV:
+// its depth came from this pixel's center, just like its neighbours.
+float floorFacing(sampler2D depths, ivec2 pixel, float raw)
 {
+    vec3 center = depthTexelViewPosition(pixel, textureSize(depths, 0), raw);
     vec3 dx = floorDelta(depths, pixel, ivec2(1, 0), center);
     vec3 dy = floorDelta(depths, pixel, ivec2(0, 1), center);
     vec3 n = cross(dy, dx);
@@ -140,5 +158,6 @@ vec3 sunCaustics(vec3 p, float depth, float time, float tier, float visibility)
     float pattern = causticPattern(p.xz, time);
     if (tier > 2.5)
         pattern = mix(pattern, causticPattern(p.xz * 1.7 + vec2(time * 0.05, -time * 0.04), time), 0.35);
-    return vec3(0.34, 0.36, 0.32) * pattern * sun * visibility * exp(-depth * 0.08);
+    float depthWindow = smoothstep(0.05, 0.3, depth) * (1.0 - smoothstep(24.0, 32.0, depth));
+    return vec3(0.34, 0.36, 0.32) * pattern * sun * visibility * depthWindow * exp(-depth * 0.08);
 }

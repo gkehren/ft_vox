@@ -246,29 +246,30 @@ void main()
             float surfaceTag = skyPixel ? kSurfaceNone : fetchSurfaceTag(hdrBuffer, vUV);
             float skyReach = frame.waterSurfaceParams.z;
             WaterMedium medium = mediumAt(waterRegion(frame.viewPos.xz), skyReach);
-            vec3 transmitted = transmittedRadiance(hdrColor, column, surfaceTag, medium);
-            float scatterAmt = 1.0 - exp(-column * medium.rate);
             float ambient = mix(0.03, waterScatterAmbient(frame.skyParams.y, frame.skyParams.z, 1.0), skyReach);
-            vec3 underwaterColor = transmitted
-                                 + medium.tint * scatterAmt * ambient;
+            vec3 caustics = vec3(0.0);
 
-            // Caustics: procedural from reconstructed world XZ, gated by sun
-            // elevation, depth below the local surface, an upward-facing
-            // factor (depth-gradient normal on High+) and the final AO term —
-            // occluded/dark cave floors must not brighten as if sunlit.
+            // The camera-to-floor attenuation is shared between both sides
+            // of the interface. The live depth/normal excludes the surface
+            // itself. Packed skylight, local AO and cloud shade are available
+            // here; this pass does not bind the directional shadow maps.
             float causticTier = pc.p6.y;
-            // hitSurface excludes the water boundary itself (its depth is now
-            // in the buffer): caustics light the FLOOR, never the underside
-            // of the surface seen from a submerged camera.
+            float depthBelow = surfaceY - worldPos.y;
             if (causticTier > 0.5 && surfaceY < 1e8 && !hitSurface &&
-                surfaceTag == kSurfaceDiffuse && skyReach > 0.0 && frame.sunDir.y > 0.02)
+                surfaceTag == kSurfaceDiffuse && skyReach > 0.0 && frame.sunDir.y > 0.02 &&
+                depthBelow > 0.05 && depthBelow < 32.0)
             {
-                float up = floorFacing(sceneDepthBuffer, texel, viewPos);
-                float ao = clamp(textureLod(ssaoBuffer, vUV, 0.0).r, 0.0, 1.0);
+                float up = floorFacing(sceneDepthBuffer, texel, depth);
                 float reach = fract(texelFetch(hdrBuffer, texel, 0).a) * (512.0 / 255.0);
-                underwaterColor += sunCaustics(worldPos, surfaceY - worldPos.y, time, causticTier,
-                    up * skyReach * reach * cloudSunlight(worldPos) * mix(0.35, 1.0, ao));
+                if (up * reach > 0.0)
+                {
+                    float ao = clamp(textureLod(ssaoBuffer, vUV, 0.0).r, 0.0, 1.0);
+                    caustics = sunCaustics(worldPos, depthBelow, time, causticTier,
+                        up * skyReach * reach * cloudSunlight(worldPos) * mix(0.35, 1.0, ao));
+                }
             }
+            vec3 underwaterColor = waterColumnRadiance(hdrColor, caustics, column, surfaceTag, medium,
+                                                       vec3(ambient));
             hdrColor = mix(hdrColor, underwaterColor, s);
         }
     }
