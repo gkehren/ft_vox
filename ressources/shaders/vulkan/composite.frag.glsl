@@ -61,6 +61,20 @@ vec3 underwaterViewPos(vec2 uv, float depth)
     return viewPosAt(uv, viewDepth(depth, frame.projection), frame.projection);
 }
 
+#ifdef FT_VOX_POST_FINITE_PROBE
+// Diagnostic alpha survives UNORM/sRGB conversion: no attempt is made to
+// infer finiteness from quantized RGB. Offscreen tests bypass FXAA (which
+// deliberately writes alpha=1) and scan the exact masked pixels.
+// Do not return early inside a quad: later texture() calls need derivatives.
+bool invalidPost = false;
+#define CHECK_POST(v) invalidPost = invalidPost || any(isnan(v)) || any(isinf(v))
+void injectProbe(inout float value, int stage)
+{
+    if (int(pc.p5.z) == stage && all(equal(ivec2(gl_FragCoord.xy), ivec2(0))))
+        value = uintBitsToFloat(stage == 2 ? 0x7f800000u : 0x7fc00000u);
+}
+#endif
+
 void main()
 {
     float exposure = resolveExposure();
@@ -147,6 +161,11 @@ void main()
         float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
         vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * underwaterViewPos(vUV, raw);
         AtmosphereFog fog = evaluateAtmosphereFog(position, unpackSurfaceFactor(surface.a));
+#ifdef FT_VOX_POST_FINITE_PROBE
+        injectProbe(fog.amount, 1);
+        CHECK_POST(vec4(fog.color, fog.amount));
+        CHECK_POST(vec2(fog.desaturation));
+#endif
         hdrColor = applyAtmosphereFog(hdrColor, fog);
         haze = fog.amount;
     }
@@ -155,6 +174,10 @@ void main()
     if (pc.p5.y > 0.5)
     {
         vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : texture(godRaysBuffer, vUV).rgb * 4.0;
+#ifdef FT_VOX_POST_FINITE_PROBE
+        CHECK_POST(diagnostic);
+        if (invalidPost) { outColor = vec4(0.0); return; }
+#endif
         outColor = vec4(pc.p4.z > 0.5 ? linearToSrgb(diagnostic) : diagnostic, 1.0);
         return;
     }
@@ -185,7 +208,16 @@ void main()
     }
 
     if (godRaysEnabled)
+#ifdef FT_VOX_POST_FINITE_PROBE
+    {
+        vec3 shaft = texture(godRaysBuffer, vUV).rgb;
+        injectProbe(shaft.r, 2);
+        CHECK_POST(shaft);
+        hdrColor += shaft * 0.85;
+    }
+#else
         hdrColor += texture(godRaysBuffer, vUV).rgb * 0.85;
+#endif
 
     // Camera-underwater medium transport (issue #144): depth-aware
     // Beer-Lambert extinction + in-scatter + world-anchored caustics,
@@ -265,6 +297,9 @@ void main()
         }
     }
 
+#ifdef FT_VOX_POST_FINITE_PROBE
+    CHECK_POST(hdrColor * exposure);
+#endif
     vec3 mapped = mapPostLook(max(hdrColor * exposure, vec3(0.0)), toneMapper);
     mapped = creativePostLook(mapped, toneMapper, gamma, max(pc.p2.z, 0.01), max(pc.p1.w, 0.0));
 
@@ -284,6 +319,10 @@ void main()
         mapped *= 1.0 + (n - 0.5) * grainStrength;
     }
 
+#ifdef FT_VOX_POST_FINITE_PROBE
+    injectProbe(mapped.r, 3);
+    CHECK_POST(mapped);
+#endif
     mapped = finishPostLook(mapped, toneMapper);
 
     // Format-dependent output transfer (decided CPU-side from the
@@ -299,5 +338,9 @@ void main()
     if (pc.p4.z > 0.5)
         mapped = linearToSrgb(mapped);
 
+#ifdef FT_VOX_POST_FINITE_PROBE
+    CHECK_POST(mapped);
+    if (invalidPost) { outColor = vec4(0.0); return; }
+#endif
     outColor = vec4(clamp(mapped, 0.0, 1.0), 1.0);
 }

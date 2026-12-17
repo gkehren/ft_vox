@@ -262,7 +262,7 @@ std::vector<VkSurfaceFormatKHR> supportedOutputPairs(VkContext &context)
 /// non-coherent HOST memory alike).
 double meanBrightness(VkContext &context, ImmediateCommands &imm,
 					  AllocatedImage &img, uint32_t w, uint32_t h,
-					  AllocatedBuffer &readback)
+					  AllocatedBuffer &readback, size_t *badAlpha = nullptr)
 {
 	imm.submitAndWait([&](VkCommandBuffer cmd) {
 		vkbar::cmdTransitionColor(cmd, img.image,
@@ -284,14 +284,20 @@ double meanBrightness(VkContext &context, ImmediateCommands &imm,
 	double sum = 0.0;
 	const size_t texels = size_t(w) * h;
 	for (size_t i = 0; i < texels; ++i)
+	{
 		sum += (px[i * 4 + 0] + px[i * 4 + 1] + px[i * 4 + 2]) / (3.0 * 255.0);
+		if (badAlpha && px[i * 4 + 3] != 255)
+			++*badAlpha;
+	}
 	return sum / double(texels);
 }
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+	// Keep the resize regression on the retail shader; #406 runs separately.
+	const bool finiteProbe = argc == 2 && std::strcmp(argv[1], "--finite-probe") == 0;
 	// Single failure ledger: every FAIL: message increments it, so the exit
 	// code always reflects what was printed (a FAIL: can never coexist with
 	// an OK).
@@ -409,8 +415,10 @@ int main()
 				pairB = f; // prefer an actual format change over color-space-only
 			haveB = true;
 		}
-		if (!haveB)
+		if (!haveB && !finiteProbe)
 			return skip("surface exposes only one supported {format, color space} pair");
+		if (!haveB)
+			pairB = pairA; // The finite probe needs only one color format.
 		std::cout << "Pairs: A=" << pairA.format << "/" << pairA.colorSpace
 				  << " B=" << pairB.format << "/" << pairB.colorSpace << "\n";
 
@@ -430,6 +438,8 @@ int main()
 									VMA_ALLOCATION_CREATE_MAPPED_BIT);
 
 		// --- PostStack on pair A, full post frames (including shafts) -------
+		if (finiteProbe)
+			post.injectNonFinitePost(0);
 		post.init(context, imm, frameSet.layout, pairA.format, pairA.colorSpace, kW, kH,
 				  sceneSet.layout, sceneSet.set);
 
@@ -472,6 +482,10 @@ int main()
 													  : VK_ACCESS_SHADER_READ_BIT;
 				for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
 				{
+					// Match SkyPass: only the legacy path produces a radial mask.
+					// Production frames never transition or clear that image.
+					if (!settings.legacyRadialRays && image == post.godSource().image)
+						continue;
 					vkbar::cmdTransitionColor(cmd, image, sceneLayout,
 											  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 											  srcAccess, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -495,6 +509,8 @@ int main()
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
 					for (VkImageView view : {post.hdrColor().view, post.indirectDiffuse().view, post.godSource().view})
 					{
+						if (!settings.legacyRadialRays && view == post.godSource().view)
+							continue;
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 						ca.imageView = view;
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -561,7 +577,57 @@ int main()
 			throw std::runtime_error("extent-only resize must recreate the post targets");
 		recordFrame(imgBig, {kBigW, kBigH});
 
-		// 5. Rendered frames must carry actual content (a null-layout or
+		// 5. Re-enter legacy after a production frame. The mask has not
+		// been initialized yet, so discard and seed the synthetic scene.
+		// Reuse its shader-read layout once, then return to production.
+		settings.legacyRadialRays = true;
+		sceneFresh = true;
+		recordFrame(imgBig, {kBigW, kBigH});
+		recordFrame(imgBig, {kBigW, kBigH});
+		settings.legacyRadialRays = false;
+		recordFrame(imgBig, {kBigW, kBigH});
+
+		if (finiteProbe)
+		{
+			// The separate probe composite writes transparent black on any
+			// non-finite intermediate, before conversion to the UNORM/sRGB
+			// attachment. Disable FXAA so its alpha=1 cannot hide the signal.
+			settings.fxaaEnabled = false;
+			FrameUBO frame{};
+			frame.view = glm::mat4(1.f);
+			frame.projection = projection;
+			frame.cascadeMatrix0 = frame.cascadeMatrix1 = frame.cascadeMatrix2 = glm::mat4(1.f);
+			frame.sunDir = {0.f, 0.f, -1.f, 0.f};
+			frame.cascadeSplits = {8.f, 24.f, 64.f, 3.f};
+			frame.fogParams = {1.f, 200.f, 0.04f, 0.f};
+			frame.fogColor = {0.4f, 0.5f, 0.6f, 0.f};
+			frame.lightParams.z = 512.f;
+			frame.waterSurfaceParams.z = 1.f;
+			std::memcpy(frameSet.ubo0.info.pMappedData, &frame, sizeof(frame));
+			vmaFlushAllocation(context.getAllocator(), frameSet.ubo0.allocation, 0, sizeof(frame));
+
+			const auto probe = [&](AllocatedImage &target, VkExtent2D extent, int injection) {
+				post.injectNonFinitePost(injection);
+				recordFrame(target, extent);
+				size_t nonFinite = 0;
+				if (meanBrightness(context, imm, target, extent.width, extent.height, readback, &nonFinite) < 0.0)
+					throw std::runtime_error("post finite probe: missing readback mapping");
+				const auto *rgba = static_cast<const uint8_t *>(readback.info.pMappedData);
+				if (injection && rgba[3] != 0)
+					failTest("post finite probe: injected pixel was not masked");
+				if (nonFinite != (injection ? 1u : 0u))
+					failTest("post finite probe: expected " + std::to_string(injection ? 1 : 0) +
+							 " masked pixel(s) for stage " + std::to_string(injection) +
+							 ", got " + std::to_string(nonFinite));
+			};
+			for (int stage : {0, 1, 2, 3, 0})
+				probe(imgBig, {kBigW, kBigH}, stage);
+			post.resize(kW, kH, pairA.format, pairA.colorSpace);
+			sceneFresh = true;
+			probe(imgA, {kW, kH}, 0);
+		}
+
+		// 6. Rendered frames must carry actual content (a null-layout or
 		// mismatched pipeline leaves the target cleared/garbage-free).
 		for (const auto &[when, mean] : {std::pair<const char *, double>{"frame at A", meanA0},
 										 {"frame at B", meanB},
@@ -589,7 +655,9 @@ int main()
 		failTest("Vulkan validation reported " +
 				 std::to_string(context.validationErrorCount()) + " error(s)");
 
-	if (failures == 0)
+	if (failures == 0 && finiteProbe)
+		std::cout << "PostFiniteProbe: OK (fog, shafts, grade, reset, resize, validation clean)\n";
+	else if (failures == 0)
 		std::cout << "test_post_resize: OK (A->B->A format/color-space resize + extent resize, "
 					 "full post frames, validation clean)\n";
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

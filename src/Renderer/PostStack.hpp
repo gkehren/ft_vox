@@ -89,7 +89,17 @@ public:
 	void recordExposureProbe(VkCommandBuffer cmd, uint32_t frameIndex,
 							 const PostProcessSettings &settings);
 
+#ifdef FT_VOX_POST_FINITE_TEST_SPV
+	// Test build only. Call with 0 before init to select the probe instead of
+	// the retail shader. Positive stages inject NaN or Inf at pixel 0
+	// before that stage's finite check (1 = fog, 2 = shafts, 3 = grade).
+	void injectNonFinitePost(int stage) { m_injectNonFinitePost = stage; }
+#endif
+
 private:
+#ifdef FT_VOX_POST_FINITE_TEST_SPV
+	int m_injectNonFinitePost{-1};
+#endif
 	void createTargets(uint32_t w, uint32_t h);
 	void destroyTargets();
 	void createDefaultImages(ImmediateCommands &imm);
