@@ -146,3 +146,18 @@ Removing only the explicit early-fragment-test qualifier left the water ordering
 - `CoreIncludeGuard`, `HeadlessDeps`, `RenderHelpers`, `MobVulkanRender` and `PostResizeFormats` passed. The post resize check exercised A→B→A output format/color-space changes, extent resize, and full post frames under Khronos synchronization validation.
 - `RenderHelpers` exercises the production caster cull for partial and fully clipped sections, the foliage margin, full-height LOD, and tall sunward casters across cascade overlaps. `MobVulkanRender` uses an unset receiver tap budget. The rendering capture derives expected water history copies from the renderer's emitted command count.
 - The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)
+
+## Fixed PCF receiver experiment (#410)
+
+Set `-DFT_VOX_FIXED_PCF_EXPERIMENT=ON` in a separate Release build tree.
+This emits straight-line 4- and 8-tap paths with the existing distributed
+prefixes, and a 12-tap path with the original order; custom counts still
+use the original loop. Samplers, biases, stencil/depth behavior and cascade
+splits are unchanged. OFF is the default.
+
+Alternate control/candidate with the same seed, pack, and driver for Low,
+Medium, and High. Compare Opaque, Water and GPU Frame p50/p95/p99, and
+inspect both compiled shader size and driver register pressure. Include
+low-sun and moving cascade-boundary views, and compare strict images on the
+reference GPU before promoting a variant. This is separate from changing
+the number of taps or optimizing the caster draw list.
