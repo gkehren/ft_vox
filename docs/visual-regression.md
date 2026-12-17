@@ -6,6 +6,8 @@ how the committed reference images are maintained.
 
 ---
 
+For matched motion across revisions, use the [integration capture](rendering-integration.md#reproduce-the-review). It runs separately from strict comparisons and never updates references.
+
 ## 1. Purpose
 
 Unit tests prove code is *correct*; they cannot prove a frame *looks right*. A
