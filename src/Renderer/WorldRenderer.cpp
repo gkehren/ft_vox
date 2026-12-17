@@ -562,7 +562,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Scene");
 		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout, m_post.hdrColor(),
-						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks,
+						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks, *ubo,
 						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
 						&m_items);
 	}
