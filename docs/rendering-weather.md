@@ -36,6 +36,18 @@ source share transmission. Angular pixel width filters discs and stars.
 A fixed margin for star centres keeps even the largest angular kernel
 inside its owning cell without changing its centre with resolution.
 Lunar texture work stays within the filtered disc.
+[The shared volume walker](../ressources/shaders/vulkan/cloud_volume.inc.glsl)
+keeps the stepped envelope but shades the whole bank with a common altitude
+gradient and a solar rim rather than lighting each internal grid face.
+Opacity accumulates with clipped optical distance, so crossing a grid face
+does not by itself add a visible layer. From within or above the cloud
+layer the existing HDR composite samples the live opaque/water depth and
+traces only up to the nearest scene hit. Open sky is still drawn exactly
+once by the sky pass. There is no new render target, depth write, or shadow
+caster. The below-cloud, underwater and orthographic composite paths do
+not trace the volume. As a late HDR overlay this does not change exposure
+metering or inject cloud colour into the bloom history.
+
 The parallel overview keeps its analytic sky and skips cloud projection.
 
 The same function evaluated continuously along the sun ray at y=284
@@ -86,6 +98,7 @@ $exe = 'build/tests/Release/ft_vox_visual_tests.exe'
 & $exe --strict --out build/weather-check
 & $exe --scene weather_motion --out build/weather-motion
 & $exe --scene weather_coherence --out build/weather-coherence
+& $exe --scene weather_depth_order --out build/weather-depth-order
 & $exe --rendering-baseline --scene forest --scene sky --no-png --out build/weather-1080
 ~~~
 
@@ -113,7 +126,9 @@ water views. The cave pool and cave lava controls retained their
 references. No thresholds changed.
 
 The paired stills and video were regenerated with 44a3797 against
-130767a. The strict run passed all 35 scenes using the existing references
+130767a and precede the unified bank shading and depth-clipped composite.
+Re-capture the flight and sunset views and re-time sky and the high-altitude
+composite before using the existing evidence for this revision. The strict run passed all 35 scenes using the existing references
 and tolerances. The High coherence capture below shows 50, 150 and 225
 seconds from left to right. The middle sample dims the sun, stone and
 water together. High red-channel values were 252 / 228 / 252 for the sun,
@@ -127,7 +142,8 @@ Low passed the same test.
 [Pair 5](../benchmarks/results/rendering-phase-f-review.csv) compares
 130767a and 44a3797 on the same host, with one run per build at each
 resolution for sky and forest across all four presets. This spot check
-is separate from the earlier repeated measurements below.
+is separate from the earlier repeated measurements below and predates
+the unified bank shading and depth-clipped composite.
 
 ### Historical measurements before the cloud edge and star fixes
 

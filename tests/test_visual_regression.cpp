@@ -4591,6 +4591,98 @@ void checkWeatherCoherence(VisualHarness &h, const fs::path &out)
 	}
 }
 
+// Opt-in: prove the nearest rendered depth limits cloud integration. The
+// cloud slab is above the voxel height limit, so use a fixed opaque entity
+// in the normal scene path for the foreground-occluder case.
+void checkWeatherDepthOrder(VisualHarness &h, const fs::path &out)
+{
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	auto &post = h.post();
+	post.applyPreset(GraphicsQualityPreset::High);
+	post.autoExposureEnabled = post.ssaoEnabled = post.fxaaEnabled = post.godRaysEnabled = false;
+	post.bloomEnabled = false;
+	post.filmGrain = 0.f;
+	post.exposure = 0.75f;
+	h.renderer().applyShadowMapSize(post.shadowMapSize);
+
+	auto &shader = h.shader();
+	shader.dayTime = 0.37f;
+	deriveSceneAtmosphere(shader, h.renderSettings().maxRenderDistance);
+	shader.automaticAtmosphere = false; // neutral humidity
+	shader.diffuseIntensity = 0.f; // isolate viewing transport from cloud shadows
+	shader.fogDensity = 0.f;
+
+	const glm::vec3 eye{-340.f, 346.f, 380.f};
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	cam.setPosition(eye);
+	cam.setYawPitch(0.f, -89.f);
+	fs::create_directories(out);
+
+	const auto capture = [&](const std::string &name, float time, uint8_t expectedTag,
+							 const std::vector<entities::MobRenderState> &mobs = {}) {
+		const auto image = h.renderFrame(time, mobs);
+		if (!image.valid() || h.lastNonFiniteSamples() != 0 ||
+			!visual::writePng((out / (name + ".png")).string(), image))
+			throw std::runtime_error("invalid weather depth capture: " + name);
+		const auto tags = h.surfaceTags();
+		glm::dvec3 color(0);
+		for (uint32_t y = image.height / 2 - 2; y <= image.height / 2 + 2; ++y)
+			for (uint32_t x = image.width / 2 - 2; x <= image.width / 2 + 2; ++x)
+			{
+				const size_t index = size_t(y) * image.width + x;
+				if (tags[index] != expectedTag)
+					throw std::runtime_error("weather depth fixture missed the expected surface: " + name);
+				const uint8_t *rgb = &image.pixels[4 * index];
+				color += glm::dvec3(rgb[0], rgb[1], rgb[2]);
+			}
+		return color / 25.0;
+	};
+	const auto delta = [](glm::dvec3 a, glm::dvec3 b) {
+		const auto d = glm::abs(a - b);
+		return (d.r + d.g + d.b) / 3.0;
+	};
+	constexpr float cloudy = 0.f, clear = 125.f;
+	const auto skyCloudy = capture("sky_cloudy", cloudy, 0);
+	const auto skyClear = capture("sky_clear", clear, 0);
+
+	const glm::vec3 below{-340.f, 235.f, 380.f};
+	h.buildArea(below, 2);
+	for (int z = -6; z <= 6; ++z)
+		for (int x = -6; x <= 6; ++x)
+			if (!h.chunks().placeVoxel(below + glm::vec3(x, 0.f, z), STONE))
+				throw std::runtime_error("could not place the lower weather depth deck");
+	h.remeshEditedChunks();
+	const auto deckCloudy = capture("deck_cloudy", cloudy, 1);
+	const auto deckClear = capture("deck_clear", clear, 1);
+
+	entities::MobRenderState occluder{};
+	// Inside the global layer (top 340), but above this bank's roof
+	// (328). A slab-only test would pass the altitude check and still paint
+	// the cloud over the entity; only clipping at its depth preserves it.
+	occluder.position = {-339.8f, 332.f, 380.f};
+	occluder.localSkylight = 1.f;
+	const auto frontCloudy = capture("front_cloudy", cloudy, 1, {occluder});
+	const auto frontClear = capture("front_clear", clear, 1, {occluder});
+
+	const double skyMotion = delta(skyCloudy, skyClear);
+	const double deckMotion = delta(deckCloudy, deckClear);
+	const double frontMotion = delta(frontCloudy, frontClear);
+	const double occluderSignal = delta(frontClear, deckClear);
+	std::cout << "[weather-depth] mean RGB8 delta (sky/deck/front): "
+			  << skyMotion << " / " << deckMotion << " / " << frontMotion
+			  << "; clear occluder contrast: " << occluderSignal << '\n';
+	if (skyMotion < 8.0)
+		throw std::runtime_error("weather depth fixture did not see the cloud bank from above");
+	if (deckMotion < 8.0 || delta(deckCloudy, skyCloudy) + 6.0 > delta(deckClear, skyCloudy))
+		throw std::runtime_error("cloud bank failed to obscure the lower opaque deck");
+	if (occluderSignal < 8.0 || frontMotion > 2.0)
+		throw std::runtime_error("foreground depth failed to occlude the cloud bank");
+}
+
 // Opt-in only. Reuse the production fixtures without adding golden comparisons.
 int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
 						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
@@ -5162,12 +5254,15 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence"))
+		(onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
 		try
 		{
-			if (onlyScenes.front() == "weather_coherence")
+			if (onlyScenes.front() == "weather_depth_order")
+				checkWeatherDepthOrder(harness, outDir);
+			else if (onlyScenes.front() == "weather_coherence")
 				checkWeatherCoherence(harness, outDir);
 			else
 				captureWeatherMotion(harness, outDir);

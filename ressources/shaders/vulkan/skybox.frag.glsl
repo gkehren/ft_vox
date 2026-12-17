@@ -7,6 +7,7 @@ layout(location = 0) in vec3 TexCoords;
 
 #include "frame_ubo.inc.glsl"
 #include "sky_radiance.inc.glsl"
+#include "cloud_volume.inc.glsl"
 #include "surface_tags.inc.glsl"
 
 #define sunDir frame.sunDir.xyz
@@ -161,102 +162,9 @@ void main()
 
     // Celestial bodies are part of the sky so clouds can occlude them.
     vec3 background = skyColor + starsColor + sunComposite + moonComposite;
-    vec3 baseSky = background;
-    float sunTransmission = 1.0;
-
-    // Trace a moving layer of stepped cumulus in world space. Neighbours
-    // share a base and build upward toward the dense centre of each bank.
-    vec2 gridOrigin = cloudGrid(cameraPos.xz);
-    float enter = 0.0;
-    float leave = cloudRange;
-    float invY = abs(V.y) > 1e-8 ? 1.0 / V.y : 0.0;
-    if (invY != 0.0) {
-        float a = (cloudLayerBottom - cameraPos.y) * invY;
-        float b = (cloudLayerTop - cameraPos.y) * invY;
-        enter = max(enter, min(a, b));
-        leave = min(leave, max(a, b));
-    } else if (cameraPos.y < cloudLayerBottom || cameraPos.y > cloudLayerTop) {
-        leave = 0.0;
-    }
-
-    if (enter < leave) {
-        float threshold = bankThreshold();
-        vec2 start = gridOrigin + V.xz * (enter / cloudCell);
-        vec2 cell = floor(start);
-        vec2 stepDir = sign(V.xz);
-        vec2 stride = cloudCell / max(abs(V.xz), vec2(1e-8));
-        vec2 edge = mix(fract(start), 1.0 - fract(start), greaterThan(V.xz, vec2(0.0)));
-        vec2 next = mix(vec2(1e20), enter + edge * stride, notEqual(stepDir, vec2(0.0)));
-        vec3 entryNormal = vec3(0.0, -sign(V.y), 0.0);
-        // At most ceil(sqrt(2)*1280/40) crossings plus the starting cell
-        // and one extra boundary for a corner tie.
-        for (int i = 0; i < 48; ++i) {
-            float end = min(leave, min(next.x, next.y));
-            float density = bankDensity(cell + 0.5);
-            float excess = density - threshold;
-            if (end > enter && excess > 0.0) {
-                // Shape uses density alone so weather dissolves banks in
-                // place instead of snapping their roofs between steps.
-                float core = smoothstep(0.51, 0.92, density);
-                float bottom = 272.0 - 4.0 * floor(core * 4.0);
-                float top = bottom + 12.0 + 8.0 * floor(core * 9.0);
-                float hit = enter;
-                float exitT = end;
-                vec3 normal = entryNormal;
-                if (invY != 0.0) {
-                    float tBottom = (bottom - cameraPos.y) * invY;
-                    float tTop = (top - cameraPos.y) * invY;
-                    float slabEnter = min(tBottom, tTop);
-                    if (slabEnter > hit) {
-                        hit = slabEnter;
-                        normal = vec3(0.0, -sign(V.y), 0.0);
-                    }
-                    exitT = min(exitT, max(tBottom, tTop));
-                } else if (cameraPos.y < bottom || cameraPos.y > top) {
-                    exitT = hit;
-                }
-                // A corner touch or a vertical graze has no optical path.
-                if (exitT > hit) {
-                    float lit = max(dot(normal, sunDir), 0.0);
-                    float thin = 1.0 - core;
-                    vec3 fill = cloudFill(frame.skyParams.yzw);
-                    vec3 beam = vec3(0.60, 0.55, 0.44) * day
-                              + vec3(1.05, 0.54, 0.24) * sunset;
-                    float lining = thin * (0.25 + pow(sunGlow, 10.0));
-                    float altitude = clamp((cameraPos.y + V.y * hit - bottom) / (top - bottom), 0.0, 1.0);
-                    vec3 cloud = fill * (0.65 + 0.28 * thin + 0.32 * altitude)
-                               + beam * (lit + 0.18 * thin + 0.80 * lining)
-                               + vec3(0.06, 0.08, 0.13) * night * max(dot(normal, moonDir), 0.0);
-                    float alpha = (0.74 + 0.25 * core) * cloudFade(hit) * smoothstep(0.0, 0.055, excess);
-                    float nearFace = smoothstep(0.0, 8.0, hit);
-                    float path = exitT - hit;
-                    alpha *= smoothstep(0.0, mix(8.0, 4.0, nearFace), path);
-                    if (hit < 8.0)
-                        cloud = mix(fill, cloud, nearFace);
-                    baseSky += sunTransmission * alpha * (cloud - background);
-                    sunTransmission *= 1.0 - alpha;
-                    if (sunTransmission < 0.08) break;
-                }
-            }
-            if (end >= leave) break;
-            enter = end;
-            // On a tie step into the diagonal cell, not a side cell
-            // intersected only at the corner. Use X as the normal tie-break.
-            bool crossX = next.x <= next.y;
-            bool crossZ = next.y <= next.x;
-            if (crossX) {
-                next.x += stride.x;
-                cell.x += stepDir.x;
-                entryNormal = vec3(-stepDir.x, 0.0, 0.0);
-            }
-            if (crossZ) {
-                next.y += stride.y;
-                cell.y += stepDir.y;
-                if (!crossX)
-                    entryNormal = vec3(0.0, 0.0, -stepDir.y);
-            }
-        }
-    }
+    CloudVolume clouds = traceCloudVolume(cameraPos, V, cloudRange);
+    vec3 baseSky = clouds.radiance + clouds.transmission * background;
+    float sunTransmission = clouds.transmission;
 
     float raySource = sunDisc * 2.0;
     raySource += pow(sunGlow, 72.0) * 0.72;
