@@ -296,15 +296,9 @@ static void testUniformSlabMerges()
 	if (top)
 	{
 		CHECK(top->mx == glm::ivec3(4, 9, 4), "slab: top quad merged to 4x4");
-		// Corner AO is sampled at the final quad corners after merging. The
-		// current sampler counts air as an occluder (isSolid = !isTransparent
-		// and AIR is not in the layer table), so a uniformly exposed quad
-		// shows one corner value across all four vertices. Byte-exact AO is
-		// pinned by the hash corpus and the key-vs-full-range equivalence.
-		CHECK(vAo(sectionVertex(*m.result, *top, 0)) == vAo(sectionVertex(*m.result, *top, 1)) &&
-				  vAo(sectionVertex(*m.result, *top, 0)) == vAo(sectionVertex(*m.result, *top, 2)) &&
-				  vAo(sectionVertex(*m.result, *top, 0)) == vAo(sectionVertex(*m.result, *top, 3)),
-			  "slab: uniform exposure keeps uniform corner AO");
+		for (int i = 0; i < 4; ++i)
+			CHECK(vAo(sectionVertex(*m.result, *top, i)) == 3,
+				  "slab: all-air neighborhood is fully unoccluded");
 	}
 	CHECK(findQuad(m.opaque, 3, STONE, glm::ivec3(0, 8, 0)) != nullptr &&
 			  findQuad(m.opaque, 3, STONE, glm::ivec3(0, 8, 0))->mx == glm::ivec3(4, 8, 4),
@@ -653,33 +647,55 @@ static void testEmissiveVertexLightFloor()
 
 static void testAoCornerSampling()
 {
-	// Pin the AO corner-sampling contract across the greedy merge: corners
-	// are sampled at the final quad corners, and a transparent neighbor does
-	// not occlude (isSolid = !isTransparent), while air/opaque do. Values
-	// are not hardcoded; the byte-exact behavior is pinned by the hash
-	// corpus and the key-vs-full-range equivalence checks.
-	MeshResultPool pool;
-	auto build = [&](bool withWater, uint32_t &waterCornerAo, uint32_t &farCornerAo)
-	{
+	// The min vertex of an isolated quad has three exterior neighbors:
+	// the two independent tangent-side cells and their common diagonal.
+	// Keep the cell directly in front of the face open so it still emits.
+	const auto probe = [](TextureType ownerType, glm::ivec3 owner, int d, int sign,
+						  TextureType sideU, TextureType sideV, TextureType diagonal, uint32_t expected) {
 		Scene s;
-		fillSlab(s.chunk, 0, 0, 4, 4, 7, STONE);
-		if (withWater)
-			s.chunk.setVoxel(0, 8, 0, WATER); // sits on the slab, in front of one corner
+		glm::ivec3 exterior = owner;
+		exterior[d] += sign;
+		glm::ivec3 du(0), dv(0);
+		du[(d + 1) % 3] = 1;
+		dv[(d + 2) % 3] = 1;
+		const auto place = [&](glm::ivec3 p, TextureType type) {
+			if (type != AIR)
+				s.chunk.setVoxel(p.x, p.y, p.z, type);
+		};
+		place(owner, ownerType);
+		place(exterior - du, sideU);
+		place(exterior - dv, sideV);
+		place(exterior - du - dv, diagonal);
+		glm::ivec3 minCorner = owner;
+		if (sign > 0) ++minCorner[d];
 		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
-		const QuadView *top = findQuad(m.opaque, 2, STONE, glm::ivec3(0, 8, 0));
-		CHECK(top != nullptr && top->mx == glm::ivec3(4, 8, 4),
-			  "ao: stone top face still merged under the water cell");
-		waterCornerAo = vAo(sectionVertex(*m.result, *top, 0)); // corner at (0,8,0)
-		farCornerAo = vAo(sectionVertex(*m.result, *top, 2));   // far corner (4,8,4)
+		const bool fluid = ownerType == WATER;
+		const auto *quad = findQuad(fluid ? m.water : m.opaque, 2 * d + (sign < 0), ownerType, minCorner);
+		CHECK(quad != nullptr, "ao: isolated face still emitted");
+		if (quad)
+		{
+			const auto &section = m.result->sections[static_cast<size_t>(quad->section)];
+			const auto &vertices = fluid ? section.waterVertices : section.opaqueVertices;
+			CHECK(localPos(vertices[quad->firstVertex], s.chunk) == minCorner,
+				  "ao: sample the minimum-position vertex");
+			CHECK(vAo(vertices[quad->firstVertex]) == expected,
+				  "ao: minimum corner matches exact independent tangent samples");
+		}
 		m.release();
 	};
-	uint32_t plainNear = 0, plainFar = 0, waterNear = 0, waterFar = 0;
-	build(false, plainNear, plainFar);
-	CHECK(plainNear == plainFar,
-		  "ao: without a transparent neighbor all corners agree");
-	build(true, waterNear, waterFar);
-	CHECK(waterNear > waterFar,
-		  "ao: transparent neighbor brightens the corner it touches");
+
+	for (const auto ownerType : {STONE, WATER})
+		for (int d = 0; d < 3; ++d)
+			for (int sign : {-1, 1})
+				for (const auto origin : {glm::ivec3(5, 8, 5), glm::ivec3(0, 8, 0)})
+				{
+					probe(ownerType, origin, d, sign, AIR, AIR, AIR, 3);
+					probe(ownerType, origin, d, sign, GLASS, GLASS, GLASS, 3);
+					probe(ownerType, origin, d, sign, STONE, AIR, AIR, 2);
+					probe(ownerType, origin, d, sign, AIR, STONE, AIR, 2);
+					probe(ownerType, origin, d, sign, AIR, AIR, STONE, 2);
+					probe(ownerType, origin, d, sign, STONE, STONE, AIR, 0);
+				}
 }
 
 // ---------------------------------------------------------------------------
