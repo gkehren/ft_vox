@@ -50,6 +50,8 @@ inline constexpr ShortcutRef kShortcuts[] = {
 	// Issue #227 (Epic #223 Phase D): gameplay interaction keys. The digit
 	// entry represents the 1-9 hotbar range (all classified GameplayShortcut).
 	{SDLK_1, "1-9", "Select hotbar slot", false},
+	{SDLK_R, "R", "Next recipe (--expedition)", false},
+	{SDLK_F, "F", "Make recipe (--expedition)", false},
 	{SDLK_Q, "Q", "Drop selected item", false},
 	{SDLK_E, "E", "Toggle inventory panel", false},
 };

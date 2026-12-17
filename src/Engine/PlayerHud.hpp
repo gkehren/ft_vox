@@ -32,6 +32,7 @@ struct HudView
 	std::string_view status, activity, recovery, creativeBlock;
 	style::Status statusKind{style::Status::Info};
 	bool aim{}, target{}, creative{}, hints{true}, captured{};
+	std::string_view actionHint{};
 };
 
 /// Body lines the HUD reserves for the status detail (bounded multiline).

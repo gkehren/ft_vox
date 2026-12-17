@@ -39,6 +39,8 @@ int main()
 	checkRoute(SDLK_V, KeyRoute::GameplayShortcut, "V flight toggle gameplay");
 	checkRoute(SDLK_X, KeyRoute::GameplayShortcut, "X flight speed gameplay");
 	checkRoute(SDLK_H, KeyRoute::GameplayShortcut, "H toggle layout tiles gameplay");
+	checkRoute(SDLK_R, KeyRoute::GameplayShortcut, "R expedition recipe");
+	checkRoute(SDLK_F, KeyRoute::GameplayShortcut, "F expedition craft");
 	checkRoute(SDLK_Q, KeyRoute::GameplayShortcut, "Q drop item gameplay (issue #227)");
 	checkRoute(SDLK_E, KeyRoute::GameplayShortcut, "E inventory panel gameplay (issue #227)");
 	// Digits 1-9 select hotbar slots (issue #227): they are text input while

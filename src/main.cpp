@@ -28,6 +28,7 @@ static void printUsage(const char *argv0)
 			  << " [--connect <IPv4:port>] [--vsync <on|off>] [--benchmark <seconds>]\n"
 			  << "\n"
 			  << "Options:\n"
+			  << "  --expedition                Play High Trail solo: R recipe, F make, LMB hit/mine, RMB build\n"
 			  << "  --seed <value>              Start solo play directly or set the expected server seed\n"
 			  << "  --connect <IPv4:port>       Join an authoritative ft_vox_server via UDP\n"
 			  << "  --player-profile <dir>     Reuse a multiplayer key across launches or endpoint changes\n"
@@ -72,6 +73,7 @@ int main(int argc, char **argv)
 {
 	unsigned int seed_to_use = 0;
 	bool directSeed = false;
+	bool expedition = false;
 	std::optional<net::udp::Address> server;
 	std::string serverEndpoint;
 	std::filesystem::path playerProfile;
@@ -96,6 +98,11 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string arg = argv[i];
+		if (arg == "--expedition")
+		{
+			expedition = true;
+			continue;
+		}
 		if (arg == "--game-ui")
 		{
 			gameUiPreview = true;
@@ -408,6 +415,11 @@ int main(int argc, char **argv)
 	}
 	const std::string resourcePack = resolveResourcePackRoot(resourcePackCli);
 
+	if (expedition && (server || benchmarkDuration > 0.f || inspection || uiSpike || gameUiPreview || !showPlayerHud))
+	{
+		std::cerr << "Error: --expedition needs solo gameplay with the HUD, not a remote, benchmark, view or UI preview.\n";
+		return kExitUsage;
+	}
 	if (uiSpike && (server || !worldName.empty() || benchmarkDuration > 0.f || inspection))
 	{
 		std::cerr << "Error: --ui-spike uses a transient solo scene and cannot be combined with --connect, --world, --benchmark or --view.\n";
@@ -441,7 +453,7 @@ int main(int argc, char **argv)
 				playerProfile = std::filesystem::path("saves") / ".client-profiles" / serverEndpoint;
 			playerKey = client::playerKey(playerProfile, client::ProfileAccess::LoadOrCreate);
 		}
-		const bool directSolo = !worldName.empty() || directSeed || benchmarkDuration > 0.f ||
+		const bool directSolo = expedition || !worldName.empty() || directSeed || benchmarkDuration > 0.f ||
 			inspection || uiSpike || gameUiPreview;
 		Engine engine(resourcePack);
 		if (benchmarkViewDistance > 0)
@@ -455,7 +467,7 @@ int main(int argc, char **argv)
 		{
 			if (!worldName.empty())
 				engine.requestOpenWorld(worldName);
-			engine.initializeNoiseGenerator(static_cast<int>(seed_to_use));
+			engine.initializeNoiseGenerator(static_cast<int>(seed_to_use), expedition);
 		}
         if (inspection)
         {

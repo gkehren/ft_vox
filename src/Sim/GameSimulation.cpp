@@ -224,6 +224,7 @@ glm::dvec3 GameSimulation::initialize(const Config &config, glm::dvec3 fallbackC
     m_savedInventory.reset();
     m_savedItems.reset();
     m_mobs.reset(static_cast<uint64_t>(seed));
+    m_trail = {.enabled = config.expedition && !config.dedicatedServer};
     // Fresh world epoch = empty inventories for EVERY session (issue #225
     // generalized by #246). The local inventory.state restore hook lands in
     // #228 on the finalizePlayerSpawn seam. Sessions themselves survive the
@@ -346,6 +347,7 @@ bool GameSimulation::reload(int newSeed)
     m_world.reset();
     m_terrainGenerator.reset();
     m_mobs.reset(static_cast<uint64_t>(seed));
+    m_trail = {.enabled = m_trail.enabled};
     m_terrainGenerator = std::make_unique<TerrainGenerator>(seed);
     m_world = std::make_unique<VoxelWorld>(m_terrainGenerator.get(), m_threadPool);
     return true;
@@ -460,7 +462,18 @@ bool GameSimulation::advancePlayer(PlayerId id, double dt, const PlayerCommand &
     if (player->flight || !m_world)
         return true;
     WorldCollisionView world(*m_world);
-    player->controller.advance(dt, command, world);
+    if (m_trail.enabled && id == localPlayerId() && onTrail())
+    {
+        auto &controller = player->controller;
+        const auto base = controller.settings;
+        controller.advanceWithPolicy(dt, command, world, [&] {
+            controller.settings = base;
+            advanceTrail(command, world);
+        });
+        controller.settings = base;
+    }
+    else
+        player->controller.advance(dt, command, world);
     return true;
 }
 
@@ -1410,15 +1423,16 @@ VoxelTargetTrace GameSimulation::traceVoxelTarget(const WorldCollisionView &view
         stride[axis] = std::abs(1.0 / component);
     }
     glm::ivec3 previous = cell;
+    double entry = 0.0;
     int crossed = 0;
     for (;;)
     {
         TextureType material = AIR;
         const auto sample = view.sampleWithType(cell, &material);
         if (!sample.available)
-            return {.terrainUnavailable = true};
+            return {.terrainUnavailable = true, .distance = entry};
         if (material != AIR)
-            return {cell, previous, true, crossed == 1, false};
+            return {cell, previous, true, crossed == 1, false, entry};
         if (sample.solid)
             return {}; // virtual world boundary
 
@@ -1426,6 +1440,7 @@ VoxelTargetTrace GameSimulation::traceVoxelTarget(const WorldCollisionView &view
         if (distance > kInteractionReach)
             return {};
         previous = cell;
+        entry = distance;
         crossed = 0;
         for (int axis = 0; axis < 3; ++axis)
         {

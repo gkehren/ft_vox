@@ -318,7 +318,7 @@ void Engine::stepDerivedProjectionForTests(double dt)
 	}
 }
 
-void Engine::initializeNoiseGenerator(int seed_val)
+void Engine::initializeNoiseGenerator(int seed_val, bool expedition)
 {
 	if (m_remote)
 		throw std::logic_error("solo initialization requires a solo host");
@@ -337,6 +337,7 @@ void Engine::initializeNoiseGenerator(int seed_val)
 	// one exists, so the bootstrap generates around it (issue #180 round 6).
 	sim::GameSimulation::Config config;
 	config.seed = seed_val;
+	config.expedition = expedition;
 	config.worldName = m_openWorldName;
 	config.savesRoot = m_savesRoot;
 	const glm::dvec3 bootstrapCenter = sim->initialize(config, glm::dvec3(camera.getPosition()));
@@ -936,6 +937,13 @@ bool Engine::raycastVoxel(glm::vec3 &outBlock, glm::vec3 &outPrevious)
 	// behavior (e.g. mid-reload) exactly.
 	if (!renderBridge || !sim)
 		return false;
+	if (sim->onTrail())
+	{
+		const auto focus = sim->trailFocus(camera.getFront());
+		outBlock = glm::vec3(focus.cell);
+		outPrevious = glm::vec3(focus.adjacent);
+		return focus.terrain;
+	}
 	const sim::RaycastHit hit = sim->raycastVoxel(camera.getPosition(), camera.getFront(),
 												  static_cast<float>(renderSettings.raycastDistance));
 	if (!hit.hit)
@@ -1143,6 +1151,12 @@ void Engine::handleEvents()
 				selectHotbarSlot(static_cast<int>(key - SDLK_1));
 				break;
 			}
+			if ((key == SDLK_R || key == SDLK_F) && sim && sim->onTrail() && !simulationSuspended())
+			{
+				sim->trailAction(key == SDLK_R ? sim::trail::Action::Next : sim::trail::Action::Make,
+					camera.getFront());
+				break;
+			}
 			if (key == SDLK_Q && !paused)
 			{
 				// Drop one item from the selected hotbar slot along the camera
@@ -1189,6 +1203,19 @@ void Engine::handleEvents()
 				if (windowFocused &&
 					(event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT))
 					sendRemoteVoxelAction(event.button.button == SDL_BUTTON_RIGHT);
+				break;
+			}
+			if (sim && sim->onTrail())
+			{
+				if (!simulationSuspended() &&
+					(event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT))
+				{
+					WorldEditResult edit;
+					sim->trailAction(event.button.button == SDL_BUTTON_LEFT ? sim::trail::Action::Primary :
+						sim::trail::Action::Place, camera.getFront(), &edit);
+					if (edit.accepted)
+						renderBridge->publishEditResult(edit);
+				}
 				break;
 			}
 			{
@@ -2063,6 +2090,8 @@ gameui::HudView Engine::playerHudView() const
 	}
 	view.aim = view.captured && canAim && camera.getMode() == CameraMode::PERSPECTIVE;
 	view.target = view.aim && highlight.active;
+	if (!m_remote && canAim && sim && sim->onTrail())
+		m_trailText.present(view, sim->expedition(), sim->inventory(), sim->trailFocus(camera.getFront()));
 	return view;
 }
 

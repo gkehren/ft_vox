@@ -57,6 +57,11 @@ struct Mob
     bool walking{};
     // A new incarnation gets a new ID even if the same procedural group respawns.
     EntityId replicationId{};
+    // Only the opt-in expedition mutates these fields. A new incarnation
+    // always starts fresh, even when its procedural id was retired before.
+    uint8_t vitality{3};
+    bool ram{};
+    double windup{};
 };
 // One fixed-step controller, reusable with synthetic voxel worlds and no engine.
 void tickMob(Mob &, const physics::VoxelCollisionWorld &, double dt, std::span<const glm::dvec3> neighbors,
@@ -79,6 +84,10 @@ class MobSystem
     bool add(MobSpecies species, glm::dvec3 feet, uint64_t id, uint64_t origin,
              const physics::VoxelCollisionWorld &world);
 
+    bool callRam(glm::dvec3 feet, const physics::VoxelCollisionWorld &world);
+    bool strike(EntityId incarnation, unsigned damage, glm::dvec3 direction);
+    bool repel(const physics::Body &player, glm::dvec3 &impulse);
+
   private:
     struct Group
     {
@@ -86,7 +95,7 @@ class MobSystem
         glm::dvec2 center;
     };
     void populate(const MobWorld &, glm::dvec3 observer, double radius);
-    void step(const MobWorld &);
+    void step(const MobWorld &, glm::dvec3 observer);
     std::vector<Mob> m_mobs;
     std::vector<Group> m_groups;
     uint64_t m_seed{}, m_dropped{};

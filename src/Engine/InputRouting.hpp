@@ -46,6 +46,8 @@ inline KeyRoute classifyKeyRoute(int sdlKeycode, SDL_Keymod mods = SDL_KMOD_NONE
 	case SDLK_V: // player flight toggle (never while typing in ImGui)
 	case SDLK_X: // debug flight speed toggle
 	case SDLK_H: // toggle layout tiles
+	case SDLK_R: // next recipe (solo expedition)
+	case SDLK_F: // make recipe (solo expedition)
 	case SDLK_Q: // drop selected item (issue #227)
 	case SDLK_E: // inventory panel toggle (issue #227; panel lands in #229)
 	case SDLK_1: // hotbar selection 1-9 (issue #227; digits are text input

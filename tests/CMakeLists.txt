@@ -148,6 +148,10 @@ add_executable(test_gameplay test_gameplay.cpp)
 target_link_libraries(test_gameplay PRIVATE ft_vox_core)
 add_test(NAME GameplayLoop COMMAND test_gameplay)
 
+add_executable(test_expedition test_expedition.cpp)
+target_link_libraries(test_expedition PRIVATE ft_vox_core)
+add_test(NAME HighTrail COMMAND test_expedition)
+
 # ---------------------------------------------------------------------------
 # CPU-only multi-player session acceptance (issue #246, Epic #245 Phase A).
 # Links ONLY ft_vox_core: one shared world hosting N independent player
@@ -1765,7 +1769,7 @@ endif()
 # ---------------------------------------------------------------------------
 foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
-    test_gameplay test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
+    test_gameplay test_expedition test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs

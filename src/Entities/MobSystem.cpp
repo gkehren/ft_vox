@@ -160,7 +160,55 @@ void MobSystem::populate(const MobWorld &world, glm::dvec3 observer, double radi
         m_groups.push_back({key, {c.x * 16.0 + 8, c.z * 16.0 + 8}});
     }
 }
-void MobSystem::step(const MobWorld &world)
+bool MobSystem::callRam(glm::dvec3 feet, const physics::VoxelCollisionWorld &world)
+{
+    if (std::ranges::any_of(m_mobs, [](const Mob &mob) { return mob.ram; }) ||
+        !add(MobSpecies::Sheep, feet, ~m_nextReplicationId, 0, world))
+        return false;
+    Mob &mob = m_mobs.back();
+    mob.ram = true;
+    mob.vitality = 5;
+    mob.windup = 1.2;
+    return true;
+}
+
+bool MobSystem::strike(EntityId incarnation, unsigned damage, glm::dvec3 direction)
+{
+    auto it = std::ranges::find(m_mobs, incarnation, &Mob::replicationId);
+    if (it == m_mobs.end() || damage == 0)
+        return false;
+    if (damage >= it->vitality)
+        m_mobs.erase(it);
+    else
+    {
+        it->vitality -= static_cast<uint8_t>(damage);
+        it->body.velocity.y = 3.0;
+        it->targetYaw = std::atan2(direction.x, -direction.z);
+        it->walking = true;
+        it->timer = 2.0;
+    }
+    return true;
+}
+
+// Actual body contact only: a thin wall between the two precludes a hit.
+// The existing player sweep resolves the kick, never a teleport.
+bool MobSystem::repel(const physics::Body &player, glm::dvec3 &impulse)
+{
+    for (Mob &mob : m_mobs)
+        if (mob.ram && mob.windup <= 0.0 && physics::overlaps(mob.body.bounds(), player.bounds()))
+        {
+            glm::dvec3 direction = player.position - mob.body.position;
+            direction.y = 0.0;
+            const double length = glm::length(direction);
+            impulse = (length > 1e-6 ? direction / length : glm::dvec3(0, 0, 1)) * 10.0;
+            impulse.y = 4.0;
+            mob.windup = 1.4;
+            return true;
+        }
+    return false;
+}
+
+void MobSystem::step(const MobWorld &world, glm::dvec3 observer)
 {
     const double dt = settings.fixedStep;
     // Snapshot neighbors so separation does not depend on integration order.
@@ -168,7 +216,17 @@ void MobSystem::step(const MobWorld &world)
     for (size_t i = 0; i < m_mobs.size(); ++i)
         positions[i] = m_mobs[i].body.position;
     for (auto &m : m_mobs)
+    {
+        if (m.ram)
+        {
+            const glm::dvec3 delta = observer - m.body.position;
+            m.targetYaw = std::atan2(delta.x, -delta.z);
+            m.windup = std::max(0.0, m.windup - dt);
+            m.walking = m.windup <= 0.0;
+            m.timer = 1.0; // keep the ambient wander timer out of pursuit
+        }
         tickMob(m, world, dt, std::span(positions.data(), m_mobs.size()), m_queries);
+    }
 }
 void tickMob(Mob &m, const physics::VoxelCollisionWorld &world, double dt,
              std::span<const glm::dvec3> neighbors, physics::QueryStats &queries)
@@ -241,6 +299,8 @@ void tickMob(Mob &m, const physics::VoxelCollisionWorld &world, double dt,
         }
     }
     double speed = m.walking ? speciesSettings[size_t(m.species)].speed : 0;
+    if (m.ram && m.walking)
+        speed = 3.5;
     if (swimming)
         speed = 0.7;
     glm::dvec3 horizontal = direction * speed * dt;
@@ -367,7 +427,7 @@ void MobSystem::update(double dt, const MobWorld &world, std::span<const glm::dv
     uint32_t steps = 0;
     while (m_accumulator + 1e-12 >= settings.fixedStep && steps < settings.maxSteps)
     {
-        step(world);
+        step(world, observers.empty() ? glm::dvec3(0) : observers.front());
         m_accumulator -= settings.fixedStep;
         ++steps;
     }
