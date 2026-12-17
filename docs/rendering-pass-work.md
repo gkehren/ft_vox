@@ -164,6 +164,22 @@ Removing only the explicit early-fragment-test qualifier left the water ordering
 - `RenderHelpers` exercises the production caster cull for partial and fully clipped sections, the foliage margin, full-height LOD, and tall sunward casters across cascade overlaps. `MobVulkanRender` uses an unset receiver tap budget. The rendering capture derives expected water history copies from the renderer's emitted command count.
 - The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)
 
+## Incremental SPIR-V builds (#389)
+
+On Ninja or CMake ≥3.20 Makefile generators, the shader target uses the
+chosen compiler's depfile when available. `glslc` uses `-MD -MF`, and
+`glslangValidator` must advertise `--depfile`. Other configurations and
+`-DFT_VOX_SHADER_DEPFILES=OFF` retain the conservative all-include rule.
+The generated FrameUBO is ordered ahead of the shader commands on first
+build, then tracked per shader alongside other transitive includes.
+
+Measure build time, not FPS. In a disposable checkout, build
+`ft_vox_shaders` twice, touch only `water_optics.inc.glsl`, and build again.
+The first build should compile 32 modules, the no-op none, and the leaf
+touch only `water.frag` and `composite.frag` with depfiles enabled. Test a
+touch of the generated block's input `src/Renderer/FrameUBO.hpp` as well.
+Repeat with each available compiler and a clean build for byte parity.
+
 ## Fixed PCF receiver experiment (#410)
 
 Set `-DFT_VOX_FIXED_PCF_EXPERIMENT=ON` in a separate Release build tree.
@@ -196,3 +212,4 @@ and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
 combines horizon and upsample under `SSAO`; capture the upsample draw
 separately in a GPU profiler before attributing the result to this change.
 This experiment does not yet test a scalar view-depth reconstruction.
+>>>>>>> origin/main
