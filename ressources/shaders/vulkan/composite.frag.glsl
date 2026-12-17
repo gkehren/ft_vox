@@ -60,11 +60,11 @@ vec3 reinhard(vec3 x)
     return x / (x + vec3(1.0));
 }
 
-// Cheap animated film grain
-float filmNoise(vec2 uv, float time)
+// Stable display-space grain. No temporal excitation at the AA threshold.
+float filmNoise(vec2 uv)
 {
-    vec2 p = uv / pc.p2.xy + vec2(time * 37.0, time * 19.0);
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 p = floor(uv / pc.p2.xy);
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 vec3 underwaterViewPos(vec2 uv, float depth)
@@ -169,7 +169,7 @@ void main()
     }
 
     if (bloomEnabled)
-        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity;
+        hdrColor += texture(bloomBuffer, vUV).rgb * bloomIntensity * (1.0 - haze);
     // The depth-tested sky still owns clear pixels. For a camera in/above
     // the layer, admit cloud radiance over actual scene hits only, clipping
     // at the frontmost opaque/water depth. Ordinary below-cloud views,
@@ -275,7 +275,18 @@ void main()
     }
 
     vec3 mapped = max(hdrColor * exposure, vec3(0.0));
-    mapped = toneMapper == 0 ? acesFilm(mapped) : reinhard(mapped);
+    if (toneMapper == 0)
+    {
+        // Keep the fitted ACES midtones. On the shoulder, compress all
+        // channels by one factor to retain saturated emitter ratios.
+        float peak = max(mapped.r, max(mapped.g, mapped.b));
+        vec3 film = acesFilm(mapped);
+        float white = max(film.r, max(film.g, film.b));
+        mapped = mix(film, mapped * (white / max(peak, 1e-5)),
+                     0.65 * smoothstep(1.0, 3.0, peak));
+    }
+    else
+        mapped = reinhard(mapped);
 
     // Creative midtone gamma grading (1.0 = neutral display-linear)
     if (abs(gamma - 1.0) > 0.001)
@@ -301,7 +312,7 @@ void main()
     // absolute noise scales down with value and near-black night sky stays clean
     if (grainStrength > 0.0005)
     {
-        float n = filmNoise(vUV, time);
+        float n = filmNoise(vUV);
         mapped *= 1.0 + (n - 0.5) * grainStrength;
     }
 

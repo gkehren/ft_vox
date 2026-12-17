@@ -535,7 +535,12 @@ void main()
     // Sun glitter: one roughness-controlled GGX lobe (distance-filtered
     // roughness keeps the far-field highlight from breaking up per pixel).
     float broaden = overview ? smoothstep(0.25, 2.5, foot) : smoothstep(40.0, 260.0, dist);
-    float roughEff = min(roughness + 0.30 * broaden, 0.6);
+    // Fold unresolved normal variance into GGX width. Bound it at
+    // primitive edges and keep resolved, calm reflections unchanged.
+    vec3 nx = dFdx(Nf), ny = dFdy(Nf);
+    float variance = min(0.012, 0.25 * (dot(nx, nx) + dot(ny, ny)));
+    float baseWidth = roughness + 0.30 * broaden;
+    float roughEff = min(sqrt(baseWidth * baseWidth + variance), 0.6);
     float sunVis = smoothstep(-0.04, 0.08, frame.sunDir.y);
     float sunLow = 1.0 - smoothstep(0.0, 0.35, frame.sunDir.y);
     vec3 sunTint = mix(vec3(1.0, 0.96, 0.72), vec3(1.0, 0.45, 0.12), sunLow * sunLow);

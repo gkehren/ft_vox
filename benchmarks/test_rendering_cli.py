@@ -18,7 +18,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("--rendering-baseline", result.stdout)
 
     def test_conflicts(self):
-        cases = ["--ultrawide", "--reverse-presets", "--no-png"]
+        cases = ["--no-bloom", "--ultrawide", "--reverse-presets", "--no-png"]
         cases += ["--rendering-baseline " + opt for opt in (
             "--audit-1440 --ultrawide", "--strict", "--smoke", "--water-audit", "--capture-pan",
             "--update-references", "--refs build/none", "--camera-mode adaptive",

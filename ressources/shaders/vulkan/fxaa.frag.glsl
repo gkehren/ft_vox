@@ -104,10 +104,14 @@ void main()
     vec2 posM = vUV;
     float lumaM = dot(rgbyM.rgb, kFxaaLuma);
     // Reference FxaaTexOff probes: ±1 texel around the center (N/S/E/W).
-    float lumaS = lumaAt(posM + vec2(0.0, rcpFrame.y));
-    float lumaE = lumaAt(posM + vec2(rcpFrame.x, 0.0));
-    float lumaN = lumaAt(posM + vec2(0.0, -rcpFrame.y));
-    float lumaW = lumaAt(posM + vec2(-rcpFrame.x, 0.0));
+    vec3 rgbS = sampleLdr(posM + vec2(0.0, rcpFrame.y));
+    float lumaS = dot(rgbS, kFxaaLuma);
+    vec3 rgbE = sampleLdr(posM + vec2(rcpFrame.x, 0.0));
+    float lumaE = dot(rgbE, kFxaaLuma);
+    vec3 rgbN = sampleLdr(posM + vec2(0.0, -rcpFrame.y));
+    float lumaN = dot(rgbN, kFxaaLuma);
+    vec3 rgbW = sampleLdr(posM + vec2(-rcpFrame.x, 0.0));
+    float lumaW = dot(rgbW, kFxaaLuma);
 
     // Early exit: local contrast below threshold (covers flat interiors and
     // darks via kEdgeThresholdMin) — the crisp-texture guard.
@@ -144,6 +148,10 @@ void main()
         float edgeHorz = abs(edgeHorz3) + edgeHorz4;
         float edgeVert = abs(edgeVert3) + edgeVert4;
 
+        // A straight edge varies across one axis. Texture shimmer and
+        // small cutout holes have substantial variation along both axes.
+        float activity = min(abs(lumaN - lumaM) + abs(lumaS - lumaM),
+                             abs(lumaW - lumaM) + abs(lumaE - lumaM)) / range;
         float subpixNSWE = lumaNS + lumaWE;
         bool horzSpan = edgeHorz >= edgeVert;
         float subpixNWSWNESE = lumaNWSW + lumaNESE;
@@ -256,6 +264,13 @@ void main()
             posM.y += pixelOffsetSubpix * lengthSign;
 
         result = sampleLdr(posM);
+
+        // Dampen direction flips on ambiguous spans with a symmetric
+        // cross. Reuse the four original taps, keeping flat texels and
+        // straight edges on the reference path.
+        vec3 crossMean = (rgbN + rgbS + rgbE + rgbW) * 0.25;
+        float weight = 0.38 * smoothstep(0.15, 0.95, activity);
+        result = mix(result, crossMean, weight);
     }
 
     // Output transfer: for a hardware-sRGB swapchain the blend result is

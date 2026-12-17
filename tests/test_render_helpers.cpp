@@ -1228,6 +1228,20 @@ int main()
 		const auto fromSettings = postCompositeSources(pp, true);
 		if (!fromSettings.bloomUseDefault || fromSettings.ssaoUseDefault || fromSettings.godRaysUseDefault)
 			ok = fail("postCompositeSources(settings) must map flags correctly");
+		pp.bloomEnabled = true;
+		pp.bloomIntensity = 0.f;
+		if (!postCompositeSources(pp, true).bloomUseDefault)
+			ok = fail("zero intensity must skip bloom and bind black");
+		pp.bloomIntensity = 1.f;
+		pp.ssaoDebugView = 1;
+		if (bloomActive(pp))
+			ok = fail("raw AO diagnostics should skip bloom");
+		pp.ssaoEnabled = false;
+		if (!bloomActive(pp))
+			ok = fail("inactive AO diagnostics must not suppress bloom");
+		pp.atmosphereDebug = 2;
+		if (bloomActive(pp))
+			ok = fail("shaft diagnostics should skip bloom");
 	}
 
 	// Block layer table: single source for basenames + transparency (shipped kBlockLayers)

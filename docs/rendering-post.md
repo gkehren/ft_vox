@@ -1,0 +1,161 @@
+# Post-processing and motion stability
+
+Phase H of [Rendering V2](rendering-v2.md), #357. Windows Release on a
+Ryzen 7 9800X3D and RTX 4070 Ti. The [matched pan](images/rendering-post/pan.mp4)
+plays the previous renderer on the left and Phase H on the right, slowed
+from 60 to 24 frames per second.
+
+## Color and exposure
+
+1. Decode albedo once. Material adjustments affect reflectance before lighting.
+   Emission stays separate from diffuse visibility. Sky and water provide
+   their own transported radiance. Meter and extract bloom from this linear
+   HDR buffer, before camera-medium effects or any display adjustment.
+2. Apply diffuse-only AO, tagged opaque air, bloom, foreground cloud
+   transmission, shafts and submerged camera transport in composite.
+   Attenuate bloom by remaining air visibility at the receiving pixel.
+   This is approximate near depth edges. It avoids an extra full-size HDR
+   intermediate, but a bright background can still halo over a silhouette.
+3. Multiply by the exact manual value or the adapted multiplier. All tiers
+   start at 1.25 manual, neutral creative gamma, 1.03 contrast and 1.02
+   saturation. Preserve the fitted ACES midtones. Between exposed peaks
+   of 1 and 3, smoothly introduce up to 65% common RGB scaling to the
+   film curve's peak. This retains more emitter color than per-channel
+   clipping while allowing some desaturation. Neutrals keep the same curve.
+   Apply the creative grade once, then vignette and fixed display-space grain.
+4. FXAA uses encoded LDR. Decode before a hardware sRGB write or linear UI
+   composition. Direct UNORM output keeps the encoded result. With AA off,
+   composite targets the destination directly. SSAO and atmosphere diagnostics
+   skip bloom, tone, grade and AA but retain the destination transfer.
+   Both UI layers enter after world AA. See [output policy](vulkan-graphics.md).
+
+![Old, selected and Reinhard comparison](images/rendering-post/look.jpg)
+
+Columns show the old renderer, the selected look and Reinhard at the same
+exposure. Reinhard lifts the cave blacks and dulls the midday shore. The
+middle column keeps the lava and cool ore distinct. The sky and foam still
+read brightly without the old warm multiplier.
+
+The clipped log mean retains the existing four-stage, 65,536 HDR sample
+meter and the manual fallback on devices without fragment stores. The
+synthetic 25% bright (+4 EV), 75% dark (-4 EV) test gives -2 EV. A median
+histogram would give -4 EV and switch abruptly at majority coverage.
+Double weighting the bright quarter would give -0.8 EV, making exposure
+depend more on framing. Neither change was justified by these captures.
+Across each 48-frame automatic replay the largest consecutive target change
+was 0.0026 EV or less. The dark cave remained at its target ceiling and
+adapted from 1.262 to 1.682, the shore from 1.221 to 0.803. These are short
+pans and include initial settling. The separate dark-room test checks
+monotonic adaptation, time subdivision, pause and reseeding.
+
+## Motion and validity
+
+* FXAA retains its contrast gate and span search. Two-axis contrast blends
+  up to 38% of the existing four neighboring samples into the span result.
+  Axis-aligned steps and flat interiors retain the reference path. A wider
+  terrain footprint changed coverage in AA-off foliage and raised sunset
+  temporal RMS from 11.11 to 11.60 in the first trial. Keep the existing
+  coverage mips and nearest magnification. Low still skips FXAA.
+* Water adds bounded normal variance to the sun and moon lobe width.
+  Rough SSR still validates taps against this frame's scene. Retain the
+  bilateral AO depth rejection, fixed shaft dither, cloud filtering and
+  angular star footprint. Their final edges use the same spatial resolve.
+  Static grain removes a time-dependent input to the edge detector.
+* No color, depth, AO or motion history crosses a frame. Teleports, mode
+  changes, new geometry, streaming, moving leaves and disocclusions use
+  current visibility. Water copies are intra-frame. Resizing recreates the
+  dependent targets. Effect toggles select valid defaults immediately.
+  Global TAA would also need motion for wind, water and moving entities,
+  disocclusion rejection and streaming identity. The measured spatial gain
+  avoids those requirements and any extra history memory or ghost trails.
+* The only persistent post value is scalar adaptation in a 16-byte SSBO
+  with one 16-byte diagnostic copy per frame slot. Normal camera motion,
+  cuts, resizing and quality changes preserve adaptation while auto stays
+  active. A world/session reset, initial creation or manual-to-auto switch
+  seeds from manual. Pause and loss of focus pass zero dt. Otherwise use
+  exponential EV adaptation with dt capped at 100 ms. Readback is confined
+  to tests and requested diagnostics.
+
+The camera pans 0.035 degrees per frame at High, fixed exposure, grain off,
+with animation advancing at 60 Hz. Returning to the first pose and time
+must reproduce its pixels exactly. RMS measures the second temporal
+difference of 8-bit luma. Mean absolute horizontal difference tracks
+detail loss. Both include real motion and contrast changes. Lower RMS
+alone cannot distinguish blur from stability.
+
+| Scene | RMS before / after | Horizontal detail before / after |
+|---|---:|---:|
+| Staircase and leaves | 13.305 / 11.961 | 8.630 / 7.774 |
+| Shadow cascade | 6.580 / 6.096 | 3.712 / 3.363 |
+| Cave emission | 4.775 / 4.128 | 3.582 / 3.353 |
+| Sunset through trees | 11.113 / 10.405 | 3.715 / 3.549 |
+| Moving shore | 8.364 / 7.482 | 7.034 / 6.624 |
+
+Fine foliage softens, especially on the staircase. The AA-on/off close-up
+and silhouette references pass unchanged. Residual subpixel motion is
+visible at high-contrast cutouts. [Reference review](images/rendering-post/references.png)
+shows previous, new and amplified differences for sunset, item entities,
+item population, shallow water and river steps, in order.
+
+## GPU measurements
+
+The continuous quadratic knee now thresholds the maximum channel. One
+scalar gain preserves channel ratios. A normalized half-to-quarter tent
+and two-radius upsample replace 1 to 5 repeated separable pairs. Three
+draws at most, with the old iteration field selecting radius 1 to 5.
+The fine and broad weights are 45% and 55%. Disabled or zero intensity
+binds black and skips all three draws. No extra target, device wait or
+production readback. The smaller second target saves 3.28, 5.63 and 7.55
+MiB of measured device-local allocations respectively.
+
+[All intervals](images/rendering-post/timings.csv) use the
+[Phase A protocol](rendering-v2.md#measurement-contract-and-review-budgets)
+with 30 warmup and 200 measured frames per view, manual exposure and
+validation off. Before uses 33e7ecd, identical rendering code to c565700.
+On and off use the local candidate with bloom enabled by preset or forced
+off. Each cell below is the median across four High scenes of each
+scene's p50 / p95 / p99 in ms. CPU Record excludes streaming and simulation.
+
+| Resolution | Scope | Before | On | Off |
+|---|---|---|---|---|
+| 1920x1080 | Post | 0.380 / 0.840 / 0.982 | 0.293 / 0.500 / 0.677 | 0.278 / 0.324 / 0.324 |
+| 1920x1080 | GPU Frame | 1.519 / 2.999 / 3.212 | 1.023 / 1.387 / 1.511 | 0.996 / 1.312 / 1.449 |
+| 1920x1080 | CPU Record | 0.112 / 0.143 / 0.179 | 0.111 / 0.168 / 0.190 | 0.100 / 0.140 / 0.151 |
+| 2560x1440 | Post | 0.625 / 0.632 / 0.842 | 0.566 / 0.808 / 0.899 | 0.512 / 0.653 / 0.796 |
+| 2560x1440 | GPU Frame | 1.638 / 1.909 / 2.101 | 1.583 / 2.032 / 2.142 | 1.553 / 1.693 / 1.990 |
+| 2560x1440 | CPU Record | 0.114 / 0.165 / 0.185 | 0.103 / 0.138 / 0.159 | 0.102 / 0.140 / 0.162 |
+| 3440x1440 | Post | 0.847 / 0.858 / 1.075 | 0.766 / 0.910 / 1.066 | 0.690 / 1.116 / 1.192 |
+| 3440x1440 | GPU Frame | 2.202 / 2.399 / 2.532 | 2.130 / 2.167 / 2.351 | 2.159 / 2.519 / 2.635 |
+| 3440x1440 | CPU Record | 0.112 / 0.164 / 0.184 | 0.105 / 0.138 / 0.176 | 0.117 / 0.157 / 0.184 |
+
+Post p50 fell in 41 of 48 views. The review script flagged 59, 69 and 47
+individual intervals respectively across all scopes and presets. Only one
+was a p50 flag. Low sunset_open at 1080p went from 0.615 to 0.815 ms
+GPU Frame with Post unchanged at 0.061 ms. The tails vary considerably
+even for unrelated passes, and 1440p High Post p95 rose from 0.632 to
+0.808 ms. Treat these single runs as local evidence. Repeat the tail and
+Low sunset measurements during #358 before drawing frame-wide conclusions.
+No Linux or MoltenVK measurements were taken.
+
+## Reproduction
+
+Run from the project root. For the motion control, build the previous
+renderer with the new capture function and dispatch in the test harness.
+Keep the same device, asset pack and dimensions. Run the following on the
+candidate and use a separate output directory for each timing variant.
+
+~~~powershell
+$exe = "build/tests/Release/ft_vox_visual_tests.exe"
+& $exe --scene post_motion --out build/post-after
+python benchmarks/post_motion.py build/post-before build/post-after
+& $exe --strict --out build/post-verified
+$env:FT_VOX_VALIDATION = 0
+& $exe --rendering-baseline --scene forest --scene water_shore --scene cave_emissive --scene sunset_open --out build/post-1080
+~~~
+
+Repeat with --no-bloom for the off control. Use --audit-1440 --no-png
+or --ultrawide --no-png for the larger dimensions. Check each partial
+pair with benchmarks/check_rendering.py, disclosing local build provenance
+and the preset grade or disabled bloom difference. The 1080p measurement
+was repeated to avoid concurrent capture work and match PNG settings.
+No synchronous readback or benchmark switches enter the game path.

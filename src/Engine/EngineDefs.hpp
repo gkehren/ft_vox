@@ -258,7 +258,7 @@ struct PostProcessSettings
 	/// Higher default: bloomExtract soft-knee keeps sun/emissive peaks, not soft midtones.
 	float bloomThreshold{1.45f};
 	float bloomIntensity{0.12f};
-	/// Horizontal+vertical pairs (3 ≈ former 5 quality, ~40% fewer fullscreen blurs).
+	/// Legacy field, now selects halo radius (1..5) at fixed pass count.
 	int bloomBlurIterations{3};
 	/// Spatial anti-aliasing (issue #143): full FXAA 3.11 (quality preset 12)
 	/// in a dedicated post pass, running on the tone-mapped sRGB-encoded LDR
@@ -461,8 +461,6 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 		pp.godRaysDramaticBoost = 2.6f;
 		pp.filmGrain = 0.032f;
 		pp.vignette = 0.28f;
-		pp.postSaturation = 1.04f;
-		pp.postContrast = 1.04f;
 		break;
 	case GraphicsQualityPreset::Cinematic:
 		pp.shadowMapSize = 2048;
@@ -484,9 +482,6 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 		pp.godRaysDramaticBoost = 3.0f;
 		pp.filmGrain = 0.036f;
 		pp.vignette = 0.38f;
-		pp.postSaturation = 1.10f; // counter ACES highlight desaturation
-		pp.postContrast = 1.08f;
-		pp.exposure = 1.20f; // keeps the cinematic slightly-dimmer offset vs Medium
 		break;
 	}
 }

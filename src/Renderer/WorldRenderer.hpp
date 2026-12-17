@@ -107,6 +107,7 @@ public:
 	void setItemEntities(const std::vector<ItemRenderState> &states) { m_itemStates = states; }
 	size_t visibleItems() const { return m_items.visibleCount(); }
 	PostProcessSettings &postSettings() { return m_postSettings; }
+	void resetExposure() { m_post.resetExposure(); }
 	/// Frame delta driving the auto-exposure adaptation (issue #140). The
 	/// engine sets it before recordFrame; tooling sets it before each
 	/// offscreen render so adaptation is deterministic under test.
