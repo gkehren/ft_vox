@@ -56,6 +56,18 @@ inline glm::vec2 climate(BiomeType biome)
 	}
 }
 
+// x signed warmth, y humidity, z local layer altitude, w coastal influence.
+// Published biome and height are the only column fields available pre-v4.
+inline glm::vec4 environment(BiomeType biome, int height)
+{
+	// Replicated voxel-only chunks have zero-filled columns. Biome
+	// ordinal zero is frozen ocean, so it cannot identify missing data.
+	if (height <= 0) return {climate(BIOME_PLAINS), 64.f, 0.f};
+	const bool water = biome == BIOME_OCEAN || biome == BIOME_RIVER || biome == BIOME_BEACH ||
+		biome == BIOME_FROZEN_OCEAN || biome == BIOME_FROZEN_RIVER || biome == BIOME_CORAL_REEF;
+	return {climate(biome), glm::clamp(float(height), 48.f, 144.f), water ? 1.f : 0.f};
+}
+
 // Apply once to the freshly derived view-distance envelope.
 inline void applyClimate(ShaderParameters &p, glm::vec2 climate)
 {
@@ -87,5 +99,18 @@ inline void applyClimate(ShaderParameters &p, glm::vec2 climate)
 	p.fogStart *= 0.47f * reach;
 	p.fogEnd *= 0.89f * reach;
 	p.fogDensity *= density;
+}
+
+inline void applyEnvironment(ShaderParameters &p, glm::vec4 region)
+{
+	if (!p.automaticAtmosphere) return;
+	const float coast = glm::clamp(region.w, 0.f, 1.f);
+	const float moisture = glm::mix(region.y, 0.94f, coast);
+	applyClimate(p, {region.x, moisture});
+	// Damp basins pool mist near the valley floor. Exposed dry slopes
+	// carry a thinner, taller dust layer. Preserve the manual base setting.
+	p.regionalLayer = glm::vec2(glm::mix(64.f, region.z, 0.65f) - 64.f,
+		glm::mix(0.65f, 1.8f, moisture));
+	p.fogColor = glm::mix(p.fogColor, glm::vec3(0.29f, 0.59f, 0.69f), 0.24f * coast * p.dayFactor);
 }
 }

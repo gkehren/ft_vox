@@ -44,11 +44,8 @@ int main()
 		ok = fail("materialSaturation must pack into visualParams.x");
 	if (std::abs(visualParams.y - sp.materialContrast) > 1e-5f)
 		ok = fail("materialContrast must pack into visualParams.y");
-	// Issue #161: dead lanes must stay zero — lightParams.z held a "Light
-	// levels" slider no shader read; visualParams.z a duplicate colorBoost
-	// copy no shader read. Both were removed; the lanes are reserved.
-	if (std::abs(lightParams.z) > 1e-6f)
-		ok = fail("lightParams.z must stay 0 (reserved since the dead lightLevels control was removed)");
+	if (lightParams.z != sp.atmosphereRange)
+		ok = fail("automatic horizon must follow view distance");
 	if (std::abs(visualParams.z) > 1e-6f)
 		ok = fail("visualParams.z must stay 0 (reserved; colorBoost lives only in lightParams.w)");
 	// There must be no UI control left for the removed field either.
@@ -88,12 +85,14 @@ int main()
 	sp.materialColorBoost = 1.55f;
 	sp.materialSaturation = 1.4f;
 	sp.materialContrast = 1.2f;
+	sp.automaticAtmosphere = false;
 	packFrameLightVisual(sp, lightParams, visualParams);
 	if (std::abs(lightParams.w - 1.55f) > 1e-5f || std::abs(visualParams.x - 1.4f) > 1e-5f)
 		ok = fail("packFrameLightVisual does not pass through mutated knobs");
-	// Reserved lanes stay dead even when the live knobs move
-	if (std::abs(lightParams.z) > 1e-6f || std::abs(visualParams.z) > 1e-6f)
-		ok = fail("reserved lightParams.z / visualParams.z must stay 0 for any input");
+	// Streaming-boundary horizon range stays in lightParams.z in manual mode
+	// too so manual fog never exposes a hard terrain cutoff (P2-A).
+	if (lightParams.z != sp.atmosphereRange || std::abs(visualParams.z) > 1e-6f)
+		ok = fail("streaming horizon range or reserved debug lane changed in manual mode");
 
 	PostProcessSettings pp{};
 	if (pp.exposure < 1.10f || pp.exposure > 1.40f)

@@ -1464,15 +1464,20 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const g
 	return lighting::lerpLocalVoxelLight(c0, c1, fz);
 }
 
-glm::vec2 RenderWorldBridge::sampleFogClimate(const glm::vec3 &worldPos) const
+glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const
 {
 	// A fixed 8-block lattice avoids snapping the sample set to the camera.
 	// The compact kernel reaches zero with zero slope at its 24-block edge.
 	const glm::vec2 eye(worldPos.x, worldPos.z);
 	const glm::ivec2 base(glm::floor(eye / 8.f));
-	glm::vec2 climate(0.f);
+	glm::vec4 climate(0.f);
 	float weight = 0.f;
-	std::shared_lock<std::shared_mutex> lock(m_mutex);
+	const auto fallback = atmosphere::environment(BIOME_PLAINS, 64);
+	// All exclusive writers currently run on the main thread; try_to_lock is a
+	// defensive non-blocking guard so sampling can never stall if a future
+	// worker holds m_mutex exclusively.
+	std::shared_lock<std::shared_mutex> lock(m_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) return fallback;
 	for (int z = -2; z <= 3; ++z)
 		for (int x = -2; x <= 3; ++x)
 		{
@@ -1487,10 +1492,10 @@ glm::vec2 RenderWorldBridge::sampleFogClimate(const glm::vec3 &worldPos) const
 				continue;
 			const int index = (column.y - cz * CHUNK_SIZE) * CHUNK_SIZE + column.x - cx * CHUNK_SIZE;
 			const auto biome = it->second->worldChunk()->biomeTypes[index];
-			climate += atmosphere::climate(biome) * (w * w);
+			climate += atmosphere::environment(biome, it->second->worldChunk()->heightMap[index]) * (w * w);
 			weight += w * w;
 		}
-	return weight > 0.f ? climate / weight : atmosphere::climate(BIOME_PLAINS);
+	return weight > 0.f ? climate / weight : fallback;
 }
 
 lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLight(const glm::vec3 &worldPos) const

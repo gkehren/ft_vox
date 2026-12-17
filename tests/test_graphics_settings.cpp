@@ -265,6 +265,8 @@ int main()
 		pp.ssaoIntensity = 9.0f;
 		pp.ssaoDirections = 4;
 		pp.ssaoSteps = 1;
+		pp.legacyRadialRays = true;
+		pp.atmosphereDebug = 2;
 		pp.godRaysEnabled = false;
 		pp.godRaysDensity = 9.0f;
 		pp.godRaysWeight = 9.0f;
@@ -289,6 +291,8 @@ int main()
 		pp.autoExposureSpeedUp = 10.0f;
 		pp.autoExposureSpeedDown = 10.0f;
 
+		if (PostProcessSettings::matchesPreset(pp, GraphicsQualityPreset::High))
+			ok = fail("non-canonical diagnostic toggles must break matchesPreset before reset");
 		resetGraphicsPost(pp);
 
 		const PostProcessSettings canon = PostProcessSettings::presetValues(GraphicsQualityPreset::High);
@@ -311,6 +315,8 @@ int main()
 			pp.bloomBlurIterations != canon.bloomBlurIterations || pp.ssaoEnabled != canon.ssaoEnabled ||
 			pp.ssaoRadius != canon.ssaoRadius || pp.ssaoIntensity != canon.ssaoIntensity ||
 			pp.ssaoDirections != canon.ssaoDirections || pp.ssaoSteps != canon.ssaoSteps ||
+			pp.legacyRadialRays != canon.legacyRadialRays ||
+			pp.atmosphereDebug != canon.atmosphereDebug ||
 			pp.godRaysEnabled != canon.godRaysEnabled || pp.godRaysDensity != canon.godRaysDensity ||
 			pp.godRaysWeight != canon.godRaysWeight || pp.godRaysDecay != canon.godRaysDecay ||
 			pp.godRaysExposure != canon.godRaysExposure ||

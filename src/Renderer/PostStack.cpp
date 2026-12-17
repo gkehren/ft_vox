@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 #include <algorithm>
 
@@ -36,6 +37,10 @@ struct GodPC
 	glm::vec4 p0;
 	glm::vec4 p1;
 	glm::vec4 p2;
+};
+struct ShaftPC
+{
+	glm::vec4 budget; // x=steps, y=sunVisibility, z=exposure, w=unused
 };
 struct SsaoPC
 {
@@ -370,6 +375,15 @@ void PostStack::createLayoutsAndDescriptors()
 	check(vkCreatePipelineLayout(m_context->getDevice(), &pl, nullptr, &m_godLayout),
 		  "create god-ray pipeline layout");
 
+	if (m_sceneLayout && m_sceneSet)
+	{
+		VkDescriptorSetLayout shafts[] = {m_frameSetLayout, m_sceneLayout, m_godSetLayout};
+		pl.pSetLayouts = shafts;
+		pl.setLayoutCount = 3;
+		check(vkCreatePipelineLayout(m_context->getDevice(), &pl, nullptr, &m_shaftLayout),
+			  "create volumetric shaft layout");
+		pl.setLayoutCount = 1;
+	}
 	pl.pSetLayouts = &m_ssaoUpLayout;
 	check(vkCreatePipelineLayout(m_context->getDevice(), &pl, nullptr, &m_ssaoUpPipeLayout),
 		  "create SSAO-up pipeline layout");
@@ -396,6 +410,7 @@ void PostStack::destroyLayoutsAndDescriptors()
 		l = VK_NULL_HANDLE;
 	};
 	dl(m_postLayout1);
+	dl(m_shaftLayout);
 	dl(m_godLayout);
 	dl(m_ssaoLayout);
 	dl(m_ssaoUpPipeLayout);
@@ -439,6 +454,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	VkShaderModule fsVert = load("fullscreen.vert.spv");
 	VkShaderModule extractF = load("bloomExtract.frag.spv");
 	VkShaderModule blurF = load("bloomBlur.frag.spv");
+	VkShaderModule shafts = m_shaftLayout ? load("shafts.frag.spv") : VK_NULL_HANDLE;
 	VkShaderModule godF = load("godRays.frag.spv");
 	VkShaderModule ssaoF = load("ssao.frag.spv");
 	VkShaderModule ssaoUpF = load("ssaoUpsample.frag.spv");
@@ -516,8 +532,8 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	const VkFormat ssaoUpFmt = VK_FORMAT_R8_UNORM;	 // full-res final AO
 	// Shader modules are loaded before the creation block; every throw below
 	// (layout precondition or pipeline creation failure) must release them.
-	const std::array<VkShaderModule, 10> modules = {
-		{fsVert, extractF, blurF, godF, ssaoF, ssaoUpF, compF, fxaaF, downF, adaptF}};
+	const std::array<VkShaderModule, 11> modules = {
+		{fsVert, extractF, blurF, godF, shafts, ssaoF, ssaoUpF, compF, fxaaF, downF, adaptF}};
 	auto destroyModules = [&]() {
 		for (VkShaderModule m : modules)
 			destroyShaderModule(m_context->getDevice(), m);
@@ -545,6 +561,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 
 		makeFS(extractF, m_postLayout1, m_hdrFormat, m_extractPipe);
 		makeFS(blurF, m_postLayout1, m_hdrFormat, m_blurPipe);
+		if (shafts) makeFS(shafts, m_shaftLayout, m_hdrFormat, m_shaftPipe);
 		makeFS(godF, m_godLayout, m_hdrFormat, m_godRaysPipe);
 		makeFS(ssaoF, m_ssaoLayout, ssaoFmt, m_ssaoPipe);
 		makeFS(ssaoUpF, m_ssaoUpPipeLayout, ssaoUpFmt, m_ssaoUpPipe);
@@ -596,6 +613,7 @@ void PostStack::destroyPipelines()
 	};
 	d(m_extractPipe);
 	d(m_blurPipe);
+	d(m_shaftPipe);
 	d(m_godRaysPipe);
 	d(m_ssaoPipe);
 	d(m_ssaoUpPipe);
@@ -612,8 +630,12 @@ void PostStack::destroyPipelines()
 
 void PostStack::init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameSetLayout,
 					 VkFormat swapchainFormat, VkColorSpaceKHR swapchainColorSpace,
-					 uint32_t width, uint32_t height)
+					 uint32_t width, uint32_t height, VkDescriptorSetLayout sceneLayout, VkDescriptorSet sceneSet)
 {
+	m_sceneLayout = sceneLayout;
+	m_sceneSet = sceneSet;
+	if (!m_sceneLayout || !m_sceneSet)
+		std::cerr << "[PostStack] warning: initialized without scene descriptor set; shadow-aware shafts disabled\n";
 	m_context = &context;
 	m_frameSetLayout = frameSetLayout;
 	createSamplers();
@@ -732,8 +754,6 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						   float sunVisibility, float time, const glm::mat4 &projection,
 						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget)
 {
-	const auto beginRendering = beginR();
-	const auto endRendering = endR();
 	const uint32_t hw = std::max(1u, extent.width / 2);
 	const uint32_t hh = std::max(1u, extent.height / 2);
 	const VkExtent2D half{hw, hh};
@@ -830,19 +850,35 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 
 	// Depth-aware god rays — composite samples only when this pass actually ran
 	// (lighting::godRaysPassActive; never sample UNDEFINED/stale m_godRays at night).
-	const bool godRaysProduced = lighting::godRaysPassActive(settings.godRaysEnabled, sunVisibility);
+	const bool godRaysProduced = !settings.underwater && (settings.legacyRadialRays || m_shaftPipe) &&
+		lighting::godRaysPassActive(settings.godRaysEnabled, sunVisibility);
 	if (godRaysProduced)
 	{
 		vkbar::cmdTransitionColor(cmd, m_godRays.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		GodPC gpc{};
-		gpc.p0 = glm::vec4(sunScreen.x, sunScreen.y, settings.godRaysDensity, settings.godRaysWeight);
-		gpc.p1 = glm::vec4(settings.godRaysDecay, settings.godRaysExposure, sunVisibility, time);
-		gpc.p2 = glm::vec4(settings.godRaysDramaticBoost,
-						   settings.godRaysDynamicBoostEnabled ? 1.f : 0.f,
-						   settings.godRaysBoostPreview ? 1.f : 0.f,
-						   settings.godRaysDepthOcclusion ? 1.f : 0.f);
-		fsDraw(cmd, m_godRaysPipe, m_godLayout, m_setGodRays, m_godRays.view, half, &gpc, sizeof(gpc));
+		if (settings.legacyRadialRays)
+		{
+			GodPC gpc{};
+			gpc.p0 = glm::vec4(sunScreen.x, sunScreen.y, settings.godRaysDensity, settings.godRaysWeight);
+			gpc.p1 = glm::vec4(settings.godRaysDecay, settings.godRaysExposure, sunVisibility, time);
+			gpc.p2 = glm::vec4(settings.godRaysDramaticBoost,
+							   settings.godRaysDynamicBoostEnabled ? 1.f : 0.f,
+							   settings.godRaysBoostPreview ? 1.f : 0.f,
+							   settings.godRaysDepthOcclusion ? 1.f : 0.f);
+			fsDraw(cmd, m_godRaysPipe, m_godLayout, m_setGodRays, m_godRays.view, half, &gpc, sizeof(gpc));
+		}
+		else
+		{
+			// 2x2 Bayer sub-step dithering spans 4 phases across each 2x2
+			// half-res block (4/6/8 real samples per half-res pixel), keeping
+			// Cinematic comfortably within the 0.05 ms post floor.
+			const int steps = settings.qualityPreset == GraphicsQualityPreset::Cinematic ? 8 :
+				settings.qualityPreset == GraphicsQualityPreset::High ? 6 : 4;
+			ShaftPC spc{};
+			spc.budget = glm::vec4(float(steps), sunVisibility, settings.godRaysExposure, 0.f);
+			fsDraw(cmd, m_shaftPipe, m_shaftLayout, frameSet0, m_godRays.view, half,
+				   &spc, sizeof(spc), m_sceneSet, m_setGodRays);
+		}
 		vkbar::cmdTransitionColor(cmd, m_godRays.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -893,7 +929,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	cpc.p4 = glm::vec4(settings.filmGrain, settings.vignette,
 					   ((m_swapchainRequiresSrgbEncode && !linearUiTarget) || aaEnabled) ? 1.0f : 0.0f,
 					   static_cast<float>(ssaoDebugView));
-	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, 0.f, 0.f, 0.f);
+	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
 	// Camera-underwater medium transport (issue #144): local surface height
 	// for the submersion blend, and the caustic quality tier from the preset
 	// (Low off / Medium simple / High normal-gated / Cinematic finer).
@@ -1034,7 +1070,7 @@ void PostStack::writeExposureDescriptors()
 
 void PostStack::fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout,
 					   VkDescriptorSet set, VkImageView outView, VkExtent2D outExt,
-					   const void *pc, uint32_t pcSize, VkDescriptorSet set1)
+					   const void *pc, uint32_t pcSize, VkDescriptorSet set1, VkDescriptorSet set2)
 {
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
@@ -1058,17 +1094,9 @@ void PostStack::fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout la
 	vkCmdSetViewport(cmd, 0, 1, &vport);
 	vkCmdSetScissor(cmd, 0, 1, &sc);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-	if (set1 != VK_NULL_HANDLE)
-	{
-		// Composite (set 0 = FrameUBO for the underwater transport, set 1 =
-		// composite sources — issue #144).
-		VkDescriptorSet sets[2] = {set, set1};
-		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
-	}
-	else
-	{
-		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-	}
+	const VkDescriptorSet sets[] = {set, set1, set2};
+	const uint32_t count = set2 ? 3u : set1 ? 2u : 1u;
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, count, sets, 0, nullptr);
 	if (pc && pcSize)
 		vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pcSize, pc);
 	VkDeviceSize off = 0;

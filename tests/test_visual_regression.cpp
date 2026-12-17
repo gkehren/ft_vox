@@ -24,6 +24,7 @@
 #include "VisualImage.hpp"
 
 #include "Chunk/TerrainGenerator.hpp"
+#include "Renderer/BiomeFog.hpp"
 #include "Renderer/ScreenSpace.hpp"
 #include "Renderer/ResourcePackReader.hpp"
 #include "World/WorldCollisionView.hpp"
@@ -3031,6 +3032,7 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
 		harness.shader().dayTime = sunset->dayTime;
 		deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
 		sunset->spot(run);
+		harness.post().legacyRadialRays = true; // #158 radial comparison only
 		// Elevated open-sky vantage replacing the forest-floored golden
 		// viewpoint: from y=200 the sky around the sun is unoccluded in the
 		// god-ray source MRT, and pitching down 16 deg pushes the low sunset
@@ -3179,6 +3181,186 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
         need(awayOn.valid() && awayOff.valid(), errors, "away-gating: invalid render");
         need(awayOn.pixels == awayOff.pixels, errors,
              "away-gating: rays produced for an off-frame sun (visibility gating regression)");
+
+        // Production shafts use the shadow map even when the solar disk leaves
+        // the frame. Sweep the right boundary with a fixed, elevated observer.
+        // Synthetic operating point: fogDensity = 2.0 (~33x derived) isolates
+        // shaft contribution in the 4x diagnostic view; fxaaEnabled is restored
+        // after the probe.
+        const bool savedFxaa = harness.post().fxaaEnabled;
+        harness.post().legacyRadialRays = false;
+        harness.post().atmosphereDebug = 2;
+        harness.post().fxaaEnabled = false;
+        harness.shader().dayTime = 0.32f;
+        deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
+        harness.shader().fogDensity = 2.f;
+        const glm::vec3 sun = harness.shader().sunDirection;
+        const auto dir = outDir / "shaft_sweep";
+        fs::create_directories(dir);
+        bool crossed = false;
+        double previous = 0.0;
+        for (int step = 0; step <= 16; ++step)
+        {
+            harness.camera().setYawPitch(glm::degrees(std::atan2(sun.z, sun.x)) + 42.f + step * 2.f, 0.f);
+            const glm::vec4 clip = projection * harness.camera().getViewMatrix() * glm::vec4(sun, 0.f);
+            const bool outside = std::abs(clip.x) > clip.w;
+            const auto frame = harness.renderFrame(kTime, {});
+            need(frame.valid() && !harness.lastNonFiniteSamples(), errors, "invalid shaft sweep frame");
+            if (!frame.valid()) break;
+            double energy = 0.0;
+            for (size_t i = 0; i < frame.pixels.size(); i += 4) energy += frame.pixels[i];
+            need(energy > 0.0, errors, "outdoor shafts vanished during rotation");
+            if (previous > 0.0 && outside && !crossed)
+            {
+                need(energy > previous * 0.65 && energy < previous * 1.35, errors,
+                     "shaft energy jumped at viewport boundary");
+                crossed = true;
+            }
+            if (step == 0) need(!outside, errors, "shaft sweep must begin inside frame");
+            previous = energy;
+            need(visual::writePng((dir / (std::to_string(step) + ".png")).string(), frame),
+                 errors, "save shaft sweep");
+        }
+        need(crossed, errors, "shaft sweep never crossed viewport boundary");
+
+        // A floating roof lies above the horizontal measurement ray. It
+        // changes CSM visibility along that ray without shortening its depth
+        // or covering the observer. Compare a small central patch.
+        const glm::ivec3 eye(glm::floor(harness.camera().getPosition()));
+        harness.camera().setYawPitch(-25.f, 0.f);
+        const auto centerEnergy = [&](const char *name) {
+            const auto frame = harness.renderFrame(kTime, {});
+            need(frame.valid() && !harness.lastNonFiniteSamples(), errors, "invalid volume probe");
+            if (!frame.valid()) return 0;
+            need(visual::writePng((dir / name).string(), frame), errors, "save volume probe");
+            int sum = 0;
+            for (int y = -4; y <= 4; ++y)
+                for (int x = -4; x <= 4; ++x)
+                    sum += frame.pixels[4 * ((frame.height / 2 + y) * frame.width + frame.width / 2 + x)];
+            return sum;
+        };
+        const int clear = centerEnergy("open.png");
+        for (int x = 16; x <= 68; ++x)
+            for (int z = -24; z <= 8; ++z)
+                harness.chunks().placeVoxel(glm::vec3(eye + glm::ivec3(x, 10, z)), STONE);
+        harness.remeshEditedChunks();
+        const int shaded = centerEnergy("shaded.png");
+        std::cout << "[shafts] open/shaded center energy " << clear << "/" << shaded << std::endl;
+        need(clear > 0 && shaded < clear * 0.9, errors, "overhead caster must attenuate shaft energy");
+
+        // Translation stability check (P2-3): small camera translations under
+        // the overhead caster must not cause frame-to-frame shaft flicker.
+        {
+            const glm::vec3 basePos = harness.camera().getPosition();
+            double prevEnergy = 0.0;
+            double maxRelDelta = 0.0;
+            for (int step = 0; step < 5; ++step)
+            {
+                harness.camera().setPosition(basePos + glm::vec3(0.f, 0.f, step * 0.25f));
+                const auto f = harness.renderFrame(kTime, {});
+                need(f.valid() && !harness.lastNonFiniteSamples(), errors, "invalid stability frame");
+                if (!f.valid()) break;
+                double e = 0.0;
+                for (size_t i = 0; i < f.pixels.size(); i += 4) e += f.pixels[i];
+                if (step > 0 && prevEnergy > 0.0)
+                    maxRelDelta = std::max(maxRelDelta, std::abs(e - prevEnergy) / prevEnergy);
+                prevEnergy = e;
+            }
+            harness.camera().setPosition(basePos);
+            std::cout << "[shafts] translation stability maxRelDelta=" << maxRelDelta << std::endl;
+            need(maxRelDelta < 0.08, errors, "shaft energy flickered under camera translation");
+        }
+
+        harness.post().underwater = true;
+        need(centerEnergy("submerged.png") == 0, errors, "water camera must suppress shafts");
+        harness.post().underwater = false;
+        harness.post().atmosphereDebug = 0;
+        harness.post().fxaaEnabled = savedFxaa;
+
+        // Regional contrast & biome/chunk-boundary continuity check (P2-C):
+        // Exercises the full live path: WorldChunk::biomeTypes ->
+        // RenderWorldBridge::sampleEnvironment -> atmosphere::applyEnvironment
+        // -> FrameUBO -> GPU composite/sky.
+        {
+            const glm::vec3 savedPos = harness.camera().getPosition();
+            harness.camera().setYawPitch(120.f, -8.f);
+            harness.shader().dayTime = 0.5f;
+            harness.shader().automaticAtmosphere = true;
+            deriveSceneAtmosphere(harness.shader(), harness.renderSettings().maxRenderDistance);
+
+            auto bandRB = [](const RgbaImage &img) {
+                double sumR = 0.0, sumB = 0.0;
+                const uint32_t y0 = img.height / 3u;
+                const uint32_t y1 = (img.height * 2u) / 3u;
+                const double count = double(std::max<uint32_t>(1u, (y1 - y0) * img.width));
+                for (uint32_t y = y0; y < y1; ++y)
+                    for (uint32_t x = 0; x < img.width; ++x)
+                    {
+                        const size_t idx = 4 * (size_t(y) * img.width + x);
+                        sumR += img.pixels[idx + 0];
+                        sumB += img.pixels[idx + 2];
+                    }
+                return (sumR - sumB) / count;
+            };
+
+            const auto chunks = harness.chunks().activeChunksSnapshot();
+            std::vector<std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE>> savedBiomes;
+            savedBiomes.reserve(chunks.size());
+            for (Chunk *c : chunks)
+                savedBiomes.push_back(c->worldChunk()->biomeTypes);
+
+            for (Chunk *c : chunks)
+                c->worldChunk()->biomeTypes.fill(BIOME_GLACIER);
+            const auto coldFrame = harness.renderFrame(kTime, {});
+
+            for (Chunk *c : chunks)
+                c->worldChunk()->biomeTypes.fill(BIOME_DESERT);
+            const auto warmFrame = harness.renderFrame(kTime, {});
+
+            need(coldFrame.valid() && warmFrame.valid() && !harness.lastNonFiniteSamples(),
+                 errors, "invalid regional contrast frame");
+            if (coldFrame.valid() && warmFrame.valid())
+            {
+                const double coldRB = bandRB(coldFrame);
+                const double warmRB = bandRB(warmFrame);
+                std::cout << "[atmosphere] regional horizon R-B glacier=" << coldRB
+                          << " desert=" << warmRB << std::endl;
+                need(warmRB > coldRB + 8.0, errors,
+                     "regional atmosphere must distinguish cold and warm horizons");
+            }
+
+            // Paint a sharp glacier/desert biome split along a chunk boundary
+            // and step the camera across it: the spatial environment kernel
+            // must produce a smooth, seam-free frame-to-frame transition.
+            const float seamX = float(int(std::floor(savedPos.x / 16.f)) * 16);
+            for (Chunk *c : chunks)
+                c->worldChunk()->biomeTypes.fill(
+                    c->getPosition().x < seamX ? BIOME_GLACIER : BIOME_DESERT);
+            RgbaImage prevFrame;
+            double maxStepDiff = 0.0;
+            for (int s = -2; s <= 2; ++s)
+            {
+                const glm::vec3 p(seamX + s * 0.5f, savedPos.y, savedPos.z);
+                harness.camera().setPosition(p);
+                const auto f = harness.renderFrame(kTime, {});
+                need(f.valid() && !harness.lastNonFiniteSamples(), errors, "invalid seam continuity frame");
+                if (f.valid() && prevFrame.valid() && f.pixels.size() == prevFrame.pixels.size())
+                {
+                    double diff = 0.0;
+                    const size_t n = f.pixels.size() / 4;
+                    for (size_t i = 0; i < n; ++i)
+                        for (int ch = 0; ch < 3; ++ch)
+                            diff += std::abs(int(f.pixels[i * 4 + ch]) - int(prevFrame.pixels[i * 4 + ch]));
+                    maxStepDiff = std::max(maxStepDiff, diff / double(n * 3));
+                }
+                prevFrame = f;
+            }
+            for (size_t i = 0; i < chunks.size(); ++i)
+                chunks[i]->worldChunk()->biomeTypes = savedBiomes[i];
+            harness.camera().setPosition(savedPos);
+            std::cout << "[atmosphere] biome/chunk-boundary continuity maxStepDiff=" << maxStepDiff << "/255" << std::endl;
+            need(maxStepDiff < 6.0, errors, "fog discontinuity detected across biome/chunk boundary");
+        }
     }
     catch (const std::exception &e)
     {

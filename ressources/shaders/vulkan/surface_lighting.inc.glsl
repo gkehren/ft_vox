@@ -1,6 +1,5 @@
 #include "csm.inc.glsl"
 #include "colorspace.inc.glsl"
-#include "atmosphere_fog.inc.glsl"
 #include "surface_ambient.inc.glsl"
 #include "surface_tags.inc.glsl"
 
@@ -51,8 +50,8 @@ vec3 nightAdapt(vec3 radiance)
 void composeSurface(vec3 position, float sky, vec3 indirect, vec3 other, float vertexVisibility, float tag,
                     out vec4 hdr, out vec4 aoDiffuse)
 {
-    AtmosphereFog fog = evaluateAtmosphereFog(position, smoothstep(0.05, 0.45, sky));
+    // Keep camera air out of the history sampled by water.
     vec3 visibleDiffuse = indirect * vertexVisibility;
-    hdr = vec4(applyAtmosphereFog(visibleDiffuse + other, fog), tag);
-    aoDiffuse = vec4(airTransmittedContribution(visibleDiffuse, fog), vertexVisibility);
+    hdr = vec4(visibleDiffuse + other, packSurface(tag, smoothstep(0.05, 0.45, sky)));
+    aoDiffuse = vec4(visibleDiffuse, vertexVisibility);
 }

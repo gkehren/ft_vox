@@ -27,13 +27,14 @@ visibility on sky and ground diffuse. Local bounce retains its vertex mask.
 Specular, transmission, direct light, self-emission and air in-scatter are
 outside both masks.
 
-The opaque pass stores air-transmitted, already vertex-occluded diffuse RGB and
+The opaque pass stores vertex-occluded, pre-air diffuse RGB and
 vertex visibility in one linear RGBA16F attachment. Composite reads the pixel
-and subtracts only the extra diffuse occlusion. Translucent overlays preserve
+and subtracts only the extra diffuse occlusion before camera air. Translucent overlays preserve
 the visibility lane and attenuate underlying diffuse RGB by their coverage.
 Opaque developer avatars replace underlying diffuse with zero.
 
-Scene HDR alpha carries exact fp16 integer tags. Code 0 is clear, sky or
+Since [Phase E](rendering-atmosphere.md), scene HDR alpha carries a tag in
+its integer part and quantized sky reach in its fractional part. Code 0 is clear, sky or
 composited water, 1 is ordinary opaque surface, and 2 is lava. Cutout coverage
 still uses source texture alpha. Source-over overlays preserve destination scene
 alpha, and water refraction and underwater composite choose optical behavior

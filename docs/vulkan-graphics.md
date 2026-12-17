@@ -207,16 +207,14 @@ Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light
 - Refraction uses unfiltered reconstructed depth and validates all four texels in the bilinear color footprint. It rejects foreground samples and depth jumps, backs off distortion up to four times, and falls back to an exact color texel at the original pixel. Clear depth, the underside and zero displacement bypass filtered refraction. Distortion fades at shores and screen edges.
 - Medium and above receive the shared CSM policy on top faces. Visibility modulates direct scatter and sun/moon glitter; the refracted opaque color and ambient scatter remain independent of that multiplier.
 
-#### Shared aerial perspective (`atmosphere_fog.inc.glsl`, issue #159)
+#### Shared aerial perspective (#354)
 
-In automatic mode, `RenderWorldBridge::sampleFogClimate` blends resident biome columns on an 8-block grid within 24 blocks of the camera. Weights taper smoothly to zero at the edge. Missing data and remote worlds without replicated biomes use the plains climate when no local climate is available.
+[Regional atmosphere](rendering-atmosphere.md) defines the published environment,
+integrated layer, surface packing and air/water order. Composite applies air
+after SSAO to tagged opaque terrain and entities. Water reads pre-air history
+and applies the same air model after optics. A submerged observer uses only
+the underwater composite.
 
-`BiomeFog.hpp` applies warmth and moisture once to the freshly derived view-distance envelope each frame. Humid dawns shorten visibility, cold climates shift twilight toward violet and dry regions keep a longer sight line. The sky and water share this horizon palette. With `fogColor.w` set, the shader adds directional scattering toward the sun to the CPU palette. Manual mode retains the original haze calculation mirrored by `atmosphereHazeColor`.
-
-- **One air-medium contract** for every world-space surface: terrain, water and dynamic entities all evaluate `evaluateAtmosphereFog` + `applyAtmosphereFog` from the shared include. At an equal world position the fog amount, haze color and aerial composition are identical regardless of the calling shader — far water, far shoreline and a far mob converge toward the same horizon atmosphere.
-- **Model** (previously duplicated by `terrain.frag`/`mob.frag`, approximated by `water.frag`): linear `smoothstep` fog over `fogParams.xy`, exponential density fog with height falloff toward `lightingParams.z` (`fogBaseY`), capped at `kAtmosphereFogAmountCap` (0.45, `Lighting.hpp`), gated by the maximum of surface skylight reach and eye skylight reach (`waterSurfaceParams.z`) faded in over 4–48 blocks. An outdoor observer sees haze in front of distant dark cave walls. Sealed caves have zero reach at both ends. The model uses these two samples as an approximation of the air path. It blends a day/sunset/night aerial haze color with `frame.fogColor`. Composition desaturates the lit surface toward its own luminance and lifts it toward the haze while retaining bounded surface chroma.
-- **Medium responsibilities stay separate**: the Beer–Lambert water column (`water_optics.inc.glsl`) is the *water* medium and is untouched by the air term; the camera-underwater composite (issue #144) remains the sole authority for a submerged camera. The contract **self-gates to zero when the camera is submerged**: `evaluateAtmosphereFog` weights the amount by `1 - frame.lightingParams.w` (the camera-underwater flag packed by `WorldRenderer` from the Engine's voxel-medium sample at the eye), so every caller — terrain, water, entities, and any future surface shader — loses the outdoor air term underwater without needing to remember the rule. The `underside` early-out in `water.frag` is then a pure optimization. `lightingParams.w` is currently boolean; promoting it to a 0→1 submersion blend consistent with the composite's underwater strength would smooth the surface crossing (follow-up).
-- **C++ mirrors** (`Lighting.hpp`: `atmosphereFogAmount`, `atmosphereHazeColor`, `applyAerialPerspective`, `ungatedAtmosphereFogAmount`, constants `kAtmosphereFog*`/`kAtmosphereDesatMin`) are exact numeric mirrors of the GLSL on the shader's validated input domain (no extra clamps); `test_render_helpers` asserts monotonicity, height-falloff direction, skylight gating, the submerged-camera zero-gate, the haze palette + composition blend constants, and that all three fragment shaders consume the shared contract with no private fog model (drift guard).
 - Low/Medium use sky-only reflection; all tiers use depth-safe refraction. Quality is carried in the std140 `waterQuality` vector (steps, range, thickness, shadow enable); the surface model in `waterSurfaceParams` (roughness, debug view: 0 off / 1 wave normal / 2 optical path / 3 Fresnel / 4 SSR confidence — also exposed in the Graphics > Water panel and via `FT_VOX_WATER_DEBUG` in the audit). No additional images or vertex-format changes. See [issue #139 measurements](benchmarks/issue139-water/README.md).
 
 ### SkyPass (`Renderer/SkyPass.*`)
@@ -235,13 +233,18 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 | AO bilateral upsample (full-res R8) | `ssaoUpsample.frag` | Skip; composite samples **1×1 white** AO |
 | Exposure metering (auto, issue #140) | `luminance_downsample.frag`, `exposure_adapt.frag` | Skip all metering passes; composite uses the exact manual exposure |
 | Bloom extract + blur | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
-| God rays | `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
+| Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`R8G8B8A8_UNORM`) when it is on |
 | Spatial AA (issue #143) | `fxaa.frag` | Skip; composite renders straight to the swapchain (no LDR intermediate) |
 
 True **1×1 defaults** live on `PostStack` (`m_defaultBlack`, `m_defaultWhiteR8`). Selection is pure helper logic in `PostDefaults.hpp` (`postCompositeSources`) so composite never samples half-res targets that were not written this frame.
 
-#### God rays — sun projection convention (issue #158)
+#### Shaft lighting (#354) and legacy comparison (#158)
+
+Production uses scene depth and the CSM array in a half-resolution midpoint
+integration. The following projection convention applies exclusively to the
+developer radial comparison, which replaces that integration when selected.
+
 
 `WorldRenderer::recordSceneAndPost` projects the sun (`camPos + sunDir·500`)
 through the frame view/projection and converts the NDC result with
@@ -585,7 +588,7 @@ At CMake build time, `cmake/GenerateFrameUboGlsl.cmake` parses that header and w
 
 World shaders `#include "frame_ubo.inc.glsl"` (glslc `-I` includes the generated build directory; the source tree is never written by a build). Fields include view/projection, three cascade matrices, fog/light/visual params, sun/moon dirs, sky day factors, cascade splits, moon ambient, lighting params (block/emissive/fogY/underwater), and water params. The post **composite** also binds this set (set 0) for the camera-underwater medium transport (view/projection, camera position, sun/moon directions, day/sunset/night factors); the local water-surface Y used by the submersion blend travels via composite push constant `p6`, not the UBO.
 
-**Lane semantics (issue #161 audit):** every lane must have a production consumer or be commented `reserved` in `FrameUBO.hpp` (the generated GLSL inherits those comments). `lightParams.z` and `visualParams.z` are reserved — the former held the removed no-op "Light levels" slider, the latter a duplicate `colorBoost` copy no shader read. The material-grade knobs (`lightParams.w` colorBoost, `visualParams.x/y` saturation/contrast) are consumed **only** by the terrain and mob lit-material shaders (water and the full-frame post grade are separate — `PostProcessSettings::postSaturation`/`postContrast`); `visualParams.w` is the terrain shadow-debug selector.
+**Lane semantics (issue #161 audit):** every lane must have a production consumer or be commented `reserved` in `FrameUBO.hpp` (the generated GLSL inherits those comments). `lightParams.z` carries the atmospheric horizon distance and `visualParams.z` selects material diagnostics. The material-grade knobs (`lightParams.w` colorBoost, `visualParams.x/y` saturation/contrast) are consumed **only** by the terrain and mob lit-material shaders (water and the full-frame post grade are separate — `PostProcessSettings::postSaturation`/`postContrast`); `visualParams.w` is the terrain shadow-debug selector.
 
 CPU fill: `WorldRenderer::updateFrameUBO` from `Camera`, `ShaderParameters`, cascade far (`RenderSettings::shadowCascadeFar`), underwater flag (camera voxel sample; the local water-surface scan feeds the composite push constant instead).
 
@@ -694,7 +697,7 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 |------|-------|---------|
 | `frame_ubo.inc.glsl` | include | Generated FrameUBO block |
 | `water_optics.inc.glsl` | include | Shared water optical constants (`WATER_SIGMA`, `WATER_SCATTER_COLOR`) + value-noise caustics helper — `water.frag.glsl` + `composite.frag.glsl` |
-| `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `terrain.frag.glsl` + `water.frag.glsl` + `mob.frag.glsl` |
+| `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `composite.frag.glsl` + `water.frag.glsl` |
 | `terrain.vert.glsl` / `terrain.frag.glsl` | VS/FS | OpaquePass |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
@@ -708,7 +711,8 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 | `luminance_downsample.frag.glsl` | FS | PostStack (auto-exposure log-luminance metering chain) |
 | `exposure_adapt.frag.glsl` | FS | PostStack (auto-exposure adaptation; writes the per-frame state SSBO) |
 | `bloomExtract.frag.glsl` / `bloomBlur.frag.glsl` | FS | PostStack |
-| `godRays.frag.glsl` | FS | PostStack |
+| `shafts.frag.glsl` | FS | Shadowed half-resolution air scattering |
+| `godRays.frag.glsl` | FS | Legacy radial comparison |
 | `composite.frag.glsl` | FS | PostStack (tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2 + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
 | `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `R8G8B8A8_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
 | `smoke.vert.glsl` / `smoke.frag.glsl` | VS/FS | Particle / smoke path if enabled |

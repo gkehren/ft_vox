@@ -61,6 +61,23 @@ ivec2 csmCascadeGridOffset(int c)
     return ivec2(frame.cascadeGridOffsets2.xy);
 }
 
+// Single hardware-PCF shadow comparison for volumetric air samples (no surface
+// normal or slope bias; shares projection and out-of-frustum bounds policy
+// with csmSampleCascadeLit).
+float csmSamplePointLit(vec3 worldPos, float viewDepth)
+{
+    int cascade = viewDepth < frame.cascadeSplits.x ? 0
+                : (viewDepth < frame.cascadeSplits.y ? 1 : 2);
+    vec4 fragPosLS = csmCascadeMatrix(cascade) * vec4(worldPos, 1.0);
+    vec3 projCoords = fragPosLS.xyz / max(fragPosLS.w, 1e-6);
+    projCoords.xy = projCoords.xy * 0.5 + 0.5;
+    if (projCoords.z < 0.0 || projCoords.z > 1.0 ||
+        projCoords.x < 0.0 || projCoords.x > 1.0 ||
+        projCoords.y < 0.0 || projCoords.y > 1.0)
+        return 1.0;
+    return texture(shadowMap, vec4(projCoords.xy, float(cascade), projCoords.z));
+}
+
 // LIT fraction (0.0 = fully shadowed, 1.0 = fully lit) for one cascade.
 float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade)
 {

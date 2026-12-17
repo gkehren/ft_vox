@@ -17,7 +17,7 @@ struct FrameUBO
 	glm::vec4 lightDirection;
 	glm::vec4 fogColor; // linear haze RGB, w = automatic biome atmosphere
 	glm::vec4 fogParams;	 // start, end, density, heightFalloff
-	glm::vec4 lightParams;	 // ambient, diffuse, reserved (was dead "lightLevels", issue #161), colorBoost
+	glm::vec4 lightParams;	 // ambient, diffuse, air horizon range, colorBoost
 	glm::vec4 visualParams;	 // material saturation, contrast, materialDebug, shadowDebug
 	glm::vec4 sunDir;
 	glm::vec4 moonDir;

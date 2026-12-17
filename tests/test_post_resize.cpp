@@ -144,6 +144,101 @@ void destroyFrameSet(VkContext &context, FrameSet &fs)
 	fs = {};
 }
 
+/// Stand-in scene descriptor set (set 1, binding 1 = 1x1x3 shadow array
+/// comparison sampler) so PostResizeFormats also exercises m_shaftPipe
+/// creation, recording and resize recreation.
+struct SceneSet
+{
+	VkDescriptorSetLayout layout{VK_NULL_HANDLE};
+	VkDescriptorPool pool{VK_NULL_HANDLE};
+	VkDescriptorSet set{VK_NULL_HANDLE};
+	VkSampler shadowSampler{VK_NULL_HANDLE};
+	AllocatedImage shadowArray{};
+};
+
+SceneSet createSceneSet(VkContext &context, ImmediateCommands &imm)
+{
+	SceneSet ss{};
+	VkDevice device = context.getDevice();
+
+	ss.shadowArray = createImage2DArray(
+		context.getAllocator(), device, 1, 1, 3, VK_FORMAT_D32_SFLOAT,
+		VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, VK_IMAGE_ASPECT_DEPTH_BIT);
+
+	imm.submitAndWait([&](VkCommandBuffer cmd) {
+		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+		b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = ss.shadowArray.image;
+		b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 3};
+		b.srcAccessMask = 0;
+		b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+							 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+	});
+
+	VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+	si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+	si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+	si.compareEnable = VK_TRUE;
+	si.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+	if (vkCreateSampler(device, &si, nullptr, &ss.shadowSampler) != VK_SUCCESS)
+		throw std::runtime_error("test shadow sampler failed");
+
+	VkDescriptorSetLayoutBinding b{};
+	b.binding = 1;
+	b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	b.descriptorCount = 1;
+	b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+	lci.bindingCount = 1;
+	lci.pBindings = &b;
+	if (vkCreateDescriptorSetLayout(device, &lci, nullptr, &ss.layout) != VK_SUCCESS)
+		throw std::runtime_error("test scene layout failed");
+
+	VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+	VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+	pci.maxSets = 1;
+	pci.poolSizeCount = 1;
+	pci.pPoolSizes = &ps;
+	if (vkCreateDescriptorPool(device, &pci, nullptr, &ss.pool) != VK_SUCCESS)
+		throw std::runtime_error("test scene pool failed");
+
+	VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+	ai.descriptorPool = ss.pool;
+	ai.descriptorSetCount = 1;
+	ai.pSetLayouts = &ss.layout;
+	if (vkAllocateDescriptorSets(device, &ai, &ss.set) != VK_SUCCESS)
+		throw std::runtime_error("test scene set failed");
+
+	VkDescriptorImageInfo di{ss.shadowSampler, ss.shadowArray.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+	VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+	w.dstSet = ss.set;
+	w.dstBinding = 1;
+	w.descriptorCount = 1;
+	w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	w.pImageInfo = &di;
+	vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+	return ss;
+}
+
+void destroySceneSet(VkContext &context, SceneSet &ss)
+{
+	if (ss.shadowArray.image)
+		destroyImage(context.getAllocator(), context.getDevice(), ss.shadowArray);
+	if (ss.shadowSampler)
+		vkDestroySampler(context.getDevice(), ss.shadowSampler, nullptr);
+	if (ss.pool)
+		vkDestroyDescriptorPool(context.getDevice(), ss.pool, nullptr);
+	if (ss.layout)
+		vkDestroyDescriptorSetLayout(context.getDevice(), ss.layout, nullptr);
+	ss = {};
+}
+
 /// Surface {format, color space} pairs the SDR post pipeline supports
 /// (strict allowlist, Renderer/ColorSpace.hpp).
 std::vector<VkSurfaceFormatKHR> supportedOutputPairs(VkContext &context)
@@ -212,6 +307,7 @@ int main()
 	ImmediateCommands imm;
 	PostStack post;
 	FrameSet frameSet{};
+	SceneSet sceneSet{};
 	AllocatedImage imgA{}, imgB{}, imgBig{};
 	AllocatedBuffer readback{};
 
@@ -225,6 +321,7 @@ int main()
 					destroyImage(context.getAllocator(), context.getDevice(), *img);
 			if (readback.buffer)
 				destroyBuffer(context.getAllocator(), readback);
+			destroySceneSet(context, sceneSet);
 			destroyFrameSet(context, frameSet);
 			imm.shutdown();
 			deviceUp = false;
@@ -317,8 +414,9 @@ int main()
 		std::cout << "Pairs: A=" << pairA.format << "/" << pairA.colorSpace
 				  << " B=" << pairB.format << "/" << pairB.colorSpace << "\n";
 
-		// --- Stand-ins: frame set + format-matched offscreen outputs -------
+		// --- Stand-ins: frame + scene sets + format-matched offscreen outputs -
 		frameSet = createFrameSet(context);
+		sceneSet = createSceneSet(context, imm);
 		auto makeOutput = [&](uint32_t w, uint32_t h, VkFormat fmt) {
 			return createImage2D(context.getAllocator(), context.getDevice(), w, h, fmt,
 								 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -331,8 +429,9 @@ int main()
 								VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
 									VMA_ALLOCATION_CREATE_MAPPED_BIT);
 
-		// --- PostStack on pair A, full post frames --------------------------
-		post.init(context, imm, frameSet.layout, pairA.format, pairA.colorSpace, kW, kH);
+		// --- PostStack on pair A, full post frames (including shafts) -------
+		post.init(context, imm, frameSet.layout, pairA.format, pairA.colorSpace, kW, kH,
+				  sceneSet.layout, sceneSet.set);
 
 		// Every recorded output state must match the requested pair; returns
 		// false so callers can treat a mismatch as fatal for the sequence.

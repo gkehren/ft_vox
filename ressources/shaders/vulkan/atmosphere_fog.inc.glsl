@@ -1,28 +1,42 @@
 #ifndef FT_VOX_ATMOSPHERE_FOG_INC
 #define FT_VOX_ATMOSPHERE_FOG_INC
+#include "sky_radiance.inc.glsl"
 
-// Shared camera-to-surface aerial perspective / air-fog contract (issue #159).
+// Shared camera-to-surface aerial perspective / air-fog contract (issue #159, #354).
 //
 // One documented source for the AIR medium between the camera and any
-// world-space surface: terrain (terrain.frag.glsl), water (water.frag.glsl)
-// and dynamic entities (mob.frag.glsl). Material responsibilities stay
-// separate — terrain material lighting, the Beer-Lambert water column
-// (water_optics.inc.glsl) and entity local-light sampling are NOT part of
-// this contract; only the camera-to-surface air term is shared here.
+// world-space surface: composite.frag.glsl (tagged opaque surfaces — terrain,
+// mobs and dropped items, which write untransported radiance) and
+// water.frag.glsl (water interface, after sampling pre-air scene history).
+// Material responsibilities stay separate — terrain material lighting, the
+// Beer-Lambert water column (water_optics.inc.glsl) and entity local-light
+// sampling are NOT part of this contract; only the camera-to-surface air term
+// is shared here.
 //
-// The model: linear smoothstep fog from frame.fogParams.xy, exponential
-// density fog with height falloff toward frame.lightingParams.z (fogBaseY),
-// capped at kAtmosphereFogCap, gated by skylight at both ends (sealed caves get no
-// outdoor haze), and a day/sunset/night aerial haze color blended with
-// frame.fogColor. Surface composition (desaturate + lift toward the haze) is
-// shared too, so terrain, water and entities at the same world position
-// converge toward the same atmosphere.
+// The model:
+// - Exponential density fog integrated analytically across the height layer
+//   above frame.lightingParams.z (fogBaseY) with falloff frame.fogParams.w,
+//   plus a linear smoothstep term over frame.fogParams.xy.
+// - Manual mode (frame.fogColor.w <= 0.5): linearFog carries full weight (1.0)
+//   so fogEnd reaches full fog, while the residency fade `edge` still dissolves
+//   chunks over 65..95% of frame.lightParams.z (streaming range) so manual
+//   settings cannot expose a hard terrain cutoff. Haze color blends
+//   frame.fogColor.rgb with the day/sunset/night aerial sky.
+// - Automatic mode (frame.fogColor.w > 0.5): regional haze blends densityFog
+//   with 0.42 * linearFog so short regional ranges preserve distant silhouettes;
+//   the same residency fade `edge` dissolves geometry into the horizon. Haze
+//   color uses the CPU-resolved frame.fogColor.rgb plus a solar
+//   forward-scattering aureole, blending toward analyticSkyRadiance (floored
+//   by nightAerial * nightFactor so midnight never swallows distant geometry)
+//   only where edge > 0.
+// - Amount is clamped to kAtmosphereFogCap (1.0, full extinction at the
+//   horizon) and gated by the stronger of surface skylight and eye skylight
+//   faded in over 4..48 blocks (sealed caves get no outdoor haze).
 //
 // The camera-underwater composite (composite.frag.glsl) remains the sole
-// authority for the medium seen by a submerged camera: the contract
-// self-gates to zero via frame.lightingParams.w when the camera is
-// submerged, for every caller — no surface shader can layer this air term on
-// top of the water medium.
+// authority for the medium seen by a submerged perspective camera: the contract
+// self-gates to zero via frame.lightingParams.w (1.0 when submerged in
+// perspective view; orthographic overview early-outs on projection[3][3] == 1).
 //
 // Requires frame_ubo.inc.glsl to be included first. Keep in sync with
 // src/Renderer/Lighting.hpp (kAtmosphereFog* constants and
@@ -31,7 +45,7 @@
 // test_render_helpers.cpp.
 
 // Cap must match lighting::kAtmosphereFogAmountCap
-const float kAtmosphereFogCap = 0.45;
+const float kAtmosphereFogCap = 1.0;
 // Density scale of the exponential height term — matches
 // lighting::kAtmosphereFogDensityScale
 const float kAtmosphereFogDensityScale = 0.0009;
@@ -73,8 +87,17 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     float fogBaseY = frame.lightingParams.z;
     float dist = length(worldPos - frame.viewPos.xyz);
     float linearFog = smoothstep(fogStart, max(fogStart + 1.0, fogEnd), dist);
-    float avgY = 0.5 * (worldPos.y + frame.viewPos.y);
-    float heightTerm = exp(-heightFalloff * max(0.0, avgY - fogBaseY));
+    // Integrate exp(-k * max(y-base,0)) along the segment, splitting
+    // where it crosses the layer. The horizontal limit avoids cancellation.
+    float low = min(worldPos.y, frame.viewPos.y) - fogBaseY;
+    float high = max(worldPos.y, frame.viewPos.y) - fogBaseY;
+    float span = high - low;
+    float above = max(high, 0.0) - max(low, 0.0);
+    float k = max(heightFalloff, 0.0);
+    float x = k * above;
+    float mean = exp(-k * max(low, 0.0)) *
+        (x < 0.001 ? 1.0 - 0.5 * x : (1.0 - exp(-x)) / x);
+    float heightTerm = mix(1.0, mean, span > 0.0 ? above / span : 1.0);
     float densityFog = 1.0 - exp(-max(0.0, dist - fogStart * 0.25) * fogDensity *
                                  kAtmosphereFogDensityScale * heightTerm);
     float airMediumWeight = 1.0 - clamp(frame.lightingParams.w, 0.0, 1.0);
@@ -83,37 +106,53 @@ AtmosphereFog evaluateAtmosphereFog(vec3 worldPos, float skyReach)
     // Take the maximum so open terrain receives the original curve once.
     float outdoorPath = frame.waterSurfaceParams.z * smoothstep(4.0, 48.0, dist);
     float airReach = max(clamp(skyReach, 0.0, 1.0), outdoorPath);
-    f.amount = clamp(max(linearFog, densityFog), 0.0, kAtmosphereFogCap) *
+    bool autoAtmo = frame.fogColor.w > 0.5;
+    // Streaming-boundary fade (65..95% of frame.lightParams.z) applies in both
+    // modes so manual settings never expose a hard terrain cutoff. Manual mode
+    // gives linearFog full weight (1.0) so fogEnd reaches full fog; automatic
+    // mode keeps regional haze at 42% so short biome ranges preserve silhouettes.
+    float range = max(frame.lightParams.z, 1.0);
+    float edge = smoothstep(0.65 * range, 0.95 * range, dist);
+    float regional = mix(densityFog, 1.0, (autoAtmo ? 0.42 : 1.0) * linearFog);
+    f.amount = clamp(mix(regional, 1.0, edge), 0.0, kAtmosphereFogCap) *
                airReach * airMediumWeight;
 
-    // Sky aerial color: cool blue day → warm sunset → dark-blue night (lifted
-    // from near-black so night fog doesn't swallow the world)
-    vec3 dayAerial = vec3(0.40, 0.60, 0.90);
-    vec3 sunsetAerial = vec3(0.95, 0.55, 0.32);
+    // Lifted from near-black so night fog doesn't swallow distant silhouettes.
     vec3 nightAerial = vec3(0.014, 0.022, 0.048);
     float sunsetFactor = frame.skyParams.z;
     float nightFactor = frame.skyParams.w;
-    vec3 aerialSky = mix(dayAerial, sunsetAerial, sunsetFactor);
-    aerialSky = mix(aerialSky, nightAerial, nightFactor);
-    // Blend engine fogColor with aerial sky for horizon-matched haze
-    vec3 fogCol = mix(frame.fogColor.rgb, aerialSky, 0.55);
-    f.color = mix(fogCol, vec3(1.0, 0.72, 0.42), sunsetFactor * 0.25);
 
-    if (frame.fogColor.w > 0.5) {
+    if (autoAtmo) {
         // Forward scattering is strongest looking into a low sun. The CPU
         // already resolved the local biome and time of day in linear light.
         vec3 viewRay = (worldPos - frame.viewPos.xyz) / max(dist, 0.001);
         float forward = max(dot(viewRay, frame.sunDir.xyz), 0.0);
-        float aureole = pow(forward, 6.0) * (0.10 * frame.skyParams.y + 0.42 * sunsetFactor);
-        f.color = frame.fogColor.rgb + vec3(1.0, 0.61, 0.29) * aureole;
+        float f2 = forward * forward;
+        float aureole = (f2 * f2 * f2) * (0.10 * frame.skyParams.y + 0.42 * sunsetFactor);
+        vec3 regionalColor = frame.fogColor.rgb + vec3(1.0, 0.61, 0.29) * aureole;
+        if (edge > 0.0) {
+            vec3 horizon = analyticSkyRadiance(viewRay, frame.skyParams.y, sunsetFactor, nightFactor);
+            horizon = max(horizon, nightAerial * nightFactor);
+            f.color = mix(regionalColor, horizon, edge);
+        } else {
+            f.color = regionalColor;
+        }
+    } else {
+        // Sky aerial color: cool blue day → warm sunset → dark-blue night
+        vec3 dayAerial = vec3(0.40, 0.60, 0.90);
+        vec3 sunsetAerial = vec3(0.95, 0.55, 0.32);
+        vec3 aerialSky = mix(dayAerial, sunsetAerial, sunsetFactor);
+        aerialSky = mix(aerialSky, nightAerial, nightFactor);
+        // Blend engine fogColor with aerial sky for horizon-matched haze
+        vec3 fogCol = mix(frame.fogColor.rgb, aerialSky, 0.55);
+        f.color = mix(fogCol, vec3(1.0, 0.72, 0.42), sunsetFactor * 0.25);
     }
     f.desaturation = mix(1.0, kAtmosphereDesatMin, f.amount);
     return f;
 }
 
-// The previous haze blend retained 22% of a 40%-surface / 60%-haze
-// mixture at full fog. Use one transmission factor for HDR and SSAO.
-const float kAtmosphereSelfRetention = 0.22 * 0.40;
+// At the streaming boundary no surface radiance remains.
+const float kAtmosphereSelfRetention = 0.0;
 
 float airTransmissionFactor(AtmosphereFog fog)
 {

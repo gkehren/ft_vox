@@ -259,7 +259,7 @@ void Engine::resetWorldProjection()
 	m_itemSnapshots.clear();
 	m_itemStates.clear();
 	m_itemEventsScratch.clear();
-	m_fogClimate.reset();
+	m_atmosphereEnv.reset();
 	clearGameplayInput();
 	m_inputRouter.cancelPlayerUi();
 	m_inventoryResult.reset();
@@ -762,14 +762,14 @@ void Engine::tickDayCycle(double dt)
 	updateAutomaticAtmosphere(shaderParams, renderSettings.maxRenderDistance);
 	if (shaderParams.automaticAtmosphere && renderBridge)
 	{
-		const glm::vec2 climate = renderBridge->sampleFogClimate(camera.getPosition());
+		const glm::vec4 climate = renderBridge->sampleEnvironment(camera.getPosition());
 		// Ease streamed climate changes over a few frames, independent of frame rate.
 		const float blend = -std::expm1(-static_cast<float>(std::max(0.0, dt)) / 0.2f);
-		m_fogClimate = glm::mix(m_fogClimate.value_or(climate), climate, blend);
-		atmosphere::applyClimate(shaderParams, *m_fogClimate);
+		m_atmosphereEnv = glm::mix(m_atmosphereEnv.value_or(climate), climate, blend);
+		atmosphere::applyEnvironment(shaderParams, *m_atmosphereEnv);
 	}
 	else
-		m_fogClimate.reset();
+		m_atmosphereEnv.reset();
 }
 
 void Engine::tickStreaming(double dt)

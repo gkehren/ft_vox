@@ -435,18 +435,105 @@ int main()
 		}
 	}
 
-	// --- Exponential height fog ---
+	if (atmosphere::environment(BIOME_FROZEN_OCEAN, 0) != atmosphere::environment(BIOME_PLAINS, 64) ||
+		atmosphere::environment(BIOME_OCEAN, 60).w != 1.f ||
+		atmosphere::environment(BIOME_DESERT, 500).z != 144.f)
+		ok = fail("missing, coastal and high-altitude atmosphere inputs");
+	// Automatic mode: regional haze uses 42% linear weight while full extinction
+	// follows the streaming boundary (65..95% of range).
+	const auto boundary = [](float range, bool automatic) {
+		return lighting::ungatedAtmosphereFogAmount(100.f, 64.f, 64.f, 10.f, 60.f, 0.f,
+			0.02f, 64.f, lighting::kAtmosphereFogDensityScale, 1.f, range, automatic);
+	};
+	if (boundary(100.f, true) != 1.f || std::abs(boundary(512.f, true) - 0.42f) > 1e-5f)
+		ok = fail("automatic regional haze and streaming extinction must remain independent");
+	// Manual mode: fogEnd reaches full fog (1.0), AND the streaming-boundary
+	// fade (65..95% of range) still prevents a hard terrain cutoff when
+	// fogStart < dist < fogEnd (P2-A).
+	if (std::abs(boundary(512.f, false) - 1.f) > 1e-5f)
+		ok = fail("manual fogEnd must reach full fog (1.0), not a 42% cap");
+	const float manualMid = lighting::ungatedAtmosphereFogAmount(
+		350.f, 64.f, 64.f, 320.f, 900.f, 0.f, 0.02f, 64.f,
+		lighting::kAtmosphereFogDensityScale, 1.f, 512.f, false);
+	const float manualEdge = lighting::ungatedAtmosphereFogAmount(
+		512.f, 64.f, 64.f, 320.f, 900.f, 0.f, 0.02f, 64.f,
+		lighting::kAtmosphereFogDensityScale, 1.f, 512.f, false);
+	if (!(manualMid > 0.f && manualMid < 0.5f) || std::abs(manualEdge - 1.f) > 1e-5f)
+		ok = fail("manual mode must stay smooth mid-range and reach full extinction at streaming edge");
+	// Crossing a thin layer must be symmetric and continuous at grazing angles.
+	for (float end : {-100.f, 63.99999f, 64.f, 64.00001f, 800.f})
 	{
-		const float dens = 0.002f;
-		const float hf = 0.02f;
-		const float lowNear = lighting::exponentialHeightFogFactor(20.f, 64.f, 64.f, dens, hf, 64.f);
-		const float lowFar = lighting::exponentialHeightFogFactor(200.f, 64.f, 64.f, dens, hf, 64.f);
-		if (!(lowFar > lowNear))
-			ok = fail("fog factor must increase with distance");
-		const float lowY = lighting::exponentialHeightFogFactor(150.f, 40.f, 40.f, dens, hf, 64.f);
-		const float highY = lighting::exponentialHeightFogFactor(150.f, 180.f, 180.f, dens, hf, 64.f);
-		if (!(lowY > highY))
-			ok = fail("fog factor must decrease with height above fog base");
+		auto path = [](float a, float b) {
+			return lighting::ungatedAtmosphereFogAmount(100.f, a, b, 120.f, 400.f, 1.f, 0.05f, 64.f);
+		};
+		const float haze = path(64.f, end);
+		if (!std::isfinite(haze) || haze < 0.f || haze > 1.f || haze != path(end, 64.f))
+			ok = fail("invalid integrated layer");
+		if (std::abs(end - 64.f) < 0.001f && std::abs(haze - path(64.f, 64.f)) > 1e-5f)
+			ok = fail("horizontal layer limit discontinuity");
+	}
+	// --- atmosphere::applyEnvironment (P2-4) ---
+	{
+		// Manual mode early-return: fog and regionalLayer stay untouched.
+		ShaderParameters manualEnv{};
+		manualEnv.automaticAtmosphere = false;
+		manualEnv.regionalLayer = glm::vec2(7.f, 1.25f);
+		const auto saved = manualEnv;
+		atmosphere::applyEnvironment(manualEnv, glm::vec4(0.5f, 0.9f, 120.f, 1.f));
+		if (manualEnv.fogStart != saved.fogStart || manualEnv.fogEnd != saved.fogEnd ||
+			manualEnv.fogDensity != saved.fogDensity || manualEnv.fogColor != saved.fogColor ||
+			manualEnv.regionalLayer != saved.regionalLayer)
+			ok = fail("applyEnvironment must be a no-op in manual mode");
+
+		// Bounds across all biomes and clamped elevation range [48, 144]:
+		// regionalLayer.x in [-10.4, +52.0], regionalLayer.y in [0.65, 1.8].
+		for (int i = 0; i < BIOME_COUNT; ++i)
+		{
+			const auto biome = static_cast<BiomeType>(i);
+			for (int h : {1, 48, 64, 144, 240})
+			{
+				ShaderParameters p{};
+				p.dayTime = 0.5f;
+				updateAutomaticAtmosphere(p, 512);
+				const glm::vec4 env = atmosphere::environment(biome, h);
+				atmosphere::applyEnvironment(p, env);
+				if (p.regionalLayer.x < -10.4001f || p.regionalLayer.x > 52.0001f)
+					ok = fail("applyEnvironment regionalLayer.x out of [-10.4, +52.0]");
+				if (p.regionalLayer.y < 0.6499f || p.regionalLayer.y > 1.8001f)
+					ok = fail("applyEnvironment regionalLayer.y out of [0.65, 1.8]");
+			}
+		}
+
+		// Exact blend formula (0.65 altitude blend, 0.65..1.8 falloff) and coastal tint.
+		ShaderParameters inland{}, coastal{};
+		inland.dayTime = coastal.dayTime = 0.5f;
+		updateAutomaticAtmosphere(inland, 512);
+		updateAutomaticAtmosphere(coastal, 512);
+		atmosphere::applyEnvironment(inland, glm::vec4(0.f, 0.25f, 48.f, 0.f));
+		atmosphere::applyEnvironment(coastal, glm::vec4(0.f, 0.25f, 144.f, 1.f));
+		if (std::abs(inland.regionalLayer.x - (-10.4f)) > 1e-4f ||
+			std::abs(coastal.regionalLayer.x - 52.f) > 1e-4f)
+			ok = fail("applyEnvironment altitude blend (0.65) drifted");
+		if (std::abs(inland.regionalLayer.y - glm::mix(0.65f, 1.8f, 0.25f)) > 1e-4f ||
+			std::abs(coastal.regionalLayer.y - glm::mix(0.65f, 1.8f, 0.94f)) > 1e-4f)
+			ok = fail("applyEnvironment moisture falloff (0.65..1.8) drifted");
+		// Coastal daylight shifts fogColor toward maritime teal (0.29, 0.59, 0.69).
+		ShaderParameters coastCompare{};
+		coastCompare.dayTime = 0.5f;
+		updateAutomaticAtmosphere(coastCompare, 512);
+		atmosphere::applyClimate(coastCompare, glm::vec2(0.f, 0.94f));
+		const glm::vec3 expectedCoast = glm::mix(coastCompare.fogColor, glm::vec3(0.29f, 0.59f, 0.69f),
+												 0.24f * coastCompare.dayFactor);
+		if (glm::length(coastal.fogColor - expectedCoast) > 1e-4f)
+			ok = fail("applyEnvironment coastal tint formula drifted");
+		// Out-of-range coast clamps to [0, 1].
+		ShaderParameters coastClamped{};
+		coastClamped.dayTime = 0.5f;
+		updateAutomaticAtmosphere(coastClamped, 512);
+		atmosphere::applyEnvironment(coastClamped, glm::vec4(0.f, 0.25f, 144.f, 5.f));
+		if (glm::length(coastClamped.fogColor - coastal.fogColor) > 1e-5f ||
+			coastClamped.regionalLayer != coastal.regionalLayer)
+			ok = fail("applyEnvironment must clamp coast to [0, 1]");
 	}
 
 	// The same view in contrasting climates, including both solar horizons.
@@ -1008,7 +1095,7 @@ int main()
 						if (glsl.find(needle) == std::string::npos)
 							ok = fail(std::string("atmosphere_fog.inc.glsl drifted: missing ") + what);
 					};
-					assertContains("const float kAtmosphereFogCap = 0.45;",
+					assertContains("const float kAtmosphereFogCap = 1.0;",
 								   "kAtmosphereFogCap == lighting::kAtmosphereFogAmountCap");
 					assertContains("const float kAtmosphereFogDensityScale = 0.0009;",
 								   "kAtmosphereFogDensityScale == lighting::kAtmosphereFogDensityScale");
@@ -1037,7 +1124,9 @@ int main()
 								   "haze blend of engine fogColor with aerial sky (0.55)");
 					assertContains("vec3(1.0, 0.72, 0.42), sunsetFactor * 0.25",
 								   "warm sunset push (0.25)");
-					assertContains("const float kAtmosphereSelfRetention = 0.22 * 0.40;",
+					assertContains("horizon = max(horizon, nightAerial * nightFactor);",
+								   "nocturnal lift preserved at streaming horizon");
+					assertContains("const float kAtmosphereSelfRetention = 0.0;",
 								   "shared air transmission retention");
 					assertContains("return airTransmittedContribution(color, fog) +",
 								   "fog composition reuses the transmitted component");
@@ -1047,16 +1136,16 @@ int main()
                         return std::string(std::istreambuf_iterator<char>(in), {});
                     };
                     const std::string surfaceLighting = readSource("surface_lighting.inc.glsl");
-                    if (surfaceLighting.find("evaluateAtmosphereFog") == std::string::npos ||
-                        surfaceLighting.find("applyAtmosphereFog") == std::string::npos ||
-                        surfaceLighting.find("airTransmittedContribution(visibleDiffuse, fog)") == std::string::npos)
-                        ok = fail("surface lighting must evaluate the shared atmosphere contract");
+                    if (surfaceLighting.find("applyAtmosphereFog") != std::string::npos ||
+                        surfaceLighting.find("packSurface(tag") == std::string::npos)
+                        ok = fail("water history must contain untransported surface radiance");
                     // The composite applies SSAO through the surface tag. Lava contributes a
                     // reduced diffuse term, so the gate must list it. The material probe cannot
                     // reach that branch: with outdoor ambient disabled lava has no diffuse left
                     // to subtract, so a removed lava tag would pass it silently.
                     const std::string composite = readSource("composite.frag.glsl");
-                    if (composite.find("surfaceTag == kSurfaceDiffuse") == std::string::npos ||
+                    if (composite.find("applyAtmosphereFog(hdrColor, fog)") == std::string::npos ||
+                        composite.find("surfaceTag == kSurfaceDiffuse") == std::string::npos ||
                         composite.find("surfaceTag == kSurfaceLava") == std::string::npos)
                         ok = fail("composite must apply SSAO to diffuse and lava surface tags");
                     for (const char *family : {"terrain", "water", "mob", "item"})
@@ -1339,8 +1428,8 @@ int main()
 			if (glsl.find("postParams") != std::string::npos)
 				ok = fail("generated FrameUBO must not contain dead postParams");
             const auto lightLane = glsl.substr(glsl.find("vec4 lightParams;") == std::string::npos ? glsl.size() : glsl.find("vec4 lightParams;"));
-            if (lightLane.substr(0, lightLane.find('\n')).find("reserved") == std::string::npos)
-                ok = fail("generated FrameUBO must document the reserved lightParams lane");
+            if (lightLane.substr(0, lightLane.find('\n')).find("air horizon range") == std::string::npos)
+                ok = fail("generated FrameUBO must document the air horizon range");
             const auto visualLane = glsl.substr(glsl.find("vec4 visualParams;") == std::string::npos ? glsl.size() : glsl.find("vec4 visualParams;"));
             if (visualLane.substr(0, visualLane.find('\n')).find("materialDebug") == std::string::npos)
                 ok = fail("generated FrameUBO must document the material debug lane");
@@ -1379,8 +1468,8 @@ int main()
 						ok = fail(name + std::string(" must read material grading lane ") + lane +
 								  " (live consumer contract, issue #161)");
 				}
-                if (shaderSrc.find("lightParams.z") != std::string::npos)
-                    ok = fail(name + " reads reserved lightParams.z (issue #161)");
+                if ((shaderSrc.find("lightParams.z") != std::string::npos) != (name == "atmosphere_fog.inc.glsl"))
+                    ok = fail(name + " changed air horizon lane ownership");
 			}
 			if (ec)
 				ok = fail("could not scan shader dir " + sourceShaderDir.string() + ": " + ec.message());
