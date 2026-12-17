@@ -2015,6 +2015,147 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
               << ", diffuse p99.9 " << diffuseP999 << '\n';
     need(comparable && lavaPixels > 20 && lavaMax <= 1 && diffuseP999 <= 1,
          errors, "SSAO preserves tagged lava and diffuse pixels with outdoor ambient disabled");
+
+    // Synthetic alpha-cutout lava pack check (PR #421 / #418):
+    // Verify opaque/shadow cutout consistency across two animation times (t=0, t=12)
+    // while bundled opaque lava and ordinary foliage (OAK_LEAVES) stay unchanged.
+    {
+        for (int x = -24; x <= -9; ++x)
+            for (int z = -26; z <= -5; ++z)
+                for (int y = 220; y <= 226; ++y)
+                    h.chunks().deleteVoxel({float(x), float(y), float(z)});
+        for (int x = -16; x <= -15; ++x)
+        {
+            for (int z = -17; z <= -16; ++z)
+                h.chunks().placeVoxel({float(x), 222.f, float(z)}, LAVA);
+            for (int z = -13; z <= -12; ++z)
+                h.chunks().placeVoxel({float(x), 222.f, float(z)}, OAK_LEAVES);
+        }
+        h.remeshEditedChunks();
+
+        setTime(0.52f);
+        h.shader().ambientStrength = 0.f;
+        h.shader().moonAmbientStrength = 0.f;
+        h.shader().lightDirection = glm::normalize(glm::vec3(0.35f, 0.90f, 0.0f));
+        h.post().fxaaEnabled = false;
+        h.post().ssaoEnabled = false;
+        h.post().bloomEnabled = false;
+        h.post().godRaysEnabled = false;
+        h.post().filmGrain = 0.f;
+        h.camera().setPosition({-21.f, 224.5f, -15.5f});
+        h.camera().setYawPitch(0.f, -35.f);
+
+        const auto lavaMaskOf = [](const std::vector<uint8_t> &surfaceTags) {
+            std::vector<uint8_t> mask(surfaceTags.size(), 0);
+            for (size_t i = 0; i < surfaceTags.size(); ++i)
+                mask[i] = (surfaceTags[i] == 2) ? 1 : 0;
+            return mask;
+        };
+        const auto countOne = [](const std::vector<uint8_t> &mask) {
+            size_t count = 0;
+            for (uint8_t v : mask)
+                count += v;
+            return count;
+        };
+
+        // 1. Bundled opaque lava + foliage baseline at two animation times.
+        const auto bundledT0 = h.renderFrame(0.f, {});
+        const auto bundledTagsT0 = h.surfaceTags();
+        const auto bundledLavaMaskT0 = lavaMaskOf(bundledTagsT0);
+        const size_t bundledLavaCount = countOne(bundledLavaMaskT0);
+        const auto bundledT12 = h.renderFrame(12.f, {});
+        const auto bundledTagsT12 = h.surfaceTags();
+        const auto bundledLavaMaskT12 = lavaMaskOf(bundledTagsT12);
+        need(bundledT0.valid() && bundledT12.valid() && bundledLavaCount > 50,
+             errors, "bundled lava/foliage fixture renders non-trivial lava surface");
+        need(bundledLavaMaskT0 == bundledLavaMaskT12,
+             errors, "bundled opaque lava cutout mask is time-invariant");
+
+        // 2. Synthetic half-transparent lava_still.png pack (u<0.5 opaque, u>=0.5 alpha=0).
+        const auto lavaPack = dir / "lava_cutout_pack";
+        fs::create_directories(lavaPack);
+        visual::RgbaImage lavaCutout{16, 16, std::vector<uint8_t>(16 * 16 * 4)};
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+            {
+                const size_t idx = static_cast<size_t>((y * 16 + x) * 4);
+                lavaCutout.pixels[idx + 0] = 255;
+                lavaCutout.pixels[idx + 1] = 110;
+                lavaCutout.pixels[idx + 2] = 20;
+                lavaCutout.pixels[idx + 3] = (x < 8) ? 255 : 0;
+            }
+        need(visual::writePng((lavaPack / "lava_still.png").string(), lavaCutout),
+             errors, "write synthetic alpha-cutout lava_still.png");
+        h.renderer().reloadResourcePack(lavaPack.string());
+
+        const auto cutoutT0 = h.renderFrame(0.f, {});
+        const auto cutoutTagsT0 = h.surfaceTags();
+        const auto cutoutLavaMaskT0 = lavaMaskOf(cutoutTagsT0);
+        const size_t cutoutLavaCount = countOne(cutoutLavaMaskT0);
+
+        const auto cutoutT12 = h.renderFrame(12.f, {});
+        const auto cutoutTagsT12 = h.surfaceTags();
+        const auto cutoutLavaMaskT12 = lavaMaskOf(cutoutTagsT12);
+
+        need(cutoutT0.valid() && cutoutT12.valid(), errors, "synthetic lava cutout frames render");
+        need(cutoutLavaCount > 10 && cutoutLavaCount < bundledLavaCount * 3 / 4,
+             errors, "alpha-cutout lava discards transparent half (" + std::to_string(cutoutLavaCount) +
+                     " vs bundled " + std::to_string(bundledLavaCount) + ")");
+        need(cutoutLavaMaskT0 == cutoutLavaMaskT12,
+             errors, "alpha-cutout lava visibility mask stays invariant across animation times");
+
+        // Check shadow agreement on diffuse floor pixels (tag == 1) and foliage invariance:
+        // Compare each animation time against its own bundled control (isolating the
+        // lava cutout shadow from moving cloud/wind state), and assert that the
+        // unshadowed-by-cutout floor mask stays consistent between t=0 and t=12 while
+        // the right-hand OAK_LEAVES region stays pixel-identical to bundled.
+        std::vector<uint8_t> unshadowMaskT0(cutoutTagsT0.size(), 0);
+        std::vector<uint8_t> unshadowMaskT12(cutoutTagsT12.size(), 0);
+        size_t shadowMaskMismatch = 0;
+        size_t foliageChanged = 0;
+        for (size_t i = 0; i < cutoutTagsT0.size(); ++i)
+        {
+            const uint32_t px = static_cast<uint32_t>(i % cutoutT0.width);
+            if (bundledTagsT0[i] == 1 && cutoutTagsT0[i] == 1)
+            {
+                const int b0 = int(bundledT0.pixels[i * 4 + 0]);
+                const int c0 = int(cutoutT0.pixels[i * 4 + 0]);
+                if (c0 - b0 >= 20)
+                    unshadowMaskT0[i] = 1;
+                if (px >= cutoutT0.width * 65 / 100 && std::abs(c0 - b0) > 0)
+                    ++foliageChanged;
+            }
+            if (bundledTagsT12[i] == 1 && cutoutTagsT12[i] == 1)
+            {
+                const int b12 = int(bundledT12.pixels[i * 4 + 0]);
+                const int c12 = int(cutoutT12.pixels[i * 4 + 0]);
+                if (c12 - b12 >= 20)
+                    unshadowMaskT12[i] = 1;
+                if (px >= cutoutT12.width * 65 / 100 && std::abs(c12 - b12) > 0)
+                    ++foliageChanged;
+            }
+            if (unshadowMaskT0[i] != unshadowMaskT12[i])
+                ++shadowMaskMismatch;
+        }
+        const size_t unshadowCountT0 = countOne(unshadowMaskT0);
+        const size_t unshadowCountT12 = countOne(unshadowMaskT12);
+        need(unshadowCountT0 > 20 && unshadowCountT12 > 20, errors,
+             "cutout lava shadow caster lets sunlight through transparent half (t0=" +
+             std::to_string(unshadowCountT0) + ", t12=" + std::to_string(unshadowCountT12) + ")");
+        need(shadowMaskMismatch <= std::max<size_t>(4, unshadowCountT0 / 20), errors,
+             "cutout lava shadow footprint stays aligned across animation times (mismatch=" +
+             std::to_string(shadowMaskMismatch) + " of " + std::to_string(unshadowCountT0) + ")");
+        need(foliageChanged == 0, errors,
+             "ordinary foliage shadow/appearance unchanged by lava cutout pack (changed=" +
+             std::to_string(foliageChanged) + ")");
+
+        // 3. Reloading default pack restores bundled opaque lava bit-for-bit.
+        h.renderer().reloadResourcePack("");
+        const auto restoredT0 = h.renderFrame(0.f, {});
+        need(restoredT0.pixels == bundledT0.pixels,
+             errors, "restoring bundled pack restores opaque lava and foliage identically");
+    }
+
     // The following harness cases also set their own parameters.
     h.shader() = ShaderParameters{};
     h.post() = PostProcessSettings{};
