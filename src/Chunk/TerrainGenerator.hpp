@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Chunk/DrainageSamples.hpp>
+
 #include <FastNoise/FastNoise.h>
 #include <array>
 #include <optional>
@@ -72,6 +74,7 @@ struct ChunkGenerationTarget
   std::array<int, CHUNK_SIZE * CHUNK_SIZE> *substrateHeights{nullptr};
   std::array<Voxel, CHUNK_VOLUME> *beforeLandmark{nullptr};
   std::array<Voxel, CHUNK_VOLUME> *afterLandmark{nullptr};
+  DrainageSamples *drainageSamples{nullptr};
 };
 
 struct TerrainGenerationProfile
@@ -634,7 +637,8 @@ private:
       const TerrainColumnBuffers &buffers,
       int extWidth, int extHeight) const;
 
-  void shapeRivers(const TerrainColumnBuffers &buffers, int x, int z, int w, int h) const;
+  void shapeRivers(const TerrainColumnBuffers &buffers, int x, int z, int w, int h,
+                   DrainageSamples *samples = nullptr) const;
 
   BiomeType evaluateBiomeAt(
       const TerrainColumnBuffers &buffers,

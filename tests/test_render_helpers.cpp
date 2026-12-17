@@ -1191,8 +1191,8 @@ int main()
 
 	// FrameUBO contract + material table (shipped helpers, not test re-implementation)
 	{
-		if (sizeof(FrameUBO) != 624)
-			ok = fail(std::string("FrameUBO sizeof must be 624 (got ") + std::to_string(sizeof(FrameUBO)) + ")");
+		if (sizeof(FrameUBO) != 5248)
+			ok = fail(std::string("FrameUBO sizeof must be 5248 (got ") + std::to_string(sizeof(FrameUBO)) + ")");
 		if (materials::hasFoliageWind(static_cast<uint8_t>(STONE)))
 			ok = fail("stone must not have foliage wind");
 		if (!materials::hasFoliageWind(static_cast<uint8_t>(OAK_LEAVES)))
@@ -1423,7 +1423,7 @@ int main()
 			if (glsl.find("AUTO-GENERATED") == std::string::npos)
 				ok = fail("frame_ubo.inc.glsl must be marked AUTO-GENERATED");
 			// Spot-check fields from FrameUBO.hpp
-			for (const char *field : {"mat4 view", "mat4 projection", "vec4 lightingParams", "vec4 waterParams",
+			for (const char *field : {"vec4 waterGrid[289]", "mat4 view", "mat4 projection", "vec4 lightingParams", "vec4 waterParams",
 									  "vec4 cascadeSplits", "vec4 moonAmbient", "vec4 cascadeBiasScales",
 									  "vec4 cascadeTexelWorldSizes", "vec4 cascadeGridOffsets01",
 									  "vec4 cascadeGridOffsets2"})

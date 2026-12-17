@@ -9,6 +9,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <iostream>
@@ -446,7 +447,8 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 
 void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH,
 									 float farPlane, float time, const ShaderParameters &params,
-									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange)
+									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange,
+						const std::array<glm::vec4, 289> &waterGrid)
 {
 	m_time = time;
 	const bool directionalShadows = camera.getMode() == CameraMode::PERSPECTIVE;
@@ -469,6 +471,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets);
 
 	FrameUBO ubo{};
+	std::copy(waterGrid.begin(), waterGrid.end(), ubo.waterGrid);
 	ubo.view = camera.getViewMatrix();
 	ubo.projection = camera.getProjectionMatrix(aspectW, aspectH, farPlane);
 	ubo.cascadeMatrix0 = m_cascadeMatrices[0];
@@ -510,7 +513,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	// across cascade recentering. Exact integers as floats (|offset| << 2^24).
 	ubo.cascadeGridOffsets01 = glm::vec4(float(gridOffsets[0].x), float(gridOffsets[0].y),
 										 float(gridOffsets[1].x), float(gridOffsets[1].y));
-	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y), 0.f, 0.f);
+	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y),
+									  camera.getPosition().x, camera.getPosition().z);
 	ubo.moonAmbient = glm::vec4(0.22f, 0.30f, 0.48f, params.moonAmbientStrength);
 	// lightingParams.w = submerged perspective camera (orthographic overview
 	// never enters underwater mode, and directionalShadows == perspective).
@@ -523,9 +527,9 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), seabedRange);
 
 	ubo.waterQuality = glm::vec4(
-		qualityTier == GraphicsQualityPreset::Cinematic ? 48.f : qualityTier == GraphicsQualityPreset::High ? 24.f : 0.f,
+		qualityTier == GraphicsQualityPreset::Cinematic ? 26.f : qualityTier == GraphicsQualityPreset::High ? 14.f : 0.f,
 		qualityTier == GraphicsQualityPreset::Cinematic ? 64.f : 40.f, 0.35f,
-		qualityTier == GraphicsQualityPreset::Low ? 0.f : 1.f);
+		m_postSettings.underwaterCaustics ? float(qualityTier) : -float(qualityTier));
 
 	std::memcpy(m_frameUbos[frameIndex].uboMapped, &ubo, sizeof(FrameUBO));
 	// Explicit flush (review M16): VMA usually picks HOST_COHERENT memory for

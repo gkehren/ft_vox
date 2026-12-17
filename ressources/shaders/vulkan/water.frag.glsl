@@ -35,9 +35,8 @@ layout(location = 0) out vec4 outColor;
 // different-sized rectangles deform as different waves with visible seams.
 // Everything below is evaluated from the interpolated WORLD position, so two
 // adjacent rectangles produce exactly the same surface state at the same
-// world location. Sine derivatives are analytic; the noise detail field uses
-// fixed-world-unit finite differences. Amplitudes fade when an octave's
-// feature size approaches the pixel footprint derived from the projection,
+// world location. The swell and value-noise derivatives are analytic.
+// Amplitudes fade with the pixel footprint derived from the projection,
 // resolution and ray incidence (see main), which removes horizon shimmer
 // without touching the mesh.
 // ---------------------------------------------------------------------------
@@ -63,10 +62,19 @@ void swellField(vec2 p, float t, float amp, out float h, out vec2 grad)
     grad *= amp;
 }
 
-// Feature fade: 0 when the octave's world feature size is smaller than the
-// pixel footprint (its gradient would alias), 1 when well magnified. Only
-// bounded amplitudes hang on this — the derivative epsilons stay fixed so
-// the field itself never jumps between primitives.
+// Cubic interpolation and its derivative share the same four corners.
+// Return height and both slopes, with no quad or mesh derivatives.
+vec3 waveNoise(vec2 q)
+{
+    vec2 i = floor(q), f = fract(q);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = whash(i), b = whash(i + vec2(1, 0));
+    float c = whash(i + vec2(0, 1)), d = whash(i + vec2(1, 1));
+    float lo = mix(a, b, u.x), hi = mix(c, d, u.x);
+    return vec3(mix(lo, hi, u.y), du * vec2(mix(b-a, d-c, u.y), hi-lo));
+}
+
 float octaveFade(float featureSize, float foot)
 {
     return clamp(featureSize / (foot * 2.0), 0.0, 1.0);
@@ -75,22 +83,21 @@ float octaveFade(float featureSize, float foot)
 // Complete wave state at a world XZ position: height (for foam modulation)
 // and the surface normal. waveStr 0 -> strictly geometric normal.
 //
-// Continuity contract: evaluated purely from the world position with FIXED
-// (world-unit) finite-difference epsilons, so adjacent greedy rectangles and
-// neighbouring triangles produce exactly the same normal at the same world
-// location. The three drifting octaves reuse the shipped detail texture
-// (0.30/0.85/2.10, weights 0.55/0.30/0.15) — a single octave reads as
-// bilinear value-noise cells instead of water.
-vec3 waveSurface(vec2 p, float t, float waveStr, float foot, out float h)
+vec3 waveSurface(vec2 p, float t, float waveStr, float foot, vec2 flow, float sea, out float h)
 {
     // Long analytic swell (sines, exact derivatives)
     float swellH;
     vec2 swellG;
-    swellField(p, t, waveStr * 0.9, swellH, swellG);
+    swellField(p, t, waveStr * (0.9 + 0.45 * sea), swellH, swellG);
+    // Signed travelling components keep phase bounded at changing flow
+    // directions. Never multiply a varying flow vector by absolute time.
+    vec2 phase = p * 2.4 - sign(flow) * t * 2.8;
+    vec2 strength = abs(flow) * waveStr * octaveFade(2.6, foot);
+    swellH += dot(sin(phase), strength);
+    swellG += 2.4 * cos(phase) * strength;
     h = swellH;
 
     // Detail field: the old three-octave heightfield, now fragment-side.
-    const float e = 0.25; // world units; fixed for continuity
     const float freqs[3] = float[](0.30, 0.85, 2.10);
     const float amps[3] = float[](0.55, 0.30, 0.15);
     const vec2 drifts[3] = vec2[](vec2(t * 0.10, t * 0.06),
@@ -103,16 +110,10 @@ vec3 waveSurface(vec2 p, float t, float waveStr, float foot, out float h)
         float fade = octaveFade(1.0 / freqs[i], foot);
         if (fade < 0.001 || noiseAmp < 0.0001) continue;
         vec2 q = p * freqs[i] + drifts[i];
-        float hC = wnoise(q);
-        float hX = wnoise(q + vec2(freqs[i] * e, 0.0));
-        float hZ = wnoise(q + vec2(0.0, freqs[i] * e));
-        // The offset in q-space (freq * e) already makes the finite
-        // difference a derivative in p-space; do NOT multiply by freq again
-        // or the octave gradient scales as freq² and the highest octave
-        // dominates the swell.
-        vec2 g = vec2(hX - hC, hZ - hC) / e * (amps[i] * noiseAmp * fade);
-        grad += g;
-        h += (hC - 0.5) * (amps[i] * noiseAmp * fade);
+        vec3 detail = waveNoise(q);
+        float amplitude = amps[i] * noiseAmp * fade;
+        grad += detail.yz * (freqs[i] * amplitude);
+        h += (detail.x - 0.5) * amplitude;
     }
 
     return normalize(vec3(-grad.x, 1.0, -grad.y));
@@ -125,13 +126,9 @@ float rawOpaqueDepth(vec2 uv)
     return texelFetch(sceneDepth, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;
 }
 
-float opaqueViewDepth(vec2 uv)
-{
-    return viewDepth(rawOpaqueDepth(uv), frame.projection);
-}
 
 // Clamp-to-edge, level zero, same four texels as the color sampler.
-bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance, inout uint rejected)
+bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance, bool reflection, inout uint rejected)
 {
     ivec2 size = textureSize(sceneDepth, 0);
     ivec2 base = ivec2(floor(uv * vec2(size) - 0.5));
@@ -147,6 +144,12 @@ bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance,
                 float d = viewDepth(raw, frame.projection);
                 if (d <= surface + 0.02) reason = 2u;
                 else if (abs(d - expected) >= tolerance) reason = 4u;
+                else if (reflection)
+                {
+                    vec3 hit = viewPosAt((vec2(pixel) + 0.5) / vec2(size), d, frame.projection);
+                    if (frame.viewPos.y + (transpose(mat3(frame.view)) * hit).y < vFragPos.y)
+                        reason = 4u;
+                }
             }
             if (reason != 0u)
             {
@@ -157,9 +160,8 @@ bool colorFootprintSafe(vec2 uv, float surface, float expected, float tolerance,
     return true;
 }
 
-bool projectWaterRay(vec3 p, out vec2 uv)
+bool projectWaterRay(vec4 clip, out vec2 uv)
 {
-    vec4 clip = frame.projection * vec4(p, 1.0);
     if (clip.w <= 0.0) return false;
     vec3 ndc = clip.xyz / clip.w;
     // Production uses a negative-height Vulkan viewport.
@@ -186,38 +188,41 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
     if (orthographic(frame.projection) || steps == 0 || R.y <= 0.0) return fallback;
     vec3 origin = (frame.view * vec4(vFragPos + vGeoNormal * 0.08, 1.0)).xyz;
     vec3 direction = mat3(frame.view) * R;
+    // Coarse pass in homogeneous coordinates. Project the line once.
+    // Standard LESS depth lets us bracket a crossing without reconstructing
+    // view depth at every step. Refine only the first crossing: looking
+    // through a rejected silhouette can reflect an unrelated surface.
+    vec4 start = frame.projection * vec4(origin, 1.0);
+    vec4 slope = frame.projection * vec4(direction, 0.0);
     float previousT = 0.0;
-    float previousDelta = -1.0;
     float range = frame.waterQuality.y;
-    float thickness = frame.waterQuality.z; // world/view-space metres, not device depth
-    for (int i = 1; i <= 48; ++i)
+    float thickness = frame.waterQuality.z;
+    for (int i = 1; i <= steps; ++i)
     {
-        if (i > steps) break;
         float f = float(i) / float(steps);
         float t = 0.12 + range * f * f;
-        vec3 ray = origin + direction * t;
+        vec4 ray = start + slope * t;
         vec2 uv;
         if (!projectWaterRay(ray, uv)) break;
         float raw = rawOpaqueDepth(uv);
-        if (isSkyDepth(raw)) break; // sky has no depth hit: keep the analytic fallback
-        float delta = -ray.z - viewDepth(raw, frame.projection);
-        if (delta >= 0.0 && previousDelta < 0.0)
+        if (isSkyDepth(raw)) break;
+        if (ray.z >= raw * ray.w)
         {
             float lo = previousT, hi = t;
             for (int j = 0; j < 5; ++j)
             {
                 float mid = (lo + hi) * 0.5;
-                vec3 probe = origin + direction * mid;
+                vec4 probe = start + slope * mid;
                 vec2 probeUV;
                 if (!projectWaterRay(probe, probeUV)) return fallback;
-                if (-probe.z > opaqueViewDepth(probeUV)) hi = mid; else lo = mid;
+                if (probe.z >= rawOpaqueDepth(probeUV) * probe.w) hi = mid; else lo = mid;
             }
-            ray = origin + direction * hi;
+            ray = start + slope * hi;
             if (!projectWaterRay(ray, uv)) return fallback;
             float hitRaw = rawOpaqueDepth(uv);
             if (isSkyDepth(hitRaw)) return fallback;
             float hitDepth = viewDepth(hitRaw, frame.projection);
-            delta = -ray.z - hitDepth;
+            float delta = ray.w - hitDepth;
             if (delta >= 0.0 && delta < thickness)
             {
                 vec2 edge = min(uv, 1.0 - uv);
@@ -231,10 +236,16 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                 // hit (object edge crossing the reflection) smears the
                 // reflected content — reject the hit.
                 float tolerance = clamp(thickness, 0.1, 0.5);
-                if (!colorFootprintSafe(uv, surfaceDepth, hitDepth, tolerance, rejected)) return fallback;
+                if (!colorFootprintSafe(uv, surfaceDepth, hitDepth, tolerance, true, rejected)) return fallback;
 
-                // Roughness-scaled 4-tap blur: only depth-validated neighbors
+                // Roughness-scaled 2/4-tap blur: only depth-validated neighbors
                 // join the average, so the blur never leaks foreground content.
+                // Reject the bed even when the complete color footprint
+                // passes the view-depth thickness test near the horizon.
+                vec3 hit = viewPosAt(uv, hitDepth, frame.projection);
+                float above = frame.viewPos.y + (transpose(mat3(frame.view)) * hit).y - vFragPos.y;
+                conf *= smoothstep(0.0, 0.12, above);
+                if (conf <= 0.0) return fallback;
                 vec3 result = textureLod(sceneColor, uv, 0.0).rgb;
                 float weight = 1.0;
                 // Project the reflection cone at its hit distance. Give elongated
@@ -243,12 +254,12 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                 float radiusTexels = clamp(1.0 + cone * abs(frame.projection[1][1]) /
                                            (2.0 * pc.invScreen.y), 1.0, 8.0);
                 vec2 radius = radiusTexels * pc.invScreen;
-                vec2 dirs[4] = vec2[](vec2(0.707, 0.707), vec2(-0.707, 0.707),
-                                      vec2(0.707, -0.707), vec2(-0.707, -0.707));
-                for (int k = 0; k < 4; ++k)
+                vec2 dirs[4] = vec2[](vec2(0.707, 0.707), vec2(-0.707, -0.707),
+                                      vec2(0.707, -0.707), vec2(-0.707, 0.707));
+                for (int k = 0; k < (steps > 16 ? 4 : 2); ++k)
                 {
                     vec2 tuv = clamp(uv + dirs[k] * radius, vec2(0.0), vec2(1.0));
-                    if (!colorFootprintSafe(tuv, surfaceDepth, hitDepth, tolerance, rejected))
+                    if (!colorFootprintSafe(tuv, surfaceDepth, hitDepth, tolerance, true, rejected))
                     {
                         roughTapRejected = true;
                         continue;
@@ -256,12 +267,14 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
                     result += textureLod(sceneColor, tuv, 0.0).rgb;
                     weight += 1.0;
                 }
+                // Missing rough taps indicate a disocclusion.
+                conf *= mix(0.65, 1.0, weight / (steps > 16 ? 5.0 : 3.0));
                 confidence = conf;
                 return mix(fallback, result / weight, conf);
             }
+            return fallback;
         }
         previousT = t;
-        previousDelta = delta;
     }
     return fallback;
 }
@@ -336,18 +349,29 @@ void main()
     // the camera->surface transport belongs to the underwater composite.
     bool underside = dot(geoN, V) < 0.0;
     vec3 N = geoN;
+    float skyReach = smoothstep(0.05, 0.45, vSkyLight);
+    vec4 region = waterRegion(vFragPos.xz);
+    WaterMedium medium = mediumAt(region, skyReach);
+    region *= skyReach;
+    float current = min(length(region.xy), 1.0);
+    float sea = max(region.z, 0.0), lake = max(-region.z, 0.0);
+    float marsh = max(-region.w, 0.0);
+    waveStr *= 1.0 + 0.36 * sea - 0.53 * lake - 0.56 * marsh + 0.18 * current;
+    roughness = clamp(roughness + 0.05 * sea - 0.035 * lake + 0.08 * current + 0.025 * marsh, 0.04, 0.35);
+    foamStr *= (1.0 + current + 0.35 * sea - 0.5 * lake - 0.6 * marsh) * skyReach;
     float waveH = 0.0;
     if (topMask > 0.001 && waveStr > 0.0001)
     {
         // Sheltered pools have shorter highlights and less wind-driven
         // distortion than open water. Keep the wave-strength control active.
         float shelter = mix(0.45, 1.0, smoothstep(0.0, 0.5, vSkyLight));
-        N = waveSurface(vFragPos.xz, time, waveStr * shelter * weatherStrength(), foot, waveH);
+        N = waveSurface(vFragPos.xz, time, waveStr * shelter * weatherStrength(), foot, region.xy, sea, waveH);
         // Overview filtering uses the projected footprint. Fade the base
         // swell as it approaches its shortest wavelength (2*pi/1.25).
         float farFlatten = overview ? smoothstep(1.25, 2.5, foot)
                                     : 0.85 * smoothstep(40.0, 200.0, dist);
         N = normalize(mix(N, geoN, farFlatten));
+        if (overview) waveH *= 1.0 - farFlatten;
     }
 
     // Fresnel against a normal that faces the observer. UNDERSIDE MUST FLIP
@@ -389,7 +413,7 @@ void main()
     for (int i = 0; canDistort && i < 4; ++i)
     {
         vec2 candidate = clamp(screenUV + distort, margin, 1.0 - margin);
-        if (colorFootprintSafe(candidate, surfaceDepth, linOpaque, clamp(columnGate * 0.25, 0.1, 0.5), refractionRejected))
+        if (colorFootprintSafe(candidate, surfaceDepth, linOpaque, clamp(columnGate * 0.25, 0.1, 0.5), false, refractionRejected))
         {
             refrUV = candidate;
             filtered = true;
@@ -407,6 +431,7 @@ void main()
     bool bgSky = isSkyDepth(bgRaw);
     float column;
     float depthBelow;
+    vec3 backgroundView = vec3(0.0), backgroundWorld = vec3(0.0);
     vec3 scene = filtered ? textureLod(sceneColor, refrUV, 0.0).rgb
                           : texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0).rgb;
     vec3 sampledScene = scene;
@@ -439,16 +464,15 @@ void main()
     else
     {
         float backgroundDepth = filtered ? viewDepth(bgRaw, frame.projection) : linOpaque;
-        vec3 backgroundView = viewPosAt(refrUV, backgroundDepth, frame.projection);
+        backgroundView = viewPosAt(refrUV, backgroundDepth, frame.projection);
         column = clamp(length(backgroundView - surfaceView), 0.0, 64.0);
         // Vertical surface->floor separation (world space) drives the shoreline
         // foam band; the optical path above drives absorption only.
-        vec3 backgroundWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * backgroundView;
+        backgroundWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * backgroundView;
         depthBelow = vFragPos.y - backgroundWorld.y;
     }
-    float skyReach = smoothstep(0.05, 0.45, vSkyLight);
     float directVisibility = 1.0;
-    if (topMask > 0.001 && frame.waterQuality.w > 0.5 && skyReach > 0.0)
+    if (topMask > 0.001 && abs(frame.waterQuality.w) > 0.5 && skyReach > 0.0)
         directVisibility -= sampleDirectionalShadow(vFragPos, geoN,
                             normalize(frame.lightDirection.xyz), surfaceDepth);
     directVisibility *= skyReach * cloudSunlight(vFragPos);
@@ -457,11 +481,25 @@ void main()
 
     // Beer-Lambert absorption: red dies first -> teal body (shared constants)
     float surfaceTag = bgSky ? kSurfaceNone : fetchSurfaceTag(sceneColor, refrUV);
-    vec3 transmitted = transmittedRadiance(scene, column, surfaceTag);
-    float scatterAmt = 1.0 - exp(-column * WATER_SCATTER_RATE);
+    float tier = frame.waterQuality.w;
+    vec3 caustics = vec3(0.0);
+    if (tier > 1.5 && topMask > 0.95 && !underside && surfaceTag == kSurfaceDiffuse &&
+        depthBelow > 0.05 && depthBelow < 32.0 && directVisibility > 0.0 && frame.sunDir.y > 0.02)
+    {
+        ivec2 size = textureSize(sceneDepth, 0);
+        ivec2 pixel = clamp(ivec2(refrUV * vec2(size)), ivec2(0), size - 1);
+        vec3 floorView = depthTexelViewPosition(pixel, size, bgRaw);
+        vec3 floorWorld = frame.viewPos.xyz + transpose(mat3(frame.view)) * floorView;
+        float floorDepth = vFragPos.y - floorWorld.y;
+        float up = floorFacing(sceneDepth, pixel, bgRaw);
+        float reach = fract(texelFetch(sceneColor, pixel, 0).a) * (512.0 / 255.0);
+        if (floorDepth > 0.05 && floorDepth < 32.0 && up * reach > 0.0)
+            caustics = sunCaustics(floorWorld, floorDepth, time, tier, up * reach * directVisibility);
+    }
     float scatterLight = waterScatterAmbient(dayFactor, sunsetFactor, directVisibility);
     scatterLight = mix(0.03, scatterLight, skyReach * vSkyLight);
-    vec3 waterBody = transmitted + WATER_SCATTER_COLOR * scatterAmt * (vec3(scatterLight) + localLight * 0.2);
+    vec3 waterBody = waterColumnRadiance(scene, caustics, column, surfaceTag, medium,
+                                         vec3(scatterLight) + localLight * 0.2);
 
     // Distant meshes only retain the top of each water column. Fade the
     // floor into the same deep-water scatter before that chunk boundary.
@@ -472,7 +510,7 @@ void main()
         float floorRange = length((vFragPos - frame.viewPos.xyz).xz) + column * length(V.xz);
         float offshore = orthographic(frame.projection) ? 0.0 : bgSky ? 1.0 : smoothstep(0.50 * range, 0.86 * range, floorRange);
         float moonFill = 0.075 * nightFactor * skyReach * vSkyLight;
-        waterBody = mix(waterBody, WATER_SCATTER_COLOR * (scatterLight + moonFill), offshore);
+        waterBody = mix(waterBody, medium.tint * (scatterLight + moonFill), offshore);
     }
 
     // Fresnel + analytic sky reflection
@@ -519,9 +557,15 @@ void main()
     float foam = 0.0;
     if (foamStr > 0.001 && topMask > 0.001 && !underside)
     {
-        float foamNoise = wnoise(vFragPos.xz * 1.8 + vec2(time * 0.35, -time * 0.25))
-                        * wnoise(vFragPos.xz * 3.7 - vec2(time * 0.22, time * 0.30)) * 2.0;
-        float shoreBand = 1.0 - smoothstep(0.10, 0.90, depthBelow);
+        float coarse = wnoise(vFragPos.xz * 1.8 + vec2(time * 0.35, -time * 0.25));
+        float fine = wnoise(vFragPos.xz * 3.7 - vec2(time * 0.22, time * 0.30));
+        if (overview)
+        {
+            coarse = mix(coarse, 0.5, smoothstep(0.25, 1.0, foot * 1.8));
+            fine = mix(fine, 0.5, smoothstep(0.25, 1.0, foot * 3.7));
+        }
+        float foamNoise = coarse * fine * 2.0;
+        float shoreBand = smoothstep(-0.08, 0.0, depthBelow) * (1.0 - smoothstep(0.10, 0.90, depthBelow));
         float breath = 0.7 + 0.3 * clamp(waveH * 2.0 + 0.5, 0.0, 1.0);
         float shoreFoam = shoreBand * smoothstep(0.25, 0.70, foamNoise + shoreBand * 0.35) * breath;
         foam = clamp(shoreFoam * topMask * foamStr, 0.0, 1.0);
@@ -569,14 +613,20 @@ void main()
             dbg = vec3(canDistort && !filtered &&
                        all(equal(sampledScene, texelFetch(sceneColor, ivec2(gl_FragCoord.xy), 0).rgb)),
                        filtered, !canDistort);
-        else
+        else if (debugView < 7.5)
         {
             uint reasons = reflectionRejected | refractionRejected;
             dbg = vec3((reasons & 1u) != 0u, (reasons & 2u) != 0u, (reasons & 4u) != 0u);
         }
         // Values above scene white allow GPU tests to identify water pixels
         // in HDR readback without classifying the surrounding opaque colors.
-        if (debugView >= 4.5) dbg += vec3(8.0, 0.0, 0.0);
+        else if (debugView < 8.5) dbg = vec3(region.xy * 0.5 + 0.5, current);
+        else if (debugView < 9.5) dbg = vec3(current + marsh, lake + marsh, sea + max(region.w, 0.0)) * skyReach;
+        else if (debugView < 10.5) dbg = vec3(foam);
+        else if (debugView < 11.5) dbg = vec3(underside ? 1.0 : 0.0, skyReach, 1.0 - exp(-column * medium.rate));
+        // Fixture-only HDR marker: signed current plus water coverage, no LDR/tonemap dependency.
+        else dbg = vec3(8.0 + region.x, 8.0 + region.y, current);
+        if (debugView >= 4.5 && debugView < 7.5) dbg += vec3(8.0, 0.0, 0.0);
         outColor = vec4(dbg, kSurfaceNone);
         return;
     }

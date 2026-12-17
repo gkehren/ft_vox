@@ -1464,6 +1464,40 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const g
 	return lighting::lerpLocalVoxelLight(c0, c1, fz);
 }
 
+RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 &eye) const
+{
+	PROFILE_SCOPE("Water grid");
+	WaterGrid grid{};
+	const glm::ivec2 base(glm::floor(glm::vec2(eye.x, eye.z) / 8.f));
+	std::shared_lock lock(m_mutex, std::defer_lock);
+	{
+		PROFILE_SCOPE("Water grid lock");
+		lock.lock();
+	}
+	for (int z = 0; z < 17; ++z)
+		for (int x = 0; x < 17; ++x)
+		{
+			const glm::ivec2 p = (base + glm::ivec2(x - 8, z - 8)) * 8;
+			const int cx = floorDivChunk(p.x), cz = floorDivChunk(p.y);
+			const auto it = m_chunks.find({cx, 0, cz});
+			if (it == m_chunks.end() || !it->second || !it->second->isVoxelBackingReadable())
+				continue;
+			const auto &chunk = *it->second->worldChunk();
+			const int u = p.x - cx * CHUNK_SIZE, v = p.y - cz * CHUNK_SIZE;
+			const int i = v * CHUNK_SIZE + u;
+			if (chunk.heightMap[i] <= 0) continue;
+			const auto flow = chunk.drainageSamples[v / 8 * 2 + u / 8];
+			const auto b = chunk.biomeTypes[i];
+			const bool sea = b == BIOME_OCEAN || b == BIOME_FROZEN_OCEAN ||
+							 b == BIOME_CORAL_REEF || b == BIOME_BEACH;
+			const bool ice = b == BIOME_GLACIER || b == BIOME_FROZEN_RIVER || b == BIOME_FROZEN_OCEAN;
+			const bool marsh = b == BIOME_SWAMP || b == BIOME_MANGROVE_SWAMP;
+			grid[z * 17 + x] = {flow.x / 127.f, flow.z / 127.f, flow.basin ? -1.f : sea ? 1.f : 0.f,
+								ice ? 1.f : marsh ? -1.f : 0.f};
+		}
+	return grid;
+}
+
 glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const
 {
 	// A fixed 8-block lattice avoids snapping the sample set to the camera.

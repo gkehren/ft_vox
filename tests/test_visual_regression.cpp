@@ -2683,7 +2683,8 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
                << medianPass(size_t(GpuPass::Post)) << ','
                << totalSamples << '\n';
     }
-    // Hold post and shadow quality fixed: only toggle SSR to prove scene contribution.
+    // Isolate SSR from the High+ floor caustics.
+    h.post().underwaterCaustics = false;
     h.post().qualityPreset = GraphicsQualityPreset::Medium;
     const auto skyOnly = h.renderFrame(11.f, {});
     h.post().qualityPreset = GraphicsQualityPreset::High;
@@ -2787,6 +2788,7 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
     visual::writePng((out / "ssr_wave045_difference.png").string(),
                      visual::makeDiffImage(highWaveSsr, highWaveSky));
 
+    h.post().underwaterCaustics = true;
     const char *names[] = {"lake", "river_edge", "bridge", "shore", "foreground", "sunset", "moon", "surface_crossing", "kelp"};
     for (int scene = 0; scene < 9; ++scene) {
         h.shader().dayTime = scene == 5 ? 0.77f : scene == 6 ? 0.0f : 0.35f;
@@ -3585,6 +3587,16 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	harness.shader().waterRefraction = 0.1f;
 	need(flat.valid() && flat.pixels == harness.renderFrame(kTime, {}).pixels, errors,
 		 "zero distortion altered a lake silhouette");
+	harness.post().qualityPreset = GraphicsQualityPreset::High;
+	harness.post().underwaterCaustics = false;
+	harness.camera().setPosition({12.5f, 108.f, -8.5f});
+	harness.camera().setYawPitch(180.f, -80.f);
+	const auto aboveOff = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
+	const auto aboveOn = harness.renderFrame(kTime, {});
+	need(aboveOn.valid() && !harness.lastNonFiniteSamples() &&
+		 visual::compareImages(aboveOff, aboveOn, 1).hotPixels > 10, errors,
+		 "normal-gated caustics missing through surface");
 	harness.camera().setPosition({12.5f, 102.f, -8.5f});
 	harness.camera().setYawPitch(180.f, -80.f);
 	harness.post().underwater = true;
@@ -4443,7 +4455,220 @@ const std::vector<std::string> renderingMatrix = {
 	"cave_emissive", "plains", "sunset_open"};
 
 // Separate from timed captures so longer paths and PNG writes never enter
-// benchmark intervals. The first three paths start at the matrix cameras.
+// benchmark intervals.
+// Matched poses isolate water from geography. Real reaches below exercise
+// the generator, publication and lighting path without metadata overrides.
+void checkGeneratedWaterCurrent(VisualHarness &h)
+{
+	// This frame's water must come from the generated stepped reach around
+	// the center of the image, not just some resident chunk behind the camera.
+	h.shader().waterDebugView = 12.f;
+	const auto check = [&](bool enabled) {
+		h.setWaterGridEnabled(enabled);
+		const auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid generated river current witness");
+		return h.waterCurrentReadback(int(image.width * 0.40f), int(image.height * 0.24f),
+									  int(image.width * 0.60f), int(image.height * 0.88f));
+	};
+	const auto actual = check(true);
+	const auto neutral = check(false);
+	h.setWaterGridEnabled(true);
+	h.shader().waterDebugView = 0.f;
+	std::cout << "[generated water] visible=" << actual.waterPixels
+			  << " flowing=" << actual.flowingPixels << " neutral=" << neutral.flowingPixels
+			  << " mean current (XZ)=" << actual.sumDirection.x / std::max<size_t>(1, actual.flowingPixels)
+			  << ',' << actual.sumDirection.y / std::max<size_t>(1, actual.flowingPixels) << '\n';
+	// The v11 reach drains toward positive X and negative Z at this pose.
+	// Use a broad signed tolerance rather than freezing driver-specific pixels.
+	const double n = static_cast<double>(actual.flowingPixels);
+	if (actual.waterPixels < 100 || actual.waterPixels != neutral.waterPixels ||
+		actual.flowingPixels < 100 || neutral.flowingPixels != 0 ||
+		actual.sumDirection.x < 0.15 * n || actual.sumDirection.y > -0.15 * n)
+		throw std::runtime_error("the visible generated reach did not show the expected downstream current");
+}
+
+void checkWaterReview(VisualHarness &h)
+{
+	const long validation = h.validationErrors();
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = h.post().fxaaEnabled = h.post().godRaysEnabled = false;
+	h.post().bloomEnabled = false;
+	h.post().filmGrain = 0.f;
+	h.shader().dayTime = 0.5f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.shader().fogStart = 300.f;
+	h.shader().fogEnd = 900.f;
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	h.camera().setPosition({20.f, 108.f, 0.f});
+	h.buildArea(h.camera().getPosition(), 3);
+	buildAuditLake(h);
+	// Submerged wall, at an oblique angle under the centre of the frame.
+	for (int z = -11; z <= 11; ++z)
+		for (int y = 99; y <= 103; ++y)
+		{
+			h.chunks().placeVoxel({13, y, z}, AIR);
+			if (!h.chunks().placeVoxel({13, y, z}, STONE))
+				throw std::runtime_error("could not build submerged wall");
+		}
+	h.remeshEditedChunks();
+	const float time = 3.25f;
+	const auto original = h.extent();
+	auto toggle = [&](bool on) {
+		h.post().underwaterCaustics = on;
+		auto image = h.renderFrame(time, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid caustic review frame");
+		return image;
+	};
+	auto redDelta = [](const RgbaImage &off, const RgbaImage &on) {
+		int maxDelta = 0, sumDelta = 0;
+		constexpr int r = 9;
+		for (int y = int(off.height) / 2 - r; y < int(off.height) / 2 + r; ++y)
+			for (int x = int(off.width) / 2 - r; x < int(off.width) / 2 + r; ++x)
+			{
+				const auto i = (size_t(y) * off.width + x) * 4;
+				const int d = int(on.pixels[i]) - int(off.pixels[i]);
+				maxDelta = std::max(maxDelta, std::abs(d));
+				sumDelta += d;
+			}
+		return std::pair{maxDelta, float(sumDelta) / (4 * r * r)};
+	};
+	for (const auto extent : {original, VkExtent2D{641, 359}})
+	{
+		h.resizeOutput(extent);
+		h.post().underwater = false;
+		h.camera().setPosition({20.0f, 108.f, 0.19f});
+		h.camera().setYawPitch(180.f, -46.f);
+		h.shader().waterWaveStrength = 0.33f;
+		h.shader().waterRefraction = 0.13f;
+		const auto wallOff = toggle(false);
+		const auto wall = redDelta(wallOff, toggle(true));
+
+		// Near-vertical rays see the same volume of flat floor at the same
+		// world XZ on both sides. Compare incremental red, not whole frames.
+		h.camera().setYawPitch(180.f, -89.f);
+		h.shader().waterWaveStrength = 0.f;
+		// The surface must stay beyond the perspective near clip (0.1 m).
+		h.camera().setPosition({22.5f, 105.25f, 5.5f});
+		const auto aboveOff = toggle(false);
+		const auto above = redDelta(aboveOff, toggle(true));
+		h.post().underwater = true;
+		h.camera().setPosition({22.5f, 104.49f, 5.5f});
+		const auto belowOff = toggle(false);
+		const auto below = redDelta(belowOff, toggle(true));
+		std::cout << "[caustic review] " << extent.width << 'x' << extent.height
+				  << " wall max=" << wall.first << " floor mean red above/below=" << above.second
+				  << '/' << below.second << '\n';
+		if (wall.first > 1 || above.second < 1.f || below.second < 1.f ||
+			below.second > 2.15f * above.second)
+			throw std::runtime_error("caustic floor/wall/transition contract failed");
+	}
+	h.resizeOutput(original);
+	// A covered emissive patch must not start receiving floor caustics.
+	for (int z = 4; z <= 7; ++z)
+		for (int x = 21; x <= 24; ++x)
+		{
+			h.chunks().placeVoxel({x, 98, z}, AIR);
+			if (!h.chunks().placeVoxel({x, 98, z}, LAVA))
+				throw std::runtime_error("could not build submerged lava witness");
+		}
+	h.remeshEditedChunks();
+	const auto lavaOff = toggle(false);
+	if (redDelta(lavaOff, toggle(true)).first > 1)
+		throw std::runtime_error("caustics reached emissive lava");
+	h.post().underwater = false;
+	h.beginScene(-54321);
+	h.camera().setPosition({331.f, 129.f, 588.f});
+	h.camera().setYawPitch(135.f, -37.f);
+	h.buildArea(h.camera().getPosition(), 4);
+	checkGeneratedWaterCurrent(h);
+	if (h.validationErrors() != validation)
+		throw std::runtime_error("Vulkan validation failed during water review");
+}
+
+void captureWaterMotion(VisualHarness &h, const fs::path &out)
+{
+	auto capture = [&](const std::string &name, glm::vec3 travel) {
+		const auto dir = out / name;
+		fs::create_directories(dir);
+		const auto start = h.camera().getPosition();
+		for (int step = 0; step < 48; ++step)
+		{
+			h.camera().setPosition(start + travel * (float(step) / 47.f));
+			const auto image = h.renderFrame(11.f + float(step) / 24.f, {});
+			if (!image.valid() || h.lastNonFiniteSamples() ||
+				!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+				throw std::runtime_error("invalid water frame in " + name);
+		}
+		h.camera().setPosition(start);
+	};
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (name != "water_reflect_edge" && name != "water_cave_pool" &&
+			name != "river_steps" && name != "water_flight" &&
+			name != "water_shore" && name != "underwater_deep") continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().underwater = scene.underwater;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), name == "water_shore" ? 14 : scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		capture(name, name == "water_cave_pool" ? glm::vec3(-1, 0, 0) : glm::vec3(0, 0, 3));
+		if (name == "water_shore")
+		{
+			h.camera().setMode(CameraMode::ISOMETRIC);
+			h.camera().setPosition(h.camera().getPosition() + glm::vec3(4, -9, 16));
+			// The far bank faces the isometric view. Disable animated
+			// grain to isolate foam from unrelated post-process noise.
+			h.post().filmGrain = 0.f;
+			for (int zoom : {8, 64, 512})
+			{
+				h.camera().setIsometricZoom(float(zoom));
+				capture("fixed" + std::to_string(zoom), glm::vec3(0));
+				capture("pan" + std::to_string(zoom), {6, 0, 0});
+				h.shader().waterDebugView = 10.f;
+				capture("foam" + std::to_string(zoom), glm::vec3(0));
+				h.shader().waterDebugView = 0.f;
+			}
+		}
+		if (name == "river_steps")
+			checkGeneratedWaterCurrent(h);
+		if (name != "water_reflect_edge") continue;
+
+		struct Profile { const char *name; BiomeType biome; DrainageSample sample; };
+		for (const auto &profile : std::array<Profile, 5>{{
+			{"lake", BIOME_PLAINS, {0, 0, true}}, {"ocean", BIOME_OCEAN, {}},
+			{"marsh", BIOME_SWAMP, {}}, {"mineral", BIOME_GLACIER, {}},
+			{"torrent", BIOME_RIVER, {-110, 63, false}}}})
+		{
+			for (auto *chunk : h.chunks().activeChunksSnapshot())
+			{
+				chunk->worldChunk()->drainageSamples.fill(profile.sample);
+				chunk->worldChunk()->biomeTypes.fill(profile.biome);
+			}
+			h.camera().setPosition({5.f, 108.f, 6.f});
+			h.camera().setYawPitch(196.f, -19.f);
+			capture(profile.name, glm::vec3(0));
+		}
+	}
+}
+
 void captureWeatherMotion(VisualHarness &h, const fs::path &out)
 {
 	struct Path
@@ -5244,7 +5469,9 @@ int main(int argc, char **argv)
 	if (renderingBaseline && ultrawide)
 		auditHeight = 1440;
 	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
-	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
+	const bool waterReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "water_review";
+	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth,
+							hiResMode ? auditHeight : VisualHarness::kHeight, !waterReview))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -5277,13 +5504,17 @@ int main(int argc, char **argv)
 	}
 
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
-		(onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		(waterReview || onlyScenes.front() == "water_motion" || onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
 		 onlyScenes.front() == "weather_depth_order"))
 	{
 		int result = 0;
 		try
 		{
-			if (onlyScenes.front() == "weather_depth_order")
+			if (waterReview)
+				checkWaterReview(harness);
+			else if (onlyScenes.front() == "water_motion")
+				captureWaterMotion(harness, outDir);
+			else if (onlyScenes.front() == "weather_depth_order")
 				checkWeatherDepthOrder(harness, outDir);
 			else if (onlyScenes.front() == "weather_coherence")
 				checkWeatherCoherence(harness, outDir);
@@ -5292,7 +5523,7 @@ int main(int argc, char **argv)
 		}
 		catch (const std::exception &e)
 		{
-			std::cerr << "weather test failed: " << e.what() << "\n";
+			std::cerr << "motion or weather test failed: " << e.what() << "\n";
 			result = 1;
 		}
 		harness.shutdown();
@@ -5365,7 +5596,7 @@ int main(int argc, char **argv)
 			harness.post().autoExposureEnabled = false;
 			harness.post().underwater = scene.underwater;
 			harness.post().fxaaEnabled = scene.fxaa; // dedicated spatial-AA pass (issue #143)
-			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..4): render
+			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..11): render
 			// the water pass diagnostic views instead of the shaded surface.
 			if (const char *sceneWaterDbg = std::getenv("FT_VOX_WATER_DEBUG"))
 				harness.shader().waterDebugView = float(std::atoi(sceneWaterDbg));
@@ -5567,7 +5798,7 @@ int main(int argc, char **argv)
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
 					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
-					 " river_steps, river_lake, river_confluence, river_mouth,"
+					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, material_surface, resize_check, screen_space)\n";

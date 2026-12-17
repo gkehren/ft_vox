@@ -1622,6 +1622,8 @@ void Engine::sampleBenchmarkFrame()
 		.scopeStreaming = prof.lastScopeMs("Streaming"),
 		.scopeAcquire = prof.lastScopeMs("Acquire"),
 		.scopeRecord = prof.lastScopeMs("Record"),
+		.scopeWaterGrid = prof.lastScopeMs("Water grid"),
+		.scopeWaterGridLock = prof.lastScopeMs("Water grid lock"),
 		.scopeImGui = prof.lastScopeMs("DevUIBuild"),
 		.scopePresent = prof.lastScopeMs("Present"),
 		.scopeVisibility = prof.lastScopeMs("Visibility"),
@@ -1974,7 +1976,8 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 							static_cast<float>(currentFrame), shaderParams,
 							renderSettings.shadowCascadeFar, underwater,
 							renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f,
-							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)));
+							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)),
+							renderBridge ? renderBridge->sampleWaterGrid(camera.getPosition()) : RenderWorldBridge::WaterGrid{});
 }
 
 gameui::HudView Engine::playerHudView() const

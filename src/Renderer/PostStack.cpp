@@ -932,7 +932,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
 	// Camera-underwater medium transport (issue #144): local surface height
 	// for the submersion blend, and the caustic quality tier from the preset
-	// (Low off / Medium simple / High normal-gated / Cinematic finer).
+	// (Low off / Medium submerged / High both sides / Cinematic finer).
 	cpc.p6 = glm::vec4(settings.underwaterSurfaceY,
 					   settings.underwaterCaustics ? static_cast<float>(settings.qualityPreset) : 0.f, 0.f, 0.f);
 	// Composite is timed as its own nested GpuPass inside Post (SSAO pattern)

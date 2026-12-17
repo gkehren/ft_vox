@@ -279,6 +279,9 @@ public:
 
 	/// Sample published local lighting at an integer voxel coordinate.
 	lighting::LocalVoxelLight sampleVoxelLight(const glm::ivec3 &blockPos) const;
+	/// Published water samples at eight-block intervals, independent of render LOD.
+	using WaterGrid = std::array<glm::vec4, 289>;
+	WaterGrid sampleWaterGrid(const glm::vec3 &eye) const;
 	/// Spatially blended warmth and moisture of nearby published biome columns.
 	glm::vec4 sampleEnvironment(const glm::vec3 &worldPos) const;
 	/// Sample smoothed local lighting via trilinear interpolation of the 8 surrounding voxel centers.

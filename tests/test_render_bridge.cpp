@@ -138,6 +138,32 @@ int main()
 		CHECK(!world.hasPendingLogicalEdits(), "no stranded edits in headless world");
 	}
 
+	// A submerged mouth overwrites a previous reach, not neighboring samples.
+	{
+		DrainageSamples samples{};
+		publishDrainageLatticeSample(&samples, 8, 0, {34, -72, false});
+		publishDrainageLatticeSample(&samples, 8, 8, {0, 0, true});
+		publishDrainageLatticeSample(&samples, 6, 0, {});
+		CHECK(samples[1].x == 34 && samples[1].z == -72, "off-grid mouth cannot erase lattice flow");
+		publishDrainageLatticeSample(&samples, 8, 0, {});
+		CHECK(samples[1].x == 0 && samples[1].z == 0 && !samples[1].basin &&
+			  samples[3].basin, "ocean-stage mouth neutralizes overlapping inland flow only");
+	}
+
+	// A material-only replica has no local drainage authority.
+	{
+		ThreadPool tp(1);
+		ChunkPool pool(4);
+		VoxelWorld replica;
+		RenderWorldBridge bridge(&replica, &tp, &pool);
+		std::array<uint8_t, CHUNK_VOLUME> water;
+		water.fill(uint8_t(WATER));
+		CHECK(replica.publishReplicaChunk({-1, 0, 0}, water), "publish replica water");
+		drainBridge(bridge);
+		CHECK(bridge.getChunk({-1, 0, 0}) != nullptr, "replica water attached");
+		CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0.f), "neutral multiplayer water");
+	}
+
 	// --- 2. Bridge attach: derived projection, single source of truth --------
 	{
 		TerrainGenerator gen(42);
@@ -149,7 +175,31 @@ int main()
 		CHECK(bridge.worldGenerationId() == 0, "standalone bridge defaults to epoch 0 (issue #209)");
 		CHECK(bridge.sampleEnvironment({0.f, 100.f, 0.f}) == atmosphere::environment(BIOME_PLAINS, 64),
 			  "empty residency uses neutral fog");
+		CHECK(bridge.sampleWaterGrid({0, 100, 0})[144] == glm::vec4(0.f), "empty water grid");
 		populate(bridge, {0.f, 100.f, 0.f});
+		{
+			auto *westChunk = world.getChunk({-1, 0, 0});
+			CHECK(westChunk, "negative water chunk loaded");
+			westChunk->drainageSamples[1] = {-127, 0, false};
+			westChunk->biomeTypes[8] = BIOME_FROZEN_RIVER;
+			const auto left = bridge.sampleWaterGrid({-0.01f, 64.f, 0.f});
+			const auto right = bridge.sampleWaterGrid({0.01f, 64.f, 0.f});
+			CHECK(left[144] == glm::vec4(-1, 0, 0, 1) && left[144] == right[143],
+				  "negative cell and overlapping samples survive grid recenter");
+			auto *handle = bridge.getChunk({-1, 0, 0});
+			MeshBuildResult lod;
+			const auto identity = handle->chunkIdentity();
+			handle->buildLODMesh(lod, identity.generation, identity.revision);
+			CHECK(lod.isLOD && bridge.sampleWaterGrid({-8, 64, 0})[144] == left[144],
+				  "surface-only mesh keeps published flow");
+			westChunk->drainageSamples[1] = {0, 0, true};
+			westChunk->biomeTypes[8] = BIOME_SWAMP;
+			CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0, 0, -1, -1),
+				  "basin and marsh weights");
+			westChunk->drainageSamples[1] = {};
+			westChunk->biomeTypes[8] = BIOME_PLAINS;
+			CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0.f), "legacy water");
+		}
 		// Put a sharp climate boundary on the negative/positive chunk seam.
 		// All generation workers have drained and no mesh jobs are running.
 		for (int z = -2; z <= 2; ++z)
