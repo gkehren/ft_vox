@@ -1078,7 +1078,7 @@
       "requirement": "100 % rasterized local link connectivity",
       "status": "external_validation",
       "test": "TerrainGeneration::testReachConnectivity",
-      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; restoring a rasterized measurement needs supplementary river-anchored windows (WG-J5).",
+      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; the independent WorldgenRasterConnectivity CTest now measures the four WG-J5 supplementary windows (13 connected of 13 tested, generator 11), outside the historical protocol.",
       "disposition": {
         "status": "approved",
         "decided_on": "2026-12-16",
