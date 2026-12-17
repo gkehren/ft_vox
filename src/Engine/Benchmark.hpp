@@ -50,8 +50,18 @@ struct BenchmarkWorkTiming
 /// light-cache dispatch wait (issue #173 review).
 inline constexpr size_t kBackgroundWorkCount = 4;
 
+struct BenchmarkWindow
+{
+	size_t frames{0};
+	float p95Ms{0.f}, p99Ms{0.f};
+	size_t peakChunks{0}, peakDraw{0}, peakIndirect{0};
+	size_t peakLoad{0}, peakGen{0}, peakMesh{0}, peakLight{0};
+	BenchmarkWorkTiming lod{};
+};
+
 struct BenchmarkReport
 {
+	BenchmarkWindow beforeSwitch{}, loading{}, settled{};
 	telemetry::Snapshot workload{};
 	bool valid{false};
 	bool gpuAvailable{false}, gpuPercentilesAvailable{false};
@@ -263,7 +273,11 @@ public:
 	void sampleIndirectCommands(size_t commands)
 	{
 		if (m_phase == BenchmarkPhase::Running)
+		{
 			m_peakIndirectCommands = std::max(m_peakIndirectCommands, commands);
+			auto &peak = activeWindow().peakIndirect;
+			peak = std::max(peak, commands);
+		}
 	}
 	/// Zero outside measurement; tags exclude delayed warmup/previous-run results.
 	uint64_t gpuCaptureTag() const { return m_phase == BenchmarkPhase::Running ? m_gpuTag : 0; }
@@ -325,6 +339,15 @@ private:
 	std::vector<float> m_gpuFrames;
 	std::array<BenchmarkWorkTiming, kGpuPassCount> m_gpuPasses{};
 	std::vector<float> m_frameMs;
+	BenchmarkWindow m_beforeSwitch{}, m_loading{}, m_settled{};
+	float m_quietSince{-1.f};
+	bool m_settledStarted{false};
+	BenchmarkWindow &activeWindow()
+	{
+		if (m_config.viewDistanceSwitch > 0 && !m_viewSwitchFired)
+			return m_beforeSwitch;
+		return m_settledStarted ? m_settled : m_loading;
+	}
 	std::vector<float> m_recordMs;
 	double m_sumStreaming{0}, m_sumAcquire{0}, m_sumRecord{0}, m_sumImGui{0}, m_sumPresent{0};
 	double m_sumVisibility{0}, m_sumMeshUpload{0};
