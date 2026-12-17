@@ -29,6 +29,7 @@
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+#include <Renderer/TextureAtlasBudget.hpp>
 #include <Engine/EngineDefs.hpp>
 #include <fstream>
 #include <filesystem>
@@ -63,6 +64,22 @@ bool isFiniteMat(const glm::mat4 &m)
 int main()
 {
 	bool ok = true;
+    {
+        using namespace texture_atlas;
+        const auto rejected = [](auto call) {
+            try { call(); }
+            catch (const std::runtime_error &) { return true; }
+            return false;
+        };
+        if (checkedLayerSize(0, 4096) != 16 || checkedLayerSize(257, 4096) != 512 ||
+            !rejected([] { checkedLayerSize(513, 4096); }) ||
+            !rejected([] { checkedLayerSize(257, 300); }))
+            ok = fail("terrain atlas normalization cap and device rounding");
+        if (checkedDecodedBytes(4, 4, kMaxDecodedBytes - 64) != 64 ||
+            !rejected([] { checkedDecodedBytes(4, 4, kMaxDecodedBytes - 63); }) ||
+            !rejected([] { checkedDecodedBytes(UINT32_MAX, UINT32_MAX, 0); }))
+            ok = fail("terrain atlas decode budget must reject cumulative overflow");
+    }
 	using CasterCull = shadow::CascadeCasterCull<kChunkSectionCount>;
 	constexpr float bandHeight = static_cast<float>(CHUNK_HEIGHT / kChunkSectionCount);
 	{
