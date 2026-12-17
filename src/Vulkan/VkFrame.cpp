@@ -1,4 +1,5 @@
 #include "Vulkan/VkFrame.hpp"
+#include "Vulkan/SwapchainImageFences.hpp"
 
 #include <stdexcept>
 
@@ -149,6 +150,9 @@ bool VkFrameContext::beginFrame(VkSwapchain &swapchain, uint32_t &outImageIndex)
 	// signaled; treating it as ready would reset and reuse corrupt state.
 	if (vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
 		throw std::runtime_error("Failed to wait for frame fence (device lost?)");
+	// A slot fence is about to be reset for a different submission. An
+	// association left behind would make that old image wait the new work.
+	wsi::retireImageFence(m_imagesInFlight, frame.inFlight);
 	m_gpuProfiler.onSlotReady(m_currentFrame);
 
 	VkResult result = vkAcquireNextImageKHR(device, swapchain.getSwapchain(), UINT64_MAX, frame.imageAvailable,
@@ -203,9 +207,7 @@ bool VkFrameContext::submitAndPresent(VkSwapchain &swapchain, uint32_t imageInde
 		// that recovers from the error would block UINT64_MAX in the next
 		// beginFrame on this slot. Recreate the fence SIGNALED and drop
 		// every stale image association with the old handle first.
-		for (VkFence &fence : m_imagesInFlight)
-			if (fence == frame.inFlight)
-				fence = VK_NULL_HANDLE;
+		wsi::retireImageFence(m_imagesInFlight, frame.inFlight);
 		vkDestroyFence(m_context->getDevice(), frame.inFlight, nullptr);
 		frame.inFlight = VK_NULL_HANDLE;
 		VkFenceCreateInfo fenceInfo{};

@@ -4506,6 +4506,49 @@ int main(int argc, char **argv)
 			}
 		};
 
+		// #390: a pooled halo must forget every stale byte and source even
+		// when an edit empties a section. Reuse the same synthetic backing
+		// for a side and a diagonal; exercise both sides of a Y boundary.
+		{
+			Chunk neighbor(glm::vec3(0.0f), ChunkState::GENERATED);
+			auto halo = std::make_unique<ChunkLightHalo>();
+			halo->voxels.fill(static_cast<uint8_t>(BEDROCK));
+			halo->resetToAir();
+			auto expected = std::make_unique<ChunkLightHalo>();
+			expected->voxels.fill(static_cast<uint8_t>(AIR));
+			auto refill = [&]
+			{
+				fillLightHaloFromNeighbors(*halo, nullptr, &neighbor, nullptr, nullptr, nullptr,
+				                           nullptr, nullptr, nullptr, &neighbor);
+			};
+			auto write = [&](int y, TextureType type)
+			{
+				neighbor.setVoxel(3, y, 4, type);
+				expected->voxels[ChunkLightHalo::hidx(3 - CHUNK_SIZE, y, 4)] = static_cast<uint8_t>(type);
+				expected->voxels[ChunkLightHalo::hidx(3 + CHUNK_SIZE, y, 4 + CHUNK_SIZE)] = static_cast<uint8_t>(type);
+			};
+			write(15, LAVA);
+			write(16, STONE);
+			write(CHUNK_HEIGHT - 1, LAVA);
+			refill();
+			CHECK(halo->voxels == expected->voxels, "halo: empty sections fully replace stale ring bytes");
+			CHECK(halo->emissives.size() == 4 &&
+			          halo->emissives[0].hidx == ChunkLightHalo::hidx(3 - CHUNK_SIZE, 15, 4) &&
+			          halo->emissives[1].hidx == ChunkLightHalo::hidx(3 - CHUNK_SIZE, CHUNK_HEIGHT - 1, 4) &&
+			          halo->emissives[2].hidx == ChunkLightHalo::hidx(3 + CHUNK_SIZE, 15, 4 + CHUNK_SIZE) &&
+			          halo->emissives[3].hidx == ChunkLightHalo::hidx(3 + CHUNK_SIZE, CHUNK_HEIGHT - 1, 4 + CHUNK_SIZE),
+			      "halo: occupied sections preserve region and source order");
+			write(15, AIR);
+			write(CHUNK_HEIGHT - 1, AIR);
+			refill();
+			CHECK(halo->voxels == expected->voxels && halo->emissives.empty(),
+			      "halo: removing the last source in a section clears reused bytes and source list");
+			write(15, LAVA);
+			refill();
+			CHECK(halo->voxels == expected->voxels && halo->emissives.size() == 2,
+			      "halo: reoccupying a section restores its side and diagonal sources");
+		}
+
 		// (A) Minimal targeted check - the exact review scenario: B
 		// snapshots its halo while A's mesh job owns A (in transit).
 		{
@@ -5144,6 +5187,47 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// #398: a near LOD promotion competes in the same selection as
+	// already-GENERATED residents, even when the frame budget is one.
+	{
+		ThreadPool tp(1);
+		TerrainGenerator gen(42);
+		ChunkPool pool(8);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge mgr(&world, &tp, &pool);
+		Chunk *nearby = pool.acquire(glm::vec3(0.f));
+		Chunk *other = pool.acquire(glm::vec3(64.f, 0.f, 0.f));
+		CHECK(nearby && other, "mesh discovery: acquired both handles");
+		if (nearby && other)
+		{
+			RenderSettings settings;
+			settings.minRenderDistance = 48;
+			settings.maxRenderDistance = 256;
+			RenderBridgeProbe::registerChunk(mgr, glm::ivec3(0), nearby);
+			CHECK(mgr.prepareAndGenerateChunk(nearby, gen), "mesh discovery: generated near handle");
+			// Start with a clean LOD: pending section edits would re-arm
+			// GENERATED at publication and bypass the promotion under test.
+			nearby->takeDirtySections();
+			mgr.meshPendingChunks(Camera(glm::vec3(256.f, 40.f, 8.f)), settings, 1);
+			drainManagerJobs(mgr);
+			CHECK(nearby->getState() == ChunkState::MESHED && nearby->isLODMesh(), "mesh discovery: initial far view builds LOD");
+			RenderBridgeProbe::registerChunk(mgr, glm::ivec3(4, 0, 0), other);
+			CHECK(mgr.prepareAndGenerateChunk(other, gen), "mesh discovery: generated second handle");
+			const Camera close(glm::vec3(8.f, 40.f, 8.f));
+			mgr.meshPendingChunks(close, settings, 1);
+			CHECK(nearby->isInTransit() && !other->isInTransit(),
+			      "mesh discovery: promoted nearest handle wins the current frame");
+			CHECK(other->localLightCacheWanted(), "mesh discovery: intent updated beyond the budget");
+			drainManagerJobs(mgr);
+			CHECK(nearby->getState() == ChunkState::MESHED && !nearby->isLODMesh(),
+			      "mesh discovery: promotion completed as a full mesh");
+			mgr.meshPendingChunks(close, settings, 1);
+			drainManagerJobs(mgr);
+			CHECK(other->getState() == ChunkState::MESHED && mgr.meshJobsDispatched() == 3,
+			      "mesh discovery: remaining candidate dispatched once on the next frame");
+		}
+	}
+
 	// 32. ChunkLightPool memory trimming (issue #128 review)
 	{
 		ChunkLightPool pool;
@@ -5465,6 +5549,35 @@ int main(int argc, char **argv)
 				      chunkPool.lightPool().capacity(),
 			      "light pool accounting coherent in test 37");
 		}
+	}
+
+	// #415: consecutive builds on one worker must not leak RGB through
+	// skipped sections, even after the chunk handle is recycled.
+	{
+		Chunk chunk(glm::vec3(0.f), ChunkState::GENERATED);
+		auto out = std::make_unique<ChunkLightStorage>();
+		auto dark = [&] {
+			return std::all_of(out->voxels.begin(), out->voxels.end(),
+			                   [](uint16_t cell) { return (cell & 0x0fffu) == 0; });
+		};
+		chunk.setVoxel(0, 15, 0, REDSTONE_ORE);
+		chunk.setVoxel(15, 16, 15, LAPIS_ORE);
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, LAVA);
+		chunk.buildLightCache(*out);
+		CHECK((out->voxels[15 * CHUNK_SIZE] & 15u) == 14u, "RGB seed at last row in section");
+		CHECK(((out->voxels[15 + CHUNK_SIZE * (16 + 15 * CHUNK_HEIGHT)] >> 8) & 15u) == 7u,
+		      "blue seed at first row of next section");
+		chunk.setVoxel(0, 15, 0, AIR);
+		chunk.setVoxel(15, 16, 15, AIR);
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, AIR);
+		chunk.buildLightCache(*out);
+		CHECK(dark(), "removing last emitters clears all skipped sections");
+		chunk.setVoxel(7, CHUNK_HEIGHT - 1, 3, LAVA);
+		chunk.buildLightCache(*out);
+		CHECK(!dark(), "reoccupying highest section restores block light");
+		chunk.reset(glm::vec3(16.f, 0.f, 0.f));
+		chunk.buildLightCache(*out);
+		CHECK(dark(), "a recycled handle without storage never retains previous RGB");
 	}
 
 	// 38. Light-cache equivalence: full mesh build vs light-only path

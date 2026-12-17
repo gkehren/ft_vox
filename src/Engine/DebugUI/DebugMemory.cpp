@@ -101,6 +101,11 @@ void drawMemory(UiState &s, DeveloperUiFrame &frame)
 		return;
 	const float scale = ui::effectiveScale(frame.uiScale);
 	ImGui::SetNextWindowSize(ImVec2(ui::scaled(560.f, scale), ui::scaled(660.f, scale)), ImGuiCond_FirstUseEver);
+	if (s.takeDetailFocus(DetailPanel::Memory))
+	{
+		ImGui::SetNextWindowCollapsed(false);
+		ImGui::SetNextWindowFocus();
+	}
 	if (!ImGui::Begin(ui::windows::kMemory, &s.panels.memory))
 	{
 		ImGui::End();

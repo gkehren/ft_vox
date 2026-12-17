@@ -11,6 +11,15 @@
 
 namespace debugui
 {
+bool scopeMatches(std::string_view name, std::string_view filter)
+{
+	auto fold = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+	if (filter.empty())
+		return true;
+	return std::search(name.begin(), name.end(), filter.begin(), filter.end(),
+		[fold](char a, char b) { return fold(a) == fold(b); }) != name.end();
+}
+
 
 // --- Formatting ---
 

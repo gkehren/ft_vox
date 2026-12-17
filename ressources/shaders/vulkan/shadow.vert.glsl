@@ -27,6 +27,7 @@ layout(std430, set = 0, binding = 2) readonly buffer DrawDataTable {
 
 layout(location = 0) out vec2 vTexCoord;
 layout(location = 1) flat out uint vTextureIndex;
+#include "frame_ubo.inc.glsl"
 #include "foliage_wind.inc.glsl"
 
 void main()
