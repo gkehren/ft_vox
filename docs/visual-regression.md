@@ -477,3 +477,22 @@ temporal gate for #143's central acceptance criterion (calibrated on the
 canonical GPU; heterogeneous machines run without `--strict`, like the
 golden smoke mode). Memory use is constant: only the previous OFF/ON frame
 pair is held. No golden files are read or updated in this mode.
+
+### SSAO slice normalization reference
+
+`ctest -R '^SsaoSliceReference$'` (or
+`python3 tests/test_ssao_reference.py`) checks the horizon integral against
+independent numerical quadrature. For a camera-facing normal the projected
+elevation is non-negative. The two side frames mirror only the horizontal
+term, so the limiting side integrals are `m*(1+cosN)` and
+`m*(1-cosN)`, where `m` is the projected normal length. Taking a maximum
+**after** distance weighting cannot raise these ceilings. The pair sums
+to at most 2, yielding an ideal raw AO lower bound of 0.5 (128 for nearest
+R8 quantization), before upsampling and the composite intensity transfer.
+A real depth fixture need not reach this limiting case.
+
+This documents the shipped normalization, not an instruction to double
+AO gain. Review any gain change together with vertex visibility, comparing
+isolated AO and composed corner, cutout/silhouette, and moving-camera tests.
+The reference is CPU-side; use `--strict --scene screen_space` on a supported
+driver for the production shader fixture.
