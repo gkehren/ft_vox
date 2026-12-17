@@ -213,3 +213,18 @@ and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
 combines horizon and upsample under `SSAO`; capture the upsample draw
 separately in a GPU profiler before attributing the result to this change.
 This experiment does not yet test a scalar view-depth reconstruction.
+
+## Fixed PCF receiver experiment (#410)
+
+Set `-DFT_VOX_FIXED_PCF_EXPERIMENT=ON` in a separate Release build tree.
+This emits straight-line 4- and 8-tap paths with the existing distributed
+prefixes, and a 12-tap path with the original order; custom counts still
+use the original loop. Samplers, biases, stencil/depth behavior and cascade
+splits are unchanged. OFF is the default.
+
+Alternate control/candidate with the same seed, pack, and driver for Low,
+Medium, and High. Compare Opaque, Water and GPU Frame p50/p95/p99, and
+inspect both compiled shader size and driver register pressure. Include
+low-sun and moving cascade-boundary views, and compare strict images on the
+reference GPU before promoting a variant. This is separate from changing
+the number of taps or optimizing the caster draw list.
