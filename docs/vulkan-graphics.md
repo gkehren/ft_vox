@@ -2,6 +2,8 @@
 
 Authoritative description of **how ft_vox draws frames today**: device setup, frame sync, the pass graph, shaders, lighting, materials, and post-processing.
 
+The [Rendering V2 integration report](rendering-integration.md) maps current presets to work limits, debug views, matched camera paths and timing evidence.
+
 For engine loop, streaming, and world generation, see [`engine-architecture.md`](engine-architecture.md).
 
 ---
@@ -193,16 +195,18 @@ Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light
 
 ### WaterPass (`Renderer/WaterPass.*`)
 
+[Water V2](rendering-water.md) describes the regional drainage lattice, motion gallery, medium ownership and measured tier costs.
+
 - The pass assembles its bounded command list before copying opaque HDR and depth. Zero emittable commands means zero copies and no water rendering scope. SkyPass issues the attachment barrier before loading HDR and depth from the preceding writer.
 - Water draws are bucketed near to far, with residency order retained inside each bucket. The command limit therefore favors nearby buckets. Contiguous same-page-pair runs share bindings. Water writes the fully composited color and its depth, and early depth testing can reject hidden fragments. Sky, SSAO, god-ray occlusion and the underwater composite consume the resulting live depth.
-- Shaders: `water.vert` / `water.frag`: **geometrically flat water** — the vertex stage applies no displacement and no normal spread (greedy rectangles only share geometry along their edges, so vertex animation broke across rectangle boundaries). All motion is fragment-level and world-anchored: two smooth directional sines with analytic derivatives plus the three-octave value-noise detail field (0.30/0.85/2.10), evaluated from the interpolated world position with fixed world-unit derivative epsilons so adjacent rectangles produce identical surface state at the same location. Octaves fade when their feature size approaches the **pixel footprint derived from the projection and resolution** (pixel size at this depth ÷ ray incidence — not `dFdx`, which is constant per primitive and would quantize the normal per greedy triangle), and the far field flattens toward the geometric normal — horizon calm instead of more SSR steps. At wave strength 0 the normal is exactly geometric.
+- Shaders: `water.vert` / `water.frag`: **geometrically flat water** — the vertex stage applies no displacement and no normal spread (greedy rectangles only share geometry along their edges, so vertex animation broke across rectangle boundaries). All motion is fragment-level and world-anchored: two smooth directional sines with analytic derivatives plus the three-octave value-noise detail field (0.30/0.85/2.10), evaluated from the interpolated world position with analytic interpolation derivatives and downstream travelling components so adjacent rectangles produce identical surface state at the same location. Octaves fade when their feature size approaches the **pixel footprint derived from the projection and resolution** (pixel size at this depth ÷ ray incidence — not `dFdx`, which is constant per primitive and would quantize the normal per greedy triangle), and the far field flattens toward the geometric normal — horizon calm instead of more SSR steps. At wave strength 0 the normal is exactly geometric.
 - **Refraction** projects the change in normal from wave motion into camera space with a negative viewport height. The offset scales with the water column and inverse camera depth. Each axis tapers independently near its screen edge. The optical path uses the 3D distance to the accepted floor sample.
 - **Flight and distant water** use the D32 clear value (1.0) to identify missing geometry. A depth of 0.999 still represents a valid floor. The renderer passes the full mesh range in `waterSurfaceParams.w`, capped at the view distance. Floor transmission fades into deep scatter with horizontal range before surface-only meshes take over. An absent floor contributes no clear-color radiance.
 - Fresnel (F0 = 0.02) keys on a normal flipped toward the observer — unconditionally on the underside, where a per-pixel flip test would shatter the surface into hard Fresnel regions at grazing angles. Sun and moon each use **one roughness-controlled GGX lobe** (`waterSurfaceParams.x`, default 0.12, UI bounds [0.04, 0.35]) with distance-widened roughness, replacing the former pair of fixed-exponent pow lobes; the half-vector is guarded against `V ≈ −L` and the GGX alpha is bounded instead of flooring the denominator (which made the peak non-monotone at low roughness).
 - Foam is a thin shoreline band driven by the reconstructed **vertical surface→floor separation** (world Y), lightly modulated by the wave height and **gated on top faces** (a vertical face next to similar-height terrain reconstructs ≈ 0 separation and must not foam); none on the underside. No open-water whitecaps. Foam is lit by the same local-light/sky-reach terms as the water body (no autonomous white in caves or at night).
 - **Underside (submerged camera):** detected per fragment (`dot(geoN, V) < 0`); refraction distortion and SSR are disabled and the transmitted boundary background is the **analytic sky** for sky-classified history pixels — the sky renders after this pass and, with depth writing on, could never fill those pixels — with **no in-water attenuation**: the camera→surface medium is the underwater composite's job, so the medium is never counted twice and the boundary does not turn fake teal.
-- `sky_radiance.inc.glsl` supplies the normalized day/sunset/night gradient and directional horizon glow to both the sky and water. Clouds/stars/discs are not part of this inexpensive fallback. Downward reflection directions are not mirrored upward.
-- High/Cinematic trace current-frame opaque color/depth (no temporal history or extra world render): 24/48 quadratic-distance steps over 40/64 world units, five bisections per candidate crossing and a 0.35 view-space-unit thickness. Hits additionally reject sky depths and silhouette-crossing bilinear neighborhoods; confidence fades at screen edges, grazing horizon directions, long rays and uncertain hits. On SSR pixels a **roughness-scaled 4-tap neighborhood blur** averages depth-validated neighbors only (invalid taps do not join the average), so failures fade to the sky fallback without black bands. Vertical faces use the sky fallback. Missing/offscreen geometry cannot be reflected.
+- `sky_radiance.inc.glsl` supplies the normalized day/sunset/night gradient and directional horizon glow to both the sky and water. The [weather field](rendering-weather.md) adds a filtered cloud projection for smooth surfaces and water. Stars and discs stay in the sky pass. Downward reflection directions are not mirrored upward.
+- High/Cinematic trace current-frame opaque color/depth (no temporal history or extra world render): 14/26 quadratic-distance steps over 40/64 world units, five bisections at the first crossing and a 0.35 view-space-unit thickness. Hits additionally reject sky depths and silhouette-crossing bilinear neighborhoods; confidence fades at screen edges, grazing horizon directions, long rays and uncertain hits. On SSR pixels a **roughness-scaled 2/4-tap neighborhood blur** averages depth-validated neighbors only (invalid taps do not join the average), so failures fade to the sky fallback without black bands. Vertical faces use the sky fallback. Missing/offscreen geometry cannot be reflected.
 - Top-face classification (SSR eligibility, wave-normal masking) and the CSM receiver normal use the flat geometric face normal passed from the vertex stage — never the wave-perturbed shading normal, which oscillates with wave strength and phase and would spatially/temporally toggle SSR and shadow reception on true horizontal faces.
 - Refraction uses unfiltered reconstructed depth and validates all four texels in the bilinear color footprint. It rejects foreground samples and depth jumps, backs off distortion up to four times, and falls back to an exact color texel at the original pixel. Clear depth, the underside and zero displacement bypass filtered refraction. Distortion fades at shores and screen edges.
 - Medium and above receive the shared CSM policy on top faces. Visibility modulates direct scatter and sun/moon glitter; the refracted opaque color and ambient scatter remain independent of that multiplier.
@@ -215,7 +219,7 @@ after SSAO to tagged opaque terrain and entities. Water reads pre-air history
 and applies the same air model after optics. A submerged observer uses only
 the underwater composite.
 
-- Low/Medium use sky-only reflection; all tiers use depth-safe refraction. Quality is carried in the std140 `waterQuality` vector (steps, range, thickness, shadow enable); the surface model in `waterSurfaceParams` (roughness, debug view: 0 off / 1 wave normal / 2 optical path / 3 Fresnel / 4 SSR confidence — also exposed in the Graphics > Water panel and via `FT_VOX_WATER_DEBUG` in the audit). No additional images or vertex-format changes. See [issue #139 measurements](benchmarks/issue139-water/README.md).
+- Low/Medium use sky-only reflection; all tiers use depth-safe refraction. Quality is carried in the std140 `waterQuality` vector (steps, range, thickness, signed tier); the surface model in `waterSurfaceParams` (roughness, debug view: 0 off / 1 wave normal / 2 optical path / 3 Fresnel / 4 SSR confidence / 5-7 footprint checks / 8 current / 9 type / 10 foam / 11 medium — also exposed under Render Debug > Water view and via `FT_VOX_WATER_DEBUG` in the audit). No additional images or vertex-format changes. See [issue #139 measurements](benchmarks/issue139-water/README.md).
 
 ### SkyPass (`Renderer/SkyPass.*`)
 
@@ -232,7 +236,7 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 | SSAO (half-res RGBA8) | `ssao.frag` | Skip; upsample + composite sample **1×1 white** AO |
 | AO bilateral upsample (full-res R8) | `ssaoUpsample.frag` | Skip; composite samples **1×1 white** AO |
 | Exposure metering (auto, issue #140) | `luminance_downsample.frag`, `exposure_adapt.frag` | Skip all metering passes; composite uses the exact manual exposure |
-| Bloom extract + blur | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
+| [Bloom extraction and half/quarter/half filtering](rendering-post.md) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
 | Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`R8G8B8A8_UNORM`) when it is on |
 | Spatial AA (issue #143) | `fxaa.frag` | Skip; composite renders straight to the swapchain (no LDR intermediate) |
@@ -292,7 +296,7 @@ The distance falloff is applied per sample before the side-local maximum, so far
   | Cinematic | on | 1.0 | 0.62 | 8 × 4 |
 
   GPU cost per enabled tier (RTX 4070 Ti, 1920×1080, `--seed 42 --quality <tier> --benchmark 30 --vsync off`, clean tree at the final commit; the `GpuPass::Ssao` interval covers SSAO + upsample; High/Cinematic include the #148 2048 shadow maps and #149's anisotropic atlas): **Medium 4×3 = 0.058 ms**, **High 6×4 = 0.088 ms**, **Cinematic 8×4 = 0.098 ms** (Post chain 0.176 / 0.229 / 0.249 ms respectively; raw reports are not committed — retention policy in `docs/benchmarks/README.md`). Temporal stability: the harness renders `noon_terrain` at two poses 0.125 units apart under SSAO on / SSAO off / isolated final-AO buffer; the isolated AO buffer must satisfy mean ≤ 20/255, p99 ≤ 40/255 and ≤ 1 % of pixels above 20/255 — measured **mean 1.300, p99 11.0, frac>20 0.03 %** — and the composited AO-on delta must stay within the SSAO-off parallax baseline (measured ratio 0.998).
-- **Debug views:** Graphics panel → Post-processing → **SSAO debug view** (Off / AO (final) / AO (raw) / Normals (view)); passed to composite as push constant `p4.w`. Debug output bypasses tonemap/grade but still applies the swapchain output-transfer contract (`linearToSrgb` on UNORM + SRGB_NONLINEAR). The selector resets to Off whenever SSAO is disabled; presets also reset it. The encoded normal is `gb = xy`, `a = z` (the z sign is stored, not reconstructed).
+- **Debug views:** Render Debug → **SSAO view** (Off / AO (final) / AO (raw) / Normals (view)); passed to composite as push constant `p4.w`. Debug output bypasses tonemap/grade but still applies the swapchain output-transfer contract (`linearToSrgb` on UNORM + SRGB_NONLINEAR). Render Debug owns the selector. Disabling SSAO gates the effective view to Off while preset changes preserve the stored selection. The encoded normal is `gb = xy`, `a = z` (the z sign is stored, not reconstructed).
 HDR RGBA16F -> 64x64 -> 16x16 -> 4x4 R32F log-luminance   luminance_downsample.frag.glsl
 4x4 -> 1x1 R32F (debug) + 16-byte state SSBO write         exposure_adapt.frag.glsl
 - **Metering — clipped log-average:** each downsample stage averages 16 spread taps of log2 luminance, every sample clipped to [−8, +8] EV so sun-disc/emissive pixels cannot dominate the mean. The HDR stage samples through the linear sampler (RGBA16F is always filterable); the smaller stages use nearest. `exposure_adapt` averages the 4×4 into the meter reading and derives `targetEv = clamp(log2(middleGrey) − meteredLogLum + compensationEv, minEv, maxEv)`, `exposure = 2^targetEv`.
@@ -344,15 +348,15 @@ When `PostProcessSettings::underwater` is set, `composite.frag` applies underwat
 
 - **Bindings:** composite binds the frame uniform set (**set 0** — `FrameUBO`: view/projection matrices, camera position, sun/moon directions, day/sunset/night factors) plus a **set 1** holding its five texture samplers, **binding 5 = the live scene depth buffer** (D32, full resolution, already in `SHADER_READ_ONLY_OPTIMAL` during post) and **binding 6 = the auto-exposure history SSBO from #140** (the same single shared buffer the adapt pass writes — not a per-frame copy).
 - **Depth reconstruction:** per pixel, view distance is linearized from scene depth with the GLM `RH_ZO` projection terms (exactly like the water pass) and world position is rebuilt along the view ray (camera position + unprojected NDC ray rotated to world by the view basis). The NDC y reconstruction is **mirrored** (`1 - 2·uv.y`): the production viewport has negative height, so `gl_FragCoord.y = 0` is `ndc.y = +1` — the earlier un-mirrored form reconstructed a vertically mirrored world that stayed invisible while the transport only consumed path lengths (issue #135). Sky/far-plane depth caps the reconstructed point at ~28 m, and the **optical path** is separated from the scene distance: an upward view ray ends at the local surface plane (`p6.x`), so extinction follows the true in-water path length.
-- **Extinction + in-scatter (Beer–Lambert):** `transmittance = exp(-distance * WATER_SIGMA)` with `WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35`, and `in-scatter = WATER_SCATTER_COLOR` (`vec3(0.015, 0.14, 0.24)`) `* (1 - exp(-distance * 0.22)) *` an ambient day/sunset term. These constants live in the shared include `ressources/shaders/vulkan/water_optics.inc.glsl`, used by **both** `water.frag.glsl` (surface water) and `composite.frag.glsl` (camera underwater) — one documented source for the medium's optical constants.
+- **Extinction + in-scatter (Beer–Lambert):** `transmittance = exp(-distance * WATER_SIGMA)` with `WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35`, and `in-scatter = WATER_SCATTER_COLOR` (`vec3(0.015, 0.14, 0.24)`) `* (1 - exp(-distance * 0.22)) *` an ambient day/sunset term. These generic defaults are adjusted by the regional medium and live in the shared include `ressources/shaders/vulkan/water_optics.inc.glsl`, used by **both** `water.frag.glsl` (surface water) and `composite.frag.glsl` (camera underwater) — one documented source for the medium's optical constants.
 - **Caustics:** a procedural value-noise pattern (shared helper in the same include) from the reconstructed world XZ + time, added as light before tonemap. Gates: sun elevation (smoothstep on `sunDir.y`), depth below the local water surface (exponential fade), an upward-facing factor derived from depth-buffer gradient normals, and the final SSAO term — so occluded/dark cave floors are not brightened as if sunlit. Since the water pass writes its surface into the depth buffer, a hit reconstructed **on the local surface plane** (`worldPos.y > surfaceY - 0.5`) is the boundary itself, not floor: caustics are skipped for those pixels, otherwise the underside of the surface picks up a projected caustic web.
 - **Quality tiers:**
 
   | Preset | Underwater model |
   |--------|------------------|
   | Low | Extinction + in-scatter only, no caustics |
-  | Medium | + simple world-space caustics (no normal gating) |
-  | High | + depth-gradient normal gating |
+  | Medium | + normal-gated submerged caustics |
+  | High | + matching caustics seen from above |
   | Cinematic | Same model, finer pattern |
 
 - **Surface blend:** `Engine` still samples the camera voxel each frame (`WorldCollisionView`, `Medium::Water`) to set the underwater flag — unchanged — and additionally scans up the column to the local water surface. The surface Y reaches composite via push constant `p6`; the submersion factor (camera Y vs surface Y) blends the effect in over roughly the first half-metre below the surface, so crossing the boundary no longer snaps a full-screen filter on/off. The sentinel value `1e9` means "unknown surface → fully submerged" (debug toggles). When the surface is known, upward view rays also intersect that plane optically: the extinction path ends at the surface (scene distance keeps locating the geometry), so looking at the sky from just below the surface is nearly clear instead of suffering the full sky-column extinction.
@@ -383,7 +387,8 @@ composite.frag (tonemap + grade + underwater medium, sRGB-encoded)
   `FXAA3_11.h` (Fxaa3_11, © 2014 NVIDIA CORPORATION, BSD-3-Clause): the full
   license notice is preserved at the top of `fxaa.frag.glsl` and must also be
   reproduced in documentation accompanying any binary distribution.
-- **Debug views:** the SSAO debug views (Graphics panel) bypass the AA pass —
+- **Phase H** adds a bounded symmetric blend on edges with contrast along both axes. See [post and motion](rendering-post.md).
+- **Debug views:** the SSAO and atmosphere debug views (Graphics panel) bypass the AA pass —
   diagnostics render straight to the swapchain unfiltered.
 - **Output transfer:** the pass mirrors composite's contract — when the
   swapchain is a hardware-sRGB attachment it decodes the sRGB-encoded input
@@ -406,15 +411,17 @@ sRGB-authored albedo PNG
   --hardware sRGB decode (sRGB image format)-->
 linear RGB
   -> all lighting / fog / HDR post in linear space
-  -> tone mapping to display-linear [0, 1]
-  --sRGB swapchain conversion-->
+  -> exposure, tone mapping and creative grade in display-linear space
+  -> optional perceptual FXAA with decode for linear destinations
+  -> linear Game UI composition when active
+  --hardware sRGB or explicit UNORM conversion-->
 display
 ```
 
 - **Albedo textures** (block atlas + mob textures, bundled or resource-pack) are uploaded as `VK_FORMAT_R8G8B8A8_SRGB` (`colorspace::kAlbedoTextureFormat`) so Vulkan decodes sRGB→linear on sample. Alpha is untouched (sRGB affects RGB only). Non-color data (depth, AO, masks, HDR targets) stays UNORM/float — never sRGB. `test_mob_render` asserts the *actually created* GPU images are sRGB for both the atlas and mob textures.
 - **Biome tint colors are sRGB-authored**: `BiomeConfig` grass/foliage colors are display-domain values quantized to RGB8 (like texture pixels); `terrain.vert` decodes them via `srgbToLinear` before `terrain.frag` mixes the tint with the linear-decoded albedo.
 - **Output transfer is decided from the {`VkFormat`, `VkColorSpaceKHR`} pair** (`colorspace::classifyOutputTransfer`), not the format alone: the presentation engine interprets pixel values through the color space. Policy is strictly SDR — `VkSwapchain` prefers an sRGB image format + `SRGB_NONLINEAR` (hardware encode on attachment write), accepts the UNORM equivalent + `SRGB_NONLINEAR` (composite encodes via `linearToSrgb`), and *refuses* anything else (HDR10/PQ, Display-P3, extended sRGB…) instead of guessing a transfer. `PostStack::createPipelines` throws on `OutputTransfer::Unsupported` and passes the shader-encode flag to `composite.frag` as push-constant `p4.z`. No double transfer either way; both paths converge on exactly one linear→sRGB encode (asserted by `simulateDisplayOutput` parity tests).
-- **Luminance weights are per-domain**: physical luminance on *linear* RGB uses Rec. 709 weights (`kRec709Luma` — terrain saturation, scotopic night, biome tint luminance); film grain keeps the Rec. 601-on-perceptual (sqrt) convention. FXAA (issue #143) runs on the sRGB-encoded post-tonemap LDR intermediate — edge detection and blending happen in that perceptual space through Rec. 601 luma, never on linear HDR. Shared GLSL transfers live in `colorspace.inc.glsl`.
+- **Luminance weights are per-domain**: physical luminance on *linear* RGB uses Rec. 709 weights (`kRec709Luma` — terrain saturation, scotopic night, biome tint luminance); grain uses a fixed screen-space pattern after grading. FXAA (issue #143) runs on the sRGB-encoded post-tonemap LDR intermediate — edge detection and blending happen in that perceptual space through Rec. 601 luma, never on linear HDR. Shared GLSL transfers live in `colorspace.inc.glsl`.
 - **`gamma` setting is a creative midtone grade** (default 1.0 = neutral display-linear), applied after tone mapping and before the final sRGB transfer — it is *not* a framebuffer transfer function and must not be used to compensate format semantics. The neutral epsilon (|γ−1| ≤ 0.001 skips the grade) is mirrored exactly between `ColorSpace.hpp` and `composite.frag`.
 
 ### OverlayRenderer (`Renderer/OverlayRenderer.*`)
@@ -696,7 +703,7 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 | File | Stage | Used by |
 |------|-------|---------|
 | `frame_ubo.inc.glsl` | include | Generated FrameUBO block |
-| `water_optics.inc.glsl` | include | Shared water optical constants (`WATER_SIGMA`, `WATER_SCATTER_COLOR`) + value-noise caustics helper — `water.frag.glsl` + `composite.frag.glsl` |
+| `water_optics.inc.glsl` | include | Shared water lattice lookup, medium coefficients, floor classification and caustics — `water.frag.glsl` + `composite.frag.glsl` |
 | `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `composite.frag.glsl` + `water.frag.glsl` |
 | `terrain.vert.glsl` / `terrain.frag.glsl` | VS/FS | OpaquePass |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |

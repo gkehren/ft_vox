@@ -65,6 +65,11 @@ void drawStreaming(UiState &s, DeveloperUiFrame &frame)
 	const float scale = ui::effectiveScale(frame.uiScale);
 	ImGui::SetNextWindowSize(ImVec2(ui::scaled(420.f, scale), ui::scaled(560.f, scale)),
 							 ImGuiCond_FirstUseEver);
+	if (s.takeDetailFocus(DetailPanel::Streaming))
+	{
+		ImGui::SetNextWindowCollapsed(false);
+		ImGui::SetNextWindowFocus();
+	}
 	if (!ImGui::Begin(ui::windows::kStreaming, &s.panels.streaming))
 	{
 		ImGui::End();

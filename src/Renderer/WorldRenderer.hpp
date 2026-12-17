@@ -58,7 +58,8 @@ public:
 
 	void updateFrameUBO(uint32_t frameIndex, const Camera &camera, float aspectW, float aspectH, float farPlane,
 						float time, const ShaderParameters &params, float shadowCascadeFar = 280.f,
-						bool underwater = false, float eyeSkylight = 1.f, float seabedRange = 384.f);
+						bool underwater = false, float eyeSkylight = 1.f, float seabedRange = 384.f,
+						const std::array<glm::vec4, 289> &waterGrid = {});
 
 	/// Record full frame into an already-reset command buffer (from VkFrameContext).
 	/// uiDraw runs inside the postprocessing overlay pass.
@@ -106,6 +107,7 @@ public:
 	void setItemEntities(const std::vector<ItemRenderState> &states) { m_itemStates = states; }
 	size_t visibleItems() const { return m_items.visibleCount(); }
 	PostProcessSettings &postSettings() { return m_postSettings; }
+	void resetExposure() { m_post.resetExposure(); }
 	/// Frame delta driving the auto-exposure adaptation (issue #140). The
 	/// engine sets it before recordFrame; tooling sets it before each
 	/// offscreen render so adaptation is deterministic under test.

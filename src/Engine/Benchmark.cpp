@@ -38,7 +38,12 @@ void Benchmark::requestStart()
 	m_gpuPasses = {};
 	m_backgroundWork = {};
 	m_frameMs.clear();
+	m_beforeSwitch = m_loading = m_settled = {};
+	m_quietSince = -1.f;
+	m_settledStarted = false;
 	m_recordMs.clear();
+	m_waterGridMs.clear();
+	m_waterGridLockMs.clear();
 	m_poolGrowMs.clear();
 	m_sumStreaming = m_sumAcquire = m_sumRecord = m_sumImGui = m_sumPresent = 0;
 	m_sumVisibility = m_sumMeshUpload = 0;
@@ -73,6 +78,8 @@ void Benchmark::requestStart()
 	const size_t est = static_cast<size_t>(std::ceil((dur + 5.f) * 120.f));
 	m_frameMs.reserve(est);
 	m_recordMs.reserve(est);
+	m_waterGridMs.reserve(est);
+	m_waterGridLockMs.reserve(est);
 }
 
 void Benchmark::cancel()
@@ -172,8 +179,34 @@ void Benchmark::sampleFrame(const BenchmarkFrameSample &s)
 	if (m_phase != BenchmarkPhase::Running)
 		return;
 
+	// Start a contiguous tail only after one observed second of empty queues.
+	// Keep later spikes in that tail: filtering busy frames would bias p95/p99.
+	if ((!m_config.viewDistanceSwitch || m_viewSwitchFired) && !m_settledStarted)
+	{
+		if (s.pendingLoad || s.pendingGen || s.pendingMesh || s.pendingLight || !s.chunks)
+			m_quietSince = -1.f;
+		else if (m_quietSince < 0.f)
+			m_quietSince = m_elapsed;
+		else if (m_elapsed - m_quietSince >= 1.f)
+			m_settledStarted = true;
+	}
+	auto &window = activeWindow();
+	++window.frames;
+	window.peakChunks = std::max(window.peakChunks, s.chunks);
+	window.peakDraw = std::max(window.peakDraw, s.drawCount);
+	window.peakLoad = std::max(window.peakLoad, s.pendingLoad);
+	window.peakGen = std::max(window.peakGen, s.pendingGen);
+	window.peakMesh = std::max(window.peakMesh, s.pendingMesh);
+	window.peakLight = std::max(window.peakLight, s.pendingLight);
+	window.lod.count += s.lodJobs;
+	window.lod.totalMs += s.lodMs;
 	m_frameMs.push_back(s.frameMs);
 	m_recordMs.push_back(s.scopeRecord);
+	if (s.scopeWaterGrid > 0.f)
+	{
+		m_waterGridMs.push_back(s.scopeWaterGrid);
+		m_waterGridLockMs.push_back(s.scopeWaterGridLock);
+	}
 	m_sumStreaming += s.scopeStreaming;
 	m_sumAcquire += s.scopeAcquire;
 	m_sumRecord += s.scopeRecord;
@@ -314,6 +347,21 @@ void Benchmark::finalize()
 	r.warmupSec = m_config.warmupSec;
 	r.measuredSec = std::max(0.f, m_elapsed - m_config.warmupSec);
 	r.frames = static_cast<int>(m_frameMs.size());
+	r.beforeSwitch = m_beforeSwitch;
+	r.loading = m_loading;
+	r.settled = m_settled;
+	auto first = m_frameMs.cbegin();
+	for (auto *window : {&r.beforeSwitch, &r.loading, &r.settled})
+	{
+		if (!window->frames)
+			continue;
+		const auto last = first + static_cast<std::ptrdiff_t>(window->frames);
+		std::vector<float> sorted(first, last);
+		std::sort(sorted.begin(), sorted.end());
+		window->p95Ms = percentileSorted(sorted, 0.95f);
+		window->p99Ms = percentileSorted(sorted, 0.99f);
+		first = last;
+	}
 	r.gpuSamples = m_gpuFrames.size();
 	r.gpuAvailable = r.gpuSamples > 0;
 	r.gpuPasses = m_gpuPasses;
@@ -368,6 +416,18 @@ void Benchmark::finalize()
 		r.p50RecordMs = percentileSorted(sortedRecord, 0.50f);
 		r.p95RecordMs = percentileSorted(sortedRecord, 0.95f);
 		r.p99RecordMs = percentileSorted(sortedRecord, 0.99f);
+	}
+
+	r.waterGridFrames = m_waterGridMs.size();
+	if (r.waterGridFrames)
+	{
+		auto summarize = [](std::vector<float> samples) {
+			std::sort(samples.begin(), samples.end());
+			return std::array{percentileSorted(samples, 0.50f), percentileSorted(samples, 0.95f),
+							  percentileSorted(samples, 0.99f)};
+		};
+		r.waterGridMs = summarize(m_waterGridMs);
+		r.waterGridLockMs = summarize(m_waterGridLockMs);
 	}
 
 	// PoolGrow stats describe ACTIVE growth steps only; the frame
@@ -473,6 +533,28 @@ std::string Benchmark::formatReportText() const
 		if (r.poolGrowSteps == 0)
 			o << "  No ChunkPool growth observed after the view-distance switch\n";
 	}
+	o << "CPU windows (warmup excluded; settled candidate after 1s with four empty queues):\n";
+	auto printWindow = [&](const char *name, const BenchmarkWindow &w) {
+		o << "  " << name << " frames=" << w.frames;
+		if (!w.frames)
+		{
+			o << " unavailable\n";
+			return;
+		}
+		o << " frame_ms_p95=" << w.p95Ms << " frame_ms_p99=" << w.p99Ms
+		  << " peaks(chunks/draw/indirect)=" << w.peakChunks << "/" << w.peakDraw << "/" << w.peakIndirect
+		  << " peaks(load/gen/mesh/light)=" << w.peakLoad << "/" << w.peakGen << "/" << w.peakMesh << "/" << w.peakLight
+		  << " lod_jobs=" << w.lod.count << " lod_worker_ms=" << w.lod.totalMs << "\n";
+	};
+	if (r.viewDistanceSwitch)
+		printWindow("pre-switch", r.beforeSwitch);
+	if (!r.viewDistanceSwitch && r.beforeSwitch.frames)
+		printWindow("initial", r.beforeSwitch);
+	else
+	{
+		printWindow(r.viewDistanceSwitch ? "transition" : "initial", r.loading);
+		printWindow("settled candidate", r.settled);
+	}
 	if (!r.qualityLabel.empty())
 		o << "Quality: " << r.qualityLabel << "\n";
 	o << "Indirect: multiDrawIndirect=" << (r.multiDrawIndirect ? "yes" : "no")
@@ -505,6 +587,13 @@ std::string Benchmark::formatReportText() const
 	  << r.avgMeshUpload << "\n";
 	o << "  Record p50 " << r.p50RecordMs << "  p95 " << r.p95RecordMs << "  p99 "
 	  << r.p99RecordMs << "\n";
+	if (r.waterGridFrames)
+	{
+		o << "  Water grid p50 " << r.waterGridMs[0] << "  p95 " << r.waterGridMs[1]
+		  << "  p99 " << r.waterGridMs[2] << " ms (n=" << r.waterGridFrames << ")\n";
+		o << "  Water grid lock (included) p50 " << r.waterGridLockMs[0]
+		  << "  p95 " << r.waterGridLockMs[1] << "  p99 " << r.waterGridLockMs[2] << " ms\n";
+	}
 	o << "  ImGui " << r.avgImGui << "  Present " << r.avgPresent << "\n";
 	if (r.poolGrowSteps > 0)
 	{

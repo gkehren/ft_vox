@@ -4,6 +4,7 @@
 #include <Chunk/StreamHelpers.hpp>
 #include <Block/BlockTraits.hpp>
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -1024,12 +1025,12 @@ inline TextureType caveFillAt(int worldY, BiomeType biome, float aquifer,
              : caveVoidAt(worldY, biome, aquifer, column);
 }
 
-template <typename SolidFn, typename RegionFn, typename CoarseFn>
+template <typename SurfaceFn, typename SolidFn, typename RegionFn, typename CoarseFn>
 inline TextureType resolveColumnVoxel(
     int y, int terrainHeight, BiomeType biome, int waterLevel,
     float aquifer, float perturbAmp, bool inNoiseBand,
     bool hasUndergroundNoise, int noiseIndex,
-    const float *surface3D, const float *cave, const float *ravine,
+    SurfaceFn &&surfaceNoise, const float *cave, const float *ravine,
     const CaveColumn &column,
     SolidFn &&solidVoxel, RegionFn &&getRegion, CoarseFn &&sampleCoarse)
 {
@@ -1037,11 +1038,12 @@ inline TextureType resolveColumnVoxel(
     return TextureType::BEDROCK;
 
   float density = static_cast<float>(terrainHeight - y);
-  if (inNoiseBand && perturbAmp > 0.0f && density > -8.0f && density < 12.0f)
+  if (inNoiseBand && perturbAmp > 0.0f && density >= -SurfaceNoiseBand::kAbove &&
+      density <= SurfaceNoiseBand::kBelow)
   {
     const float distToSurface = std::abs(density);
     const float blend = std::max(0.0f, 1.0f - distToSurface / 12.0f);
-    density += surface3D[noiseIndex] * perturbAmp * blend;
+    density += surfaceNoise() * perturbAmp * blend;
   }
 
   if (density < 0.0f && density != -1.0f)
@@ -1500,8 +1502,9 @@ void TerrainGenerator::resetDiagnosticCaches()
 // back into a channel. Positive river values are integer water levels,
 // negative values are dry bank influence. Reuse erosion scratch for relief.
 void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0,
-                                   int w, int h) const
+                                   int w, int h, DrainageSamples *samples) const
 {
+  if (samples) *samples = {};
   // Relief has consumed its raw accents and ridge axis. Reuse the three
   // dead grids for regional air, moisture and an independent floristic field.
   const int nx = x0 + int(NOISE_OFFSET), nz = z0 + int(NOISE_OFFSET);
@@ -1633,6 +1636,9 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
             {
               b.river[i] = float(SEA_LEVEL);
               b.heightMap[i] = raw;
+              // The submerged mouth belongs to generic marine optics.
+              // Clear any earlier overlapping inland-flow sample.
+              publishDrainageLatticeSample(samples, x - x0 - EXT_CORE_OFFSET, z - z0 - EXT_CORE_OFFSET, {});
             }
             continue;
           }
@@ -1645,6 +1651,18 @@ void TerrainGenerator::shapeRivers(const TerrainColumnBuffers &b, int x0, int z0
             {
               b.heightMap[i] = float(level - depth);
               b.river[i] = float(level);
+              // Equal-stage ties preserve the first published flow,
+              // just as an equal-stage overlap keeps its water level.
+              if (samples)
+              {
+                const int lx = x - x0 - EXT_CORE_OFFSET, lz = z - z0 - EXT_CORE_OFFSET;
+                if ((lx == 0 || lx == 8) && (lz == 0 || lz == 8))
+                {
+                  const float speed = lake ? 0.f : std::clamp(50.f + 4.f * drop, 50.f, 127.f);
+                  publishDrainageLatticeSample(samples, lx, lz,
+                      {int8_t(std::round(ux * speed)), int8_t(std::round(uz * speed)), lake});
+                }
+              }
             }
             else if (level == b.river[i])
               b.heightMap[i] = std::min(b.heightMap[i], float(level - depth));
@@ -1736,8 +1754,14 @@ BiomeType TerrainGenerator::evaluateBiomeAt(const TerrainColumnBuffers &b, int i
   return worldgen::lowland(t, wet, erosion, flora, b.weirdness[i], h, SEA_LEVEL);
 }
 
-void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
+template<bool Audit>
+void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ, int yMin, int ySize)
 {
+  if constexpr (Audit)
+  {
+    m_activeProfile->lakeCaveSimd = int(m_caveNoise->GetSIMDLevel());
+    m_activeProfile->lakeRavineSimd = int(m_ravineNoise->GetSIMDLevel());
+  }
   // Two independently offset layers of closed basins. One block for the
   // border replicas plus one for their rock lining. Each basin has a
   // single level and tapers toward its shore. Only carve into supported cave floors.
@@ -1800,10 +1824,37 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ)
         // Test the natural floor before adding any artificial lining so a
         // large open chamber cannot acquire a suspended disk of water.
         const auto openAt = [&](int y) {
+          // Count only probes actually requested by the lazy carve predicate.
+          // GenUniformGrid3D adds local indices *before* converting to float.
+          // Exclude coordinates beyond exact integer float range, including
+          // those which cross that boundary after adding the noise offset.
+          const auto probe = [&](float scalar, const float *grid, bool cave) {
+            if constexpr (Audit)
+            {
+              constexpr int exact = 1 << 24;
+              const auto safe = [&](int origin, int pos) {
+                return origin >= -exact && pos <= exact - int(NOISE_OFFSET);
+              };
+              if (x < 0 || x >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE ||
+                  y < yMin || y >= yMin + ySize ||
+                  !safe(chunkX, worldX) || !safe(chunkZ, worldZ))
+                ++m_activeProfile->lakeScalarOnly;
+              else
+              {
+                const int index = (z * ySize + y - yMin) * CHUNK_SIZE + x;
+                ++(cave ? m_activeProfile->lakeCaveChecks : m_activeProfile->lakeRavineChecks);
+                if (std::bit_cast<uint32_t>(scalar) != std::bit_cast<uint32_t>(grid[index]))
+                  ++m_activeProfile->lakeBitMismatches;
+              }
+            }
+            return scalar;
+          };
           return shouldCarveUnderground(
               y, colHeight,
-              [&]() { return m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000); },
-              [&]() { return m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000); },
+              [&]() { return probe(m_caveNoise->GenSingle3D(px, float(y), pz, m_seed + 4000),
+                                   s_genBuffers.cave.data(), true); },
+              [&]() { return probe(m_ravineNoise->GenSingle3D(px, float(y), pz, m_seed + 5000),
+                                   s_genBuffers.ravine.data(), false); },
               true, getRegion,
               [&](const float *field) { return coarseCol.sample(field, y); });
         };
@@ -1872,7 +1923,8 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
       EXTENDED_SIZE, EXTENDED_SIZE);
   calculateTerrainHeights(buffers, EXTENDED_SIZE, EXTENDED_SIZE);
   applyCanonicalErosion(buffers.heightMap, EXTENDED_SIZE, EXTENDED_SIZE, buffers.erosionTemp);
-  shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE);
+  shapeRivers(buffers, chunkX - EXT_CORE_OFFSET, chunkZ - EXT_CORE_OFFSET, EXT_SIZE, EXT_SIZE,
+              chunkData.drainageSamples);
 
   const auto aquiferStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
@@ -1933,6 +1985,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   // Pass 1b: extract the 16x16 core. Biome grass/foliage colors are smoothed
   // with a 5x5 box blur over the extended window (deterministic across chunk
   // borders — the halo comes from the same shared noise).
+  SurfaceNoiseBand surfaceBand;
   int maxSurfaceHeight = 1;
   for (int localZ = 0; localZ < CHUNK_SIZE; ++localZ)
   {
@@ -1945,6 +1998,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
 
       chunkData.biomes[localIndex] = extBiomes[extIndex];
       chunkData.heightMap[localIndex] = extHeights[extIndex];
+      surfaceBand.include(extHeights[extIndex], perturbation(extIndex));
       maxSurfaceHeight = std::max({maxSurfaceHeight, extHeights[extIndex], int(riverResults[extIndex])});
 
       uint32_t rSumG = 0, gSumG = 0, bSumG = 0;
@@ -1990,9 +2044,10 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   m_ravineNoise->GenUniformGrid3D(ravineResults, static_cast<int>(worldXf), caveYMin, static_cast<int>(worldZf),
                                   CHUNK_SIZE, caveYSize, CHUNK_SIZE, 1.0f,
                                   m_seed + 5000);
-  m_surface3DNoise->GenUniformGrid3D(surface3DResults, static_cast<int>(worldXf), caveYMin, static_cast<int>(worldZf),
-                                     CHUNK_SIZE, caveYSize, CHUNK_SIZE, 1.0f,
-                                     m_seed + 6000);
+  if (surfaceBand.size() > 0)
+    m_surface3DNoise->GenUniformGrid3D(surface3DResults, static_cast<int>(worldXf), surfaceBand.yMin,
+                                      static_cast<int>(worldZf), CHUNK_SIZE, surfaceBand.size(),
+                                      CHUNK_SIZE, 1.0f, m_seed + 6000);
   if (m_activeProfile)
     m_activeProfile->base3DNoiseMs +=
         std::chrono::duration<double, std::milli>(Clock::now() - base3DStart)
@@ -2035,10 +2090,16 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   }
 
   const auto lakesStart = m_activeProfile ? Clock::now() : Clock::time_point{};
-  prepareCaveLakes(chunkX, chunkZ);
+  if (m_activeProfile && m_activeProfile->auditLakeDensity)
+    prepareCaveLakes<true>(chunkX, chunkZ, caveYMin, caveYSize);
+  else
+    prepareCaveLakes<false>(chunkX, chunkZ, caveYMin, caveYSize);
   if (m_activeProfile)
-    m_activeProfile->aquiferNoiseMs +=
-        std::chrono::duration<double, std::milli>(Clock::now() - lakesStart).count();
+  {
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - lakesStart).count();
+    m_activeProfile->aquiferNoiseMs += ms;
+    m_activeProfile->caveLakeMs += ms;
+  }
 
   // Pass 2: Generate voxel columns
   const auto voxelFillStart =
@@ -2090,7 +2151,11 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
         const TextureType type = resolveColumnVoxel(
             y, terrainHeight, biome, waterLevel, aquifer, perturbAmp,
             inNoiseBand, y < undergroundNoiseEnd, noiseIndex,
-            surface3DResults, caveResults, ravineResults, column,
+            [&] {
+              assert(y >= surfaceBand.yMin && y < surfaceBand.yEnd);
+              return surface3DResults[(localZ * surfaceBand.size() + y - surfaceBand.yMin) * CHUNK_SIZE + localX];
+            },
+            caveResults, ravineResults, column,
             [&](int wy, float d) { return voxelTypeInColumn(colCtx, wy, d); },
             getRegion,
             [&](const float *field) { return coarseCol.sample(field, y); });
@@ -4442,12 +4507,14 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
     const int EXTENDED_SIZE = EXT_SIZE;
 
     // Bound strip 3D noise to max surface height on this strip (reuse ext heights).
+    SurfaceNoiseBand surfaceBand;
     int stripMaxH = 1;
     for (int j = 0; j < numColumns; ++j)
     {
       int lx = strip.lxStart + (strip.xSize > 1 ? j : 0);
       int lz = strip.lzStart + (strip.zSize > 1 ? j : 0);
       int extIndex = (lz + EXT_CORE_OFFSET) * EXTENDED_SIZE + (lx + EXT_CORE_OFFSET);
+      surfaceBand.include(extHeights[extIndex], perturbation(extIndex));
       stripMaxH = std::max({stripMaxH, extHeights[extIndex], int(s_genBuffers.river[extIndex])});
     }
     const ChunkYFillBounds borderBounds =
@@ -4461,8 +4528,10 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
                                   strip.xSize, borderYSize, strip.zSize, 1.0f, m_seed + 4000);
     m_ravineNoise->GenUniformGrid3D(bRavine, static_cast<int>(startX), borderYMin, static_cast<int>(startZ),
                                     strip.xSize, borderYSize, strip.zSize, 1.0f, m_seed + 5000);
-    m_surface3DNoise->GenUniformGrid3D(bSurface3D, static_cast<int>(startX), borderYMin, static_cast<int>(startZ),
-                                       strip.xSize, borderYSize, strip.zSize, 1.0f, m_seed + 6000);
+    if (surfaceBand.size() > 0)
+      m_surface3DNoise->GenUniformGrid3D(bSurface3D, static_cast<int>(startX), surfaceBand.yMin,
+                                        static_cast<int>(startZ), strip.xSize, surfaceBand.size(),
+                                        strip.zSize, 1.0f, m_seed + 6000);
     const int borderUndergroundEnd =
         std::min(borderNoiseEnd, UNDERGROUND_NOISE_MAX_Y);
 
@@ -4512,7 +4581,11 @@ void TerrainGenerator::generateChunkBorders(const ChunkGenerationTarget &chunkDa
         const TextureType type = resolveColumnVoxel(
             y, height, biome, waterLevel, aquifer, perturbAmp,
             inNoiseBand, y < borderUndergroundEnd, noiseIdx,
-            bSurface3D, bCave, bRavine, column,
+            [&] {
+              assert(y >= surfaceBand.yMin && y < surfaceBand.yEnd);
+              return bSurface3D[(noiseZ * surfaceBand.size() + y - surfaceBand.yMin) * strip.xSize + noiseX];
+            },
+            bCave, bRavine, column,
             [&](int wy, float d) { return voxelTypeInColumn(colCtx, wy, d); },
             getRegion,
             [&](const float *field) { return coarseCol.sample(field, y); });

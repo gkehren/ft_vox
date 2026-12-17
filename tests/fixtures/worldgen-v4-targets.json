@@ -2,6 +2,7 @@
   "schema_version": 2,
   "source": "docs/worldgen-v4-baseline.md#4-target-ranges-for-world-generation-v4",
   "notes": [
+    "WG-J2 (#376): proposed retention of the v4 land-rich identity, pending explicit sign-off; see docs/worldgen-land-profile.md. Existing approvals cover regression bands only.",
     "Executable form of the Epic #338 v4 numeric contract (Phase J, issue #348; review hardening).",
     "Three concepts stay separate and must never be conflated: `original` (the Phase A section 4 objective), `measured_at_closure` (the value recorded when v4 closed) and the entry's own `min`/`max` (the temporary non-regression band).",
     "For `role: target` entries (see the guard exception below), a measurement inside `original` passes as PASS_ORIGINAL_TARGET, so an improvement back towards the agreed objective can never fail the gate. Outside `original` but inside the accepted band it passes as PASS_DOCUMENTED_DEVIATION. Outside both bands it fails. A documented band must touch `original` (closed intervals): a gap between the band and the objective would reject the intermediate improvement that closes it, so it is a document error instead.",
@@ -1014,13 +1015,13 @@
     {
       "id": "R17_LOWLAND_SLOPE_P50",
       "requirement": "Lowland median slope ≤ 0.5 blocks/block (step = 1)",
-      "status": "not_measured",
-      "follow_up": "WG-J9",
-      "missing_measurement": "per-biome slope population; the analyzer only reports an all-land slope distribution",
+      "status": "external_validation",
+      "test": "WorldgenLowlandSlope",
+      "note": "WG-J9: generator 11, 31,389 interior Plains centers pooled across 11 step-1 window replays, p50 = 0 blocks/block. Only three windows contribute; seed 202607 confluence has p50 = 1. See docs/worldgen-lowland-slope.md.",
       "disposition": {
         "status": "approved",
         "decided_on": "2026-12-16",
-        "scope": "the lowland median slope stays unmeasured; the lowland-selected slope population of #372 is deferred",
+        "scope": "historical 32-window artifact only: #372 was deferred at closure; the separate replay is not part of that artifact",
         "reference": "PR #373 (review round 8), issue #348",
         "follow_up": "WG-J9"
       }
@@ -1078,7 +1079,7 @@
       "requirement": "100 % rasterized local link connectivity",
       "status": "external_validation",
       "test": "TerrainGeneration::testReachConnectivity",
-      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; restoring a rasterized measurement needs supplementary river-anchored windows (WG-J5).",
+      "note": "The v4 protocol tests 0 rasterized links in every group (v3: 30/30), so this gate cannot express the objective and 0 connected of 0 tested is not 100 %. Block-level connectivity is proven by the named CTest; the independent WorldgenRasterConnectivity CTest now measures the four WG-J5 supplementary windows (13 connected of 13 tested, generator 11), outside the historical protocol.",
       "disposition": {
         "status": "approved",
         "decided_on": "2026-12-16",

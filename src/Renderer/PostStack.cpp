@@ -30,7 +30,7 @@ struct ExtractPC
 };
 struct BlurPC
 {
-	glm::vec4 data; // xy=texelSize, z=horizontal
+	glm::vec4 data; // xy=source texel size, z=halo radius, w=upsample
 };
 struct GodPC
 {
@@ -151,7 +151,7 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 									 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
 								 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
 	m_bloom[0] = makeColor(hw, hh, m_hdrFormat);
-	m_bloom[1] = makeColor(hw, hh, m_hdrFormat);
+	m_bloom[1] = makeColor(std::max(1u, hw / 2), std::max(1u, hh / 2), m_hdrFormat);
 	m_godRays = makeColor(hw, hh, m_hdrFormat);
 	m_ssao = makeColor(hw, hh, VK_FORMAT_R8G8B8A8_UNORM); // r = AO, gb = encoded normal
 	m_ssaoUp = makeColor(w, h, VK_FORMAT_R8_UNORM);		  // bilateral-upsampled final AO
@@ -817,10 +817,10 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	}
 
 	// Bloom (skip when disabled)
-	if (settings.bloomEnabled)
+	if (bloomActive(settings))
 	{
 		vkbar::cmdTransitionColor(cmd, m_bloom[0].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		ExtractPC epc{};
 		epc.bloomThreshold = settings.bloomThreshold;
 		fsDraw(cmd, m_extractPipe, m_postLayout1, m_setExtract, m_bloom[0].view, half, &epc, sizeof(epc));
@@ -828,25 +828,24 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
-		const int blurIters = settings.bloomBlurIterations > 0 ? settings.bloomBlurIterations : 3;
-		int readIdx = 0;
-		for (int i = 0; i < blurIters; ++i)
-		{
-			for (int horizontal = 1; horizontal >= 0; --horizontal)
-			{
-				const int writeIdx = 1 - readIdx;
-				vkbar::cmdTransitionColor(cmd, m_bloom[writeIdx].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-								0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-				BlurPC bpc{};
-				bpc.data = glm::vec4(1.f / static_cast<float>(hw), 1.f / static_cast<float>(hh),
-									 horizontal ? 1.f : 0.f, 0.f);
-				fsDraw(cmd, m_blurPipe, m_postLayout1, m_setBlur[readIdx], m_bloom[writeIdx].view, half, &bpc, sizeof(bpc));
-				vkbar::cmdTransitionColor(cmd, m_bloom[writeIdx].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-								VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-								VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-				readIdx = writeIdx;
-			}
-		}
+		// Half -> quarter -> half. Both descriptors are fixed at resize.
+		const VkExtent2D quarter{std::max(1u, hw / 2), std::max(1u, hh / 2)};
+		auto filter = [&](int source, VkExtent2D from, VkExtent2D to) {
+			auto &dst = m_bloom[1 - source];
+			// The upsample reuses the extraction target after the downsample read.
+			vkbar::cmdTransitionColor(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			BlurPC bpc{};
+			bpc.data = glm::vec4(1.f / float(from.width), 1.f / float(from.height),
+				float(std::clamp(settings.bloomBlurIterations, 1, 5)), float(source));
+			fsDraw(cmd, m_blurPipe, m_postLayout1, m_setBlur[source], dst.view, to, &bpc, sizeof(bpc));
+			vkbar::cmdTransitionColor(cmd, dst.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+		};
+		filter(0, half, quarter);
+		filter(1, quarter, half);
 	}
 
 	// Depth-aware god rays — composite samples only when this pass actually ran
@@ -899,7 +898,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	// targets the swapchain directly (legacy path, unchanged). SSAO debug
 	// views bypass AA too: diagnostics must show the raw data unfiltered.
 	const int ssaoDebugView = effectiveSsaoDebugView(settings);
-	const bool aaEnabled = settings.fxaaEnabled && ssaoDebugView == 0;
+	const bool aaEnabled = settings.fxaaEnabled && ssaoDebugView == 0 && settings.atmosphereDebug == 0;
 	// The WSI acquire wait is at COLOR_ATTACHMENT_OUTPUT. The first swapchain
 	// transition must have the same source stage to be chained to that wait.
 	const auto outputStage = linearUiTarget ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT :
@@ -912,7 +911,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	CompPC cpc{};
 	cpc.p0 = glm::vec4(settings.exposure, settings.bloomIntensity, settings.gamma,
 					   static_cast<float>(settings.toneMapper));
-	cpc.p1 = glm::vec4(settings.bloomEnabled ? 1.f : 0.f,
+	cpc.p1 = glm::vec4(bloomActive(settings) ? 1.f : 0.f,
 					   0.f, // former in-composite FXAA flag (issue #143) — AA has its own pass
 					   godRaysProduced ? 1.f : 0.f,
 					   settings.postSaturation);
@@ -920,7 +919,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   1.f / static_cast<float>(extent.height),
 					   settings.postContrast,
 					   settings.ssaoEnabled ? 1.f : 0.f);
-	cpc.p3 = glm::vec4(settings.ssaoIntensity,
+	cpc.p3 = glm::vec4(lighting::clampSsaoIntensity(settings.ssaoIntensity),
 					   settings.underwater ? 1.f : 0.f,
 					   settings.underwaterStrength,
 					   time);
@@ -933,7 +932,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
 	// Camera-underwater medium transport (issue #144): local surface height
 	// for the submersion blend, and the caustic quality tier from the preset
-	// (Low off / Medium simple / High normal-gated / Cinematic finer).
+	// (Low off / Medium submerged / High both sides / Cinematic finer).
 	cpc.p6 = glm::vec4(settings.underwaterSurfaceY,
 					   settings.underwaterCaustics ? static_cast<float>(settings.qualityPreset) : 0.f, 0.f, 0.f);
 	// Composite is timed as its own nested GpuPass inside Post (SSAO pattern)
@@ -970,7 +969,8 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		FxaaPC fpc{};
 		fpc.p0 = glm::vec4(1.f / static_cast<float>(extent.width),
 						   1.f / static_cast<float>(extent.height),
-								   m_swapchainRequiresSrgbEncode && !linearUiTarget ? 0.0f : 1.0f, 0.f);
+								   m_swapchainRequiresSrgbEncode && !linearUiTarget ? 0.0f : 1.0f,
+								   settings.fxaaLegacyKernel ? 1.f : 0.f);
 		fsDraw(cmd, linearUiTarget ? m_fxaaUiPipe : m_fxaaPipe, m_postLayout1, m_setFxaa, swapchainView, extent,
 			   &fpc, sizeof(fpc));
 		if (profiler)

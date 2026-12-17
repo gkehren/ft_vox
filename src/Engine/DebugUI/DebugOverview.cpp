@@ -26,9 +26,71 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 		return;
 	}
 
+	// --- Health (sustained conditions only) ---
+	ImGui::SeparatorText("Health");
+	struct HealthRow
+	{
+		bool active;
+		const char *label;
+		const char *hint;
+	};
+	const HealthRow rows[] = {
+		{s.health.poolRejects.active(), "Chunk pool rejects (back-pressure)",
+		 "Load had to refuse chunks: pool too small for this view distance."},
+		{s.health.stagingFailures.active(), "Staging allocation failures",
+		 "Upload copies did not fit the frame's staging slice; they retry next frame."},
+		{s.health.meshBacklog.active(), "Persistent mesh backlog",
+		 "Mesh queue stayed deep: workers cannot keep up or budget too low."},
+		{s.health.lightBacklog.active(), "Persistent light-cache backlog",
+		 "Entity light-cache queue stayed deep."},
+		{s.health.uploadBacklog.active(), "Persistent upload backlog",
+		 "Chunks keep staged meshes awaiting GPU copies."},
+		{s.health.retiredBacklog.active(), "Large retired-resource backlog",
+		 "GPU resources awaiting deferred destruction keep piling up."},
+		{s.health.gpuMemoryGrowth.active(), "GPU mesh memory growing",
+		 "Live GPU mesh bytes rose steadily: possible arena churn or leak."},
+		{s.health.slowFrames.active(), "Sustained slow frames",
+		 "1% low frame time above 33 ms (240-frame window)."},
+	};
+	bool anyBad = false;
+	for (const HealthRow &r : rows)
+		anyBad = anyBad || r.active;
+	if (!anyBad)
+		ImGui::TextUnformatted("No sustained warnings reported.");
+	for (const HealthRow &r : rows)
+	{
+		if (!r.active)
+			continue;
+		ImGui::TextColored(healthColor(true), "Warning: %s", r.label);
+		ImGui::TextWrapped("%s", r.hint);
+	}
+	if (!s.frame.cpuCaptureEnabled || !s.cpuFrameTimes.count())
+		ImGui::TextDisabled("CPU timing: not sampled.");
+	if (!s.memory.telemetryEnabled)
+		ImGui::TextDisabled("Memory telemetry: off.");
+
+	// Follow an alert without toggling a tile closed, changing capture or resetting the layout.
+	if (ImGui::SmallButton("Performance"))
+		s.inspect(DetailPanel::Performance);
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Streaming"))
+		s.inspect(DetailPanel::Streaming);
+	ImGui::SameLine();
+	if (ImGui::SmallButton("Memory"))
+		s.inspect(DetailPanel::Memory);
+
 	// --- Frame ---
 	ImGui::SeparatorText("Frame");
-	ImGui::Text("%.1f FPS   |   CPU frame %.2f ms", s.frame.fps, s.frame.cpuFrameMs);
+	const bool hasCpuTiming = s.frame.cpuCaptureEnabled && s.cpuFrameTimes.count() && s.frame.avgMs > 0.f;
+	if (s.frame.fps > 0.f)
+		ImGui::Text("Presentation: %.1f FPS", s.frame.fps);
+	else
+		ImGui::TextDisabled("Presentation rate: waiting for frames");
+	if (hasCpuTiming)
+		ImGui::Text("CPU frame %.2f ms  |  avg %.2f ms  |  1%% low %.2f ms",
+			s.frame.cpuFrameMs, s.frame.avgMs, s.frame.onePercentLowMs);
+	else
+		ImGui::TextDisabled("CPU frame: unavailable");
 	// These timings are sampled separately and can straddle the old 0.5 ms
 	// threshold repeatedly. Keep the simulation row at a fixed position.
 	ImGui::TextDisabled("Simulation delta %.2f ms", s.frame.simulationDtMs);
@@ -38,9 +100,10 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 		ImGui::Text("GPU frame: %.2f ms (delayed Engine capture)", s.frame.gpuFrameMs);
 	else
 		ImGui::TextDisabled("GPU frame: no timestamps");
-	ImGui::Text("avg %.2f ms   |   1%% low %.2f ms   |   VSync %s (%s)",
-				s.frame.avgMs, s.frame.onePercentLowMs,
-				s.frame.vsync ? "on" : "off", s.frame.presentMode);
+	if (s.frame.presentMode && *s.frame.presentMode)
+		ImGui::Text("VSync %s (%s)", s.frame.vsync ? "on" : "off", s.frame.presentMode);
+	else
+		ImGui::Text("VSync %s", s.frame.vsync ? "on" : "off");
 	// World identity readouts that lost their old HUD home (issue #184).
 	ImGui::TextDisabled("Seed %d   |   viewport %d × %d",
 						frame.seed, frame.windowW, frame.windowH);
@@ -107,48 +170,6 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 		}
 	}
 
-	// --- Health (sustained conditions only) ---
-	ImGui::SeparatorText("Health");
-	struct HealthRow
-	{
-		bool active;
-		const char *label;
-		const char *hint;
-	};
-	const HealthRow rows[] = {
-		{s.health.poolRejects.active(), "Chunk pool rejects (back-pressure)",
-		 "Load had to refuse chunks — pool too small for this view distance."},
-		{s.health.stagingFailures.active(), "Staging allocation failures",
-		 "Upload copies did not fit the frame's staging slice; they retry next frame."},
-		{s.health.meshBacklog.active(), "Persistent mesh backlog",
-		 "Mesh queue stayed deep — workers cannot keep up or budget too low."},
-		{s.health.lightBacklog.active(), "Persistent light-cache backlog",
-		 "Entity light-cache queue stayed deep."},
-		{s.health.uploadBacklog.active(), "Persistent upload backlog",
-		 "Chunks keep staged meshes awaiting GPU copies."},
-		{s.health.retiredBacklog.active(), "Large retired-resource backlog",
-		 "GPU resources awaiting deferred destruction keep piling up."},
-		{s.health.gpuMemoryGrowth.active(), "GPU mesh memory growing",
-		 "Live GPU mesh bytes rose steadily — possible arena churn or leak."},
-		{s.health.slowFrames.active(), "Sustained slow frames",
-		 "1% low frame time above 33 ms (240-frame window)."},
-	};
-	bool anyBad = false;
-	for (const HealthRow &r : rows)
-		anyBad = anyBad || r.active;
-	if (!anyBad)
-		ImGui::TextColored(healthColor(false), "All indicators nominal");
-	for (const HealthRow &r : rows)
-	{
-		if (!r.active)
-			continue;
-		ImGui::TextColored(healthColor(true), "•  %s", r.label);
-		if (ImGui::IsItemHovered())
-			ImGui::SetTooltip("%s", r.hint);
-	}
-
-	ImGui::Separator();
-	ImGui::TextDisabled("Details: Performance (F7) · Streaming (F3) · Memory (F11) · Chunk inspector (F9)");
 
 	ImGui::End();
 }
