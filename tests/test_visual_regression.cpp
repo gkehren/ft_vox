@@ -1886,6 +1886,36 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
          errors, "a visible overlay on lava preserves the opaque surface tags");
 
 
+    {
+        const auto shader = h.shader();
+        const auto post = h.post();
+        const auto render = h.renderSettings();
+        h.shader().automaticAtmosphere = false;
+        h.shader().fogDensity = 0.f;
+        h.shader().fogStart = 0.f;
+        h.shader().fogEnd = 4.f;
+        h.shader().fogColor = {1.f, 0.f, 1.f};
+        h.post().fxaaEnabled = h.post().godRaysEnabled = h.post().bloomEnabled = false;
+
+        // Every shadow mode must write untagged pixels on this terrain-only
+        // draw, even when the camera is outside and haze is nearly opaque.
+        for (int mode = 1; mode <= 4; ++mode)
+        {
+            h.shader().shadowDebug = float(mode);
+            need(h.renderFrame(5.f, {}).valid(), errors, "shadow diagnostic frame");
+            const auto debugTags = h.surfaceTagCounts();
+            need(debugTags[0] == lit.pixelCount() && debugTags[1] == 0 &&
+                 debugTags[2] == 0 && debugTags[3] == 0, errors,
+                 "shadow diagnostic is untagged in mode " + std::to_string(mode));
+        }
+
+        h.shader() = shader;
+        h.post() = post;
+        h.renderSettings() = render;
+        need(h.renderFrame(5.f, {}).valid() && h.surfaceTagCounts() == tags, errors,
+             "normal surface tags survive toggling shadow diagnostics");
+    }
+
     // A flat companion with a hard roughness override must reach terrain
     // through the production reload, and resetting the pack restores bits.
     const auto pack = dir / "partial_pack";

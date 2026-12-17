@@ -121,11 +121,12 @@ void main()
     int shadowDebugMode = int(frame.visualParams.w + 0.5);
     if (shadowDebugMode > 0)
     {
+        // Diagnostics are not scene radiance; do not tag them for opaque haze.
         outIndirect = vec4(0.0);
         float s0 = frame.cascadeSplits.x, s1 = frame.cascadeSplits.y, s2 = frame.cascadeSplits.z;
         if (frame.projection[3][3] == 1.0 || receiverRange(vFragPos, vViewDepth) >= s2)
         {
-            outColor = vec4(0.0, 0.0, 0.0, 1.0);
+            outColor = vec4(0.0, 0.0, 0.0, kSurfaceNone);
             return;
         }
         int cascade = vViewDepth < s0 ? 0 : (vViewDepth < s1 ? 1 : 2);
@@ -134,7 +135,7 @@ void main()
             outColor = vec4(cascade == 0 ? vec3(1.0, 0.25, 0.25)
                           : cascade == 1 ? vec3(0.25, 1.0, 0.25)
                                          : vec3(0.30, 0.45, 1.0),
-                            1.0);
+                            kSurfaceNone);
             return;
         }
         if (shadowDebugMode == 2)
@@ -147,7 +148,7 @@ void main()
                 float band = max(splitEnd - splitStart, 1.0) * 0.12;
                 bandW = clamp((vViewDepth - (splitEnd - band)) / max(band, 1e-3), 0.0, 1.0);
             }
-            outColor = vec4(mix(vec3(0.05), vec3(1.0, 0.6, 0.1), bandW), 1.0);
+            outColor = vec4(mix(vec3(0.05), vec3(1.0, 0.6, 0.1), bandW), kSurfaceNone);
             return;
         }
         if (shadowDebugMode == 3)
@@ -157,7 +158,7 @@ void main()
             float density = frame.cascadeTexelWorldSizes[cascade] /
                             max(frame.cascadeTexelWorldSizes.x, 1e-8);
             float t = clamp(log2(max(density, 1.0)) / 4.0, 0.0, 1.0);
-            outColor = vec4(vec3(t), 1.0);
+            outColor = vec4(vec3(t), kSurfaceNone);
             return;
         }
         if (shadowDebugMode == 4)
@@ -168,7 +169,7 @@ void main()
             // back would need a separate non-comparison debug sampler).
             vec4 ls = csmCascadeMatrix(cascade) * vec4(vFragPos, 1.0);
             vec3 p = ls.xyz / max(ls.w, 1e-6);
-            outColor = vec4(vec3(clamp(p.z, 0.0, 1.0)), 1.0);
+            outColor = vec4(vec3(clamp(p.z, 0.0, 1.0)), kSurfaceNone);
             return;
         }
     }
