@@ -8,7 +8,7 @@
 #include <volk.h>
 #include <cstdint>
 
-/// Procedural sky cube draw into HDR + god-source MRT (depth-tested, no depth write).
+/// Procedural sky cube draw into HDR + optional legacy god-source MRT (depth-tested, no depth write).
 class SkyPass
 {
 public:

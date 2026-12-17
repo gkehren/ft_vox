@@ -66,8 +66,20 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 	m_hdrFormat = hdrFormat;
 	m_depthFormat = depthFormat;
 
-	VkShaderModule skyV = loadShaderModule(m_context->getDevice(), resolveSpvPath("skybox.vert.spv"));
-	VkShaderModule skyF = loadShaderModule(m_context->getDevice(), resolveSpvPath("skybox.frag.spv"));
+	const VkDevice device = m_context->getDevice();
+	VkShaderModule skyV = VK_NULL_HANDLE, skyF = VK_NULL_HANDLE, legacyF = VK_NULL_HANDLE;
+	try
+	{
+		skyV = loadShaderModule(device, resolveSpvPath("skybox.vert.spv"));
+		skyF = loadShaderModule(device, resolveSpvPath("skybox.frag.spv"));
+		legacyF = loadShaderModule(device, resolveSpvPath("skybox_legacy.frag.spv"));
+	}
+	catch (...)
+	{
+		destroyShaderModule(device, skyV);
+		destroyShaderModule(device, skyF);
+		throw;
+	}
 
 	VkVertexInputBindingDescription sb{0, sizeof(float) * 3, VK_VERTEX_INPUT_RATE_VERTEX};
 	VkVertexInputAttributeDescription sa{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
@@ -97,7 +109,7 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 	VkPipelineColorBlendAttachmentState sba[2]{};
 	sba[0].colorWriteMask = sba[1].colorWriteMask = 0xF;
 	VkPipelineColorBlendStateCreateInfo scb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-	scb.attachmentCount = 2;
+	scb.attachmentCount = 1;
 	scb.pAttachments = sba;
 
 	std::array<VkDynamicState, 2> dynS = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -109,9 +121,9 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, skyV, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, skyF, "main", nullptr},
 	};
-	std::array<VkFormat, 2> cols = {hdrFormat, VK_FORMAT_UNDEFINED};
+	std::array<VkFormat, 2> cols = {hdrFormat, hdrFormat};
 	VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-	ri.colorAttachmentCount = 2;
+	ri.colorAttachmentCount = 1;
 	ri.pColorAttachmentFormats = cols.data();
 	ri.depthAttachmentFormat = depthFormat;
 
@@ -128,30 +140,31 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 	gi.pColorBlendState = &scb;
 	gi.pDynamicState = &dyn;
 	gi.layout = m_layout;
-    const VkDevice device = m_context->getDevice();
-    const VkResult mainResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_pipeline);
-    cols[1] = hdrFormat;
-    const VkResult legacyResult = mainResult == VK_SUCCESS
-        ? vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_legacyPipeline)
-        : mainResult;
-    destroyShaderModule(device, skyV);
-    destroyShaderModule(device, skyF);
-    if (mainResult != VK_SUCCESS || legacyResult != VK_SUCCESS)
-    {
-        destroyPipeline();
-        throw std::runtime_error("SkyPass pipeline failed");
-    }
+	const VkResult mainResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_pipeline);
+	ri.colorAttachmentCount = scb.attachmentCount = 2;
+	stages[1].module = legacyF;
+	const VkResult legacyResult = mainResult == VK_SUCCESS
+		? vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_legacyPipeline)
+		: mainResult;
+	destroyShaderModule(device, legacyF);
+	destroyShaderModule(device, skyV);
+	destroyShaderModule(device, skyF);
+	if (mainResult != VK_SUCCESS || legacyResult != VK_SUCCESS)
+	{
+		destroyPipeline();
+		throw std::runtime_error("SkyPass pipeline failed");
+	}
 }
 
 void SkyPass::destroyPipeline()
 {
-    if (!m_context)
-        return;
-    if (m_pipeline != VK_NULL_HANDLE)
-        vkDestroyPipeline(m_context->getDevice(), m_pipeline, nullptr);
-    if (m_legacyPipeline != VK_NULL_HANDLE)
-        vkDestroyPipeline(m_context->getDevice(), m_legacyPipeline, nullptr);
-    m_pipeline = m_legacyPipeline = VK_NULL_HANDLE;
+	if (!m_context)
+		return;
+	if (m_pipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_context->getDevice(), m_pipeline, nullptr);
+	if (m_legacyPipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_context->getDevice(), m_legacyPipeline, nullptr);
+	m_pipeline = m_legacyPipeline = VK_NULL_HANDLE;
 }
 
 void SkyPass::recreatePipeline(VkFormat hdrFormat, VkFormat depthFormat)
@@ -198,17 +211,14 @@ void SkyPass::record(VkCommandBuffer cmd, VkDescriptorSet frameSet0, VkExtent2D 
 	cols[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
 	cols[1].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    // A null dynamic-rendering attachment discards writes to this slot.
-    // Keep the pipeline's two compatible slots without binding, clearing,
-    // transitioning, or storing a mask on the production shafts path.
-    if (godSource)
-    {
-        cols[1].imageView = godSource->view;
-        cols[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        cols[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        cols[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        cols[1].clearValue.color = {{0, 0, 0, 0}};
-    }
+	if (godSource)
+	{
+		cols[1].imageView = godSource->view;
+		cols[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		cols[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		cols[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		cols[1].clearValue.color = {{0, 0, 0, 0}};
+	}
 
 	VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	depth.imageView = sceneDepth.view;
@@ -219,7 +229,7 @@ void SkyPass::record(VkCommandBuffer cmd, VkDescriptorSet frameSet0, VkExtent2D 
 	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
 	ri.renderArea = {{0, 0}, extent};
 	ri.layerCount = 1;
-	ri.colorAttachmentCount = 2;
+	ri.colorAttachmentCount = godSource ? 2 : 1;
 	ri.pColorAttachments = cols;
 	ri.pDepthAttachment = &depth;
 	beginRendering(cmd, &ri);

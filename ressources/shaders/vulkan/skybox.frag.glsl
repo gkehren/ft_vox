@@ -1,7 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 layout (location = 0) out vec4 FragColor;
+#ifdef FT_VOX_LEGACY_RAYS
 layout (location = 1) out vec4 GodRaysSource;
+#endif
 
 layout(location = 0) in vec3 TexCoords;
 
@@ -72,7 +74,9 @@ void main()
     if (frame.projection[3][3] == 1.0)
     {
         FragColor = vec4(skyColor, kSurfaceNone);
+#ifdef FT_VOX_LEGACY_RAYS
         GodRaysSource = vec4(0.0);
+#endif
         return;
     }
 
@@ -151,7 +155,9 @@ void main()
 
     // Celestial bodies are part of the sky so clouds can occlude them.
     vec3 baseSky = skyColor + starsColor + sunComposite + moonComposite;
+#ifdef FT_VOX_LEGACY_RAYS
     float sunTransmission = 1.0;
+#endif
 
     // Trace a moving layer of stepped cumulus in world space. Neighbours
     // share a base and build upward toward the dense centre of each bank.
@@ -209,7 +215,9 @@ void main()
                                + vec3(0.06, 0.08, 0.13) * night * max(dot(normal, moonDir), 0.0);
                     float alpha = (0.84 + 0.12 * core) * (1.0 - smoothstep(550.0, farCloud, hit));
                     baseSky = mix(baseSky, cloud, alpha);
+#ifdef FT_VOX_LEGACY_RAYS
                     sunTransmission = 1.0 - alpha;
+#endif
                     break;
                 }
             }
@@ -227,11 +235,13 @@ void main()
         }
     }
 
+    FragColor = vec4(baseSky, kSurfaceNone);
+#ifdef FT_VOX_LEGACY_RAYS
     float raySource = sunDisc * 2.0;
     raySource += pow(sunGlow, 72.0) * 0.72;
     raySource += pow(sunGlow, 16.0) * sunset * 0.20;
     float rayVisibility = smoothstep(-0.10, 0.04, sunHeight);
 
-    FragColor = vec4(baseSky, kSurfaceNone);
     GodRaysSource = vec4(vec3(1.0, 0.62, 0.28) * raySource * rayVisibility * sunTransmission, 1.0);
+#endif
 }
