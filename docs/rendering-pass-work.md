@@ -54,6 +54,21 @@ low sun, forest, mountains, offscreen occluders and shaft-heavy views.
 Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
 frame percentiles before changing the default.
 
+## Experimental overview shadow-map reuse (#420)
+
+Set `FT_VOX_REUSE_NEUTRAL_SHADOW_MAP=1` to skip repeated clears in
+isometric overview after all shadow layers have been cleared to neutral
+depth and transitioned to shader-read layout. Shadow resource recreation or
+a perspective shadow pass invalidates that neutral state. The default,
+perspective caster path, descriptor contents and meaning of the draw counters
+are unchanged. This opt-in assumes the existing frame-chain/submit-and-wait
+ordering of the shared shadow map.
+
+Compare the same Release binary with the switch unset and set, including
+consecutive overview frames, repeated overview/perspective switches, output
+resize and shadow quality changes. Report CPU record and Shadow/frame GPU
+timing under Vulkan validation and compare captures before making it default.
+
 ## Reproduce the comparison
 
 Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.
