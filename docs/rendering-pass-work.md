@@ -37,6 +37,23 @@ low sun, forest, mountains, offscreen occluders and shaft-heavy views.
 Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
 frame percentiles before changing the default.
 
+## Experimental opaque camera culling (#387)
+
+The default still submits every live opaque section of each visible column.
+Set `FT_VOX_CULL_OPAQUE_SECTIONS=1` before launch to clip the committed
+section ranges against the frame camera before direct or indirect submission.
+This does not cull water, overlays, or shadow casters. Full-height LOD draws
+stay column-culled. The one-block expansion matches the shadow test; revisit
+both bounds if vertex displacement grows. The opaque command demand counter
+is measured **after** clipping and before capacity truncation.
+
+For a matched A/B use the same Release binary with the switch unset and
+set, alternating as below. Compare ground/flight, cave, forest, and a
+mostly visible control; repeat visual comparisons with `FT_VOX_DRAW_DIRECT=1`.
+Include seam edits during remeshing, negative coordinates, and both camera
+projections. Check draw and index counts, CPU Visibility/Record, GPU Opaque
+and total frame percentiles before considering a default change.
+
 ## Reproduce the comparison
 
 Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.
@@ -163,3 +180,52 @@ Removing only the explicit early-fragment-test qualifier left the water ordering
 - `CoreIncludeGuard`, `HeadlessDeps`, `RenderHelpers`, `MobVulkanRender` and `PostResizeFormats` passed. The post resize check exercised A→B→A output format/color-space changes, extent resize, and full post frames under Khronos synchronization validation.
 - `RenderHelpers` exercises the production caster cull for partial and fully clipped sections, the foliage margin, full-height LOD, and tall sunward casters across cascade overlaps. `MobVulkanRender` uses an unset receiver tap budget. The rendering capture derives expected water history copies from the renderer's emitted command count.
 - The Windows strict run reported the seven known RTSS startup messages for VUIDs 01778 and 02275. It reported no synchronization hazards. A second synchronization-validation capture exercised the sky-only path and visible water at all four tiers, with zero and two copies respectively and no synchronization hazards. Physical GPU checks covered Windows and NVIDIA. Linux and MoltenVK remain unverified. [Overlay validation notes](vulkan-validation.md)
+
+## Incremental SPIR-V builds (#389)
+
+On Ninja or CMake ≥3.20 Makefile generators, the shader target uses the
+chosen compiler's depfile when available. `glslc` uses `-MD -MF`, and
+`glslangValidator` must advertise `--depfile`. Other configurations and
+`-DFT_VOX_SHADER_DEPFILES=OFF` retain the conservative all-include rule.
+The generated FrameUBO is ordered ahead of the shader commands on first
+build, then tracked per shader alongside other transitive includes.
+
+Measure build time, not FPS. In a disposable checkout, build
+`ft_vox_shaders` twice, touch only `water_optics.inc.glsl`, and build again.
+The first build should compile 32 modules, the no-op none, and the leaf
+touch only `water.frag` and `composite.frag` with depfiles enabled. Test a
+touch of the generated block's input `src/Renderer/FrameUBO.hpp` as well.
+Repeat with each available compiler and a clean build for byte parity.
+
+## Fixed PCF receiver experiment (#410)
+
+Set `-DFT_VOX_FIXED_PCF_EXPERIMENT=ON` in a separate Release build tree.
+This emits straight-line 4- and 8-tap paths with the existing distributed
+prefixes, and a 12-tap path with the original order; custom counts still
+use the original loop. Samplers, biases, stencil/depth behavior and cascade
+splits are unchanged. OFF is the default.
+
+Alternate control/candidate with the same seed, pack, and driver for Low,
+Medium, and High. Compare Opaque, Water and GPU Frame p50/p95/p99, and
+inspect both compiled shader size and driver register pressure. Include
+low-sun and moving cascade-boundary views, and compare strict images on the
+reference GPU before promoting a variant. This is separate from changing
+the number of taps or optimizing the caster draw list.
+
+## Bilateral SSAO gather experiment (#407)
+
+Configure a separate Release tree with `-DFT_VOX_SSAO_GATHER_EXPERIMENT=ON`.
+Only the AO inputs of the full-resolution upsampler change: one gather
+replaces four texel fetches. The representative depths are two full-size
+texels apart, so cannot be read with the same gather. Depth acceptance,
+weighting, fallback, and AO/normal production are unchanged. OFF is the
+default.
+
+For A/B, use the same executable with the matched default vs. candidate
+`ssaoUpsample.frag.spv`, or build both trees. Run
+`ft_vox_visual_tests --strict --scene screen_space` for the even/odd extent
+and plane/crease probes, then take matched High/Cinematic captures at 1080p
+and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
+combines horizon and upsample under `SSAO`; capture the upsample draw
+separately in a GPU profiler before attributing the result to this change.
+This experiment does not yet test a scalar view-depth reconstruction.

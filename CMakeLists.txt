@@ -140,58 +140,76 @@ add_custom_command(
 )
 add_custom_target(ft_vox_frame_ubo_glsl DEPENDS ${FT_VOX_FRAME_UBO_GLSL})
 
+# CMake 3.16 supports DEPFILE on Ninja. Makefile generators gained it in
+# 3.20. Keep the existing conservative path for other generators and
+# older validator builds; never silently omit the shared includes.
+option(FT_VOX_SHADER_DEPFILES "Use compiler depfiles for incremental shader compilation" ON)
+set(FT_VOX_USE_SHADER_DEPFILES OFF)
+if(FT_VOX_SHADER_DEPFILES AND (CMAKE_GENERATOR MATCHES "^Ninja" OR
+   (CMAKE_GENERATOR MATCHES "Makefiles" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.20)))
+    if(GLSLC)
+        set(FT_VOX_USE_SHADER_DEPFILES ON)
+    else()
+        execute_process(COMMAND ${GLSLANG_VALIDATOR} --help
+            OUTPUT_VARIABLE GLSLANG_HELP ERROR_VARIABLE GLSLANG_HELP_ERROR)
+        if("${GLSLANG_HELP}${GLSLANG_HELP_ERROR}" MATCHES "--depfile")
+            set(FT_VOX_USE_SHADER_DEPFILES ON)
+        endif()
+    endif()
+endif()
+
+if(NOT FT_VOX_USE_SHADER_DEPFILES)
+    file(GLOB FT_VOX_ALL_SHADER_INCLUDES CONFIGURE_DEPENDS
+        "${FT_VOX_SHADER_SRC_DIR}/*.inc.glsl")
+endif()
+
+option(FT_VOX_FIXED_PCF_EXPERIMENT "Compare straight-line receiver PCF for 4/8/12 taps" OFF)
+option(FT_VOX_SSAO_GATHER_EXPERIMENT "Use an AO texture gather in bilateral SSAO upsampling" OFF)
+
 function(ft_vox_compile_shader STAGE GLSL_NAME SPV_NAME)
     set(GLSL_PATH ${FT_VOX_SHADER_SRC_DIR}/${GLSL_NAME})
     set(SPV_PATH ${FT_VOX_SPV_OUT_DIR}/${SPV_NAME})
-    if(GLSLC)
-        add_custom_command(
-            OUTPUT ${SPV_PATH}
-            COMMAND ${GLSLC} -fshader-stage=${STAGE}
-                -I${FT_VOX_GENERATED_SHADER_DIR}
-                -I${FT_VOX_SHADER_SRC_DIR}
-                ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
-                ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/sky_radiance.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/depth.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/water_optics.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/cutout.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_ambient.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/material_table.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/material_grade.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_lighting.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_tags.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/atmosphere_fog.inc.glsl
-            COMMENT "SPIR-V: ${GLSL_NAME} -> ${SPV_NAME}"
-            VERBATIM
-        )
-    else()
-        add_custom_command(
-            OUTPUT ${SPV_PATH}
-            COMMAND ${GLSLANG_VALIDATOR} -V -S ${STAGE}
-                -I${FT_VOX_GENERATED_SHADER_DIR}
-                -I${FT_VOX_SHADER_SRC_DIR}
-                ${GLSL_PATH} -o ${SPV_PATH}
-            DEPENDS ${GLSL_PATH} ${FT_VOX_FRAME_UBO_GLSL}
-                ${FT_VOX_SHADER_SRC_DIR}/foliage_wind.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/colorspace.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/csm.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/sky_radiance.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/depth.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/water_optics.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/cutout.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_ambient.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/material_table.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/material_grade.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_lighting.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/surface_tags.inc.glsl
-                ${FT_VOX_SHADER_SRC_DIR}/atmosphere_fog.inc.glsl
-            COMMENT "SPIR-V: ${GLSL_NAME} -> ${SPV_NAME}"
-            VERBATIM
-        )
+    set(SHADER_DEFINES)
+    if(FT_VOX_FIXED_PCF_EXPERIMENT AND STAGE STREQUAL "frag")
+        list(APPEND SHADER_DEFINES -DFT_VOX_FIXED_PCF_EXPERIMENT=1)
     endif()
+    if(FT_VOX_SSAO_GATHER_EXPERIMENT AND GLSL_NAME STREQUAL "ssaoUpsample.frag.glsl")
+        list(APPEND SHADER_DEFINES -DFT_VOX_SSAO_GATHER_EXPERIMENT=1)
+    endif()
+    set(DEPFILE_FLAGS)
+    set(DEPFILE_ARGS)
+    set(SHADER_DEPENDS ${GLSL_PATH})
+    if(FT_VOX_USE_SHADER_DEPFILES)
+        set(DEPFILE_PATH "${SPV_PATH}.d")
+        set(DEPFILE_ARGS DEPFILE "${DEPFILE_PATH}")
+        # Target-level first-build ordering only. Once present the depfile
+        # records the generated UBO as a file only for actual consumers.
+        list(APPEND SHADER_DEPENDS ft_vox_frame_ubo_glsl)
+        if(GLSLC)
+            set(DEPFILE_FLAGS -MD -MF "${DEPFILE_PATH}")
+        else()
+            set(DEPFILE_FLAGS --depfile "${DEPFILE_PATH}")
+        endif()
+    else()
+        list(APPEND SHADER_DEPENDS ${FT_VOX_FRAME_UBO_GLSL} ${FT_VOX_ALL_SHADER_INCLUDES})
+    endif()
+
+    if(GLSLC)
+        set(SHADER_COMPILER ${GLSLC} -fshader-stage=${STAGE})
+    else()
+        set(SHADER_COMPILER ${GLSLANG_VALIDATOR} -V -S ${STAGE})
+    endif()
+    add_custom_command(
+        OUTPUT ${SPV_PATH}
+        COMMAND ${SHADER_COMPILER} ${DEPFILE_FLAGS}
+            -I${FT_VOX_GENERATED_SHADER_DIR}
+            -I${FT_VOX_SHADER_SRC_DIR} ${SHADER_DEFINES}
+            ${GLSL_PATH} -o ${SPV_PATH}
+        DEPENDS ${SHADER_DEPENDS}
+        ${DEPFILE_ARGS}
+        COMMENT "SPIR-V: ${GLSL_NAME} -> ${SPV_NAME}"
+        VERBATIM
+    )
     list(APPEND FT_VOX_SPV_FILES ${SPV_PATH})
     set(FT_VOX_SPV_FILES ${FT_VOX_SPV_FILES} PARENT_SCOPE)
 endfunction()

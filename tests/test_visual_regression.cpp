@@ -1875,7 +1875,7 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
     setTime(0.52f);
     const auto lit = h.renderFrame(5.f, {});
     const auto tags = h.surfaceTagCounts();
-    need(lit.valid() && tags[0] > 0 && tags[1] > 0 && tags[2] > 0 && tags[3] == 0,
+    need(lit.valid() && tags[0] > 0 && tags[1] > 0 && tags[2] > 0 && tags[3] == 0 && tags[4] == 0,
          errors, "gallery writes only exact clear/sky, diffuse and lava tags");
     need(visual::writePng((dir / "gallery_day.png").string(), lit), errors, "capture day gallery");
     need(h.renderFrame(5.f, {}).pixels == lit.pixels, errors, "gallery repeat including negative chunk seams");
@@ -2683,7 +2683,8 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
                << medianPass(size_t(GpuPass::Post)) << ','
                << totalSamples << '\n';
     }
-    // Hold post and shadow quality fixed: only toggle SSR to prove scene contribution.
+    // Isolate SSR from the High+ floor caustics.
+    h.post().underwaterCaustics = false;
     h.post().qualityPreset = GraphicsQualityPreset::Medium;
     const auto skyOnly = h.renderFrame(11.f, {});
     h.post().qualityPreset = GraphicsQualityPreset::High;
@@ -2787,6 +2788,7 @@ int runWaterAudit(VisualHarness &h, const fs::path &out) {
     visual::writePng((out / "ssr_wave045_difference.png").string(),
                      visual::makeDiffImage(highWaveSsr, highWaveSky));
 
+    h.post().underwaterCaustics = true;
     const char *names[] = {"lake", "river_edge", "bridge", "shore", "foreground", "sunset", "moon", "surface_crossing", "kelp"};
     for (int scene = 0; scene < 9; ++scene) {
         h.shader().dayTime = scene == 5 ? 0.77f : scene == 6 ? 0.0f : 0.35f;
@@ -3585,6 +3587,16 @@ int runWaterSurfaceTermsCheck(VisualHarness &harness)
 	harness.shader().waterRefraction = 0.1f;
 	need(flat.valid() && flat.pixels == harness.renderFrame(kTime, {}).pixels, errors,
 		 "zero distortion altered a lake silhouette");
+	harness.post().qualityPreset = GraphicsQualityPreset::High;
+	harness.post().underwaterCaustics = false;
+	harness.camera().setPosition({12.5f, 108.f, -8.5f});
+	harness.camera().setYawPitch(180.f, -80.f);
+	const auto aboveOff = harness.renderFrame(kTime, {});
+	harness.post().underwaterCaustics = true;
+	const auto aboveOn = harness.renderFrame(kTime, {});
+	need(aboveOn.valid() && !harness.lastNonFiniteSamples() &&
+		 visual::compareImages(aboveOff, aboveOn, 1).hotPixels > 10, errors,
+		 "normal-gated caustics missing through surface");
 	harness.camera().setPosition({12.5f, 102.f, -8.5f});
 	harness.camera().setYawPitch(180.f, -80.f);
 	harness.post().underwater = true;
@@ -3897,6 +3909,10 @@ int runAdaptationCheck(VisualHarness &harness)
 			errors.push_back("dt<=0 frames changed the exposure (" +
 							 std::to_string(frozenA) + ", " + std::to_string(frozenB) + ", " +
 							 std::to_string(frozenC) + "): zero steps must be strict no-ops");
+		harness.post().exposure = 0.75f;
+		harness.renderer().resetExposure();
+		if (std::abs(step(0.f).adaptedExposure - 0.75f) > 1e-5f)
+			errors.push_back("world transition retained exposure from the previous session");
 	}
 
 	for (const std::string &error : errors)
@@ -4442,9 +4458,720 @@ const std::vector<std::string> renderingMatrix = {
 	"water_shore", "river_lake", "water_cave_lava", "underwater_deep", "water_shallow_top",
 	"cave_emissive", "plains", "sunset_open"};
 
+#include "IntegrationMotion.inl"
+
+// Separate from timed captures so longer paths and PNG writes never enter
+// benchmark intervals.
+// Matched poses isolate water from geography. Real reaches below exercise
+// the generator, publication and lighting path without metadata overrides.
+void checkGeneratedWaterCurrent(VisualHarness &h)
+{
+	// This frame's water must come from the generated stepped reach around
+	// the center of the image, not just some resident chunk behind the camera.
+	h.shader().waterDebugView = 12.f;
+	const auto check = [&](bool enabled) {
+		h.setWaterGridEnabled(enabled);
+		const auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid generated river current witness");
+		return h.waterCurrentReadback(int(image.width * 0.40f), int(image.height * 0.24f),
+									  int(image.width * 0.60f), int(image.height * 0.88f));
+	};
+	const auto actual = check(true);
+	const auto neutral = check(false);
+	h.setWaterGridEnabled(true);
+	h.shader().waterDebugView = 0.f;
+	std::cout << "[generated water] visible=" << actual.waterPixels
+			  << " flowing=" << actual.flowingPixels << " neutral=" << neutral.flowingPixels
+			  << " mean current (XZ)=" << actual.sumDirection.x / std::max<size_t>(1, actual.flowingPixels)
+			  << ',' << actual.sumDirection.y / std::max<size_t>(1, actual.flowingPixels) << '\n';
+	// The v11 reach drains toward positive X and negative Z at this pose.
+	// Use a broad signed tolerance rather than freezing driver-specific pixels.
+	const double n = static_cast<double>(actual.flowingPixels);
+	if (actual.waterPixels < 100 || actual.waterPixels != neutral.waterPixels ||
+		actual.flowingPixels < 100 || neutral.flowingPixels != 0 ||
+		actual.sumDirection.x < 0.15 * n || actual.sumDirection.y > -0.15 * n)
+		throw std::runtime_error("the visible generated reach did not show the expected downstream current");
+}
+
+void checkWaterReview(VisualHarness &h)
+{
+	const long validation = h.validationErrors();
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = h.post().fxaaEnabled = h.post().godRaysEnabled = false;
+	h.post().bloomEnabled = false;
+	h.post().filmGrain = 0.f;
+	h.shader().dayTime = 0.5f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.shader().fogStart = 300.f;
+	h.shader().fogEnd = 900.f;
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	h.camera().setPosition({20.f, 108.f, 0.f});
+	h.buildArea(h.camera().getPosition(), 3);
+	buildAuditLake(h);
+	// Submerged wall, at an oblique angle under the centre of the frame.
+	for (int z = -11; z <= 11; ++z)
+		for (int y = 99; y <= 103; ++y)
+		{
+			h.chunks().placeVoxel({13, y, z}, AIR);
+			if (!h.chunks().placeVoxel({13, y, z}, STONE))
+				throw std::runtime_error("could not build submerged wall");
+		}
+	h.remeshEditedChunks();
+	const float time = 3.25f;
+	const auto original = h.extent();
+	auto toggle = [&](bool on) {
+		h.post().underwaterCaustics = on;
+		auto image = h.renderFrame(time, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid caustic review frame");
+		return image;
+	};
+	auto redDelta = [](const RgbaImage &off, const RgbaImage &on) {
+		int maxDelta = 0, sumDelta = 0;
+		constexpr int r = 9;
+		for (int y = int(off.height) / 2 - r; y < int(off.height) / 2 + r; ++y)
+			for (int x = int(off.width) / 2 - r; x < int(off.width) / 2 + r; ++x)
+			{
+				const auto i = (size_t(y) * off.width + x) * 4;
+				const int d = int(on.pixels[i]) - int(off.pixels[i]);
+				maxDelta = std::max(maxDelta, std::abs(d));
+				sumDelta += d;
+			}
+		return std::pair{maxDelta, float(sumDelta) / (4 * r * r)};
+	};
+	for (const auto extent : {original, VkExtent2D{641, 359}})
+	{
+		h.resizeOutput(extent);
+		h.post().underwater = false;
+		h.camera().setPosition({20.0f, 108.f, 0.19f});
+		h.camera().setYawPitch(180.f, -46.f);
+		h.shader().waterWaveStrength = 0.33f;
+		h.shader().waterRefraction = 0.13f;
+		const auto wallOff = toggle(false);
+		const auto wall = redDelta(wallOff, toggle(true));
+
+		// Near-vertical rays see the same volume of flat floor at the same
+		// world XZ on both sides. Compare incremental red, not whole frames.
+		h.camera().setYawPitch(180.f, -89.f);
+		h.shader().waterWaveStrength = 0.f;
+		// The surface must stay beyond the perspective near clip (0.1 m).
+		h.camera().setPosition({22.5f, 105.25f, 5.5f});
+		const auto aboveOff = toggle(false);
+		const auto above = redDelta(aboveOff, toggle(true));
+		h.post().underwater = true;
+		h.camera().setPosition({22.5f, 104.49f, 5.5f});
+		const auto belowOff = toggle(false);
+		const auto below = redDelta(belowOff, toggle(true));
+		std::cout << "[caustic review] " << extent.width << 'x' << extent.height
+				  << " wall max=" << wall.first << " floor mean red above/below=" << above.second
+				  << '/' << below.second << '\n';
+		if (wall.first > 1 || above.second < 1.f || below.second < 1.f ||
+			below.second > 2.15f * above.second)
+			throw std::runtime_error("caustic floor/wall/transition contract failed");
+	}
+	h.resizeOutput(original);
+	// A covered emissive patch must not start receiving floor caustics.
+	for (int z = 4; z <= 7; ++z)
+		for (int x = 21; x <= 24; ++x)
+		{
+			h.chunks().placeVoxel({x, 98, z}, AIR);
+			if (!h.chunks().placeVoxel({x, 98, z}, LAVA))
+				throw std::runtime_error("could not build submerged lava witness");
+		}
+	h.remeshEditedChunks();
+	const auto lavaOff = toggle(false);
+	if (redDelta(lavaOff, toggle(true)).first > 1)
+		throw std::runtime_error("caustics reached emissive lava");
+	h.post().underwater = false;
+	h.beginScene(-54321);
+	h.camera().setPosition({331.f, 129.f, 588.f});
+	h.camera().setYawPitch(135.f, -37.f);
+	h.buildArea(h.camera().getPosition(), 4);
+	checkGeneratedWaterCurrent(h);
+	if (h.validationErrors() != validation)
+		throw std::runtime_error("Vulkan validation failed during water review");
+}
+
+// Direct SDR data used only by the semantic checks, never by goldens.
+float postProofLuma(const uint8_t *pix)
+{
+	const auto toLinear = [](int v) {
+		const float x = float(v) / 255.f;
+		return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+	};
+	return 0.2126f * toLinear(pix[0]) + 0.7152f * toLinear(pix[1]) + 0.0722f * toLinear(pix[2]);
+}
+
+void checkPostReview(VisualHarness &h)
+{
+	const long validation = h.validationErrors();
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = h.post().fxaaEnabled = h.post().godRaysEnabled = false;
+	h.post().ssaoEnabled = h.post().underwaterCaustics = false;
+	h.post().filmGrain = h.post().vignette = 0.f;
+	h.shader().dayTime = 0.5f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.shader().waterWaveStrength = h.shader().waterRefraction = h.shader().waterSpecular = 0.f;
+	h.shader().waterFoamStrength = 0.f;
+	h.shader().automaticAtmosphere = false;
+	h.shader().fogStart = h.shader().fogDensity = 0.f;
+	h.shader().fogColor = glm::vec3(0.03f);
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	h.camera().setPosition({-0.18f, 231.5f, 0.f});
+	h.camera().setYawPitch(0.f, -89.f);
+	h.buildArea(h.camera().getPosition(), 2);
+
+	// Horizontal opaque and water tops share the exact same plane and face
+	// the same open sky. The lava strip crosses the join, feeding both sides.
+	for (int z = -8; z <= 7; ++z)
+		for (int x = -8; x <= 7; ++x)
+		{
+			if (!h.chunks().placeVoxel({x, 219, z}, STONE) ||
+				!h.chunks().placeVoxel({x, 220, z}, x == 0 ? LAVA : z < 0 ? STONE : WATER))
+				throw std::runtime_error("could not build coplanar bloom proof");
+		}
+	h.remeshEditedChunks();
+	const auto render = [&] {
+		const auto image = h.renderFrame(11.f, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("non-finite output in post review");
+		return image;
+	};
+	const auto extent = h.extent();
+	const auto indexOf = [&](int x, int y) { return size_t(y) * extent.width + x; };
+
+	// The production composite, including its actual creative gamma,
+	// saturation, contrast, output gamut and transfer, must not reverse the
+	// brightness of a fixed emissive sample as the exact manual gain rises.
+	h.shader().fogEnd = 5000.f;
+	h.post().bloomEnabled = false;
+	h.post().gamma = 1.65f;
+	h.post().postContrast = 1.2f;
+	h.post().postSaturation = 1.4f;
+	std::vector<size_t> lavaPixels;
+	std::vector<float> prev;
+	for (float exposure : {0.02f, 0.08f, 0.18f, 0.3f, 0.45f, 0.65f, 0.9f, 1.3f, 1.8f, 2.5f, 4.f, 8.f})
+	{
+		h.post().exposure = exposure;
+		const auto output = render();
+		if (lavaPixels.empty())
+		{
+			const auto tags = h.surfaceTags();
+			for (int y = int(extent.height) / 2 - 7; y < int(extent.height) / 2 + 7; ++y)
+				for (int x = int(extent.width) / 2 - 8; x < int(extent.width) / 2 + 8; ++x)
+				{
+					const auto i = indexOf(x, y);
+					if (tags[i] == 2) lavaPixels.push_back(i);
+				}
+			if (lavaPixels.size() < 60) throw std::runtime_error("post look proof missed emissive strip");
+			prev.assign(lavaPixels.size(), 0.f);
+		}
+		for (size_t j = 0; j < lavaPixels.size(); ++j)
+		{
+			const float y = postProofLuma(&output.pixels[4 * lavaPixels[j]]);
+			if (y + 0.006f < prev[j])
+				throw std::runtime_error("emissive output luminance reversed along the manual gain ramp");
+			prev[j] = y;
+		}
+	}
+	std::cout << "[post review] monotone emissive gain ramp on " << lavaPixels.size() << " pixels\n";
+
+	// Inspect the exact receiver multiplier without confounding the base
+	// radiance of different materials. A following ON/OFF pair ensures the
+	// same visible coplanar fixtures also get a real bloom contribution.
+	h.post().gamma = h.post().postContrast = h.post().postSaturation = 1.f;
+	h.post().toneMapper = 1;
+	h.post().exposure = 0.8f;
+	h.shader().fogEnd = 22.f;
+	h.post().atmosphereDebug = 1;
+	const auto fog = render();
+	const auto tags = h.surfaceTags();
+	h.post().atmosphereDebug = 0;
+	h.post().bloomThreshold = 1.f;
+	h.post().bloomIntensity = 2.f;
+	const auto off = render();
+	h.post().bloomEnabled = true;
+	const auto on = render();
+	std::array<size_t, 2> count{}, halo{};
+	std::array<double, 2> haze{};
+	for (int y = int(extent.height) / 2 - 28; y < int(extent.height) / 2 + 28; ++y)
+		for (int x = int(extent.width) / 2 - 22; x < int(extent.width) / 2 + 22; ++x)
+		{
+			const auto i = indexOf(x, y);
+			if (tags[i] != 1 && tags[i] != 3) continue;
+			const size_t m = tags[i] == 3 ? 1 : 0;
+			const float factor = postProofLuma(&fog.pixels[4 * i]);
+			haze[m] += factor;
+			++count[m];
+			if (postProofLuma(&on.pixels[4 * i]) > postProofLuma(&off.pixels[4 * i]) + 0.004f)
+				++halo[m];
+		}
+	for (size_t m = 0; m < count.size(); ++m)
+	{
+		if (count[m] < 100 || halo[m] < 5) throw std::runtime_error("coplanar bloom proof missed a receiver");
+		haze[m] /= double(count[m]);
+	}
+	std::cout << "[post review] equal-depth receiver haze terrain/water=" << haze[0] << '/' << haze[1]
+			  << " with visible bloom on " << halo[0] << '/' << halo[1] << " pixels\n";
+	if (haze[0] < 0.25 || haze[0] > 0.8 || std::abs(haze[0] - haze[1]) > 0.025 ||
+		h.validationErrors() != validation)
+		throw std::runtime_error("water bloom receiver did not share the coplanar air contract");
+}
+
+// Slow subpixel yaw with animation, followed by a hard cut back to the
+// identical first sample. Motion measurements exclude artistic grain.
+inline bool isPostMotionScene(std::string_view name)
+{
+	return name == "aa_silhouette" || name == "water_shore" || name == "sunset" ||
+		   name == "cascade_transition" || name == "cave_emissive";
+}
+
+void capturePostMotion(VisualHarness &h, const fs::path &out, bool legacyKernel,
+					   const std::string &selection, int frames)
+{
+	fs::create_directories(out);
+	std::ofstream manifest;
+	manifest.exceptions(std::ios::failbit | std::ios::badbit);
+	manifest.open(out / "capture.json");
+	const auto size = h.extent();
+	manifest << "{\n  \"schema\":1,\"kernel\":\"" << (legacyKernel ? "legacy" : "revised")
+			 << "\",\"width\":" << size.width << ",\"height\":" << size.height
+			 << ",\"target_format\":" << int(h.targetFormat())
+			 << ",\"device\":\"" << jsonEscapeVisual(h.deviceProperties().deviceName)
+			 << "\",\"driver\":" << h.deviceProperties().driverVersion
+			 << ",\"revision\":\"" << FT_VOX_GIT_HASH << "\",\"build_utc\":\"" << FT_VOX_BUILD_UTC
+			 << "\",\"dirty\":" << (FT_VOX_GIT_DIRTY ? "true" : "false")
+			 << ",\"pack_crc32\":" << capture::checksum(resourceRootPath() + "default-resource-pack.zip")
+			 << ",\"samples\":" << frames << ",\"yaw_step\":0.035,\"time_step\":\"1/60\",\"preset\":\"High\","
+				"\"auto_exposure\":false,\"grain\":0,\"scenes\":[\n";
+	bool first = true;
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (!isPostMotionScene(name) || (!selection.empty() && name != selection)) continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().filmGrain = 0.f;
+		h.post().fxaaLegacyKernel = legacyKernel;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		const auto dir = out / name;
+		fs::create_directories(dir);
+		const float yaw = h.camera().getYaw(), pitch = h.camera().getPitch();
+		const auto p = h.camera().getPosition();
+		const glm::vec3 strafe = name == "water_shore" ? 0.024f * glm::normalize(
+			glm::cross(h.camera().renderFront(), glm::vec3(0, 1, 0))) : glm::vec3(0.f);
+		auto frame = [&](int step) {
+			h.camera().setPosition(p + float(step) * strafe);
+			h.camera().setYawPitch(yaw + float(step) * 0.035f, pitch);
+			auto image = h.renderFrame(scene.time + float(step) / 60.f, run.mobs, run.items);
+			if (!image.valid() || h.lastNonFiniteSamples())
+				throw std::runtime_error("invalid post frame in " + name);
+			return image;
+		};
+		if (!first) manifest << ",\n";
+		first = false;
+		manifest << "{\"name\":\"" << name << "\",\"seed\":" << scene.seed << ",\"time\":" << scene.time
+				 << ",\"eye\":[" << p.x << ',' << p.y << ',' << p.z << "],\"yaw\":" << yaw << ",\"pitch\":" << pitch
+				 << ",\"strafe_per_frame\":[" << strafe.x << ',' << strafe.y << ',' << strafe.z << ']'
+				 << ",\"fixture_crc32\":" << h.fixtureChecksum()
+				 << ",\"bloom\":" << (h.post().bloomEnabled ? "true" : "false")
+				 << ",\"bloom_intensity\":" << h.post().bloomIntensity << ",\"tone\":" << h.post().toneMapper
+				 << ",\"contrast\":" << h.post().postContrast << ",\"saturation\":" << h.post().postSaturation
+				 << ",\"gamma\":" << h.post().gamma << ",\"exposure\":" << h.post().exposure << '}';
+		const auto firstFrame = frame(0);
+		for (int step = 0; step < frames; ++step)
+			if (!visual::writePng((dir / (std::to_string(step) + ".png")).string(), frame(step)))
+				throw std::runtime_error("cannot save post frame in " + name);
+		if (frame(0).pixels != firstFrame.pixels)
+			throw std::runtime_error("stale post frame after cut in " + name);
+		if (legacyKernel) continue;
+		h.post().toneMapper = 1;
+		if (!visual::writePng((dir / "reinhard.png").string(), frame(0)))
+			throw std::runtime_error("cannot save tone comparison");
+		h.post().toneMapper = 0;
+		if (!h.renderer().autoExposureSupported()) continue;
+		h.post().autoExposureEnabled = true;
+		h.renderer().setFrameDt(1.f / 60.f);
+		std::ofstream meter;
+		meter.exceptions(std::ios::failbit | std::ios::badbit);
+		meter.open(dir / "exposure.csv");
+		meter << "step,log_luminance,target,adapted\n";
+		for (int step = 0; step < frames; ++step)
+		{
+			frame(step);
+			h.refreshExposureReadout();
+			const auto &state = h.renderer().exposureReadout();
+			meter << step << ',' << state.meteredLogLum << ',' << state.targetExposure
+				  << ',' << state.adaptedExposure << '\n';
+		}
+	}
+	manifest << "\n]}\n";
+}
+
+void captureWaterMotion(VisualHarness &h, const fs::path &out)
+{
+	auto capture = [&](const std::string &name, glm::vec3 travel) {
+		const auto dir = out / name;
+		fs::create_directories(dir);
+		const auto start = h.camera().getPosition();
+		for (int step = 0; step < 48; ++step)
+		{
+			h.camera().setPosition(start + travel * (float(step) / 47.f));
+			const auto image = h.renderFrame(11.f + float(step) / 24.f, {});
+			if (!image.valid() || h.lastNonFiniteSamples() ||
+				!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+				throw std::runtime_error("invalid water frame in " + name);
+		}
+		h.camera().setPosition(start);
+	};
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (name != "water_reflect_edge" && name != "water_cave_pool" &&
+			name != "river_steps" && name != "water_flight" &&
+			name != "water_shore" && name != "underwater_deep") continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().underwater = scene.underwater;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), name == "water_shore" ? 14 : scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		capture(name, name == "water_cave_pool" ? glm::vec3(-1, 0, 0) : glm::vec3(0, 0, 3));
+		if (name == "water_shore")
+		{
+			h.camera().setMode(CameraMode::ISOMETRIC);
+			h.camera().setPosition(h.camera().getPosition() + glm::vec3(4, -9, 16));
+			// The far bank faces the isometric view. Disable animated
+			// grain to isolate foam from unrelated post-process noise.
+			h.post().filmGrain = 0.f;
+			for (int zoom : {8, 64, 512})
+			{
+				h.camera().setIsometricZoom(float(zoom));
+				capture("fixed" + std::to_string(zoom), glm::vec3(0));
+				capture("pan" + std::to_string(zoom), {6, 0, 0});
+				h.shader().waterDebugView = 10.f;
+				capture("foam" + std::to_string(zoom), glm::vec3(0));
+				h.shader().waterDebugView = 0.f;
+			}
+		}
+		if (name == "river_steps")
+			checkGeneratedWaterCurrent(h);
+		if (name != "water_reflect_edge") continue;
+
+		struct Profile { const char *name; BiomeType biome; DrainageSample sample; };
+		for (const auto &profile : std::array<Profile, 5>{{
+			{"lake", BIOME_PLAINS, {0, 0, true}}, {"ocean", BIOME_OCEAN, {}},
+			{"marsh", BIOME_SWAMP, {}}, {"mineral", BIOME_GLACIER, {}},
+			{"torrent", BIOME_RIVER, {-110, 63, false}}}})
+		{
+			for (auto *chunk : h.chunks().activeChunksSnapshot())
+			{
+				chunk->worldChunk()->drainageSamples.fill(profile.sample);
+				chunk->worldChunk()->biomeTypes.fill(profile.biome);
+			}
+			h.camera().setPosition({5.f, 108.f, 6.f});
+			h.camera().setYawPitch(196.f, -19.f);
+			capture(profile.name, glm::vec3(0));
+		}
+	}
+}
+
+void captureWeatherMotion(VisualHarness &h, const fs::path &out)
+{
+	struct Path
+	{
+		const char *name;
+		int seed;
+		glm::vec3 eye, travel;
+		float yaw, pitch, day, seconds;
+	};
+	const Path paths[] = {
+		{"forest", -54321, {496, 116, -116}, {3, -9, 19}, 90, -30, 0.37f, 4},
+		{"plains", 1337, {-1664, 111, -4128}, {-5, -6, 21}, 110, -31, 0.37f, 90},
+		{"mountains", 1337, {6960, 221, -5240}, {-18, 12, -18}, -135, -31, 0.37f, 30},
+		{"flight", 42, {0, 175, -24}, {45, 114, 30}, 35, 18, 0.37f, 10},
+		{"sunset", 1337, {-1664, 150, -4128}, {-16, 5, 0}, 180, 7, 0.74f, 18},
+		{"night", 42, {0, 150, -24}, {0, 8, 12}, -90, 62, 0.f, 18},
+	};
+	for (const auto &path : paths)
+	{
+		h.beginScene(path.seed);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().exposure = 1.25f;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = path.day;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		h.camera().setPosition(path.eye);
+		h.camera().setYawPitch(path.yaw, path.pitch);
+		h.buildArea(path.eye, 9);
+		const auto dir = out / path.name;
+		fs::create_directories(dir);
+		for (int step = 0; step < 96; ++step)
+		{
+			const float u = float(step) / 95.f;
+			h.camera().setPosition(path.eye + u * path.travel);
+			const auto image = h.renderFrame(11.f + u * path.seconds, {});
+			if (!image.valid() || h.lastNonFiniteSamples() ||
+				!visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
+				throw std::runtime_error(std::string("invalid weather capture in ") + path.name);
+		}
+	}
+}
+
+// Opt-in native weather test. Aim all three samples through the same patch
+// of cloud: directly at the sun, then at a stone receiver and the sun's
+// mirror direction on still water, all near the same world-space point.
+void checkWeatherCoherence(VisualHarness &h, const fs::path &out)
+{
+	constexpr float times[] = {50.f, 150.f, 225.f}; // clear, obscured, clear
+	const glm::vec3 receiver{0.5f, 201.9f, 0.5f};
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	fs::create_directories(out);
+
+	const auto aim = [&](const glm::vec3 &eye, const glm::vec3 &direction) {
+		cam.setPosition(eye);
+		cam.setYawPitch(glm::degrees(std::atan2(direction.z, direction.x)),
+						glm::degrees(std::asin(direction.y)));
+	};
+	for (const auto preset : {GraphicsQualityPreset::Low, GraphicsQualityPreset::High})
+	{
+		const std::string tier = preset == GraphicsQualityPreset::Low ? "low" : "high";
+		h.beginScene(4217);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		auto &post = h.post();
+		post.applyPreset(preset);
+		post.autoExposureEnabled = post.ssaoEnabled = post.fxaaEnabled = post.godRaysEnabled = false;
+		post.bloomEnabled = false;
+		post.filmGrain = 0.f;
+		post.exposure = 0.75f;
+		h.renderer().applyShadowMapSize(post.shadowMapSize);
+		auto &shader = h.shader();
+		shader.dayTime = 0.37f;
+		deriveSceneAtmosphere(shader, h.renderSettings().maxRenderDistance);
+		shader.automaticAtmosphere = false; // neutral humidity, no streaming input
+		shader.waterWaveStrength = shader.waterRefraction = shader.waterFoamStrength = 0.f;
+		shader.waterSpecular = 0.02f; // do not clip the center of the test reflection
+		const glm::vec3 sun = shader.sunDirection;
+		const glm::vec3 mirrorEye{-sun.x, sun.y, -sun.z};
+		h.buildArea(receiver, 2);
+
+		const auto measure = [&](const char *name) {
+			double samples[3]{};
+			for (size_t i = 0; i < 3; ++i)
+			{
+				const auto image = h.renderFrame(times[i], {});
+				if (!image.valid() || h.lastNonFiniteSamples() != 0 ||
+					!visual::writePng((out / (tier + "_" + name + "_" + std::to_string(int(times[i])) + ".png")).string(), image))
+					throw std::runtime_error(std::string("invalid weather coherence capture: ") + name);
+				for (uint32_t y = image.height / 2 - 2; y <= image.height / 2 + 2; ++y)
+					for (uint32_t x = image.width / 2 - 2; x <= image.width / 2 + 2; ++x)
+						samples[i] += image.pixels[4 * (size_t(y) * image.width + x)];
+				samples[i] /= 25.0;
+			}
+			std::cout << "[weather-coherence] " << tier << ' ' << name << " red: "
+					  << samples[0] << " / " << samples[1] << " / " << samples[2] << '\n';
+			// A broad bank at t=150 dims the disc and the two receivers. The
+			// fade/penumbra need not match pixel-for-pixel between materials.
+			if (samples[1] + 1 <= std::min(samples[0], samples[2]))
+				return;
+			throw std::runtime_error(tier + " " + name + " did not follow the common cloud bank");
+		};
+
+		aim(receiver, sun);
+		measure("sun");
+		for (int z = -5; z <= 5; ++z)
+			for (int x = -5; x <= 5; ++x)
+			{
+				h.chunks().placeVoxel({x, 200, z}, STONE);
+				h.chunks().placeVoxel({x, 201, z}, STONE);
+			}
+		h.remeshEditedChunks();
+		aim(receiver + mirrorEye * 6.f, -mirrorEye);
+		measure("stone");
+		// Remove the stone shelf entirely. Leaving it just below the water
+		// would let cloud shade from opaque history masquerade as a water
+		// response. The underlying generated terrain is far below the pool.
+		for (int z = -5; z <= 5; ++z)
+			for (int x = -5; x <= 5; ++x)
+				if (!h.chunks().deleteVoxel({x, 201, z}) ||
+					!h.chunks().deleteVoxel({x, 200, z}) ||
+					!h.chunks().placeVoxel({x, 201, z}, WATER))
+					throw std::runtime_error("could not fill weather coherence fixture with water");
+		h.remeshEditedChunks();
+		// Prove the central region is actually water, not just nearby opaque
+		// geometry or a water draw somewhere outside the sample.
+		shader.waterDebugView = 1.f;
+		const auto normal = h.renderFrame(times[0], {});
+		shader.waterDebugView = 0.f;
+		if (!normal.valid() || h.lastNonFiniteSamples() != 0 || !h.eligibleWaterDraws())
+			throw std::runtime_error("weather coherence fixture did not render water");
+		for (uint32_t y = normal.height / 2 - 2; y <= normal.height / 2 + 2; ++y)
+			for (uint32_t x = normal.width / 2 - 2; x <= normal.width / 2 + 2; ++x)
+			{
+				const auto *rgb = &normal.pixels[4 * (size_t(y) * normal.width + x)];
+				if (rgb[1] < std::max(rgb[0], rgb[2]) + 15)
+					throw std::runtime_error("weather coherence sample missed the flat water surface");
+			}
+		measure("water");
+	}
+}
+
+// Opt-in: prove the nearest rendered depth limits cloud integration. The
+// cloud slab is above the voxel height limit, so use a fixed opaque entity
+// in the normal scene path for the foreground-occluder case.
+void checkWeatherDepthOrder(VisualHarness &h, const fs::path &out)
+{
+	h.beginScene(4217);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	auto &post = h.post();
+	post.applyPreset(GraphicsQualityPreset::High);
+	post.autoExposureEnabled = post.ssaoEnabled = post.fxaaEnabled = post.godRaysEnabled = false;
+	post.bloomEnabled = false;
+	post.filmGrain = 0.f;
+	post.exposure = 0.75f;
+	h.renderer().applyShadowMapSize(post.shadowMapSize);
+
+	auto &shader = h.shader();
+	shader.dayTime = 0.37f;
+	deriveSceneAtmosphere(shader, h.renderSettings().maxRenderDistance);
+	shader.automaticAtmosphere = false; // neutral humidity
+	shader.diffuseIntensity = 0.f; // isolate viewing transport from cloud shadows
+	shader.fogDensity = 0.f;
+
+	const glm::vec3 eye{-340.f, 346.f, 380.f};
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	cam.setPosition(eye);
+	cam.setYawPitch(0.f, -89.f);
+	fs::create_directories(out);
+
+	const auto capture = [&](const std::string &name, float time, uint8_t expectedTag,
+							 const std::vector<entities::MobRenderState> &mobs = {}) {
+		const auto image = h.renderFrame(time, mobs);
+		if (!image.valid() || h.lastNonFiniteSamples() != 0 ||
+			!visual::writePng((out / (name + ".png")).string(), image))
+			throw std::runtime_error("invalid weather depth capture: " + name);
+		const auto tags = h.surfaceTags();
+		glm::dvec3 color(0);
+		for (uint32_t y = image.height / 2 - 2; y <= image.height / 2 + 2; ++y)
+			for (uint32_t x = image.width / 2 - 2; x <= image.width / 2 + 2; ++x)
+			{
+				const size_t index = size_t(y) * image.width + x;
+				if (tags[index] != expectedTag)
+					throw std::runtime_error("weather depth fixture missed the expected surface: " + name);
+				const uint8_t *rgb = &image.pixels[4 * index];
+				color += glm::dvec3(rgb[0], rgb[1], rgb[2]);
+			}
+		return color / 25.0;
+	};
+	const auto delta = [](glm::dvec3 a, glm::dvec3 b) {
+		const auto d = glm::abs(a - b);
+		return (d.r + d.g + d.b) / 3.0;
+	};
+	constexpr float cloudy = 0.f, clear = 125.f;
+	// Look back up through the same bank before adding any geometry.
+	// At an oblique angle the old internal cell faces formed a visible grid.
+	cam.setPosition({-375.f, 129.f, 343.f});
+	cam.setYawPitch(43.f, 60.f);
+	capture("underside", cloudy, 0);
+	// The central patch excludes the silhouette and solar disc. Count
+	// abrupt changes in adjacent pixels across the diagonal grid lines.
+	const auto underside = h.renderFrame(cloudy, {});
+	if (!underside.valid() || underside.width < 391 || underside.height < 185 || h.lastNonFiniteSamples())
+		throw std::runtime_error("invalid cloud underside");
+	int seams = 0;
+	for (uint32_t y = 85; y < 185; ++y)
+		for (uint32_t x = 210; x < 390; ++x)
+		{
+			const auto i = 4 * (y * underside.width + x) + 1;
+			if (std::abs(int(underside.pixels[i]) - int(underside.pixels[i + 4])) >= 3)
+				++seams;
+		}
+	std::cout << "[weather-depth] underside sharp steps: " << seams << std::endl;
+	if (seams > 18)
+		throw std::runtime_error("visible grid inside cloud bank");
+	cam.setPosition(eye);
+	cam.setYawPitch(0.f, -89.f);
+	const auto skyCloudy = capture("sky_cloudy", cloudy, 0);
+	const auto skyClear = capture("sky_clear", clear, 0);
+
+	const glm::vec3 below{-340.f, 235.f, 380.f};
+	h.buildArea(below, 2);
+	for (int z = -6; z <= 6; ++z)
+		for (int x = -6; x <= 6; ++x)
+			if (!h.chunks().placeVoxel(below + glm::vec3(x, 0.f, z), STONE))
+				throw std::runtime_error("could not place the lower weather depth deck");
+	h.remeshEditedChunks();
+	const auto deckCloudy = capture("deck_cloudy", cloudy, 1);
+	const auto deckClear = capture("deck_clear", clear, 1);
+
+	entities::MobRenderState occluder{};
+	// Inside the global layer (top 340), but above this bank's roof
+	// (328). A slab-only test would pass the altitude check and still paint
+	// the cloud over the entity; only clipping at its depth preserves it.
+	occluder.position = {-339.8f, 332.f, 380.f};
+	occluder.localSkylight = 1.f;
+	const auto frontCloudy = capture("front_cloudy", cloudy, 1, {occluder});
+	const auto frontClear = capture("front_clear", clear, 1, {occluder});
+
+	const double skyMotion = delta(skyCloudy, skyClear);
+	const double deckMotion = delta(deckCloudy, deckClear);
+	const double frontMotion = delta(frontCloudy, frontClear);
+	const double occluderSignal = delta(frontClear, deckClear);
+	std::cout << "[weather-depth] mean RGB8 delta (sky/deck/front): "
+			  << skyMotion << " / " << deckMotion << " / " << frontMotion
+			  << "; clear occluder contrast: " << occluderSignal << '\n';
+	if (skyMotion < 8.0)
+		throw std::runtime_error("weather depth fixture did not see the cloud bank from above");
+	if (deckMotion < 8.0 || delta(deckCloudy, skyCloudy) + 6.0 > delta(deckClear, skyCloudy))
+		throw std::runtime_error("cloud bank failed to obscure the lower opaque deck");
+	if (occluderSignal < 8.0 || frontMotion > 2.0)
+		throw std::runtime_error("foreground depth failed to occlude the cloud bank");
+}
+
 // Opt-in only. Reuse the production fixtures without adding golden comparisons.
 int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, uint32_t height,
-						 const std::vector<std::string> &selection, bool reverse, bool saveImages)
+						 const std::vector<std::string> &selection, bool reverse, bool saveImages, bool disableBloom)
 {
 	const long validation = h.validationErrors();
 	auto scenes = buildSceneTable();
@@ -4532,6 +5259,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 			h.post().applyPreset(static_cast<GraphicsQualityPreset>(tier));
 			h.post().autoExposureEnabled = false;
 			h.post().exposure = 1.25f;
+			if (disableBloom) h.post().bloomEnabled = false;
 			h.post().underwater = scene.underwater;
 			h.renderer().applyShadowMapSize(h.post().shadowMapSize);
 			const auto dir = out / name / std::to_string(tier);
@@ -4679,6 +5407,41 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 	h.shader().fogStart = 400.f;
 	h.shader().fogEnd = 600.f;
 	h.shader().automaticAtmosphere = false;
+	// Isolate a stationary stone receiver from wind, water, grain and
+	// exposure. At noon only the moving bank can change its direct light.
+	cam.setYawPitch(0.f, -80.f);
+	const auto weatherFrame = [&](float time) {
+		auto image = h.renderFrame(time, {});
+		if (!image.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error("invalid weather probe");
+		return image;
+	};
+	int dim = 255, bright = 0;
+	for (int i = 0; i <= 12; ++i)
+	{
+		const auto image = weatherFrame(25.f * i);
+		const int red = image.pixels[4 * ((image.height / 2) * image.width + image.width / 2)];
+		dim = std::min(dim, red);
+		bright = std::max(bright, red);
+	}
+	std::cout << "[weather] stationary stone red " << dim << ".." << bright << std::endl;
+	if (bright - dim < 4)
+		throw std::runtime_error("missing moving cloud shade on stone");
+
+	// Translate through the world origin at the prevailing velocity. The
+	// sky should track the camera, then drift once the camera stops.
+	cam.setYawPitch(35.f, 48.f);
+	cam.setPosition({-34.f, 232.f, -25.5f});
+	const auto startSky = weatherFrame(0.f);
+	cam.setPosition({34.f, 232.f, 25.5f});
+	const auto tracked = weatherFrame(25.f);
+	const auto drifted = weatherFrame(50.f);
+	const auto trackingError = visual::compareImages(startSky, tracked, 12).meanAbsError;
+	const auto drift = visual::compareImages(tracked, drifted, 12).meanAbsError;
+	std::cout << "[weather] tracking MAE " << trackingError << " drift " << drift << std::endl;
+	if (trackingError > 0.001 || drift < 0.005)
+		throw std::runtime_error("cloud advection lost world lock or motion");
+
 	h.shader().lightDirection = glm::normalize(glm::vec3(-1.f, 0.3f, 0.f));
 	cam.setPosition({-190.f, 210.f, 0.f});
 	cam.setYawPitch(0.f, 0.f);
@@ -4800,16 +5563,23 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 	post.bloomEnabled = true;
 	post.bloomIntensity = 2.f;
 	frame();
-	const float lum = glm::dot(h.centerHdr(), glm::vec3(0.2126f, 0.7152f, 0.0722f));
+	const auto rgb = h.centerHdr();
+	const float peak = std::max({rgb.r, rgb.g, rgb.b});
 	auto bloom = [&](float scale) {
-		post.bloomThreshold = lum * scale;
+		post.bloomThreshold = peak * scale;
 		const auto img = frame();
 		return int(img.pixels[4 * ((img.height / 2) * img.width + img.width / 2)]);
 	};
 	const int below = bloom(0.998f), above = bloom(1.002f), off = bloom(2.f);
-	std::cout << "[screen-space] bloom at " << lum << ": " << below << "/" << above << "/" << off << std::endl;
-	if (lum < 0.51f || below < above || below - above > 2 || above <= off)
+	std::cout << "[screen-space] bloom at " << peak << ": " << below << "/" << above << "/" << off << std::endl;
+	if (peak < 0.51f || below < above || below - above > 2 || above <= off)
 		throw std::runtime_error("bloom threshold step or missing contribution");
+	post.bloomEnabled = false;
+	const auto disabled = frame();
+	post.bloomEnabled = true;
+	post.bloomIntensity = 0.f;
+	if (disabled.pixels != frame().pixels)
+		throw std::runtime_error("zero bloom sampled stale extraction");
 }
 
 } // namespace
@@ -4817,7 +5587,10 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 int main(int argc, char **argv)
 {
 	bool updateReferences = false;
-	bool renderingBaseline = false, ultrawide = false;
+	bool disableBloom = false, renderingBaseline = false, ultrawide = false;
+	bool legacyPostKernel = false;
+	std::string postSelection;
+	int postFrames = 48;
 	bool reverse = false, saveImages = true, comparison = false, cameraOption = false;
 	bool waterAudit = false;
 	bool panCapture = false;
@@ -4846,13 +5619,31 @@ int main(int argc, char **argv)
 		if (arg == "--help")
 		{
 			std::cout << "--rendering-baseline [--audit-1440 | --ultrawide] [--scene NAME ...] "
-						 "[--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "[--no-bloom] [--reverse-presets] [--no-png] [--out DIR] (exclusive of comparisons and other captures)\n"
+						 "--scene integration_motion [--out DIR]\n"
+						 "--scene post_motion [--legacy-fxaa-kernel] [--post-scene NAME] [--post-frames 3..48] | --scene post_review\n"
 						 "--water-audit | --capture-pan | --worldgen-baseline | --worldgen-exploration [--camera-mode fixed|adaptive]\n"
 						 "Regression: [--strict|--smoke] [--scene NAME] [--refs DIR] [--out DIR] [--update-references]\n";
 			return 0;
 		}
 		if (arg == "--reverse-presets")
 			reverse = true;
+		else if (arg == "--no-bloom")
+			disableBloom = true;
+		else if (arg == "--legacy-fxaa-kernel")
+			legacyPostKernel = true;
+		else if (arg == "--post-scene" && i + 1 < argc)
+			postSelection = argv[++i];
+		else if (arg == "--post-frames" && i + 1 < argc)
+		{
+			const std::string value = argv[++i];
+			if (value.empty() || value.size() > 2 || value.find_first_not_of("0123456789") != std::string::npos ||
+				(postFrames = std::stoi(value)) < 3 || postFrames > 48)
+			{
+				std::cerr << "--post-frames requires 3 through 48\n";
+				return 1;
+			}
+		}
 		else if (arg == "--no-png")
 			saveImages = false;
 		else if (arg == "--rendering-baseline")
@@ -4914,8 +5705,24 @@ int main(int argc, char **argv)
 		else
 			positional.push_back(arg);
 	}
+	const bool postMotion = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "post_motion";
+	const bool postReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "post_review";
+	if ((!postSelection.empty() && !isPostMotionScene(postSelection)) ||
+		((legacyPostKernel || !postSelection.empty() || postFrames != 48) &&
+		 (!postMotion || updateReferences || waterAudit || panCapture)))
+	{
+		std::cerr << "invalid --scene post_motion comparison options\n";
+		return 1;
+	}
 	const bool worldgen = worldgenBaseline || ecology || hydrology || geology || vegetation || landmarks || underground || exploration;
-	if ((!renderingBaseline && (reverse || !saveImages || ultrawide)) ||
+	const bool integration = std::find(onlyScenes.begin(), onlyScenes.end(), "integration_motion") != onlyScenes.end();
+	if (integration && (onlyScenes.size() != 1 || renderingBaseline || waterAudit || panCapture || worldgen ||
+						cameraOption || comparison || !positional.empty() || auditHeight != 1080))
+	{
+		std::cerr << "incompatible --scene integration_motion options\n";
+		return 1;
+	}
+	if ((!renderingBaseline && (disableBloom || reverse || !saveImages || ultrawide)) ||
 		(renderingBaseline && (waterAudit || panCapture || worldgen || cameraOption || comparison ||
 							   !positional.empty() || (ultrawide && auditHeight == 1440))))
 	{
@@ -4945,7 +5752,10 @@ int main(int argc, char **argv)
 	if (renderingBaseline && ultrawide)
 		auditHeight = 1440;
 	const uint32_t auditWidth = renderingBaseline && ultrawide ? 3440 : auditHeight * 16 / 9;
-	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth, hiResMode ? auditHeight : VisualHarness::kHeight))
+	const bool waterReview = !renderingBaseline && onlyScenes.size() == 1 && onlyScenes.front() == "water_review";
+	if (!harness.initDevice(std::cout, hiResMode ? auditWidth : VisualHarness::kWidth,
+							hiResMode ? auditHeight : VisualHarness::kHeight,
+							!waterReview && !postReview && !postMotion))
 		return 77; // no Vulkan device/surface or golden contract: explicit skip
 
 	// Validation baseline (review P1): ONLY the device/swapchain phase may
@@ -4977,10 +5787,44 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	if (!renderingBaseline && onlyScenes.size() == 1 &&
+		(integration || waterReview || postReview || postMotion || onlyScenes.front() == "water_motion" ||
+		 onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
+		 onlyScenes.front() == "weather_depth_order"))
+	{
+		int result = 0;
+		try
+		{
+			if (integration)
+				captureIntegrationMotion(harness, outDir);
+			else if (waterReview)
+				checkWaterReview(harness);
+			else if (postReview)
+				checkPostReview(harness);
+			else if (postMotion)
+				capturePostMotion(harness, outDir, legacyPostKernel, postSelection, postFrames);
+			else if (onlyScenes.front() == "water_motion")
+				captureWaterMotion(harness, outDir);
+			else if (onlyScenes.front() == "weather_depth_order")
+				checkWeatherDepthOrder(harness, outDir);
+			else if (onlyScenes.front() == "weather_coherence")
+				checkWeatherCoherence(harness, outDir);
+			else
+				captureWeatherMotion(harness, outDir);
+		}
+		catch (const std::exception &e)
+		{
+			std::cerr << "motion or weather test failed: " << e.what() << "\n";
+			result = 1;
+		}
+		harness.shutdown();
+		return harness.validationErrors() > baselineValidation ? 1 : result;
+	}
+
 	if (renderingBaseline)
 	{
 		int result = 1;
-		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes, reverse, saveImages); }
+		try { result = runRenderingBaseline(harness, outDir, auditWidth, auditHeight, onlyScenes, reverse, saveImages, disableBloom); }
 		catch (const std::exception &e) { std::cerr << "rendering baseline failed: " << e.what() << "\n"; }
 		harness.shutdown();
 		if (harness.validationErrors() > baselineValidation)
@@ -5043,7 +5887,7 @@ int main(int argc, char **argv)
 			harness.post().autoExposureEnabled = false;
 			harness.post().underwater = scene.underwater;
 			harness.post().fxaaEnabled = scene.fxaa; // dedicated spatial-AA pass (issue #143)
-			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..4): render
+			// Scene-level surface diagnostics (FT_VOX_WATER_DEBUG=1..11): render
 			// the water pass diagnostic views instead of the shaded surface.
 			if (const char *sceneWaterDbg = std::getenv("FT_VOX_WATER_DEBUG"))
 				harness.shader().waterDebugView = float(std::atoi(sceneWaterDbg));
@@ -5245,7 +6089,7 @@ int main(int argc, char **argv)
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
 					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
-					 " river_steps, river_lake, river_confluence, river_mouth,"
+					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
 					 " item_rendering_checks, material_surface, resize_check, screen_space)\n";

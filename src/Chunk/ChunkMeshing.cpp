@@ -418,15 +418,6 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         vEnd = std::min(dims[v], ownerMaxY + 1);
       }
 
-      // Reset the consumed-mask rect for this slice. Clearing only the
-      // built rect is enough: phase 2 seeds and probes stay inside it (the
-      // #106 proof - cells outside the rect own no faces), and sectioned
-      // builds re-walk the slice axis once per section, so a full-plane
-      // clear would multiply the fixed cost by the section count.
-      for (int row = uStart; row < uEnd; ++row)
-        std::fill(workspace.mask.begin() + row * dims[v] + vStart,
-                  workspace.mask.begin() + row * dims[v] + vEnd, 0);
-
       // Phase 1 (issue #106): materialize the face inputs of every cell of
       // the slice exactly once - the two voxel types straddling the face
       // plane plus the biome owner color of each side. The key plane covers
@@ -435,6 +426,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       // only AIR voxels (and border samples never own faces), so no
       // in-chunk face can exist there and the old rule-based probes always
       // broke on the first such cell.
+      bool hasOwnedFace = false;
       uint64_t *faceKeyLo = workspace.faceKeyLo.data();
       uint64_t *faceKeyHi = workspace.faceKeyHi.data();
       // Chunk-ownership of the two sampled voxels is slice-invariant: the
@@ -532,6 +524,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             if (ownerY < ownerMinY || ownerY > ownerMaxY)
               hasFace = false;
           }
+          hasOwnedFace |= hasFace;
           faceKeyLo[cell] = makeFaceKeyLo(t1, t2, color1,
                                           (hasFace ? kFaceKeyHasFace : 0) |
                                               (negSide ? kFaceKeyNegSide : 0));
@@ -540,6 +533,20 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
               (uint64_t(openLight(x) >> 14) << 48);
         }
       }
+
+      // Only a section-owned seed can start a merge. Keep the complete
+      // key plane above: probes may still need the opposite side's color.
+      if (!hasOwnedFace)
+        continue;
+
+      // Reset the consumed-mask rect for this slice. Clearing only the
+      // built rect is enough: phase 2 seeds and probes stay inside it (the
+      // #106 proof - cells outside the rect own no faces), and sectioned
+      // builds re-walk the slice axis once per section, so a full-plane
+      // clear would multiply the fixed cost by the section count.
+      for (int row = uStart; row < uEnd; ++row)
+        std::fill(workspace.mask.begin() + row * dims[v] + vStart,
+                  workspace.mask.begin() + row * dims[v] + vEnd, 0);
 
       // Phase 2 (issue #106): greedy rectangle merge over the key planes -
       // the seed walk reads the precomputed classification and the
@@ -883,15 +890,14 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           // which section emits, exactly like the block pass owner gating.
           if (d == 1 && (x[d] < ownerMinY || x[d] > ownerMaxY))
             continue;
-          for (int row = uStart; row < uEnd; ++row)
-            std::fill(workspace.mask.begin() + static_cast<size_t>(row) * dims[v] + vStart,
-                      workspace.mask.begin() + static_cast<size_t>(row) * dims[v] + vEnd, 0);
           for (int side = 0; side < 2; ++side)
           {
             const int dir = (side == 0) ? -1 : 1;
             const int planeD = x[d] + (dir > 0 ? 1 : 0);
 
-            // 1) face mask for this slice + direction
+            // 1) Each direction overwrites the entire clamped rect, so
+            // there is no need to clear the mask before the first side.
+            bool hasFluidFace = false;
             for (x[u] = uStart; x[u] < uEnd; ++x[u])
               for (x[v] = vStart; x[v] < vEnd; ++x[v])
               {
@@ -901,8 +907,14 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                     waterOccupied(x[0], x[1], x[2]) && fluidSideOpen(n[0], n[1], n[2], dir);
                 const size_t cell = static_cast<size_t>(x[u]) * dims[v] + x[v];
                 workspace.mask[cell] = face ? 1 : 0;
-                if (face) workspace.faceKeyHi[cell] = openLight(n);
+                if (face)
+                {
+                  hasFluidFace = true;
+                  workspace.faceKeyHi[cell] = openLight(n);
+                }
               }
+            if (!hasFluidFace)
+              continue;
 
             // 2) greedy rectangle merge over the mask (expansion stays inside
             // the clamped rect: stale cells outside it belong to other
