@@ -126,3 +126,13 @@ The route itself uses no item grants. Separate fixtures exercise capacity,
 occlusion, recoil, normal mode, gliding, sprinting, and a fresh save/reopen.
 This proves rules, not HUD legibility, natural encounter balance or how a
 manual jump feels.
+
+## Graphical smoke on seed 42
+
+These are 960 × 540 previews of the real SDL/Vulkan host on Linux (llvmpipe), not artwork, reference images or a performance comparison.
+
+| Starting with an empty inventory | Calling the ram, brick still equipped |
+| --- | --- |
+| ![First field card, recipe hints and empty hotbar on snowy terrain](media/high-trail/start.webp) | ![Ram under the reticle, five HP, windup and selected brick](media/high-trail/ram.webp) |
+
+A local harness reused the production input handlers and renderer. It supplied four dirt **only** for the graphical crafting setup. F crafted once even with key repeat; the inventory blocked F, Escape restored play and R advanced the recipe. Looking at a dry top face from the original seed-42 spawn (yaw 170°, pitch −35° on this build) allowed the call. A left click with the remaining brick took the ram from 5 to 3 HP. No dropped HUD items or Vulkan validation errors in the 15 assertions. The graphical smoke stops after that first hit: the full harvest-to-jump route and save/reopen are covered by the separate simulation test above. A real-time human playtest is still needed for windup readability and jump feel.

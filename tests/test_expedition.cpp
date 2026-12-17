@@ -121,9 +121,8 @@ void loop(ThreadPool &pool)
     CHECK(game.placeVoxel({6.5f, 226.5f, 8.5f}, STONE).accepted, "occluder");
     CHECK(!game.trailFocus(aim()).actor, "solid wall before mob");
     CHECK(game.deleteVoxel({6.5f, 226.5f, 8.5f}).accepted, "remove occluder");
-    for (int slot = 0; slot < items::kHotbarSize; ++slot)
-        if (game.inventory().stack(slot).item == ItemId::Bricks)
-            game.selectHotbarSlot(slot);
+    CHECK(game.inventory().selectedStack().item == ItemId::Bricks,
+          "calling the ram keeps the crafted brick equipped");
     CHECK(game.trailAction(Action::Primary, aim()) == Result::Hit, "brick strike");
     CHECK(game.trailFocus(aim()).health == 3, "held brick deals two");
     game.advancePlayer(1, {}, true);
@@ -142,9 +141,8 @@ void loop(ThreadPool &pool)
     CHECK(game.trailAction(Action::Make, east) == Result::Crafted, "weave a pad");
     CHECK(game.inventory().totalCount(ItemId::BambooStalk) == 0 &&
           game.inventory().totalCount(ItemId::Bricks) == 0, "paid both costs");
-    for (int slot = 0; slot < items::kHotbarSize; ++slot)
-        if (game.inventory().stack(slot).item == ItemId::BambooBlock)
-            game.selectHotbarSlot(slot);
+    CHECK(game.inventory().selectedStack().item == ItemId::BambooBlock,
+          "weaving equips the springboard in the real hotbar");
     const glm::dvec3 nearFloor{2, -1.621, 0};
     const auto target = game.trailFocus(nearFloor);
     CHECK(game.trailAction(Action::Place, nearFloor, &edit) == Result::Placed && edit.accepted,
