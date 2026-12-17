@@ -43,7 +43,9 @@ The [review sheet](images/rendering-water/comparison.jpg) pairs previous referen
 
 The Windows Release strict run passed 35 scenes and semantic checks. The validation layer logged the seven [known overlay startup messages](vulkan-validation.md) for 01778 and 02275. The validation-enabled A/B/A resize test passed cleanly. All 32 modules passed spirv-val for Vulkan 1.2. The water audit returned zero errors. Frozen strafe mean image error with SSR enabled / disabled was 0.02298 / 0.02185 at default strength and 0.02288 / 0.02208 at 0.25. The audit disables floor caustics for that comparison. Wall red delta was zero. Both 640×360 and 641×359 exercised accepted and rejected footprints.
 
-The committed captures and timing CSV above record the initial phase-G implementation. Re-capture on a physical GPU to compare the review fixes; the semantic check does not regenerate them.
+The gallery, travel and overview reels and all nine comparison pairs were recaptured on the RTX 4070 Ti at 33e7ecd. Only underwater and underwater_deep changed relative to the initial Phase G references. Attenuating the floor contribution along the water path reduces distant highlights while retaining nearby detail. The timing CSV below still records the original Phase G experiment.
+
+The review fixture measured a maximum wall delta of one level at both resolutions. Mean red floor deltas above / below were 6.38 / 6.08 at 640×360 and 6.59 / 6.33 at 641×359. All 1,081 visible channel pixels exhibited flow with the generated grid, and zero did with the neutral grid. Mean XZ current was (0.575, −0.621).
 
 Run `ft_vox_visual_tests --scene water_review` for the targeted semantic check at 640×360 and 641×359. It compares caustics on/off on an obliquely refracted vertical wall and on a horizontal floor from both sides of the waterline, and verifies visible generated downstream flow with a neutral-grid witness. It neither needs nor updates any reference images and also accepts the production SDR UNORM fallback. The full strict golden campaign still requires the canonical sRGB target.
 
