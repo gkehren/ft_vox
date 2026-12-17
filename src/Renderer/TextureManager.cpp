@@ -2,6 +2,7 @@
 #include "ResourcePackReader.hpp"
 #include "ColorSpace.hpp"
 #include "Renderer/TextureMips.hpp"
+#include "Renderer/TextureAtlasBudget.hpp"
 #include "Renderer/SurfaceDetail.hpp"
 
 // Vendored stb: silence its internal conversion warnings (review M21 —
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -26,10 +28,9 @@ namespace
 {
 struct DecodedLayer
 {
-	unsigned char *pixels{nullptr};
+	std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{nullptr, stbi_image_free};
 	int frameW{0};
 	int frameH{0};
-	bool ok{false};
 };
 
 void nnScale(const unsigned char *src, int srcW, int srcH, uint8_t *dst, uint32_t dstW, uint32_t dstH)
@@ -57,7 +58,8 @@ struct CpuAtlasBuild
 };
 
 /// Decode all block layers into a CPU atlas. Does not touch GPU resources.
-CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &atlasOut)
+CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, const VkImageFormatProperties &imageLimits,
+                          std::vector<uint8_t> &atlasOut)
 {
 	CpuAtlasBuild built{};
 	const uint32_t layers = static_cast<uint32_t>(TextureType::COUNT);
@@ -77,6 +79,7 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &a
 	std::vector<DecodedLayer> decoded(layers);
 	std::vector<uint8_t> rawPng;
 	uint32_t layerSize = 0;
+	size_t decodedBytes = 0;
 
 	for (uint32_t i = 0; i < layers; ++i)
 	{
@@ -87,11 +90,9 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &a
 			continue;
 
 		rawPng.clear();
-		bool fromCustom = false;
 
 		if (customPack.isValid() && customPack.readBlockTexture(name, rawPng))
 		{
-			fromCustom = true;
 			++built.report.packHits;
 		}
 		else
@@ -118,25 +119,31 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &a
 		}
 
 		int w = 0, h = 0, ch = 0;
-		unsigned char *data = stbi_load_from_memory(
-			rawPng.data(), static_cast<int>(rawPng.size()), &w, &h, &ch, STBI_rgb_alpha);
-		if (!data || w <= 0 || h <= 0)
-		{
-			std::cerr << "Failed to decode texture memory for: " << name << "\n";
-			if (data)
-				stbi_image_free(data);
-			continue;
-		}
+        if (rawPng.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("Terrain atlas texture is too large to decode");
+        const int length = static_cast<int>(rawPng.size());
+        if (!stbi_info_from_memory(rawPng.data(), length, &w, &h, &ch) || w <= 0 || h <= 0)
+        {
+            std::cerr << "Failed to decode texture metadata for: " << name << "\n";
+            continue;
+        }
 
-		int frameW = 0, frameH = 0;
-		blockTextureFrameSize(w, h, frameW, frameH);
+        int frameW = 0, frameH = 0;
+        blockTextureFrameSize(w, h, frameW, frameH);
+        texture_atlas::checkedLayerSize(static_cast<uint32_t>(std::max(frameW, frameH)), deviceLimit);
+        const size_t bytes = texture_atlas::checkedDecodedBytes(w, h, decodedBytes);
 
-		DecodedLayer &dl = decoded[i];
-		dl.pixels = data;
-		dl.frameW = frameW;
-		dl.frameH = frameH;
-		dl.ok = true;
-		layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(frameW, frameH)));
+        DecodedLayer &dl = decoded[i];
+        dl.pixels.reset(stbi_load_from_memory(rawPng.data(), length, &w, &h, &ch, STBI_rgb_alpha));
+        if (!dl.pixels)
+        {
+            std::cerr << "Failed to decode texture memory for: " << name << "\n";
+            continue;
+        }
+        dl.frameW = frameW;
+        dl.frameH = frameH;
+        decodedBytes += bytes;
+        layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(frameW, frameH)));
 	}
 
 	if (built.report.packInvalid())
@@ -150,48 +157,23 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, std::vector<uint8_t> &a
 				  << " block textures missing (default resource pack used for those).\n";
 	}
 
-	if (layerSize == 0)
-		layerSize = 16;
-	// Normalize the canonical layer size to a power of two (min 16): POT layers
-	// keep the mip chain and samplers well-behaved, and the area downsampling
-	// in the mip generator then never drops source texels (issue #136).
-	uint32_t pow2LayerSize = 16;
-	while (pow2LayerSize < layerSize)
-		pow2LayerSize <<= 1;
-	layerSize = pow2LayerSize;
-	built.layerSize = layerSize;
+    layerSize = texture_atlas::checkedLayerSize(layerSize, deviceLimit);
+    if (texture_mips::mipLevelCount(layerSize) > imageLimits.maxMipLevels ||
+        VkDeviceSize(texture_mips::chainBytes(layerSize)) * layers > imageLimits.maxResourceSize)
+        throw std::runtime_error("Terrain atlas exceeds device image limits");
+    built.layerSize = layerSize;
 
-	const size_t layerBytes = static_cast<size_t>(layerSize) * layerSize * 4;
-	// Exception-safe pixel ownership (review §4.6): atlasOut.assign or
-	// nnScale can throw bad_alloc; the decoded stb pixels must not leak on
-	// that path (the MobTextures RAII discipline, applied at the scale step).
-	try
-	{
-		atlasOut.assign(layerBytes * layers, 255);
-
-		for (uint32_t i = 0; i < layers; ++i)
-		{
-			DecodedLayer &dl = decoded[i];
-			if (!dl.ok || !dl.pixels)
-				continue;
-			nnScale(dl.pixels, dl.frameW, dl.frameH, atlasOut.data() + static_cast<size_t>(i) * layerBytes,
-					layerSize, layerSize);
-			stbi_image_free(dl.pixels);
-			dl.pixels = nullptr;
-		}
-	}
-	catch (...)
-	{
-		for (DecodedLayer &dl : decoded)
-		{
-			if (dl.pixels)
-			{
-				stbi_image_free(dl.pixels);
-				dl.pixels = nullptr;
-			}
-		}
-		throw;
-	}
+    const size_t layerBytes = static_cast<size_t>(layerSize) * layerSize * 4;
+    atlasOut.assign(layerBytes * layers, 255);
+    for (uint32_t i = 0; i < layers; ++i)
+    {
+        DecodedLayer &dl = decoded[i];
+        if (!dl.pixels)
+            continue;
+        nnScale(dl.pixels.get(), dl.frameW, dl.frameH, atlasOut.data() + static_cast<size_t>(i) * layerBytes,
+                layerSize, layerSize);
+        dl.pixels.reset();
+    }
 
 	return built;
 }
@@ -214,7 +196,7 @@ std::vector<uint32_t> buildSurfaceAtlas(const std::string &packRoot, uint32_t al
         std::string name = blockLayerFile(type);
         name.replace(name.size() - 4, 4, "_surface.png");
         bool hasAuthored = false;
-        constexpr size_t maxCompanionBytes = 72 * 1024 * 1024; // one 4096� RGBA PNG
+        constexpr size_t maxCompanionBytes = 72 * 1024 * 1024; // one 4096x4096 RGBA PNG
         if (customPack.isValid() && customPack.readBlockTexture(name, raw, maxCompanionBytes))
         {
             int w = 0, h = 0, channels = 0;
@@ -294,17 +276,24 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 
 	// 1) CPU decode — live GPU atlas is not touched yet.
 	std::vector<uint8_t> atlas;
-	const CpuAtlasBuild cpu = buildCpuAtlas(packRoot, atlas);
-	const uint32_t layerSize = cpu.layerSize;
-	const uint32_t layers = static_cast<uint32_t>(TextureType::COUNT);
+    constexpr uint32_t layers = static_cast<uint32_t>(TextureType::COUNT);
+    VkImageFormatProperties imageLimits{};
+    if (vkGetPhysicalDeviceImageFormatProperties(
+            context.getPhysicalDevice(), colorspace::kAlbedoTextureFormat, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0, &imageLimits) != VK_SUCCESS || layers > imageLimits.maxArrayLayers)
+        throw std::runtime_error("Device does not support the terrain atlas image format and layer count");
 
-	// Full CPU-generated mip chain (linear-light box filter, alpha-coverage
-	// preserving — see Renderer/TextureMips.hpp). One staging buffer holds every
-	// layer's chain; a single vkCmdCopyBufferToImage writes all levels.
-	const uint32_t mipCount = texture_mips::mipLevelCount(layerSize);
-	std::vector<uint8_t> upload = texture_mips::buildMipChainAtlas(layerSize, layers, atlas);
+    const uint32_t deviceLimit = std::min({imageLimits.maxExtent.width, imageLimits.maxExtent.height,
+                                          context.getDeviceProperties().limits.maxImageDimension2D});
+    const CpuAtlasBuild cpu = buildCpuAtlas(packRoot, deviceLimit, imageLimits, atlas);
+    const uint32_t layerSize = cpu.layerSize;
+    const uint32_t mipCount = texture_mips::mipLevelCount(layerSize);
+    const size_t layerBytes = size_t(layerSize) * layerSize * 4;
+    const size_t chainBytes = texture_mips::chainBytes(layerSize);
+    const VkDeviceSize uploadBytes = VkDeviceSize(chainBytes) * layers;
 
-	const auto surfaceData = buildSurfaceAtlas(packRoot, layerSize, atlas);
+    auto surfaceData = buildSurfaceAtlas(packRoot, layerSize, atlas);
     const VkDeviceSize surfaceBytes = surfaceData.size() * sizeof(uint32_t);
 
 	// 2) Build replacement GPU resources into temps.
@@ -377,13 +366,26 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 			throw std::runtime_error("Failed to create texture array view");
 
 		staging = createBuffer(
-			context.getAllocator(), upload.size() + surfaceBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+			context.getAllocator(), uploadBytes + surfaceBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
 			VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-		writeBuffer(context.getAllocator(), staging, upload.data(), upload.size());
-		writeBuffer(context.getAllocator(), staging, surfaceData.data(), surfaceBytes, upload.size());
+        {
+            // Keep the exact mip builder and byte layout without retaining a
+            // second full atlas alongside the mapped staging allocation.
+            std::vector<uint8_t> layerChain(chainBytes);
+            for (uint32_t layer = 0; layer < layers; ++layer)
+            {
+                texture_mips::generateLayerChain(layerSize, atlas.data() + layer * layerBytes,
+                                                  layerChain.data());
+                writeBuffer(context.getAllocator(), staging, layerChain.data(), chainBytes,
+                            VkDeviceSize(layer) * chainBytes);
+            }
+        }
+        std::vector<uint8_t>().swap(atlas);
+        writeBuffer(context.getAllocator(), staging, surfaceData.data(), surfaceBytes, uploadBytes);
+        std::vector<uint32_t>().swap(surfaceData);
 
 		imm.submitAndWait([&](VkCommandBuffer cmd) {
-			const VkBufferCopy surfaceCopy{upload.size(), 0, surfaceBytes};
+			const VkBufferCopy surfaceCopy{uploadBytes, 0, surfaceBytes};
 			vkCmdCopyBuffer(cmd, staging.buffer, newSurfaces.buffer, 1, &surfaceCopy);
 			VkBufferMemoryBarrier surfaceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
 			surfaceReady.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -408,7 +410,7 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 				for (uint32_t level = 0; level < mipCount; ++level)
 				{
 					VkBufferImageCopy &r = regions.emplace_back();
-					r.bufferOffset = texture_mips::chainOffset(layerSize, level) + layer * texture_mips::chainBytes(layerSize);
+					r.bufferOffset = texture_mips::chainOffset(layerSize, level) + VkDeviceSize(layer) * chainBytes;
 					r.bufferRowLength = 0;
 					r.bufferImageHeight = 0;
 					r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
