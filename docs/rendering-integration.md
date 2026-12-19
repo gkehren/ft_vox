@@ -211,9 +211,15 @@ switching view distance `512 → 768` at 25% of measurement; see
 ## Validation, integration fixes and platform coverage
 
 * **Integration fixes in #358:**
-  * [test_mob_render.cpp](../tests/test_mob_render.cpp): updated `MobVulkanRender`
-    offscreen test fixture to bind 2 color attachments matching `MobRenderer`'s
-    `outColor` + `outIndirect` pipeline (#353), resolving `VUID-vkCmdDraw-colorAttachmentCount-06179`.
+  * [test_mob_render.cpp](../tests/test_mob_render.cpp): `MobVulkanRender`
+    offscreen fixture updated during #353/#358. The earlier 2-color-attachment
+    `outColor` + `outIndirect` MRT binding (which had triggered
+    `VUID-vkCmdDraw-colorAttachmentCount-06179`) was superseded by #385's split
+    design: `MobRenderer` now exposes separate `record()` (single HDR color
+    attachment, `mob.frag.glsl` `outColor`) and `recordIndirect()` (half-res
+    indirect-diffuse attachment, `mob_indirect.frag.glsl` `outIndirect`)
+    passes, and the fixture renders the color path with
+    `colorAttachmentCount = 1`.
   * [test_worldgen_analyzer.cpp](../tests/test_worldgen_analyzer.cpp):
     qualified `worldgen::DrainageSample` where `TerrainGenerator.hpp` includes
     `DrainageSamples.hpp` (#356).

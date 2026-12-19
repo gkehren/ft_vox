@@ -143,7 +143,7 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 |------|--------|--------|--------|
 | 0 | **preRecord** callback | mesh GPU buffers | `Engine` records `uploadPendingMeshes` + transfer→vertex barrier here, before draws |
 | 1 | **ShadowPass** | Cascaded depth array | Directional sun; leaf wind in shadow VS; per cascade, **`MobRenderer::record`** alpha-cuts mobs into the same depth attachment (`GpuPass::MobShadow0-2`) |
-| 2 | **OpaquePass** | Half-res indirect diffuse/visibility + transient depth (Pass 1), then HDR color + scene depth (Pass 2) | Pass 1 draws `terrain_indirect` / `mob_indirect` / `item_indirect` at half resolution with a sub-pixel viewport aligned to `halfDepthPixel` (skipped when SSAO/composite does not consume it). Pass 2 renders solid chunks (per-section `Chunk::collectOpaqueDraws` + indirect draws), **`MobRenderer::record`**, **`ItemEntityRenderer::record`**, and **`OverlayRenderer::record`** into a single HDR attachment |
+| 2 | **OpaquePass** | Half-res indirect diffuse/visibility + transient depth (Pass 1), then HDR color + scene depth (Pass 2) | Pass 1 draws `terrain_indirect` / `mob_indirect` / `item_indirect` at half resolution with a sub-pixel viewport aligned to the half-res texel-center convention documented in `OpaquePass.cpp` (`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` — a documented formula, not a shared code helper) (skipped when SSAO/composite does not consume it). Pass 2 renders solid chunks (per-section `Chunk::collectOpaqueDraws` + indirect draws), **`MobRenderer::record`**, **`ItemEntityRenderer::record`**, and **`OverlayRenderer::record`** into a single HDR attachment |
 | 3 | **WaterPass** | HDR (opaque write, no blending) | History color/depth for refraction; set2 scene samples |
 | 4 | **SkyPass** | HDR + god-ray source MRT, depth test | Procedural sky, sun/moon/stars/clouds |
 | 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → SSAO (half-res) → AO bilateral upsample → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
@@ -186,7 +186,7 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 
 ### OpaquePass (`Renderer/OpaquePass.*`)
 
-- Dynamic rendering in two scopes (#385): **Pass 1** writes half-res `m_indirectDiffuse` (`RGBA16F`, FP16 sign-bit surface tag in `.a`) + transient half-res `m_indirectDepth` (`D32`, `storeOp = DONT_CARE`), aligned to `halfDepthPixel` and skipped when SSAO/composite does not need it; **Pass 2** renders into a single full-res **HDR** (`R16G16B16A16_SFLOAT`) attachment and **D32** `sceneDepth` owned by `PostStack`.
+- Dynamic rendering in two scopes (#385): **Pass 1** writes half-res `m_indirectDiffuse` (`RGBA16F`, FP16 sign-bit surface tag in `.a`) + transient half-res `m_indirectDepth` (`D32`, `storeOp = DONT_CARE`), aligned to the same documented half-res texel-center formula (`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)`, noted in `OpaquePass.cpp`) and skipped when SSAO/composite does not need it; **Pass 2** renders into a single full-res **HDR** (`R16G16B16A16_SFLOAT`) attachment and **D32** `sceneDepth` owned by `PostStack`.
 - Submits opaque chunk geometry through **`vkCmdDrawIndexedIndirect`** from the shared mesh arenas (issue #109): each live section emits exactly one command - section indices are stored section-local and the command's `vertexOffset` rebases them, so commands are never merged. Commands are grouped by arena page pair at submission time, so the arenas are bound once per pair per frame instead of two binds per chunk.
 - Then calls **`OverlayRenderer::record`** on the same command buffer before ending the rendering scope (block highlight, chunk borders, demo players).
 - Shaders: `terrain.vert` / `terrain.frag` (plus `terrain_indirect.frag` in Pass 1) — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, scotopic night grade, shared aerial perspective (`atmosphere_fog.inc.glsl`), material wind/emissive/ice.
@@ -224,7 +224,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
-- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag` (same GLSL, `FT_VOX_LEGACY_RAYS`).
+- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file.
 - Shaders: `skybox.vert` / `skybox.frag`.
 
 ### PostStack (`Renderer/PostStack.*`)
@@ -502,7 +502,7 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
 
 ### TextureManager (`Renderer/TextureManager.*`)
 
-- Block **texture array** (`sampler2DArray`) for all solid/water materials (~70 layers: core blocks + wood species, climate surfaces, ice, deepslate, etc.). Uploaded as **sRGB** (`colorspace::kAlbedoTextureFormat`) — see [Color-space contract](#color-space-contract-renderercolorspacehpp-issue-135).
+- Block **texture array** (`sampler2DArray`) for all solid/water materials (107 layers: core blocks + wood species, climate surfaces, ice, deepslate, etc.; the `kBlockLayers` count is asserted against `TextureType::COUNT`). Uploaded as **sRGB** (`colorspace::kAlbedoTextureFormat`) — see [Color-space contract](#color-space-contract-renderercolorspacehpp-issue-135).
 - **Single layer table** `kBlockLayers` in `Renderer/MinecraftTextures.hpp`: Minecraft basename + **bundled fallback** PNG + transparency per `TextureType`. Meshing `TextureManager::isTransparent` and atlas load both use it. Face remap / foliage / ice helpers live here too (`blockTopFace`, `blockIsFoliage`, …).
 - Each PNG is decoded **once**; layer size = max frame edge normalized to a
   power of two (min 16); nearest-neighbor into the atlas.
@@ -539,7 +539,7 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
     `ressources/` when the full tree sits next to the binary, else `./ressources/`.
   - Pack miss (step 1 fails while pack set) is reported; incomplete packs still load via 2/3.
 - Pack root resolved at process entry: CLI `--resource-pack` wins over env `FT_VOX_RESOURCE_PACK`, then passed into `Engine` / `WorldRenderer` / `TextureManager`.
-- **In-game:** Graphics panel → Resource pack (`GameUIResourcePack.*`) — path field, **Browse…** (ImGuiFileDialog), **Apply pack** / **Use bundled** → `Engine::applyResourcePack` (sole pack-path owner) → device idle → `WorldRenderer::reloadResourcePack` → failure-atomic `TextureManager::initialize` (build temps, then swap) + rewrite set1. Dialog: vendored `src/ImGuiFileDialog/`.
+- **In-game:** Graphics panel → Resource pack (`src/Engine/DeveloperUiResourcePack.*`) — path field, **Browse…** (ImGuiFileDialog), **Apply pack** / **Use bundled** → `Engine::applyResourcePack` (sole pack-path owner) → device idle → `WorldRenderer::reloadResourcePack` → failure-atomic `TextureManager::initialize` (build temps, then swap) + rewrite set1. Dialog: vendored `src/ImGuiFileDialog/`.
 - Animated strips (e.g. `water_still.png`): first frame only (`width × width` view of the strip buffer, no intermediate copy).
 - **World gen** uses the expanded palette (birch/spruce/jungle/acacia/dark oak trees, cactus, ice, red sand/terracotta badlands, deepslate below Y≈16, stone variants). Without a pack, new blocks share oak/sand/stone fallbacks but remain distinct voxel IDs.
 
@@ -585,7 +585,7 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
 
 ## 5. FrameUBO contract
 
-**Single source of truth:** `src/Renderer/FrameUBO.hpp` (`struct FrameUBO`, `sizeof` **624**, std140).
+**Single source of truth:** `src/Renderer/FrameUBO.hpp` (`struct FrameUBO`, `sizeof` **5248**, std140 — 624 bytes of frame parameters plus the 4,624-byte `waterGrid[289]` 17×17 water lattice; enforced by `static_assert` in the header).
 
 At CMake build time, `cmake/GenerateFrameUboGlsl.cmake` parses that header and writes:
 
@@ -698,13 +698,18 @@ Settings knobs: `ShaderParameters` and `PostProcessSettings` in `Engine/EngineDe
 
 ## 7. Shader catalog
 
-All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
+World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build); `frame_ubo.inc.glsl` is generated into the build tree (see §5):
 
 | File | Stage | Used by |
 |------|-------|---------|
-| `frame_ubo.inc.glsl` | include | Generated FrameUBO block |
+| `frame_ubo.inc.glsl` | include | Generated FrameUBO block — written to `<build>/generated/shaders/`, not the source shader directory (§5) |
 | `water_optics.inc.glsl` | include | Shared water lattice lookup, medium coefficients, floor classification and caustics — `water.frag.glsl` + `composite.frag.glsl` |
 | `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `composite.frag.glsl` + `water.frag.glsl` |
+| `material_table.inc.glsl` | include | `MaterialTable` UBO declaration (set 0, binding 1: wind/emission/flags, roughness/relief/F0, tone/patina/dampness) — `terrain.frag.glsl`, `terrain_indirect.frag.glsl`, `item.frag.glsl` |
+| `material_grade.inc.glsl` | include | Surface albedo grade (colorBoost / saturation / contrast from `lightParams.w`, `visualParams.x/y`) — `terrain.frag.glsl`, `terrain_indirect.frag.glsl`, `mob.frag.glsl`, `mob_indirect.frag.glsl` |
+| `surface_lighting.inc.glsl` | include | Shared lit-surface lighting (celestial + indirect + CSM shadow + cloud visibility via `cloudSunlight`) — `terrain.frag.glsl`, `mob.frag.glsl`, `item.frag.glsl` |
+| `surface_tags.inc.glsl` | include | HDR alpha surface-tag constants (`kSurfaceNone`/`kSurfaceDiffuse`/`kSurfaceLava`/`kSurfaceWater`) — `surface_lighting.inc.glsl`, `water_optics.inc.glsl`, `skybox.frag.glsl` |
+| `post_look.inc.glsl` | include | Canonical linear-light display mapping (ACES fit, tone/grade look; includes `colorspace.inc.glsl`) — `composite.frag.glsl` |
 | `terrain.vert.glsl` / `terrain.frag.glsl` / `terrain_indirect.frag.glsl` | VS/FS | OpaquePass (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
@@ -723,6 +728,8 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 | `godRays.frag.glsl` | FS | Legacy radial comparison |
 | `composite.frag.glsl` | FS | PostStack (indirect-diffuse depth+sign-tag bilateral upsample gated by `ao < 0.999`, tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2/half-res indirect diffuse + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
 | `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `R8G8B8A8_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
+| `game_ui.vert.glsl` / `game_ui.frag.glsl` | VS/FS | GameUiRenderer (linear-RGB UI composition; see [Game UI renderer](game-ui-renderer.md)) |
+| `game_ui_encode.vert.glsl` / `game_ui_encode.frag.glsl` | VS/FS | GameUiRenderer (final sRGB encode pass for UNORM output) |
 | `smoke.vert.glsl` / `smoke.frag.glsl` | VS/FS | Particle / smoke path if enabled |
 
 Conventions:
@@ -778,8 +785,7 @@ export VK_LAYER_PATH=/opt/homebrew/opt/vulkan-validationlayers/share/vulkan/expl
 
 These are **not** the current baseline. Kept only as short pointers for later work:
 
-- SSR / planar reflections on water  
-- Normal maps / PBR-ish materials  
+- Planar reflections on water (screen-space SSR is already production — see §4 WaterPass)  
 - TAA, better volumetric fog  
 - Soft penumbra (PCSS), contact shadows  
 - Deferred or clustered lights if block-light density grows  

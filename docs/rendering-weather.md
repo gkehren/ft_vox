@@ -10,7 +10,8 @@ The motion study has fixed exposure and a fixed sun angle per shot.
 
 The renderer takes the [regional atmosphere](rendering-atmosphere.md)
 humidity after coastal blending, clamps it to [0,1] and writes it to the
-unused w component of FrameUBO.sunDir. Manual atmosphere uses 0.5. Missing
+w component of FrameUBO.sunDir (regional cloud moisture, read back by
+`weather.inc.glsl`). Manual atmosphere uses 0.5. Missing
 height data uses the bridge's plains climate. Time is the same presentation
 clock as before, independent of dayTime and simulation ticks. There is no
 weather state in saves, terrain, replication or the headless build.

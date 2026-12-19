@@ -23,10 +23,25 @@ equivalent).
 | Golden resolution | 640×360, 8-bit sRGB composite (`R8G8B8A8_SRGB`/`B8G8R8A8_SRGB`) |
 | Injected overlays | RTSS / OBS / Galaxy hooks may be present — the harness treats device-init overlay errors as a warned baseline; everything from `WorldRenderer::init` onward must be validation-clean (`docs/vulkan-validation.md`) |
 
-The committed golden references (`tests/visual-references/`) are produced on
-this exact stack (`docs/visual-regression.md` §6). A different GPU/driver is
+The committed golden references (`tests/visual-references/`) are validated on
+this stack (`docs/visual-regression.md` §6); they span driver refreshes on the
+same GPU (see the reconciliation note below). A different GPU/driver is
 a **different environment**: run smoke mode there, never regenerate goldens
 without the explicit review policy.
+
+> **Driver reconciliation note.** This table is the canonical **golden-validation**
+> environment: the strict gate passed with all committed goldens on driver
+> 32.0.16.2124 / Vulkan 621.24 (execution log
+> `benchmarks/results/gpu-validation-2026-11-18.md`). The committed goldens
+> themselves span driver refreshes on the same GPU — `cave_emissive` was
+> refreshed at 32.0.16.2114 (issue #213, `docs/visual-regression.md` §6) and
+> the Phase 6 item scenes were generated at 32.0.16.2124. The Rendering V2
+> **timing** campaigns recorded a different driver (NVIDIA 621.47 —
+> `rendering-v2.md`, `rendering-integration.md`, `rendering-pass-work.md`);
+> those are historical performance-measurement environments, not the golden
+> gate. The discrepancy is flagged for reconciliation: re-run the strict gate
+> on 621.47 (or record it as the new canonical driver) before the next
+> reference update.
 
 Record the environment with every run:
 

@@ -35,7 +35,9 @@ half-resolution `D32F` depth buffer (`PostStack::m_indirectDepth`,
 guarantees deterministic ROP ordering with zero `imageStore` races on
 double-sided cutout vegetation. The pass uses the sub-pixel viewport
 `{-0.25, 0.5*H - 0.25, 0.5*W, -0.5*H}` so every half-resolution texel center
-aligns with `halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` for both
+aligns with the documented half-res texel-center formula
+`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` (a convention noted
+in `OpaquePass.cpp`, not a shared code helper) for both
 even and odd extents. The opaque surface class is packed into the FP16 sign
 bit of `.a` (`+vertexVisibility` for `kSurfaceDiffuse`, `-vertexVisibility`
 for `kSurfaceLava`, `0.0` for cleared sky or unused pixels) with zero
@@ -108,7 +110,9 @@ and ground bounce. Cave reach falls back to dim neutral fill with local
 emissive bounce. The current field needs no world traversal or save or wire
 field. Its material families follow #344 and #345 through the blocks they
 place. A climate/hydrology feed for physically located wetness and evaluation
-of a voxel-derived ground-color cache remain follow-up work for #353/#354.
+of a voxel-derived ground-color cache were deferred beyond the now-completed
+#353/#354 phases (this document and [Regional atmosphere](rendering-atmosphere.md)
+record their shipped state) and remain open follow-up work.
 
 Developer UI **Graphics > Material view** isolates albedo, shading normal,
 roughness, direct diffuse, indirect diffuse, vertex AO, emission and dampness
