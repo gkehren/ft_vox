@@ -12,6 +12,11 @@ Phase H records [post-processing, motion and GPU comparisons](rendering-post.md)
 Phase I compares the integrated renderer to Phase A in the [review report](rendering-integration.md).
 The settings and timings below describe the historical control.
 
+Follow-up [#385](rendering-materials.md#half-resolution-follow-up-385) moves
+the diffuse-plus-visibility attachment to half resolution (`RGBA16F` + `D32F`
+ROP pass), bringing all three measured extents back under the 16 MiB
+device-local delta margin vs Phase A (`+3.87 / +5.74 / +7.71 MiB`).
+
 ## Art review
 
 A distant ridge should read first as a stepped silhouette, then as bands of
@@ -229,10 +234,10 @@ the original eye and animation time.
 |---|---|---|
 | WorldRenderer / Upload | frame data, mesh arenas and transfer dependencies | resident scene, no streaming |
 | ShadowPass / shadow, mob_shadow | caster geometry, atlas alpha and cascade matrices → depth layers | compare forest against sky |
-| OpaquePass / terrain, mob, item and OverlayRenderer / overlay | packed mesh, atlas, material table, local light, fog, CSM → HDR and depth | Opaque approximates terrain in these entity-free views |
+| OpaquePass / terrain, terrain_indirect, mob, mob_indirect, item, item_indirect and OverlayRenderer / overlay | packed mesh, atlas, material table, local light, fog, CSM → half-res indirect diffuse/visibility (Pass 1, skipped when SSAO is inactive) and full-res HDR + depth (Pass 2) | Opaque includes Pass 1 (when active) plus terrain in Pass 2; Mobs covers mobs and items in Pass 2 |
 | WaterPass / water | HDR and depth snapshots, normals, light and sky radiance → surface color and depth | includes copies even in the dry room |
 | SkyPass / skybox | view, day, procedural clouds and celestial bodies, depth test → background | sky fill stress |
-| PostStack / fullscreen | luminance_downsample and exposure_adapt history when automatic, ssao and ssaoUpsample from depth, bloomExtract and bloomBlur, godRays, composite including underwater and tone map, fxaa → sRGB | SSAO, Exposure, Composite and AA are children of Post. Bloom and shafts share the remaining work, with no isolated timing |
+| PostStack / fullscreen | luminance_downsample and exposure_adapt history when automatic, ssao and ssaoUpsample from depth, bloomExtract and bloomBlur, godRays, composite including indirect-diffuse bilateral upsample, underwater and tone map, fxaa → sRGB | SSAO, Exposure, Composite and AA are children of Post. Bloom and shafts share the remaining work, with no isolated timing |
 | Game UI / game_ui, game_ui_encode and ImGui | post output and UI atlases → display | live only, smoke shaders are test-only |
 
 Preset IDs follow [applyPresetBody](../src/Engine/EngineDefs.hpp) and
@@ -300,7 +305,10 @@ python benchmarks/rendering_summary.py --check
   phase document that adds or removes a target records the before/after sum
   in its own evidence section, so the ceiling stays auditable in text. A
   delta exception authorises the measured growth; it never authorises
-  crossing the ceiling.
+  crossing the ceiling. As of #385, combined `PostStack::createTargets`
+  allocation at `3440×1440` is `158.26 MiB` (excluding the fixed ~0.02 MiB
+  `m_lum*` chain; down from `181.88 MiB` on `91f96d0`, `97.74 MiB` below the
+  ceiling; see [Material System V2](rendering-materials.md#half-resolution-follow-up-385)).
 * Treat 144 FPS (6.94 ms total) as a stretch target. An offscreen interval
   below it leaves an unknown margin for streaming, UI and presentation.
   Keep a separate eye on live CPU record and streaming averages with the

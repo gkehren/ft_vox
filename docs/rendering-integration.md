@@ -190,7 +190,10 @@ leaving >3.8 ms headroom under the `6.94 ms` (144 FPS) stretch target.
   `m_indirectDiffuse` target minus Phase H's quarter-resolution `m_bloom[1]`
   shrink. Combined `PostStack::createTargets` allocation at `3440×1440` is
   `181.90 MiB` (`151.19 MiB` in Phase A), remaining `74.1 MiB` below the
-  `256 MiB` ceiling; the half-resolution follow-up remains tracked in #385.
+  `256 MiB` ceiling. The half-resolution follow-up in #385 has since reduced
+  this to `158.26 MiB` (excluding the fixed ~0.02 MiB `m_lum*` chain) and
+  returned all three extents under the 16 MiB delta margin; see
+  [Material System V2](rendering-materials.md#half-resolution-follow-up-385).
 
 ### Live streaming and view-distance switch (1080p, seed 718391)
 
