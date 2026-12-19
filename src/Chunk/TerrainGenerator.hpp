@@ -659,6 +659,10 @@ private:
       const TerrainColumnBuffers &buffers,
       int extIndex, int stride, int x, int z) const;
 
+  size_t sampleSparseDiamondTile(const int *colX, int tw,
+                                 const int *colZ, int th,
+                                 BiomeRegionScratch &bufs) const;
+
   template <int Halo = 2, typename OutElem, typename EvalDenseFn, typename EvalFallbackFn>
   bool sampleRegionTileImpl(const BiomeRegionGrid &grid,
                             const BiomeRegionTile &tile,

@@ -2561,6 +2561,436 @@ bool TerrainGenerator::getBiomeRegion(const BiomeRegionGrid &grid,
                             outBiomes, scratch, shouldCancel, outStats);
 }
 
+namespace
+{
+// Exact Halo=2 dependency stencil around a canonical output column (0, 0):
+// applyCanonicalErosion reads the 13-cell Manhattan diamond |dx|+|dz| <= 2,
+// and shapeRivers' 4-neighbor height-clamping stencil reads the 4 cardinal
+// neighbors (slots 5, 7, 2, 10), which already lie inside that diamond.
+constexpr int kSparseDiamondPoints = 13;
+constexpr int kSparseSimdPad = 16; // >= max FastSIMD lane width (AVX-512)
+constexpr int kSparseTileDim = 16; // 16*16*13 + 16 = 3,344 <= kMaxTileDensePoints
+constexpr int kMaxSparseTilePixels = kSparseTileDim * kSparseTileDim;
+static_assert(static_cast<size_t>(kMaxSparseTilePixels * kSparseDiamondPoints + kSparseSimdPad) <=
+              TerrainGenerator::kMaxTileDensePoints);
+
+constexpr std::array<int, kSparseDiamondPoints> kDiamondDX = {
+    0, -1, 0, 1, -2, -1, 0, 1, 2, -1, 0, 1, 0};
+constexpr std::array<int, kSparseDiamondPoints> kDiamondDZ = {
+    -2, -1, -1, -1, 0, 0, 0, 0, 0, 1, 1, 1, 2};
+constexpr int kDiamondCenter = 6;
+// Cardinal neighbor order matching shapeRivers: {-1, +1, -w, +w}.
+constexpr std::array<int, 4> kCardinalDX = {-1, 1, 0, 0};
+constexpr std::array<int, 4> kCardinalDZ = {0, 0, -1, 1};
+constexpr std::array<int, 4> kCardinalSlot = {5, 7, 2, 10};
+
+inline float erosionMoveAmount(const float *h13, int self, int n0, int n1, int n2, int n3,
+                               int targetNeighbor)
+{
+  const float h = h13[self];
+  const float diffs[4] = {
+      h - h13[n0], h - h13[n1], h - h13[n2], h - h13[n3]};
+  float maxDiff = 0.0f;
+  int maxSlot = -1;
+  for (int i = 0; i < 4; ++i)
+  {
+    if (diffs[i] > maxDiff)
+    {
+      maxDiff = diffs[i];
+      maxSlot = i;
+    }
+  }
+  constexpr float talusAngle = 0.6f;
+  constexpr float thermalRate = 0.5f;
+  if (maxDiff > talusAngle && (targetNeighbor < 0 || maxSlot == targetNeighbor))
+    return (maxDiff - talusAngle) * thermalRate;
+  return 0.0f;
+}
+
+inline bool shouldUseSparseDiamond(int tw, int th, int64_t densePoints)
+{
+  const int64_t pixelCount = static_cast<int64_t>(tw) * static_cast<int64_t>(th);
+  const int64_t sparsePoints = pixelCount * kSparseDiamondPoints + kSparseSimdPad;
+  // Sparse diamond evaluates 8*13 + 3 = 107 noise samples/pixel vs dense's
+  // 11 * densePoints/pixel, plus proportional savings in relief, erosion,
+  // climate and river rasterization. Break-even is densePoints > 10 * pixels.
+  return tw <= kSparseTileDim && th <= kSparseTileDim &&
+         sparsePoints <= static_cast<int64_t>(TerrainGenerator::kMaxTileDensePoints) &&
+         densePoints > pixelCount * 10;
+}
+} // namespace
+
+size_t TerrainGenerator::sampleSparseDiamondTile(const int *colX, int tw,
+                                                 const int *colZ, int th,
+                                                 BiomeRegionScratch &bufs) const
+{
+  const int pixelCount = tw * th;
+  const int diamondCount = pixelCount * kSparseDiamondPoints;
+  const size_t paddedPoints = static_cast<size_t>(diamondCount + kSparseSimdPad);
+  assert(pixelCount > 0 && pixelCount <= kMaxSparseTilePixels);
+  assert(paddedPoints <= kMaxTileDensePoints);
+
+  if (bufs.temperature.size() < paddedPoints)
+  {
+    bufs.temperature.resize(paddedPoints);
+    bufs.humidity.resize(paddedPoints);
+    bufs.weirdness.resize(paddedPoints);
+    bufs.river.resize(paddedPoints);
+    bufs.continental.resize(paddedPoints);
+    bufs.erosion.resize(paddedPoints);
+    bufs.peaksValleys.resize(paddedPoints);
+    bufs.ridge.resize(paddedPoints);
+    bufs.height.resize(paddedPoints);
+    bufs.erosionTemp.resize(paddedPoints);
+  }
+
+  // Stage 1: build coordinate arrays for the 13-cell Manhattan diamonds in the
+  // temporarily unused river (X) and erosionTemp (Z) scratch buffers.
+  const int noiseOffset = static_cast<int>(NOISE_OFFSET);
+  float *px = bufs.river.data();
+  float *pz = bufs.erosionTemp.data();
+  for (int lz = 0; lz < th; ++lz)
+  {
+    const int cz = colZ[lz];
+    for (int lx = 0; lx < tw; ++lx)
+    {
+      const int cx = colX[lx];
+      const int base = (lz * tw + lx) * kSparseDiamondPoints;
+      for (int d = 0; d < kSparseDiamondPoints; ++d)
+      {
+        px[base + d] = static_cast<float>(cx + kDiamondDX[d] + noiseOffset);
+        pz[base + d] = static_cast<float>(cz + kDiamondDZ[d] + noiseOffset);
+      }
+    }
+  }
+  for (int i = diamondCount; i < diamondCount + kSparseSimdPad; ++i)
+  {
+    px[i] = 0.0f;
+    pz[i] = 0.0f;
+  }
+
+  // Stage 2: vectorized SIMD evaluation of the 8 base noise fields across the
+  // packed diamonds. Coordinates match GenUniformGrid2D's float(int) bit-for-bit.
+  m_continentalNoise->GenPositionArray2D(bufs.continental.data(), diamondCount, px, pz, 0.f, 0.f, m_seed);
+  m_macroNoise->GenPositionArray2D(bufs.height.data(), diamondCount, px, pz, 0.f, 0.f, m_seed ^ 0x3175);
+  m_erosionNoise->GenPositionArray2D(bufs.erosion.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 1000);
+  m_peaksValleysNoise->GenPositionArray2D(bufs.peaksValleys.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 2000);
+  m_ridgeNoise->GenPositionArray2D(bufs.ridge.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 3000);
+  m_temperatureNoise->GenPositionArray2D(bufs.temperature.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 6000);
+  m_humidityNoise->GenPositionArray2D(bufs.humidity.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 7000);
+  m_weirdnessNoise->GenPositionArray2D(bufs.weirdness.data(), diamondCount, px, pz, 0.f, 0.f, m_seed + 8000);
+
+  // Stage 3: compose continentality, relief height, and exact scan-order
+  // thermal erosion for each pixel's center column.
+  for (int lz = 0; lz < th; ++lz)
+  {
+    const int cz = colZ[lz];
+    for (int lx = 0; lx < tw; ++lx)
+    {
+      const int cx = colX[lx];
+      const int k = lz * tw + lx;
+      const int base = k * kSparseDiamondPoints;
+      float h13[kSparseDiamondPoints];
+      for (int d = 0; d < kSparseDiamondPoints; ++d)
+      {
+        const auto p = provinceAt(cx + kDiamondDX[d], cz + kDiamondDZ[d]);
+        const float cont = composeContinent(bufs.height[base + d], bufs.continental[base + d], p);
+        if (d == kDiamondCenter)
+          bufs.continental[base + kDiamondCenter] = cont;
+        h13[d] = composeRelief(
+                     cont, p.uplift, p.fragmentation, bufs.erosion[base + d],
+                     bufs.peaksValleys[base + d], bufs.ridge[base + d],
+                     bufs.weirdness[base + d], bufs.temperature[base + d],
+                     bufs.humidity[base + d])
+                     .height;
+      }
+
+      // Exact scan-order accumulation matching applyCanonicalErosion:
+      // top (0,-1) -> left (-1,0) -> self (0,0) -> right (+1,0) -> bottom (0,+1).
+      float hPost = h13[kDiamondCenter];
+      hPost += erosionMoveAmount(h13, 2, 1, 3, 0, 6, 3);
+      hPost += erosionMoveAmount(h13, 5, 4, 6, 1, 9, 1);
+      hPost -= erosionMoveAmount(h13, 6, 5, 7, 2, 10, -1);
+      hPost += erosionMoveAmount(h13, 7, 6, 8, 3, 11, 0);
+      hPost += erosionMoveAmount(h13, 10, 9, 11, 6, 12, 2);
+
+      // peaksValleys is dead for pixel <= k; safe because k <= k * 13.
+      bufs.peaksValleys[k] = hPost;
+    }
+  }
+
+  // Stage 4: compact center base inputs and sample the 3 regional climate/flora
+  // fields ONLY for the pixelCount center columns (1x instead of 13x).
+  std::array<float, kMaxSparseTilePixels + kSparseSimdPad> centerX{};
+  std::array<float, kMaxSparseTilePixels + kSparseSimdPad> centerZ{};
+  for (int lz = 0; lz < th; ++lz)
+  {
+    const float fz = static_cast<float>(colZ[lz] + noiseOffset);
+    for (int lx = 0; lx < tw; ++lx)
+    {
+      const int k = lz * tw + lx;
+      const int c = k * kSparseDiamondPoints + kDiamondCenter;
+      bufs.continental[k] = bufs.continental[c];
+      bufs.temperature[k] = bufs.temperature[c];
+      bufs.humidity[k] = bufs.humidity[c];
+      centerX[k] = static_cast<float>(colX[lx] + noiseOffset);
+      centerZ[k] = fz;
+    }
+  }
+
+  m_regionalClimate->GenPositionArray2D(bufs.river.data(), pixelCount, centerX.data(), centerZ.data(), 0.f, 0.f, m_seed ^ 0x4791);
+  m_regionalClimate->GenPositionArray2D(bufs.erosionTemp.data(), pixelCount, centerX.data(), centerZ.data(), 0.f, 0.f, m_seed ^ 0x53ad);
+  m_regionalClimate->GenPositionArray2D(bufs.ridge.data(), pixelCount, centerX.data(), centerZ.data(), 0.f, 0.f, m_seed ^ 0x645b);
+
+  for (int k = 0; k < pixelCount; ++k)
+  {
+    const float hPost = bufs.peaksValleys[k];
+    const auto climate = worldgen::baseClimate(
+        bufs.river[k], bufs.erosionTemp[k],
+        bufs.temperature[k], bufs.humidity[k],
+        bufs.continental[k], hPost - SEA_LEVEL);
+    bufs.temperature[k] = climate.temperature;
+    bufs.humidity[k] = climate.humidity;
+    bufs.height[k] = hPost;
+    bufs.erosionTemp[k] = hPost;
+    bufs.river[k] = 0.0f;
+  }
+
+  // Stage 5: sparse river shaping over the center pixels and their 4 cardinal
+  // neighbors (whose positive water stage drives the closing height stencil).
+  // bufs.erosion and bufs.weirdness retain all 13*pixelCount slots until Stage 6.
+  std::array<std::array<float, 4>, kMaxSparseTilePixels> riverN{};
+  const auto graph = drainage();
+  constexpr int pad = 118;
+  constexpr int margin = pad - worldgen::junctionInset;
+
+  auto applyReachToRange = [&](int x0, int z0, int x1, int z1,
+                               int lxBeginBox, int lxEndBox,
+                               int lzBeginBox, int lzEndBox) {
+    const int w = x1 - x0 + 1;
+    const int h = z1 - z0 + 1;
+    const int minX = worldgen::drainageCell(x0 - margin) - 1;
+    const int minZ = worldgen::drainageCell(z0 - margin) - 1;
+    const int maxX = worldgen::drainageCell(x1 + margin) + 1;
+    const int maxZ = worldgen::drainageCell(z1 + margin) + 1;
+
+    for (int cz = minZ; cz <= maxZ; ++cz)
+      for (int cx = minX; cx <= maxX; ++cx)
+      {
+        const auto link = graph.link(cx, cz);
+        if (link.elevation <= SEA_LEVEL) continue;
+        const auto d = graph.link(cx + link.dx, cz + link.dz);
+        if (std::min(link.x, d.x) > x1 + pad || std::max(link.x, d.x) < x0 - pad ||
+            std::min(link.z, d.z) > z1 + pad || std::max(link.z, d.z) < z0 - pad) continue;
+        const float dx = float(d.x - link.x), dz = float(d.z - link.z);
+        const float cross2 = dx * float((z0 - link.z) + (z1 - link.z))
+                           - dz * float((x0 - link.x) + (x1 - link.x));
+        if (std::abs(cross2) > std::abs(dx) * h + std::abs(dz) * w
+            + 2.f * (pad + 1) * std::sqrt(dx * dx + dz * dz)) continue;
+        const auto a = graph.node(cx, cz);
+        const bool lake = a.terminal();
+        const bool dry = !a.active(SEA_LEVEL);
+        if (dry && (lake || a.discharge < 2 || a.runoff > 1)) continue;
+        const bool mouth = d.elevation <= SEA_LEVEL;
+        const int drop = a.level - d.level;
+        const bool falls = drop >= 18 && (a.hash & 3u) == 0;
+        const int steps = std::clamp(drop, 1, falls ? 3 : 16);
+        const auto corridor = worldgen::ReachCorridor::from(a, d, SEA_LEVEL);
+        const float span = corridor.span;
+        const float ux = corridor.ux, uz = corridor.uz;
+        const float width = corridor.width;
+        const float tarn = a.tarn() ? 12.f + float(a.hash % 8) : 0.f;
+        const float shoulder = dry ? 4.f : 8.f + a.order() * 4.f;
+        const bool split = corridor.split;
+        const float spread = lake ? 18.f : std::abs(a.bend) + std::abs(corridor.meander)
+            + corridor.sway + (split ? 30.f : 0.f) + 1.f;
+        const int reach = int(std::ceil(width + std::max(spread, tarn + 1.f) + shoulder));
+        const int left = std::max(x0, std::min(a.x, d.x) - reach);
+        const int right = std::min(x1, std::max(a.x, d.x) + reach);
+        const int front = std::max(z0, std::min(a.z, d.z) - reach);
+        const int back = std::min(z1, std::max(a.z, d.z) + reach);
+        if (left > right || front > back) continue;
+
+        const int lxBegin = static_cast<int>(
+            std::lower_bound(colX + lxBeginBox, colX + lxEndBox, left - 1) - colX);
+        const int lxEnd = static_cast<int>(
+            std::upper_bound(colX + lxBeginBox, colX + lxEndBox, right + 1) - colX);
+        const int lzBegin = static_cast<int>(
+            std::lower_bound(colZ + lzBeginBox, colZ + lzEndBox, front - 1) - colZ);
+        const int lzEnd = static_cast<int>(
+            std::upper_bound(colZ + lzBeginBox, colZ + lzEndBox, back + 1) - colZ);
+
+        auto evalPoint = [&](int x, int z, float erosionVal, float weirdVal,
+                             float &outBank, float &outDistance, float &outRadius,
+                             float &outPool, int &outLevel) -> bool {
+          const float cross = float(z - a.z) * ux - float(x - a.x) * uz;
+          if (std::abs(cross) > reach) return false;
+          const float along = float(x - a.x) * ux + float(z - a.z) * uz;
+          const float t = lake ? 0.f : std::clamp(along / span, 0.f, 1.f);
+          const float center = corridor.centerOffset(t);
+          const float fan = corridor.estuaryFan(t);
+          const float drift = corridor.estuaryDrift(fan, t, erosionVal);
+          const float side = cross - center - drift;
+          const float lateral = std::abs(side) - fan * (width + 3.f);
+          const float end = along - t * span;
+          float distance = std::sqrt(lateral * lateral + end * end);
+          const float noise = std::clamp(weirdVal, -1.f, 1.f);
+          float shore = 0.f;
+          if (lake)
+          {
+            const float axis = (a.hash & 1u) ? cross : along;
+            const float minor = (a.hash & 1u) ? along : cross;
+            const float skew = minor + ((a.hash & 2u) ? 0.35f : -0.35f) * axis;
+            distance = std::sqrt(distance * distance + skew * skew);
+            shore = width * (0.18f * std::sin(axis * 4.5f / width + noise)
+                + 0.12f * std::sin(minor * 6.f / width - noise));
+          }
+          const float pool = tarn * (1.f - worldgen::blend(0.f, 0.09f, t));
+          const float radius = pool + corridor.armRadius(fan, side > 0.f)
+              + (lake ? shore : noise * 0.45f);
+          const float bank = distance - radius;
+          if (bank > shoulder) return false;
+          outBank = bank;
+          outDistance = distance;
+          outRadius = radius;
+          outPool = pool;
+          if (!dry)
+          {
+            const float grade = t < 0.25f ? a.firstGrade * worldgen::blend(0.09f, 0.25f, t)
+                : t < 0.5f ? std::lerp(a.firstGrade, a.midGrade, worldgen::blend(0.25f, 0.5f, t))
+                : t < 0.75f ? std::lerp(a.midGrade, a.lastGrade, worldgen::blend(0.5f, 0.75f, t))
+                : std::lerp(a.lastGrade, 1.f, worldgen::blend(0.75f, mouth ? 0.82f : 0.91f, t));
+            const int stepIdx = int(std::round(grade * steps));
+            outLevel = a.level - (stepIdx * drop + steps / 2) / steps;
+          }
+          return true;
+        };
+
+        for (int lz = lzBegin; lz < lzEnd; ++lz)
+        {
+          const int czp = colZ[lz];
+          for (int lx = lxBegin; lx < lxEnd; ++lx)
+          {
+            const int cxp = colX[lx];
+            const int k = lz * tw + lx;
+            const int base = k * kSparseDiamondPoints;
+
+            if (cxp >= left && cxp <= right && czp >= front && czp <= back)
+            {
+              float bank = 0.f, distance = 0.f, radius = 0.f, pool = 0.f;
+              int level = 0;
+              if (evalPoint(cxp, czp,
+                            bufs.erosion[base + kDiamondCenter],
+                            bufs.weirdness[base + kDiamondCenter],
+                            bank, distance, radius, pool, level))
+              {
+                if (dry)
+                {
+                  if (bufs.river[k] == 0.f && bufs.height[k] > SEA_LEVEL + 2)
+                    bufs.height[k] -= 1.5f * (1.f - worldgen::blend(0.f, shoulder, bank));
+                }
+                else
+                {
+                  const float raw = bufs.erosionTemp[k];
+                  if (raw < SEA_LEVEL - 2 && level == SEA_LEVEL)
+                  {
+                    if (bank <= 0.f)
+                    {
+                      bufs.river[k] = float(SEA_LEVEL);
+                      bufs.height[k] = raw;
+                    }
+                  }
+                  else if (bank <= 0.f)
+                  {
+                    const int depth = 2 + int((1.f - distance / radius) *
+                        (lake ? width * 0.26f : a.order() * 1.5f + pool * 0.28f));
+                    if (bufs.river[k] <= 0.f || level < bufs.river[k])
+                    {
+                      bufs.height[k] = float(level - depth);
+                      bufs.river[k] = float(level);
+                    }
+                    else if (level == bufs.river[k])
+                      bufs.height[k] = std::min(bufs.height[k], float(level - depth));
+                  }
+                  else
+                  {
+                    const float influence = 1.f - worldgen::blend(0.f, shoulder, bank);
+                    if (!(bufs.river[k] > 0.f || influence <= -bufs.river[k]))
+                    {
+                      bufs.river[k] = -influence;
+                      const float slope = drop > 10 ? 0.8f : 0.24f - 0.18f * bufs.humidity[k];
+                      bufs.height[k] = std::lerp(raw, level + 0.5f + bank * slope, influence);
+                    }
+                  }
+                }
+              }
+            }
+
+            if (!dry)
+            {
+              for (int dir = 0; dir < 4; ++dir)
+              {
+                const int nx = cxp + kCardinalDX[dir];
+                const int nz = czp + kCardinalDZ[dir];
+                if (nx < left || nx > right || nz < front || nz > back) continue;
+                float bank = 0.f, distance = 0.f, radius = 0.f, pool = 0.f;
+                int level = 0;
+                const int slot = base + kCardinalSlot[dir];
+                if (evalPoint(nx, nz, bufs.erosion[slot], bufs.weirdness[slot],
+                              bank, distance, radius, pool, level) && bank <= 0.f)
+                {
+                  float &rn = riverN[k][dir];
+                  if (rn <= 0.f || level < rn)
+                    rn = float(level);
+                }
+              }
+            }
+          }
+        }
+      }
+  };
+
+  const int64_t spanX = static_cast<int64_t>(colX[tw - 1]) - static_cast<int64_t>(colX[0]);
+  const int64_t spanZ = static_cast<int64_t>(colZ[th - 1]) - static_cast<int64_t>(colZ[0]);
+  if (spanX <= 2048 && spanZ <= 2048)
+  {
+    applyReachToRange(colX[0] - 1, colZ[0] - 1, colX[tw - 1] + 1, colZ[th - 1] + 1,
+                      0, tw, 0, th);
+  }
+  else
+  {
+    // Extreme step (e.g. step = 1e20) where a tile spans millions of blocks:
+    // query drainage cells per pixel so we never iterate empty intervening cells.
+    for (int lz = 0; lz < th; ++lz)
+      for (int lx = 0; lx < tw; ++lx)
+        applyReachToRange(colX[lx] - 1, colZ[lz] - 1, colX[lx] + 1, colZ[lz] + 1,
+                          lx, lx + 1, lz, lz + 1);
+  }
+
+  // Final riparian moisture and 4-neighbor height-clamping stencil, plus Stage 6
+  // compaction of center erosion/weirdness so bufs[0..pixelCount-1] matches
+  // TerrainColumnBuffers directly.
+  for (int k = 0; k < pixelCount; ++k)
+  {
+    const float proximity = bufs.river[k] > 0.f ? 1.f : -bufs.river[k];
+    bufs.humidity[k] = worldgen::riparianMoisture(bufs.humidity[k], proximity);
+    for (int dir = 0; dir < 4; ++dir)
+    {
+      const float rj = riverN[k][dir];
+      if (rj <= 0.f) continue;
+      if (bufs.river[k] > 0.f)
+        bufs.height[k] = std::min(bufs.height[k], rj - 1.f);
+      else if (rj > SEA_LEVEL)
+        bufs.height[k] = std::max(bufs.height[k], rj);
+    }
+    const int c = k * kSparseDiamondPoints + kDiamondCenter;
+    bufs.erosion[k] = bufs.erosion[c];
+    bufs.weirdness[k] = bufs.weirdness[c];
+  }
+
+  return paddedPoints;
+}
+
 std::vector<TerrainGenerator::BiomeRegionTile>
 TerrainGenerator::buildBiomeRegionPlan(const BiomeRegionGrid &grid)
 {
@@ -2568,9 +2998,15 @@ TerrainGenerator::buildBiomeRegionPlan(const BiomeRegionGrid &grid)
     return {};
   // Bounded canonical domains with a two-column erosion halo. Clamping in
   // float before conversion also handles extremely small positive steps.
-  const float maxSpan = std::sqrt(static_cast<float>(kMaxTileDensePoints));
-  const float dim = std::floor((maxSpan - 5.0f) / grid.step) + 1.0f;
-  const int tileDim = static_cast<int>(std::clamp(dim, 1.0f, 32.0f));
+  // For sparse steps (step > 3.2), the 13-cell diamond path bounds scratch to
+  // kSparseTileDim^2 * 13 + 16 <= kMaxTileDensePoints regardless of step.
+  int tileDim = kSparseTileDim;
+  if (grid.step <= 3.2f)
+  {
+    const float maxSpan = std::sqrt(static_cast<float>(kMaxTileDensePoints));
+    const float dim = std::floor((maxSpan - 5.0f) / grid.step) + 1.0f;
+    tileDim = static_cast<int>(std::clamp(dim, 1.0f, 32.0f));
+  }
   std::vector<BiomeRegionTile> plan;
   for (int z = 0; z < grid.height;)
   {
@@ -2686,6 +3122,40 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     }
   };
 
+  const auto runSparseTile = [&](int x0, int x1, int z0, int z1) {
+    const int tw = x1 - x0 + 1;
+    const int th = z1 - z0 + 1;
+    int colX[kSparseTileDim];
+    int colZ[kSparseTileDim];
+    for (int lx = 0; lx < tw; ++lx)
+      colX[lx] = canonicalColumn(x0 + lx, z0).x;
+    for (int lz = 0; lz < th; ++lz)
+      colZ[lz] = canonicalColumn(x0, z0 + lz).y;
+    const size_t paddedPoints = sampleSparseDiamondTile(colX, tw, colZ, th, bufs);
+    TerrainColumnBuffers buffers{
+        .continental = bufs.continental.data(),
+        .erosion = bufs.erosion.data(),
+        .peaksValleys = bufs.peaksValleys.data(),
+        .ridge = bufs.ridge.data(),
+        .temperature = bufs.temperature.data(),
+        .humidity = bufs.humidity.data(),
+        .weirdness = bufs.weirdness.data(),
+        .river = bufs.river.data(),
+        .heightMap = bufs.height.data(),
+        .erosionTemp = bufs.erosionTemp.data()};
+    for (int lz = 0; lz < th; ++lz)
+    {
+      const size_t rowOffset =
+          static_cast<size_t>(z0 + lz) * static_cast<size_t>(tile.width) +
+          static_cast<size_t>(x0);
+      for (int lx = 0; lx < tw; ++lx)
+        out[rowOffset + static_cast<size_t>(lx)] =
+            evalDense(buffers, lz * tw + lx, tw, colX[lx], colZ[lz]);
+    }
+    ++stats.denseTiles;
+    updatePeak(static_cast<int64_t>(paddedPoints));
+  };
+
   const glm::ivec2 minCol = canonicalColumn(0, 0);
   const glm::ivec2 maxCol = canonicalColumn(tile.width - 1, tile.height - 1);
   const int64_t minWorldX = std::min<int64_t>(minCol.x, maxCol.x);
@@ -2704,7 +3174,30 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
 
   const size_t outputCount = static_cast<size_t>(tile.width) * static_cast<size_t>(tile.height);
 
-  if (totalDensePoints <= static_cast<int64_t>(kMaxDenseDomainPoints))
+  if constexpr (HALO == 2)
+  {
+    if (shouldUseSparseDiamond(tile.width, tile.height, totalDensePoints))
+    {
+      if (checkCancelled())
+        return false;
+
+      out.resize(outputCount);
+      runSparseTile(0, tile.width - 1, 0, tile.height - 1);
+
+      // Late cancellation: never return a fully-sampled but rejected result.
+      if (checkCancelled())
+      {
+        out.clear();
+        return false;
+      }
+      return true;
+    }
+  }
+
+  const bool preferSparseTiled =
+      (HALO == 2) && (totalDensePoints > static_cast<int64_t>(outputCount) * 10);
+
+  if (!preferSparseTiled && totalDensePoints <= static_cast<int64_t>(kMaxDenseDomainPoints))
   {
     if (checkCancelled())
       return false;
@@ -2753,16 +3246,20 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     return true;
   }
 
-  // Bounded tiled path for large regions / zoom-outs. The tile dimension is
-  // derived from grid.step so each tile's haloed dense domain always fits in
-  // kMaxTileDensePoints even at the smallest zoom (largest step), keeping
-  // every pixel on the vectorized dense path. The point-query fallback below
-  // is a safety net, not the normal path for any zoom.
+  // Bounded tiled path for large regions / zoom-outs. Sparse Halo=2 grids
+  // tile into kSparseTileDim^2 blocks using the exact 13-cell Manhattan
+  // diamond; denser grids derive tileDim from grid.step so each tile's
+  // haloed dense domain always fits in kMaxTileDensePoints. The point-query
+  // fallback below is a safety net, not the normal path for any zoom.
   constexpr int kMaxTileDim = 32;
-  const float maxTileSpan = std::sqrt(static_cast<float>(kMaxTileDensePoints));
-  const float tileDimF =
-      std::floor((maxTileSpan - 1.0f - static_cast<float>(2 * HALO)) / grid.step) + 1.0f;
-  const int tileDim = static_cast<int>(std::clamp(tileDimF, 1.0f, static_cast<float>(kMaxTileDim)));
+  int tileDim = kSparseTileDim;
+  if (!preferSparseTiled)
+  {
+    const float maxTileSpan = std::sqrt(static_cast<float>(kMaxTileDensePoints));
+    const float tileDimF =
+        std::floor((maxTileSpan - 1.0f - static_cast<float>(2 * HALO)) / grid.step) + 1.0f;
+    tileDim = static_cast<int>(std::clamp(tileDimF, 1.0f, static_cast<float>(kMaxTileDim)));
+  }
 
   const int tilesX = (tile.width + tileDim - 1) / tileDim;
   const int tilesZ = (tile.height + tileDim - 1) / tileDim;
@@ -2801,6 +3298,15 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
       const int64_t tDenseW = (tMaxX - tMinX + 1) + 2 * HALO;
       const int64_t tDenseH = (tMaxZ - tMinZ + 1) + 2 * HALO;
       const int64_t tDensePoints = tDenseW * tDenseH;
+
+      if constexpr (HALO == 2)
+      {
+        if (shouldUseSparseDiamond(x1 - x0 + 1, z1 - z0 + 1, tDensePoints))
+        {
+          runSparseTile(x0, x1, z0, z1);
+          continue;
+        }
+      }
 
       if (tDensePoints <= static_cast<int64_t>(kMaxTileDensePoints)) // guaranteed by tileDim; kept as a guard
       {

@@ -1,0 +1,36 @@
+# Worldgen CPU Performance Baseline (v11, schema v2, seed 1337, nearest_rank)
+
+| Case | Category | Unit | N | p50 | p95 | p99 | Mean | Max | Repr(p95/p99) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| `micro_chunk_cold` | micro_cache | ms/chunk | 100 | 1.672 | 2.500 | 2.829 | 1.702 | 3.043 | Y/Y |
+| `micro_chunk_warm` | micro_cache | ms/chunk | 100 | 1.581 | 2.383 | 2.562 | 1.607 | 2.730 | Y/Y |
+| `micro_point_getBiomeAt_cold` | micro_cache | us/query | 500 | 31.100 | 57.300 | 226.900 | 34.956 | 314.000 | Y/Y |
+| `micro_point_getBiomeAt_warm` | micro_cache | us/query | 500 | 4.500 | 5.500 | 7.200 | 5.132 | 203.600 | Y/Y |
+| `micro_point_getTerrainSample_cold` | micro_cache | us/query | 500 | 31.400 | 53.100 | 227.500 | 34.043 | 287.200 | Y/Y |
+| `micro_point_getTerrainSample_warm` | micro_cache | us/query | 500 | 4.400 | 5.800 | 23.800 | 4.866 | 28.500 | Y/Y |
+| `stream_chunk_adjacent_pass1_empty_cache` | streaming | ms/chunk | 256 | 1.510 | 2.013 | 2.150 | 1.563 | 2.219 | Y/Y |
+| `stream_chunk_adjacent_pass2_reused_cache` | streaming | ms/chunk | 256 | 1.405 | 1.898 | 1.933 | 1.471 | 2.024 | Y/Y |
+| `stream_chunk_dispersed_pass1_empty_cache` | streaming | ms/chunk | 256 | 1.669 | 2.111 | 2.381 | 1.630 | 2.471 | Y/Y |
+| `stream_chunk_dispersed_pass2_reused_cache` | streaming | ms/chunk | 256 | 1.671 | 2.086 | 2.341 | 1.612 | 2.449 | Y/Y |
+| `map_biome_256_zoom1.0_dense_cold` | map_region | ms/map | 20 | 9.967 | 10.761 | 11.692 | 10.128 | 11.692 | Y/low |
+| `map_biome_256_zoom1.0_dense_warm` | map_region | ms/map | 20 | 9.997 | 10.226 | 10.507 | 10.035 | 10.507 | Y/low |
+| `map_biome_256_zoom0.25_tiled_cold` | map_region | ms/map | 20 | 117.413 | 126.265 | 127.783 | 119.125 | 127.783 | Y/low |
+| `map_biome_256_zoom0.25_tiled_warm` | map_region | ms/map | 20 | 117.910 | 126.684 | 130.991 | 119.306 | 130.991 | Y/low |
+| `map_biome_256_zoom0.10_tiled_cold` | map_region | ms/map | 20 | 119.072 | 127.198 | 130.441 | 120.433 | 130.441 | Y/low |
+| `map_biome_256_zoom0.10_tiled_warm` | map_region | ms/map | 20 | 119.871 | 125.980 | 126.214 | 121.201 | 126.214 | Y/low |
+| `map_sample_256_zoom1.0_dense_cold` | map_region | ms/map | 20 | 13.959 | 14.895 | 14.949 | 14.111 | 14.949 | Y/low |
+| `map_sample_256_zoom1.0_dense_warm` | map_region | ms/map | 20 | 13.998 | 15.739 | 15.829 | 14.245 | 15.829 | Y/low |
+| `map_sample_256_zoom0.10_tiled_cold` | map_region | ms/map | 20 | 128.415 | 137.042 | 138.562 | 128.299 | 138.562 | Y/low |
+| `map_sample_256_zoom0.10_tiled_warm` | map_region | ms/map | 20 | 128.388 | 135.302 | 143.825 | 128.778 | 143.825 | Y/low |
+
+## Memory Accounting
+
+- Drainage cache per worker: `76 KiB` (77824 bytes)
+- Province cache per worker: `264 bytes`
+- Geology cache per worker: `516 bytes`
+- Generation scratch (TLS, separate from caches): 1157624 bytes
+- Total worker caches per worker: `76 KiB` (78604 bytes)
+- Biome region dense scratch cap: `10 MiB` (10650240 bytes)
+- Biome region tiled scratch cap: `680 KiB` (696960 bytes)
+- Reusable chunk target buffers: `85 KiB` (87040 bytes)
+- Process peak RSS / working set: `16.71 MiB`
