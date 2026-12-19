@@ -5348,7 +5348,7 @@ void checkShadowStability(VisualHarness &h, const fs::path &out)
 		double oscStrongFrac{0.0}; // sign-reversing flicker: d1*d2 < -100 (i.e. >10/255 back-and-forth)
 	};
 
-	auto measure = [&](const char *label, bool advanceDay, bool advanceWind, bool moveCam, float baseTime) -> Metrics {
+	auto measure = [&](const char *label, bool advanceDay, bool advanceWind, float baseTime) -> Metrics {
 		constexpr int kFrames = 12;
 		constexpr float kDt = 1.f / 60.f;
 		std::vector<visual::RgbaImage> frames;
@@ -5358,17 +5358,22 @@ void checkShadowStability(VisualHarness &h, const fs::path &out)
 			h.setFrameSlot(uint32_t(i & 1));
 			h.shader().dayTime = 0.37f + (advanceDay ? float(i) * kDt * 0.002f : 0.f);
 			deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
-			h.camera().setPosition(eye + (moveCam ? glm::vec3(float(i) * 0.03f, 0.f, 0.f) : glm::vec3(0.f)));
+			h.camera().setPosition(eye);
 			h.camera().setYawPitch(90.f, -30.f);
 			const float t = baseTime + (advanceWind ? float(i) * kDt : 0.f);
 			frames.push_back(h.renderFrame(t, {}));
 		}
 
-		// Measure across:
-		// 1) Pure snow ground with tree + log shadows: x=[370,455), y=[245,345) (no foreground leaves)
-		// 2) Full frame excluding sky: y=[120,360)
+		// Measure across resolution-proportional ROIs:
+		// 1) Snowy ground clearing with tree + log shadows (no foreground leaves)
+		// 2) Full lower scene excluding sky
 		const int W = int(frames[0].width);
 		const int H = int(frames[0].height);
+		const int snowX0 = int(std::lround(W * (370.0 / 640.0)));
+		const int snowX1 = int(std::lround(W * (455.0 / 640.0)));
+		const int snowY0 = int(std::lround(H * (245.0 / 360.0)));
+		const int snowY1 = int(std::lround(H * (345.0 / 360.0)));
+		const int lowerY0 = H / 3;
 		auto evalRoi = [&](const char *roiName, int x0, int x1, int y0, int y1) -> Metrics {
 			std::vector<double> deltas;
 			size_t totalPairs = 0, hot = 0, osc = 0, oscStrong = 0, totalTriples = 0;
@@ -5458,15 +5463,15 @@ void checkShadowStability(VisualHarness &h, const fs::path &out)
 			while (!fname.empty() && fname.back() == ' ') fname.pop_back();
 			visual::writePng((out / (fname + "_osc.png")).string(), heat);
 		}
-		evalRoi("snow_shadows", 370, 455, 245, 345);
-		return evalRoi("scene_lower ", 0, W, 120, H);
+		evalRoi("snow_shadows", snowX0, snowX1, snowY0, snowY1);
+		return evalRoi("scene_lower ", 0, W, lowerY0, H);
 	};
 
-	const Metrics ctrl = measure("control_static      ", false, false, false, 11.f);
-	const Metrics dayHigh = measure("dayCycle_only       ", true,  false, false, 11.f);
-	const Metrics windHigh = measure("wind_only           ", false, true,  false, 11.f);
-	const Metrics bothHigh = measure("dayCycle_and_wind   ", true,  true,  false, 11.f);
-	measure("uptime_float_dayWind", true,  true,  false, 171540.f);
+	const Metrics ctrl = measure("control_static      ", false, false, 11.f);
+	const Metrics dayHigh = measure("dayCycle_only       ", true,  false, 11.f);
+	const Metrics windHigh = measure("wind_only           ", false, true,  11.f);
+	const Metrics bothHigh = measure("dayCycle_and_wind   ", true,  true,  11.f);
+	const Metrics uptimeHigh = measure("uptime_float_dayWind", true,  true,  171540.f);
 
 	// Also verify Medium (default 1024px, 8-tap) and Low (1024px, 4-tap) tiers.
 	h.post().applyPreset(GraphicsQualityPreset::Medium);
@@ -5474,22 +5479,23 @@ void checkShadowStability(VisualHarness &h, const fs::path &out)
 	h.post().exposure = 1.25f;
 	h.post().filmGrain = 0.f;
 	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
-	const Metrics dayMed = measure("med_dayCycle_only   ", true,  false, false, 11.f);
-	const Metrics bothMed = measure("med_dayCycle_wind   ", true,  true,  false, 11.f);
+	const Metrics dayMed = measure("med_dayCycle_only   ", true,  false, 11.f);
+	const Metrics bothMed = measure("med_dayCycle_wind   ", true,  true,  11.f);
 
 	h.post().applyPreset(GraphicsQualityPreset::Low);
 	h.post().autoExposureEnabled = false;
 	h.post().exposure = 1.25f;
 	h.post().filmGrain = 0.f;
 	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
-	const Metrics bothLow = measure("low_dayCycle_wind   ", true,  true,  false, 11.f);
+	const Metrics bothLow = measure("low_dayCycle_wind   ", true,  true,  11.f);
 
 	if (ctrl.maxDelta > 0.0)
 		throw std::runtime_error("static shadow control was non-deterministic");
 	if (dayHigh.oscFrac > 1.0 || dayHigh.oscStrongFrac > 0.25 ||
 		dayMed.oscFrac > 1.0 || dayMed.oscStrongFrac > 0.25)
 		throw std::runtime_error("day-cycle shadow oscillation exceeded stability budget");
-	if (bothHigh.oscFrac > 1.5 || bothMed.oscFrac > 1.5 || bothLow.oscFrac > 1.5 || windHigh.oscFrac > 1.0)
+	if (bothHigh.oscFrac > 1.5 || uptimeHigh.oscFrac > 1.5 ||
+		bothMed.oscFrac > 1.5 || bothLow.oscFrac > 1.5 || windHigh.oscFrac > 1.0)
 		throw std::runtime_error("combined day-cycle and foliage wind shadow oscillation exceeded budget");
 }
 

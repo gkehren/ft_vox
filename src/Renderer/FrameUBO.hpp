@@ -28,8 +28,8 @@ struct FrameUBO
 	glm::vec4 waterParams;	 // wave, refraction, specular, foam
 	glm::vec4 cascadeBiasScales; // xyz = normalized-depth units per world texel (worldUnitsPerTexel/depthSpan), w = map resolution
 	glm::vec4 cascadeTexelWorldSizes; // xyz = world units per texel XY per cascade (debug density), w = receiver PCF taps
-	glm::vec4 cascadeGridOffsets01;   // xy = cascade0 absolute grid offset, zw = cascade1 (ints as floats)
-	glm::vec4 cascadeGridOffsets2;	  // xy = cascade2 absolute grid offset, zw water lattice center XZ (also in overview)
+	glm::vec4 cascadeGridOffsets01;   // xy = cascade0 snapped light-grid offset, zw = cascade1 (unused by shader; kept for layout)
+	glm::vec4 cascadeGridOffsets2;	  // xy = cascade2 snapped light-grid offset (unused), zw = water lattice center XZ (also in overview)
 	glm::vec4 waterGrid[289]; // XZ current, ocean minus basin, ice minus marsh
 	glm::vec4 waterQuality; // SSR steps, range, view thickness, signed tier (negative disables caustics)
 	glm::vec4 waterSurfaceParams; // roughness, debug view, camera skylight reach, full seabed range in blocks

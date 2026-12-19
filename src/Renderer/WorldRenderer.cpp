@@ -81,7 +81,7 @@ void WorldRenderer::shutdown()
 	m_context->waitIdle();
 	m_arenas.shutdown();
 	m_builtSceneKey.reset();
-	m_shadowGridOrigin.reset();
+	m_shadowGridOrigins.fill(std::nullopt);
 	destroyPipelines();
 	destroyFrameUbos();
 	m_sky.shutdown();
@@ -449,7 +449,7 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 	if (m_builtSceneKey == key)
 		return;
 	m_builtSceneKey.reset();
-	m_shadowGridOrigin.reset();
+	m_shadowGridOrigins.fill(std::nullopt);
 	m_sky.recreatePipeline(m_post.hdrFormat(), m_post.depthFormat());
 	destroyPipelines();
 	createPipelines();
@@ -486,11 +486,9 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	std::array<glm::ivec2, kCascadeCount> gridOffsets{};
 	if (directionalShadows)
 	{
-		const glm::vec3 eye = camera.renderEye();
-		const glm::vec3 gridOrigin = shadow::updateGridOrigin(m_shadowGridOrigin, eye);
-		shadow::buildCascadeUBOFromFront(eye, camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
+		shadow::buildCascadeUBOFromFront(camera.renderEye(), camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
 									0.1f, cascadeFar, aspect, shadow::kDefaultFovYDegrees, m_cascadeMatrices, splits,
-									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, gridOrigin);
+									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, &m_shadowGridOrigins);
 	}
 
 	FrameUBO ubo{};
@@ -531,9 +529,9 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 		2.f * halfExtents[1] / float(m_shadow.mapSize()),
 		2.f * halfExtents[2] / float(m_shadow.mapSize()),
 		receiverTaps);
-	// Absolute light-grid origins (issue #137): receivers add these to their
-	// local shadow-map texel so the Poisson rotation hash is world-stable
-	// across cascade recentering. Exact integers as floats (|offset| << 2^24).
+	// Per-cascade snapped light-grid offsets (retained in FrameUBO layout;
+	// PCF filter rotation now hashes world-space rest cells in csm.inc.glsl).
+	// cascadeGridOffsets2.zw carries the water lattice center XZ.
 	ubo.cascadeGridOffsets01 = glm::vec4(float(gridOffsets[0].x), float(gridOffsets[0].y),
 										 float(gridOffsets[1].x), float(gridOffsets[1].y));
 	ubo.cascadeGridOffsets2 = glm::vec4(float(gridOffsets[2].x), float(gridOffsets[2].y),

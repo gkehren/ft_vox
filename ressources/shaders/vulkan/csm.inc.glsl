@@ -41,8 +41,11 @@ const vec2 CSM_POISSON[12] = vec2[](
 float csmWorldRotationAngle(vec3 worldPos, vec3 normal, float cellSize, int cascade)
 {
     ivec3 cell = ivec3(floor((worldPos - normal * (0.25 * cellSize)) / cellSize));
-    uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^
-             uint(cell.z) * 83492791u ^ uint(cascade) * 2654435761u;
+    // Mask to 24 non-negative bits before int->uint conversion so negative
+    // world coordinates stay strictly well-defined per the GLSL spec.
+    uvec3 u = uvec3(cell & ivec3(0xFFFFFF));
+    uint h = u.x * 73856093u ^ u.y * 19349663u ^
+             u.z * 83492791u ^ uint(cascade) * 2654435761u;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h ^= h >> 16u;
