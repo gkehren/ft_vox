@@ -25,8 +25,6 @@ layout(set = 1, binding = 0) uniform sampler2DArray textureArray;
 
 layout(location = 0) out vec4 outColor;
 
-layout(location = 1) out vec4 outIndirect;
-
 layout(set = 1, binding = 2, std430) readonly buffer SurfaceAtlas {
     uint size;
     uint samples[];
@@ -127,7 +125,6 @@ void main()
     if (shadowDebugMode > 0)
     {
         // Diagnostics are not scene radiance; do not tag them for opaque haze.
-        outIndirect = vec4(0.0);
         float s0 = frame.cascadeSplits.x, s1 = frame.cascadeSplits.y, s2 = frame.cascadeSplits.z;
         if (frame.projection[3][3] == 1.0 || receiverRange(vFragPos, vViewDepth) >= s2)
         {
@@ -271,9 +268,9 @@ void main()
         if (debugMode == 7) debugColor = texColor.rgb * em;
         if (debugMode == 8) debugColor = vec3(damp, patina, 0.0);
         outColor = vec4(debugColor, kSurfaceNone);
-        outIndirect = vec4(0.0);
         return;
     }
+    vec4 aoDiffuse;
     composeSurface(vFragPos, sky, indirect, other, vertexVisibility,
-                   lavaSurface ? kSurfaceLava : kSurfaceDiffuse, outColor, outIndirect);
+                   lavaSurface ? kSurfaceLava : kSurfaceDiffuse, outColor, aoDiffuse);
 }

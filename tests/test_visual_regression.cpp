@@ -2016,6 +2016,245 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
     need(comparable && lavaPixels > 20 && lavaMax <= 1 && diffuseP999 <= 1,
          errors, "SSAO preserves tagged lava and diffuse pixels with outdoor ambient disabled");
 
+    // Issue #385 probes:
+    // (1) Tag-boundary non-leak across terrain (1), lava (2) and water (3) silhouettes
+    //     for the half-resolution indirect-diffuse bilateral upsampler.
+    // (2) Low-sky lava fixture where cave ambient makes indirect non-zero so the
+    //     composite kSurfaceLava SSAO branch is exercised at runtime.
+    {
+        const float savedAmbient = h.shader().ambientStrength;
+        const float savedMoonAmbient = h.shader().moonAmbientStrength;
+        const float savedEmissive = h.shader().emissiveScale;
+        const glm::vec3 savedLightDir = h.shader().lightDirection;
+        const float savedExposure = h.post().exposure;
+        const float savedSsaoRadius = h.post().ssaoRadius;
+        const float savedSsaoIntensity = h.post().ssaoIntensity;
+        const bool savedAutoExposure = h.post().autoExposureEnabled;
+        const bool savedBloom = h.post().bloomEnabled;
+        const bool savedGodRays = h.post().godRaysEnabled;
+        const float savedGrain = h.post().filmGrain;
+
+        // Probe 1: flat STONE floor beside LAVA and WATER with a tall STONE wall
+        // behind x = -13 blocking direct sunlight onto the seam while keeping
+        // x = -13 open to the sky with vAO = 1.0 so SSAO drives a strong drop.
+        // High ambient + low exposure with darker STONE keeps indirect diffuse
+        // above lava blocklight and off the ACES highlight shoulder.
+        for (int x = -24; x <= -9; ++x)
+            for (int z = -26; z <= -5; ++z)
+                for (int y = 220; y <= 227; ++y)
+                    h.chunks().deleteVoxel({float(x), float(y), float(z)});
+        for (int x = -19; x <= -11; ++x)
+            for (int z = -20; z <= -10; ++z)
+            {
+                h.chunks().placeVoxel({float(x), 220.f, float(z)}, STONE);
+                TextureType top = STONE;
+                if (x >= -17 && x <= -14 && z >= -19 && z <= -17)
+                    top = WATER;
+                else if (x >= -17 && x <= -14 && z >= -16 && z <= -12)
+                    top = LAVA;
+                h.chunks().placeVoxel({float(x), 221.f, float(z)}, top);
+            }
+        // Floating canopy at y = 223 (full AIR gap at y = 222) keeps vAO = 1.0
+        // on the STONE, WATER and LAVA top faces while driving strong SSAO
+        // right across the tag boundary, matching the low-sky lava probe.
+        for (int x = -17; x <= -12; ++x)
+            for (int z = -20; z <= -10; ++z)
+                h.chunks().placeVoxel({float(x), 223.f, float(z)}, STONE);
+        h.remeshEditedChunks();
+
+        setTime(0.52f);
+        h.shader().ambientStrength = 3.0f;
+        h.shader().moonAmbientStrength = 0.0f;
+        h.shader().emissiveScale = 0.0f;
+        h.shader().lightDirection = glm::normalize(glm::vec3(0.82f, 0.57f, 0.0f));
+        h.post().autoExposureEnabled = false;
+        h.post().exposure = 0.55f;
+        h.post().ssaoRadius = 4.0f;
+        h.post().ssaoIntensity = 0.85f;
+        h.post().fxaaEnabled = false;
+        h.post().bloomEnabled = false;
+        h.post().godRaysEnabled = false;
+        h.post().filmGrain = 0.f;
+        h.camera().setPosition({-20.5f, 222.8f, -15.5f});
+        h.camera().setYawPitch(0.f, -20.f);
+
+        h.post().ssaoEnabled = false;
+        const auto boundOff = h.renderFrame(5.f, {});
+        const auto boundTags = h.surfaceTags();
+        h.post().ssaoEnabled = true;
+        const auto boundOn = h.renderFrame(5.f, {});
+        const bool boundOk = boundOff.valid() && boundOn.valid() && boundTags == h.surfaceTags() &&
+                             boundOff.pixelCount() == boundTags.size() && boundOn.pixelCount() == boundTags.size();
+        need(visual::writePng((dir / "tag_boundary_off.png").string(), boundOff), errors, "write tag_boundary_off.png");
+        need(visual::writePng((dir / "tag_boundary_on.png").string(), boundOn), errors, "write tag_boundary_on.png");
+
+        size_t waterBorderCount = 0;
+        int waterBorderMaxDelta = 0;
+        size_t lavaBorderCount = 0;
+        size_t lavaInteriorCount = 0;
+        int lavaBorderMaxDrop = 0;
+        int lavaInteriorMaxDrop = 0;
+        int diffuseMaxDrop = 0;
+        if (boundOk)
+        {
+            const int w = int(boundOff.width);
+            const int hh = int(boundOff.height);
+            auto tagAt = [&](int x, int y) -> uint8_t {
+                if (x < 0 || y < 0 || x >= w || y >= hh) return 0;
+                return boundTags[size_t(y) * size_t(w) + size_t(x)];
+            };
+            auto lumaDrop = [&](size_t i) -> int {
+                int best = 0;
+                for (size_t c = 0; c < 3; ++c)
+                    best = std::max(best, int(boundOff.pixels[i * 4 + c]) - int(boundOn.pixels[i * 4 + c]));
+                return best;
+            };
+            auto absDelta = [&](size_t i) -> int {
+                int best = 0;
+                for (size_t c = 0; c < 3; ++c)
+                    best = std::max(best, std::abs(int(boundOn.pixels[i * 4 + c]) - int(boundOff.pixels[i * 4 + c])));
+                return best;
+            };
+            for (int y = 0; y < hh; ++y)
+            {
+                for (int x = 0; x < w; ++x)
+                {
+                    const size_t i = size_t(y) * size_t(w) + size_t(x);
+                    const uint8_t tag = boundTags[i];
+                    if (tag == 1)
+                        diffuseMaxDrop = std::max(diffuseMaxDrop, lumaDrop(i));
+                    bool nearOther = false;
+                    bool nearDiffuse = false;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            if (dx == 0 && dy == 0) continue;
+                            const uint8_t nt = tagAt(x + dx, y + dy);
+                            if (nt != tag && (nt == 1 || nt == 2 || nt == 3))
+                                nearOther = true;
+                            if (nt == 1)
+                                nearDiffuse = true;
+                        }
+                    if (tag == 3 && nearOther)
+                    {
+                        ++waterBorderCount;
+                        waterBorderMaxDelta = std::max(waterBorderMaxDelta, absDelta(i));
+                    }
+                    else if (tag == 2)
+                    {
+                        if (nearDiffuse)
+                        {
+                            ++lavaBorderCount;
+                            lavaBorderMaxDrop = std::max(lavaBorderMaxDrop, lumaDrop(i));
+                        }
+                        else
+                        {
+                            // Require at least 2 px margin from any non-lava tag for interior baseline.
+                            bool interior = true;
+                            for (int dy = -2; dy <= 2 && interior; ++dy)
+                                for (int dx = -2; dx <= 2; ++dx)
+                                    if (tagAt(x + dx, y + dy) != 2) { interior = false; break; }
+                            if (interior)
+                            {
+                                ++lavaInteriorCount;
+                                lavaInteriorMaxDrop = std::max(lavaInteriorMaxDrop, lumaDrop(i));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::cout << "[indirect-half-res] tag-boundary: water border " << waterBorderCount
+                  << " max delta " << waterBorderMaxDelta
+                  << ", lava border " << lavaBorderCount << " max drop " << lavaBorderMaxDrop
+                  << " vs interior " << lavaInteriorCount << " max drop " << lavaInteriorMaxDrop
+                  << ", diffuse max drop " << diffuseMaxDrop << '\n';
+        need(boundOk && waterBorderCount > 20 && waterBorderMaxDelta == 0,
+             errors, "half-res diffuse upsample does not leak SSAO onto adjacent water silhouettes");
+        need(boundOk && lavaBorderCount > 20 && lavaInteriorCount > 20 &&
+                 diffuseMaxDrop >= 10 && lavaBorderMaxDrop <= lavaInteriorMaxDrop + 4,
+             errors, "half-res diffuse upsample does not leak terrain diffuse onto adjacent lava silhouettes");
+
+        // Probe 2: sealed low-sky lava room so skylight = 0 leaves non-zero cave
+        // ambient in indirect; composite must darken kSurfaceLava under SSAO.
+        // Clear first because VoxelWorld::placeVoxel refuses to overwrite non-AIR.
+        for (int x = -24; x <= -10; ++x)
+            for (int z = -24; z <= -10; ++z)
+                for (int y = 219; y <= 227; ++y)
+                    h.chunks().deleteVoxel({float(x), float(y), float(z)});
+        for (int x = -24; x <= -10; ++x)
+            for (int z = -24; z <= -10; ++z)
+                for (int y = 219; y <= 226; ++y)
+                {
+                    const bool shell = (x == -24 || x == -10 || z == -24 || z == -10 || y == 219 || y == 226);
+                    // Floating canopy 1 block above lava keeps lava top-face vAO = 1.0
+                    // so SSAO drops below vertexVisibility and exercises kSurfaceLava.
+                    const bool canopy = (x >= -16 && x <= -12 && z >= -20 && z <= -14 && y == 222);
+                    const bool lavaSlab = (x >= -16 && x <= -12 && z >= -20 && z <= -14 && y == 220);
+                    if (shell || canopy)
+                        h.chunks().placeVoxel({float(x), float(y), float(z)}, STONE);
+                    else if (lavaSlab)
+                        h.chunks().placeVoxel({float(x), float(y), float(z)}, LAVA);
+                }
+        h.remeshEditedChunks();
+
+        h.shader().ambientStrength = 0.0f;
+        h.shader().moonAmbientStrength = 0.0f;
+        h.shader().emissiveScale = 0.0f;
+        h.post().autoExposureEnabled = false;
+        h.post().exposure = 60.0f;
+        h.post().ssaoRadius = 4.0f;
+        h.post().ssaoIntensity = 0.85f;
+        h.post().fxaaEnabled = false;
+        h.post().bloomEnabled = false;
+        h.post().godRaysEnabled = false;
+        h.post().filmGrain = 0.f;
+        h.camera().setPosition({-19.5f, 221.8f, -17.0f});
+        h.camera().setYawPitch(0.f, -18.f);
+
+        h.post().ssaoEnabled = false;
+        const auto lowOff = h.renderFrame(5.f, {});
+        const auto lowTags = h.surfaceTags();
+        h.post().ssaoEnabled = true;
+        const auto lowOn = h.renderFrame(5.f, {});
+        const bool lowOk = lowOff.valid() && lowOn.valid() && lowTags == h.surfaceTags() &&
+                           lowOff.pixelCount() == lowTags.size() && lowOn.pixelCount() == lowTags.size();
+        need(visual::writePng((dir / "lava_low_sky_off.png").string(), lowOff), errors, "write lava_low_sky_off.png");
+        need(visual::writePng((dir / "lava_low_sky_on.png").string(), lowOn), errors, "write lava_low_sky_on.png");
+
+        size_t lowLavaPixels = 0;
+        int lowLavaMaxDrop = 0;
+        int lowLavaMaxRise = 0;
+        if (lowOk)
+            for (size_t i = 0; i < lowTags.size(); ++i)
+                if (lowTags[i] == 2)
+                {
+                    ++lowLavaPixels;
+                    for (size_t c = 0; c < 3; ++c)
+                    {
+                        const int d = int(lowOff.pixels[i * 4 + c]) - int(lowOn.pixels[i * 4 + c]);
+                        lowLavaMaxDrop = std::max(lowLavaMaxDrop, d);
+                        lowLavaMaxRise = std::max(lowLavaMaxRise, -d);
+                    }
+                }
+        std::cout << "[indirect-half-res] low-sky lava: pixels " << lowLavaPixels
+                  << " max drop " << lowLavaMaxDrop << " max rise " << lowLavaMaxRise << '\n';
+        need(lowOk && lowLavaPixels > 100 && lowLavaMaxDrop >= 4 && lowLavaMaxRise <= 1,
+             errors, "composite kSurfaceLava branch darkens low-sky lava under SSAO");
+
+        h.shader().ambientStrength = savedAmbient;
+        h.shader().moonAmbientStrength = savedMoonAmbient;
+        h.shader().emissiveScale = savedEmissive;
+        h.shader().lightDirection = savedLightDir;
+        h.post().exposure = savedExposure;
+        h.post().ssaoRadius = savedSsaoRadius;
+        h.post().ssaoIntensity = savedSsaoIntensity;
+        h.post().autoExposureEnabled = savedAutoExposure;
+        h.post().bloomEnabled = savedBloom;
+        h.post().godRaysEnabled = savedGodRays;
+        h.post().filmGrain = savedGrain;
+    }
+
     // Synthetic alpha-cutout lava pack check (PR #421 / #418):
     // Verify opaque/shadow cutout consistency across two animation times (t=0, t=12)
     // while bundled opaque lava and ordinary foliage (OAK_LEAVES) stay unchanged.

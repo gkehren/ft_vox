@@ -370,8 +370,8 @@ struct Fixture
         write.pBufferInfo = &bi;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
         resize(width, height);
-        renderer.init(context, imm, frameLayout, shadow.view, shadowSampler, VK_FORMAT_R8G8B8A8_UNORM,
-                      VK_FORMAT_D32_SFLOAT, "");
+        renderer.init(context, imm, frameLayout, shadow.view, shadowSampler,
+                      VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D32_SFLOAT, "");
     }
     void resize(uint32_t w, uint32_t h)
     {
@@ -390,8 +390,8 @@ struct Fixture
         height = h;
         color = createImage2D(allocator, device, w, h, VK_FORMAT_R8G8B8A8_UNORM,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        diffuse = createImage2D(allocator, device, w, h, VK_FORMAT_R8G8B8A8_UNORM,
-                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        diffuse = createImage2D(allocator, device, std::max(1u, w / 2), std::max(1u, h / 2),
+                                VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         depth = createImage2D(
             allocator, device, w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -456,40 +456,31 @@ struct Fixture
                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 3);
             cmdTransitionImageLayout(cmd, color.image, VK_IMAGE_LAYOUT_UNDEFINED,
                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            cmdTransitionImageLayout(cmd, diffuse.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             vkbar::cmdTransitionDepth(
                 cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 0, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
-            std::array<VkRenderingAttachmentInfo, 2> ca{
-                VkRenderingAttachmentInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
-                VkRenderingAttachmentInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}};
-            ca[0].imageView = color.view;
-            ca[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            ca[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            ca[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            ca[0].clearValue.color = {{0.12f, 0.17f, 0.23f, 1}};
-            ca[1].imageView = diffuse.view;
-            ca[1].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            ca[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            ca[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            ca[1].clearValue.color = {{0, 0, 0, 0}};
+            VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            ca.imageView = color.view;
+            ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            ca.clearValue.color = {{0.12f, 0.17f, 0.23f, 1}};
             VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
             da.imageView = depth.view;
             da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             da.clearValue.depthStencil = {1, 0};
+            VkViewport vp{0, float(height), float(width), -float(height), 0, 1};
+            VkRect2D sc{{0, 0}, {width, height}};
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
             ri.renderArea = {{0, 0}, {width, height}};
             ri.layerCount = 1;
-            ri.colorAttachmentCount = 2;
-            ri.pColorAttachments = ca.data();
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachments = &ca;
             ri.pDepthAttachment = &da;
             begin(cmd, &ri);
-            VkViewport vp{0, float(height), float(width), -float(height), 0, 1};
-            VkRect2D sc{{0, 0}, {width, height}};
             vkCmdSetViewport(cmd, 0, 1, &vp);
             vkCmdSetScissor(cmd, 0, 1, &sc);
             gpu.beginPass(cmd, GpuPass::Mobs);

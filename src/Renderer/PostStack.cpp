@@ -144,7 +144,11 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	};
 
 	m_hdr = makeColor(w, h, m_hdrFormat, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-	m_indirectDiffuse = makeColor(w, h, m_hdrFormat);
+	m_indirectDiffuse = makeColor(hw, hh, m_hdrFormat);
+	m_indirectDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), hw, hh, m_depthFormat,
+									VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+									VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT,
+									VK_IMAGE_ASPECT_DEPTH_BIT);
 	m_godSource = makeColor(w, h, m_hdrFormat);
 	m_sceneDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), w, h, m_depthFormat,
 								 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -251,6 +255,7 @@ void PostStack::destroyTargets()
 		return;
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_hdr);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDiffuse);
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDepth);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godSource);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_sceneDepth);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_bloom[0]);
@@ -332,7 +337,7 @@ void PostStack::createLayoutsAndDescriptors()
 	std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 34},
 											{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}}};
 	VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-	pi.poolSizeCount = 2;
+	pi.poolSizeCount = static_cast<uint32_t>(ps.size());
 	pi.pPoolSizes = ps.data();
 	pi.maxSets = 20;
 	check(vkCreateDescriptorPool(m_context->getDevice(), &pi, nullptr, &m_postPool),

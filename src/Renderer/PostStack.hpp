@@ -33,6 +33,7 @@ public:
 				VkColorSpaceKHR swapchainColorSpace);
 
 	AllocatedImage &indirectDiffuse() { return m_indirectDiffuse; }
+	AllocatedImage &indirectDepth() { return m_indirectDepth; }
 	AllocatedImage &hdrColor() { return m_hdr; }
 	AllocatedImage &godSource() { return m_godSource; }
 	AllocatedImage &sceneDepth() { return m_sceneDepth; }
@@ -142,7 +143,8 @@ private:
 	uint32_t m_width{0}, m_height{0};
 
 	AllocatedImage m_hdr{};
-	AllocatedImage m_indirectDiffuse{};
+	AllocatedImage m_indirectDiffuse{}; ///< Half-res RGBA16F: rgb = visible indirect diffuse, a = vertex visibility.
+	AllocatedImage m_indirectDepth{};   ///< Half-res D32F depth exclusively for the indirect-diffuse pass.
 	AllocatedImage m_godSource{};
 	AllocatedImage m_sceneDepth{};
 	AllocatedImage m_bloom[2]{};

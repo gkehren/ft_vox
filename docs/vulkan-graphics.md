@@ -143,7 +143,7 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 |------|--------|--------|--------|
 | 0 | **preRecord** callback | mesh GPU buffers | `Engine` records `uploadPendingMeshes` + transfer→vertex barrier here, before draws |
 | 1 | **ShadowPass** | Cascaded depth array | Directional sun; leaf wind in shadow VS; per cascade, **`MobRenderer::record`** alpha-cuts mobs into the same depth attachment (`GpuPass::MobShadow0-2`) |
-| 2 | **OpaquePass** | HDR color + indirect diffuse/visibility + scene depth | Solid chunks (per-section `Chunk::collectOpaqueDraws` commands + indirect draws), then **`MobRenderer::record`** for passive mobs, then **`OverlayRenderer::record`** for highlight / borders / demo players — all inside the same dynamic-rendering scope |
+| 2 | **OpaquePass** | Half-res indirect diffuse/visibility + transient depth (Pass 1), then HDR color + scene depth (Pass 2) | Pass 1 draws `terrain_indirect` / `mob_indirect` / `item_indirect` at half resolution with a sub-pixel viewport aligned to `halfDepthPixel` (skipped when SSAO/composite does not consume it). Pass 2 renders solid chunks (per-section `Chunk::collectOpaqueDraws` + indirect draws), **`MobRenderer::record`**, **`ItemEntityRenderer::record`**, and **`OverlayRenderer::record`** into a single HDR attachment |
 | 3 | **WaterPass** | HDR (opaque write, no blending) | History color/depth for refraction; set2 scene samples |
 | 4 | **SkyPass** | HDR + god-ray source MRT, depth test | Procedural sky, sun/moon/stars/clouds |
 | 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → SSAO (half-res) → AO bilateral upsample → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
@@ -186,10 +186,10 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 
 ### OpaquePass (`Renderer/OpaquePass.*`)
 
-- Dynamic rendering into **HDR** (`R16G16B16A16_SFLOAT`) and **D32** depth owned by `PostStack`.
+- Dynamic rendering in two scopes (#385): **Pass 1** writes half-res `m_indirectDiffuse` (`RGBA16F`, FP16 sign-bit surface tag in `.a`) + transient half-res `m_indirectDepth` (`D32`, `storeOp = DONT_CARE`), aligned to `halfDepthPixel` and skipped when SSAO/composite does not need it; **Pass 2** renders into a single full-res **HDR** (`R16G16B16A16_SFLOAT`) attachment and **D32** `sceneDepth` owned by `PostStack`.
 - Submits opaque chunk geometry through **`vkCmdDrawIndexedIndirect`** from the shared mesh arenas (issue #109): each live section emits exactly one command - section indices are stored section-local and the command's `vertexOffset` rebases them, so commands are never merged. Commands are grouped by arena page pair at submission time, so the arenas are bound once per pair per frame instead of two binds per chunk.
 - Then calls **`OverlayRenderer::record`** on the same command buffer before ending the rendering scope (block highlight, chunk borders, demo players).
-- Shaders: `terrain.vert` / `terrain.frag` — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, scotopic night grade, shared aerial perspective (`atmosphere_fog.inc.glsl`), material wind/emissive/ice.
+- Shaders: `terrain.vert` / `terrain.frag` (plus `terrain_indirect.frag` in Pass 1) — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, scotopic night grade, shared aerial perspective (`atmosphere_fog.inc.glsl`), material wind/emissive/ice.
 
 Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light. The face normal blends warm ground bounce with cooler overhead light. Twilight contributes its own diffuse fill while the local sky-light level controls how much reaches each surface. On leaf blocks, the material table enables a warm transmission term that peaks when looking toward the sun through a lit crown.
 
@@ -705,13 +705,14 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 | `frame_ubo.inc.glsl` | include | Generated FrameUBO block |
 | `water_optics.inc.glsl` | include | Shared water lattice lookup, medium coefficients, floor classification and caustics — `water.frag.glsl` + `composite.frag.glsl` |
 | `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `composite.frag.glsl` + `water.frag.glsl` |
-| `terrain.vert.glsl` / `terrain.frag.glsl` | VS/FS | OpaquePass |
+| `terrain.vert.glsl` / `terrain.frag.glsl` / `terrain_indirect.frag.glsl` | VS/FS | OpaquePass (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |
 | `overlay.vert.glsl` / `overlay.frag.glsl` | VS/FS | OverlayRenderer |
-| `mob.vert.glsl` / `mob.frag.glsl` | VS/FS | MobRenderer (opaque HDR pass) |
+| `mob.vert.glsl` / `mob.frag.glsl` / `mob_indirect.frag.glsl` | VS/FS | MobRenderer (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
 | `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (shadow cascades, alpha cut) |
+| `item.vert.glsl` / `item.frag.glsl` / `item_indirect.frag.glsl` | VS/FS | ItemEntityRenderer (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
 | `fullscreen.vert.glsl` | VS | All post passes |
 | `ssao.frag.glsl` | FS | PostStack (half-res horizon AO) |
 | `ssaoUpsample.frag.glsl` | FS | PostStack (bilateral upsample to full-res AO) |
@@ -720,7 +721,7 @@ All under `ressources/shaders/vulkan/` (GLSL compiled to SPIR-V at build):
 | `bloomExtract.frag.glsl` / `bloomBlur.frag.glsl` | FS | PostStack |
 | `shafts.frag.glsl` | FS | Shadowed half-resolution air scattering |
 | `godRays.frag.glsl` | FS | Legacy radial comparison |
-| `composite.frag.glsl` | FS | PostStack (tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2 + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
+| `composite.frag.glsl` | FS | PostStack (indirect-diffuse depth+sign-tag bilateral upsample gated by `ao < 0.999`, tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2/half-res indirect diffuse + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
 | `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `R8G8B8A8_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
 | `smoke.vert.glsl` / `smoke.frag.glsl` | VS/FS | Particle / smoke path if enabled |
 

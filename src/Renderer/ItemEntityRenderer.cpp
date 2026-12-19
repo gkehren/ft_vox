@@ -121,7 +121,9 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     const auto device = m_context->getDevice();
     if (m_pipeline)
         vkDestroyPipeline(device, m_pipeline, nullptr);
-    m_pipeline = VK_NULL_HANDLE;
+    if (m_indirectPipeline)
+        vkDestroyPipeline(device, m_indirectPipeline, nullptr);
+    m_pipeline = m_indirectPipeline = VK_NULL_HANDLE;
     const std::array<VkVertexInputBindingDescription, 2> vb{
         {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
          {1, sizeof(Instance), VK_VERTEX_INPUT_RATE_INSTANCE}}};
@@ -144,44 +146,45 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     auto vert = loadShaderModule(device, resolveSpvPath("item.vert.spv"));
     try
     {
-        auto frag = loadShaderModule(device, resolveSpvPath("item.frag.spv"));
-        try
+        for (int indirectPass = 0; indirectPass < 2; ++indirectPass)
         {
-            const VkPipelineShaderStageCreateInfo stages[2] = {
-                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                 VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
-                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                 VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
-            VkPipelineRasterizationStateCreateInfo rs{
-                VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-            rs.polygonMode = VK_POLYGON_MODE_FILL;
-            rs.cullMode = VK_CULL_MODE_NONE; // closed mini-cube; the mob convention
-            rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-            rs.lineWidth = 1;
-            VkPipelineDepthStencilStateCreateInfo ds{
-                VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-            ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE;
-            ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-            VkPipelineColorBlendAttachmentState blend{};
-            blend.colorWriteMask = 0xf;
-            const std::array blends{blend, blend};
-            const std::array formats{color, color};
-            GraphicsPipelineBuilder builder;
-            builder.setLayout(m_layout)
-                .setShaderStages(stages, 2)
-                .setVertexInput(&vi)
-                .setRaster(rs)
-                .setDepth(ds)
-                .setColorBlendAttachments(blends.data(), 2)
-                .setRenderingFormats(formats.data(), 2, depth);
-            m_pipeline = builder.build(device);
-        }
-        catch (...)
-        {
+            auto frag = loadShaderModule(device, resolveSpvPath(indirectPass ? "item_indirect.frag.spv" : "item.frag.spv"));
+            try
+            {
+                const VkPipelineShaderStageCreateInfo stages[2] = {
+                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                     VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
+                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                     VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
+                VkPipelineRasterizationStateCreateInfo rs{
+                    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                rs.cullMode = VK_CULL_MODE_NONE; // closed mini-cube; the mob convention
+                rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                rs.lineWidth = 1;
+                VkPipelineDepthStencilStateCreateInfo ds{
+                    VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+                ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE;
+                ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+                VkPipelineColorBlendAttachmentState blend{};
+                blend.colorWriteMask = 0xf;
+                GraphicsPipelineBuilder builder;
+                builder.setLayout(m_layout)
+                    .setShaderStages(stages, 2)
+                    .setVertexInput(&vi)
+                    .setRaster(rs)
+                    .setDepth(ds)
+                    .setColorBlendAttachments(&blend, 1)
+                    .setRenderingFormats(&color, 1, depth);
+                (indirectPass ? m_indirectPipeline : m_pipeline) = builder.build(device);
+            }
+            catch (...)
+            {
+                destroyShaderModule(device, frag);
+                throw;
+            }
             destroyShaderModule(device, frag);
-            throw;
         }
-        destroyShaderModule(device, frag);
     }
     catch (...)
     {
@@ -199,6 +202,8 @@ void ItemEntityRenderer::shutdown()
     m_context->waitIdle();
     if (m_pipeline)
         vkDestroyPipeline(device, m_pipeline, nullptr);
+    if (m_indirectPipeline)
+        vkDestroyPipeline(device, m_indirectPipeline, nullptr);
     if (m_layout)
         vkDestroyPipelineLayout(device, m_layout, nullptr);
     if (m_vertices.buffer)
@@ -208,7 +213,7 @@ void ItemEntityRenderer::shutdown()
     for (auto &slot : m_instances)
         if (slot.buffer)
             destroyBuffer(m_context->getAllocator(), slot);
-    m_pipeline = VK_NULL_HANDLE;
+    m_pipeline = m_indirectPipeline = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_context = nullptr;
 }
@@ -255,6 +260,24 @@ void ItemEntityRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
     if (count)
         vmaFlushAllocation(m_context->getAllocator(), m_instances[frame].allocation, 0,
                            count * sizeof(Instance));
+}
+
+void ItemEntityRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
+                                        VkDescriptorSet atlasSet)
+{
+    const uint32_t count = m_visibleCount[frame];
+    if (!count)
+        return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirectPipeline);
+    const std::array<VkDescriptorSet, 2> sets{frameSet, atlasSet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
+    vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
+                       &m_viewProjection[frame]);
+    const std::array<VkBuffer, 2> buffers{m_vertices.buffer, m_instances[frame].buffer};
+    const VkDeviceSize offsets[2] = {0, 0};
+    vkCmdBindVertexBuffers(cmd, 0, 2, buffers.data(), offsets);
+    vkCmdBindIndexBuffer(cmd, m_indices.buffer, 0, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(cmd, static_cast<uint32_t>(kCubeIndices.size()), count, 0, 0, 0);
 }
 
 void ItemEntityRenderer::record(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
