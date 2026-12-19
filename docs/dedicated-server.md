@@ -55,21 +55,23 @@ Loopback is the default. **Allow LAN / VPN connections** requires an IPv4
 address assigned to an interface on this machine in an RFC 1918 range or
 `100.64.0.0/10`. The form checks the range. The server's UDP bind checks
 whether the address and port can be used on this machine. Check the Host
-log if binding fails. The graphical client joins through the bound
-address. Anyone who can reach the address may join
+server page status if binding fails. The graphical client joins through
+the bound address. Anyone who can reach the address may join
 under the existing [private-network rules](multiplayer-public-network-readiness.md).
 
 The game starts the sibling `ft_vox_server` executable as a separate
-process and keeps a bounded log in **Host**. It reads readiness and
+process and summarizes its status on the **Host server** page (the
+supervisor also retains a bounded child-output log, consumed by the
+automated supervisor tests rather than the UI). It reads readiness and
 checkpoint status from the child's inherited output pipe. The separate
 inherited stdin pipe carries the owner bootstrap before the server opens
 the world. It then carries scoped requests from the Administration panel.
 Replies share the private monitoring pipe. EOF requests graceful shutdown.
 The local client joins with its ordinary profile.
 
-**Stop server** closes the control pipe and waits for the process to exit
-and report a committed checkpoint. Closing the game follows the same
-sequence. A save or process failure leaves the game open with the error.
+**Stop and save server** closes the control pipe and waits for the process
+to exit and report a committed checkpoint. Closing the game follows the
+same sequence. A save or process failure leaves the game open with the error.
 If stopping is delayed, **Force stop** becomes available with a
 confirmation and a warning about losing recent changes. Escalation
 targets the child owned by this launcher.
@@ -77,13 +79,16 @@ targets the child owned by this launcher.
 If the game is terminated abruptly, the OS closes the control pipe and
 the child attempts its normal checkpoint and exit. A stalled child can
 retain its world lock until it finishes or its operator intervenes.
-Use the Host log to diagnose a busy port, a held world lock, startup
-delay, migration failure, or a failed checkpoint. CLI servers still
-support `--stop-file` and the existing stop signals.
+Use the **Host server** page status and error text to diagnose a busy
+port, a held world lock, startup delay, migration failure, or a failed
+checkpoint. CLI servers still support `--stop-file` and the existing stop
+signals.
 
 ## Hosted server monitoring
 
-The supervising game can inspect **Host → Server status** and **Players**.
+The supervising game can inspect **Server status** and **Players** in the
+developer network tile (F1 → Developer → Network / server monitoring);
+the native Game Menu → Multiplayer screen also offers a **Players** page.
 The roster comes from the dedicated server's admission table and covers
 all admitted sessions, including players outside the local client's
 terrain interest. **Syncing** means the server assigned an actor and is
@@ -193,8 +198,9 @@ are checked separately.
 
 **Stop and save server** requests an owner-authorized stop. The panel
 confirms a save only after the child reports a committed checkpoint and
-exits successfully. The launcher can still use **Host → Stop server** or
-close the app to manage the lifetime of the child it created.
+exits successfully. The launcher can still use **Host server → Stop and
+save server** or close the app to manage the lifetime of the child it
+created.
 
 ### Offline administration and recovery
 
@@ -292,10 +298,11 @@ or the Escape Game Menu.
 4. Use **Disconnect** and **Reconnect** for the current endpoint and
    profile. To change either, edit the form and choose **Switch server or
    profile**. The game finishes the previous session before joining the
-   next one. **Return to solo** resumes the parked solo world, or starts a
-   new solo world when the game was launched directly with `--connect`.
+   next one. **Return to solo / menu** resumes the parked solo world, or
+   starts a new solo world when the game was launched directly with
+   `--connect`.
 
-**Recent servers** contains the last eight attempted endpoints. **Toggle
+**Recent endpoints** contains the last eight attempted endpoints. **Toggle
 favorite** adds or removes the entered endpoint from a separate list of
 eight favorites. The oldest entry drops off when its list fills.
 Preferences in `saves/.client-profiles/join-settings.txt` contain addresses
@@ -304,8 +311,8 @@ and the selected profile name. Named keys use
 by the CLI. To resume a named profile from the CLI, pass its directory to
 `--player-profile`. Keep the key to retain your actor, inventory and
 position on a server. Loading a profile with a missing or damaged key
-fails until the key is restored. The **Copy endpoint** button copies the current numeric
-address and port.
+fails until the key is restored. The **Copy connected endpoint** button
+copies the current numeric address and port.
 
 A persistent solo world is checkpointed before switching away. A save
 failure leaves the solo world active. The game parks the solo simulation
@@ -383,6 +390,8 @@ resource baseline, ownership audit, prerequisites and remaining work.
 | `--eviction-budget N` | 16 evictions per tick, range 0–64. |
 | `--metrics-every N` | Report every 600 completed ticks. Range 0–1,000,000. Zero disables periodic records. |
 | `--stop-file PATH` | Optional admin stop marker. The owner stops at the next tick boundary when the path exists. Remove it before the next start. |
+| `--launcher-control MODE` | Launcher-internal. Inherited stdin control: `stdin` (EOF-only), `bootstrap` (owner bootstrap record), or `admin` (live administration requests). Live mode only; `admin` requires `--launcher-monitor`. See the [checkpoint ADR](adr/multiplayer-checkpoints.md#bootstrap-and-command-boundaries). |
+| `--launcher-monitor ID` | Launcher-internal. Inherited write-only pipe carrying FTMN monitoring samples and administration replies. Requires `--launcher-control`. |
 
 ## Tick ownership and pacing
 

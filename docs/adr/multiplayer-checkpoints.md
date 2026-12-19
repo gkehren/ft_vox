@@ -108,7 +108,8 @@ terrain generator version used by the shared world.
 
 Retention keeps the active and previous checkpoint. With 226 bytes per
 actor and a 20-byte header, the roster is at most 925,716 bytes. The
-registry is at most 147,505 bytes. Chunk work follows the existing sparse
+registry is at most 147,505 bytes as FTVA v1 and 147,513 bytes as FTVA v2
+with the role revision. Chunk work follows the existing sparse
 override checkpoint path. The transaction protects against process failure.
 Power-loss durability follows the existing file and directory sync
 contract. Back up the complete save directory, including the registry,
