@@ -38,7 +38,7 @@ guard logic.
   harness **skips (exit 77)** with an explicit message instead of rendering.
 - **Validation gating**: initialization is split — device/swapchain creation
   may carry errors from injected overlays (RTSS, see
-  `docs/vulkan-validation.md`) and is only a warned baseline. Everything from
+  [vulkan-validation.md](vulkan-validation.md)) and is only a warned baseline. Everything from
   `WorldRenderer::init` onward (descriptors, pipelines, internal images, the
   offscreen target) and every scene render must be **validation-clean**;
   any error there fails the run.
@@ -101,6 +101,8 @@ toggle described in §4.)
 | `auto_exposure_cave` | Auto exposure in a sealed, unlit carved room; the adapted exposure climbs toward the max-EV clamp |
 | `aa_silhouette` | Spatial AA on (dedicated FXAA 3.11 pass, issue #143): a 32-step diagonal stone staircase with attached leaf clusters against the noon sky — diagonal voxel edges, foliage borders, hard sky contrast |
 | `aa_silhouette_off` | The identical `aa_silhouette` scene with the spatial AA pass disabled (issue #143): A/B pair locking the composite-straight-to-swapchain bypass path from the same camera |
+| `aa_closeup` | Spatial AA on at close range (issue #143): a 13×7 stone wall with an oak-leaf parapet 3–4 m from the camera on seed 4217 — nearest-magnified stone texels and the organic leaf border must stay crisp; FXAA's edge work must not bleed into interior texel borders |
+| `aa_closeup_off` | The identical `aa_closeup` scene with the spatial AA pass disabled (issue #143): A/B pair locking the close-range bypass path from the same camera |
 
 On top of the whole-frame comparison, each scene carries **targeted numeric
 invariants**: the HDR scene target is scanned **pre-tonemap** for non-finite
@@ -148,7 +150,7 @@ temporal checks cover that state without regenerating references.
 **Gameplay item rendering checks (`item_rendering_checks`).** A standalone
 GPU-exercised semantic check — always part of the suite, also selectable via
 `--scene item_rendering_checks` (stabilization Phase 6; see
-`docs/gpu-validation.md`). No goldens are read or updated. On a lit pad with
+[gpu-validation.md](gpu-validation.md)). No goldens are read or updated. On a lit pad with
 a 16-item cluster it asserts:
 
 - **Interpolation**: rendering the population at previous vs current
@@ -279,7 +281,7 @@ reviewer sees exactly what moved without re-running anything.
   Resolution: option 1 of #213 — explicit `--update-references --scene
   cave_emissive` on the canonical GPU. The **strict gate** (§7) was run before
   (only `cave_emissive` failed; all other scenes/checks passed strict) and
-  after (all 21 scenes + standalone checks pass strict; `ctest -R
+  after (all 21 scenes + standalone checks pass strict — 21 was the suite size at the time of #213; it has since grown, see §4; `ctest -R
   VisualRegression` green). **Only `cave_emissive.png` changed**; every other
   reference is untouched. No renderer/shader/code change accompanied the
   refresh.
@@ -308,7 +310,7 @@ legitimately exceed the strict thresholds through FP rounding alone. Therefore:
   on the canonical machine before merge. Without a suitable runner the
   device tests are **not executed**, never reported as passed. The trust
   contract is CI-enforced (`GpuWorkflowTrustGuard`); the canonical reference
-  environment and commands: `docs/gpu-validation.md`.
+  environment and commands: [gpu-validation.md](gpu-validation.md).
 - A software rasterizer (`lavapipe`) can run the harness in smoke mode on a
   GPU-less runner; strict goldens remain canonical-GPU-only.
 
@@ -325,7 +327,7 @@ writes under the artifacts dir (default `build/visual-qa/<scene>/`):
 | `metrics.txt` | All numeric metrics, thresholds, verdict |
 | `errors.txt` | Invariant / determinism failure messages |
 
-CI should upload this directory as a workflow artifact once test CI exists.
+CI uploads this directory as a workflow artifact: `gpu-validation.yml` (manual dispatch on the protected `main` branch, self-hosted GPU runner) publishes `build-g/visual-qa/` via `actions/upload-artifact@v4` with 14-day retention.
 
 ## 9. Running
 
@@ -431,7 +433,7 @@ Opaque / Sky / SSAO / Post intervals. These are fixed-fixture costs, not
 streaming or presentation benchmarks. No golden files are read or updated in
 this mode. Setting `FT_VOX_WATER_DEBUG=1|2|3|4` renders the same audit poses
 through the water pass diagnostic views (wave normal / optical path / Fresnel /
-SSR confidence) instead of the shaded surface.
+SSR confidence) instead of the shaded surface. Scene-level runs accept a wider diagnostic range, `FT_VOX_WATER_DEBUG=1..11`, over the same water-pass diagnostic views.
 
 The underwater composite path (issue #144) gets its own timing artifact: a
 camera fixed fully below the lake surface (underwater post enabled with a
