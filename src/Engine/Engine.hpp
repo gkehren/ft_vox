@@ -433,6 +433,9 @@ private:
 
 	double deltaTime{0.0};
 	double lastFrame{0.0};
+	/// Session-start performance clock (seconds) so float shader time starts at 0
+	/// instead of inheriting multi-day OS uptime.
+	double m_renderTimeOrigin{0.0};
 	double frameCount{0.0};
 	double lastTime{0.0};
 	double fps{0.0};

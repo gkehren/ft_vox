@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace shadow
 {
@@ -200,24 +201,69 @@ struct CascadeBounds
 	bool finite{false};
 };
 
+/// Persistent hysteresis-stabilized local origin for one cascade's texel grid.
+///
+/// Keeping the snapping pivot near the camera eliminates the world-origin lever
+/// arm (|pos| * dAngle/dt) that otherwise drags the shadow texel grid across
+/// geometry at 10-300+ texels/sec during the day/night cycle. When the camera
+/// moves beyond `recenterDistance`, the origin advances in the current light
+/// frame by an exact integer multiple of that cascade's `texel` size in XY (and
+/// directly in light Z), so every fixed world point keeps the exact same
+/// fractional shadow-map texel phase across the recenter (0.000 texel pop).
+/// Large jumps (teleports / scene switches) reset directly to the camera.
+inline constexpr float kGridOriginRecenterDistance = 32.f;
+
+inline glm::vec3 updateCascadeGridOrigin(std::optional<glm::vec3> &origin, const glm::vec3 &camPos,
+										 const glm::mat3 &lightRot, float texel,
+										 float recenterDistance = kGridOriginRecenterDistance)
+{
+	if (!origin)
+	{
+		origin = glm::floor(camPos + 0.5f);
+		return *origin;
+	}
+	const float dist = glm::distance(camPos, *origin);
+	if (dist > recenterDistance)
+	{
+		const float teleportDistance = std::max(recenterDistance * 8.f, 256.f);
+		if (dist > teleportDistance || !(texel > 1e-6f))
+		{
+			origin = glm::floor(camPos + 0.5f);
+		}
+		else
+		{
+			const glm::vec3 deltaLight = lightRot * (camPos - *origin);
+			const glm::vec3 snappedDelta(std::floor(deltaLight.x / texel + 0.5f) * texel,
+										 std::floor(deltaLight.y / texel + 0.5f) * texel,
+										 deltaLight.z);
+			*origin = *origin + glm::transpose(lightRot) * snappedDelta;
+		}
+	}
+	return *origin;
+}
+
 /// Frustum-slice cascade matrix with a WORLD-STABLE texel grid (issue #137).
 ///
 /// Stability comes from three properties:
-/// 1. The light rotation is built WITHOUT a camera-following translation, so
-///    corner coordinates can be expressed in an ABSOLUTE light frame.
-/// 2. The ortho extent is a slice bounding-sphere radius — it depends only on
-///    the slice range and fov, so the box does not breathe when the camera
-///    rotates (a tight AABB would resize continuously).
-/// 3. The view anchor is the sphere center snapped to the texel grid IN THE
-///    ABSOLUTE light frame, so the view (and the texel grid it defines) only
-///    ever moves in whole-texel steps: a fixed world point keeps its
-///    fractional texel position under camera translation AND rotation.
+/// 1. The light rotation is built around a persistent per-cascade local origin
+///    (no camera-following translation, no world-origin lever-arm amplification
+///    when the sun rotates, and phase-preserving whole-texel recentering when
+///    the camera travels beyond kGridOriginRecenterDistance).
+/// 2. The ortho extent is the analytic slice bounding-sphere radius — it
+///    depends only on the slice range, fov, aspect and resolution, so the box
+///    neither breathes nor suffers float jitter when the camera moves/rotates.
+/// 3. The view anchor is the sphere center snapped to the texel grid in the
+///    light frame relative to the cascade's origin, so the view (and the texel
+///    grid it defines) only ever moves in whole-texel steps: a fixed world
+///    point keeps its fractional texel position under camera translation AND
+///    rotation, including across recenter boundaries.
 inline CascadeBounds computeFrustumSliceCascade(const glm::vec3 &camPos, const glm::vec3 &front,
 												const glm::vec3 &right, const glm::vec3 &up,
 												const glm::vec3 &lightDir,
 												float fovYRadians, float aspect,
 												float sliceNear, float sliceFar,
-												uint32_t shadowMapResolution = kShadowMapSize)
+												uint32_t shadowMapResolution = kShadowMapSize,
+												std::optional<glm::vec3> *persistentOrigin = nullptr)
 {
 	CascadeBounds out{};
 	const glm::vec3 dir = glm::normalize(lightDir);
@@ -226,30 +272,36 @@ inline CascadeBounds computeFrustumSliceCascade(const glm::vec3 &camPos, const g
 	std::array<glm::vec3, 8> corners{};
 	frustumSliceCornersWorld(camPos, front, right, up, fovYRadians, aspect, sliceNear, sliceFar, corners);
 
-	// Absolute light frame: pure rotation (lookAt from the origin), no
-	// camera-following translation.
+	// Pure light rotation (lookAt from the origin).
 	const glm::mat3 lightRot(glm::lookAt(dir, glm::vec3(0.f), lightUp));
 
-	// Slice bounding sphere centered on the view axis: enclosing radius of
-	// the eight slice corners. Rotation-invariant by construction.
+	// Analytic slice bounding-sphere radius centered on the view axis. Exact
+	// enclosing radius of the 8 frustum corners and bit-for-bit invariant to
+	// camera position and orientation (no world-coordinate subtraction noise).
 	const glm::vec3 sphereCenter = camPos + front * (0.5f * (sliceNear + sliceFar));
-	float radius = 0.f;
-	for (const auto &c : corners)
-		radius = std::max(radius, glm::length(c - sphereCenter));
+	const float tanHalf = std::tan(fovYRadians * 0.5f);
+	const float hf = sliceFar * tanHalf;
+	const float wf = hf * aspect;
+	const float halfDepth = 0.5f * (sliceFar - sliceNear);
+	float radius = std::sqrt(halfDepth * halfDepth + hf * hf + wf * wf);
 	radius += std::max(4.f, radius * 24.f / float(std::max(1u, shadowMapResolution))); // filter-radius margin
 
 	const float texel = (2.f * radius) / static_cast<float>(std::max(1u, shadowMapResolution));
 
-	// Snap the sphere center to the texel grid in the ABSOLUTE light frame,
-	// then map it back to a world anchor for the view. The integer grid
-	// coordinate is published as gridOffset so receivers can rebuild the
-	// world-stable ABSOLUTE texel of any point (local texel + grid offset).
-	const glm::vec3 absCenter = lightRot * sphereCenter;
+	const glm::vec3 gridOrigin = persistentOrigin
+		? updateCascadeGridOrigin(*persistentOrigin, camPos, lightRot, texel)
+		: glm::vec3(0.f);
+
+	// Snap (sphereCenter - gridOrigin) to the texel grid in the light frame,
+	// then map it back to a world anchor for the view. Keeping gridOrigin near
+	// the camera prevents |pos| * dAngle/dt lever-arm swimming during day/night
+	// sun motion while whole-texel recentering preserves exact texel-locking.
+	const glm::vec3 absCenter = lightRot * (sphereCenter - gridOrigin);
 	const int gridX = static_cast<int>(std::floor(absCenter.x / texel));
 	const int gridY = static_cast<int>(std::floor(absCenter.y / texel));
 	const glm::vec3 snappedAbs(float(gridX) * texel, float(gridY) * texel, absCenter.z);
 	out.gridOffset = {gridX, gridY};
-	const glm::vec3 worldAnchor = glm::transpose(lightRot) * snappedAbs;
+	const glm::vec3 worldAnchor = gridOrigin + glm::transpose(lightRot) * snappedAbs;
 
 	// Light view: eye on the *sun side* of the anchor. lightDir is "toward
 	// the sun" (same as terrain.frag N·L), so the light arrives from +dir.
@@ -302,7 +354,8 @@ inline void buildCascadeUBO(const glm::vec3 &camPos, const glm::vec3 &front, con
 							std::array<float, kCascadeCount> *outHalfExtents = nullptr,
 							uint32_t shadowMapResolution = kShadowMapSize,
 							std::array<float, kCascadeCount> *outDepthSpans = nullptr,
-							std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr)
+							std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr,
+							std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr)
 {
 	const auto splits = computeCascadeSplits(nearPlane, farPlane);
 	const float fovY = glm::radians(fovYDegrees);
@@ -312,9 +365,11 @@ inline void buildCascadeUBO(const glm::vec3 &camPos, const glm::vec3 &front, con
 	float prev = nearPlane;
 	for (int i = 0; i < kCascadeCount; ++i)
 	{
+		std::optional<glm::vec3> *cascadeOrigin =
+			persistentOrigins ? &(*persistentOrigins)[static_cast<size_t>(i)] : nullptr;
 		const CascadeBounds b = computeFrustumSliceCascade(
 			camPos, f, r, u, lightDir, fovY, std::max(aspect, 0.1f), prev, splits[i],
-			shadowMapResolution);
+			shadowMapResolution, cascadeOrigin);
 		outMatrices[i] = b.lightViewProj;
 		if (outHalfExtents)
 			(*outHalfExtents)[i] = std::max(b.halfExtentX, b.halfExtentY);
@@ -337,7 +392,8 @@ inline void buildCascadeUBOFromFront(const glm::vec3 &camPos, const glm::vec3 &f
 									 std::array<float, kCascadeCount> *outHalfExtents = nullptr,
 									 uint32_t shadowMapResolution = kShadowMapSize,
 									 std::array<float, kCascadeCount> *outDepthSpans = nullptr,
-									 std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr)
+									 std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr,
+									 std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr)
 {
 	const glm::vec3 f = glm::normalize(front);
 	glm::vec3 r = glm::cross(f, glm::normalize(worldUp));
@@ -347,7 +403,7 @@ inline void buildCascadeUBOFromFront(const glm::vec3 &camPos, const glm::vec3 &f
 	const glm::vec3 u = glm::normalize(glm::cross(r, f));
 	buildCascadeUBO(camPos, f, r, u, lightDir, nearPlane, farPlane, aspect, fovYDegrees,
 					outMatrices, outSplits, outHalfExtents, shadowMapResolution, outDepthSpans,
-					outGridOffsets);
+					outGridOffsets, persistentOrigins);
 }
 
 /// Legacy overload kept for older call sites / tests — builds a default forward camera.

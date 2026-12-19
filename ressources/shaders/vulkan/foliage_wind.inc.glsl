@@ -32,3 +32,30 @@ vec3 applyFoliageWind(vec3 pos, uint texIdx, float time, vec2 uv)
     pos.y -= wind * (rooted ? 0.08 * sway * sway : 0.14 * branch + ripple);
     return pos;
 }
+
+// Shadow-caster foliage wind: keep only the slow coherent macro gust so
+// high-frequency sub-texel branch/tremor oscillation cannot strobe 16x16
+// alpha-cutout holes across shadow-map texels. Strictly within FoliageBounds.hpp.
+vec3 applyFoliageWindShadow(vec3 pos, uint texIdx, float time, vec2 uv)
+{
+    vec4 m = materialTable.mats[texIdx];
+    float wind = m.x;
+    uint flags = uint(m.w + 0.5);
+    if ((flags & 1u) == 0u || wind < 1e-4)
+        return pos;
+
+    bool rooted = (flags & 8u) != 0u;
+    if (rooted) wind *= clamp(1.0 - uv.y, 0.0, 1.0);
+
+    float range = distance(frame.viewPos.xyz, pos);
+    wind *= (1.0 - smoothstep(64.0, 224.0, range)) * weatherStrength();
+    vec2 downwind = weatherDirection();
+    float along = dot(pos.xz, prevailing);
+    float across = dot(pos.xz, vec2(-prevailing.y, prevailing.x));
+    float gust = sin(0.19 * along - time * 0.65 + sin(across * 0.23));
+    float sway = 0.35 + 0.50 * gust;
+    pos.xz += wind * downwind * sway;
+    if (rooted)
+        pos.y -= wind * 0.08 * sway * sway;
+    return pos;
+}

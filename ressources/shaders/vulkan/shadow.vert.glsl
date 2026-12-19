@@ -44,7 +44,7 @@ void main()
     ) * (1.0 / 16.0);
     vec3 worldPos = vec3(chunkOrigin) + localPos;
 
-    vec3 pos = applyFoliageWind(worldPos, texIdx, pc.time, texCoord);
+    vec3 pos = applyFoliageWindShadow(worldPos, texIdx, pc.time, texCoord);
     vTexCoord = texCoord;
     vTextureIndex = texIdx;
     gl_Position = pc.lightSpace * vec4(pos, 1.0);

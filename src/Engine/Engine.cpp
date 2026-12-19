@@ -1998,7 +1998,7 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 	worldRenderer->postSettings().underwaterSurfaceY = underwaterSurfaceY;
 	worldRenderer->updateFrameUBO(frameIndex, camera,
 							static_cast<float>(pixelW), static_cast<float>(pixelH), farPlane,
-							static_cast<float>(currentFrame), shaderParams,
+							static_cast<float>(currentFrame - m_renderTimeOrigin), shaderParams,
 							renderSettings.shadowCascadeFar, underwater,
 							renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f,
 							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)),
@@ -2255,6 +2255,7 @@ void Engine::run()
 
 	m_lastPerfCounter = SDL_GetPerformanceCounter();
 	lastFrame = static_cast<double>(m_lastPerfCounter) / static_cast<double>(m_perfFrequency);
+	m_renderTimeOrigin = lastFrame;
 	lastTime = lastFrame;
 	const double inspectionStart = lastFrame;
 	if (!m_inspectionView && !m_exitAfterBenchmark)
