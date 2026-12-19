@@ -12,6 +12,7 @@
 #include <atomic>
 #include <barrier>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <fstream>
 #include <cmath>
@@ -4493,6 +4494,124 @@ static void testBiomeRegionMultiStepAndZoomConsistency()
 			  << totalUniqueChunks << " unique chunks generated via cache)\n";
 }
 
+static void testBiomeRegionSparseDiamondBitExactness()
+{
+	auto samplesBitEqual = [](const TerrainGenerator::TerrainSample &a,
+							  const TerrainGenerator::TerrainSample &b) {
+		auto fEq = [](float x, float y) {
+			return std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y);
+		};
+		if (a.postErosionHeight != b.postErosionHeight || a.biome != b.biome ||
+			a.waterLevel != b.waterLevel || a.regionId != b.regionId ||
+			a.geologyId != b.geologyId || a.featureMask != b.featureMask ||
+			!fEq(a.continentality, b.continentality) ||
+			!fEq(a.erosion, b.erosion) ||
+			!fEq(a.weirdness, b.weirdness) ||
+			!fEq(a.temperature, b.temperature) ||
+			!fEq(a.humidity, b.humidity) ||
+			!fEq(a.uplift, b.uplift) ||
+			!fEq(a.fragmentation, b.fragmentation) ||
+			!fEq(a.landFactor, b.landFactor) ||
+			!fEq(a.shelfFactor, b.shelfFactor))
+			return false;
+		for (size_t i = 0; i < a.reliefWeights.size(); ++i)
+			if (!fEq(a.reliefWeights[i], b.reliefWeights[i]))
+				return false;
+		return true;
+	};
+
+	struct SparseCase
+	{
+		int seed;
+		float centerX;
+		float centerZ;
+		float step;
+		int size;
+		int stride;
+		const char *label;
+	};
+	constexpr SparseCase kCases[] = {
+		{1337, 0.0f, 0.0f, 10.0f, 256, 1, "seed1337_zoom0.10_full256"},
+		{42, 0.0f, 0.0f, 10.0f, 256, 5, "seed42_zoom0.10_256"},
+		{863251, 0.0f, 0.0f, 10.0f, 256, 5, "seed863251_zoom0.10_256"},
+		{1337, 0.0f, 0.0f, 4.0f, 256, 1, "seed1337_zoom0.25_full256"},
+		{42, 123.47f, -87.23f, 64.0f, 64, 1, "seed42_macro_step64"},
+		{1337, 0.0f, 0.0f, 1e20f, 16, 1, "seed1337_extreme_step1e20"},
+	};
+
+	constexpr int kColumnLimit = 1000000000;
+	size_t totalChecked = 0;
+	size_t riverChecked = 0;
+
+	for (const SparseCase &tc : kCases)
+	{
+		TerrainGenerator gen(tc.seed);
+		const BiomeRegionGrid grid =
+			makeBiomeRegionGrid(tc.centerX, tc.centerZ, tc.step, tc.size, tc.size);
+
+		std::vector<TerrainGenerator::TerrainSample> samples;
+		TerrainGenerator::BiomeRegionStats stats{};
+		CHECK(gen.getTerrainSampleRegion(grid, samples, nullptr, {}, &stats),
+			  "sparse sample region must succeed (" << tc.label << ")");
+		CHECK(stats.denseTiles > 0 && stats.fallbackPixels == 0,
+			  "sparse sample region must stay on vectorized path with 0 fallback (" << tc.label << ")");
+		CHECK(stats.peakDensePoints <= TerrainGenerator::kMaxTileDensePoints,
+			  "sparse sample region scratch must stay within tiled bound (" << tc.label << ")");
+
+		std::vector<BiomeType> biomes;
+		TerrainGenerator::BiomeRegionStats biomeStats{};
+		CHECK(gen.getBiomeRegion(grid, biomes, nullptr, {}, &biomeStats),
+			  "sparse biome region must succeed (" << tc.label << ")");
+		CHECK(biomeStats.denseTiles == stats.denseTiles && biomeStats.fallbackPixels == 0,
+			  "biome and sample region stats must agree (" << tc.label << ")");
+
+		size_t mismatches = 0;
+		for (int z = 0; z < tc.size; ++z)
+		{
+			for (int x = 0; x < tc.size; ++x)
+			{
+				const size_t idx = static_cast<size_t>(z) * tc.size + x;
+				CHECK(biomes[idx] == samples[idx].biome,
+					  "biome region must match sample region (" << tc.label << ")");
+				const bool isRiver = (samples[idx].biome == BIOME_RIVER ||
+									  samples[idx].biome == BIOME_FROZEN_RIVER ||
+									  samples[idx].waterLevel > TerrainGenerator::SEA_LEVEL);
+				if ((x % tc.stride != 0 || z % tc.stride != 0) && !isRiver)
+					continue;
+
+				const glm::ivec2 rawCol = grid.columnAt(x, z);
+				const int cx = std::clamp(rawCol.x, -kColumnLimit, kColumnLimit);
+				const int cz = std::clamp(rawCol.y, -kColumnLimit, kColumnLimit);
+				const auto ref = gen.getTerrainSample(cx, cz);
+				if (!samplesBitEqual(samples[idx], ref))
+				{
+					if (mismatches < 5)
+					{
+						std::cerr << "SPARSE MISMATCH " << tc.label << " pixel=(" << x << "," << z
+								  << ") col=(" << cx << "," << cz << ") got(h=" << samples[idx].postErosionHeight
+								  << ",b=" << biomeTypeString[samples[idx].biome]
+								  << ",w=" << samples[idx].waterLevel << ") ref(h=" << ref.postErosionHeight
+								  << ",b=" << biomeTypeString[ref.biome]
+								  << ",w=" << ref.waterLevel << ")\n";
+					}
+					++mismatches;
+				}
+				++totalChecked;
+				if (isRiver)
+					++riverChecked;
+			}
+		}
+		CHECK(mismatches == 0,
+			  "sparse diamond sample region must be bit-for-bit identical to getTerrainSample ("
+				  << tc.label << ", mismatches=" << mismatches << ")");
+	}
+
+	CHECK(riverChecked > 200, "sparse diamond bit-exactness test must cover river/elevated-water pixels");
+	std::cout << "sparse diamond bit-exactness: " << totalChecked
+			  << " TerrainSample columns (" << riverChecked
+			  << " river/elevated-water) matched getTerrainSample bit-for-bit\n";
+}
+
 static void testRegionalGeologyVoxelContinuity()
 {
 	auto isStrataBand = [](uint8_t t) {
@@ -7280,6 +7399,7 @@ int main(int argc, char **argv)
 	testBiomeRegionExtremeGridGuard();
 	testBiomeMapGridMatchesPointQueries();
 	testBiomeRegionMultiStepAndZoomConsistency();
+	testBiomeRegionSparseDiamondBitExactness();
 	testPhase3BiomePresence();
 	testPhase3FeatureBlocks();
 	testOasisPonds();
