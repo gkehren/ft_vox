@@ -16,6 +16,14 @@ The in-game benchmark (`ft_vox --benchmark <seconds>`, or *Save summary* in
 the Graphics panel) writes `bench_<timestamp>_<rev>_s<seed>_sc<score>.txt`
 into `benchmark-results/` (gitignored), not here.
 
+**Exception — machine-checked raw data sources:** `worldgen-v4-cpu/` and
+`worldgen-v4-wg-j6/` intentionally commit raw console/perf dumps
+(`console_seed_*.txt`, `perf_seed_*.json`, `pass*.txt`). The published tables
+in `docs/worldgen-v4-final.md` §7 are generated from these files by
+`tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when a
+published block stops matching a raw report — the raw files are the
+maintained source of truth, not development artifacts.
+
 ## Index
 
 - [issue-80-profiler-reset.md](issue-80-profiler-reset.md)
@@ -40,12 +48,20 @@ into `benchmark-results/` (gitignored), not here.
 - [issue-211-phase-g.md](issue-211-phase-g.md) — Epic #204 Phase G closure gate (enforcement + parity protocol + cleanup)
 - [issue-211-parity.md](issue-211-parity.md) — Phase G interleaved in-game benchmark parity (5 trials, per-trial appendix)
 - [issue-219-event-boundary.md](issue-219-event-boundary.md) — event-boundary CPU streaming-scope cost reduction (halo-fill indirection + drain-buffer reuse)
-- [pr145/](pr145/validation/README.md) — VSync pacing
+- [issue-230-closure.md](issue-230-closure.md) — Epic #223 Phase G closure gate (headless gameplay + final verification)
+- [issue-230-parity.md](issue-230-parity.md) — Epic #223 closure parity vs the pre-epic baseline (interleaved trials, #211 protocol driver)
+- [275-cold-chunk-delivery.md](275-cold-chunk-delivery.md) — cold chunk delivery for issue #275
+- [pr145/validation/](pr145/validation/README.md) — VSync pacing
 - [pr157-water/](pr157-water/README.md) — water rendering
 - [worldgen-rework/](worldgen-rework/README.md) — terrain generator rework
+- [worldgen-distance-windows.md](worldgen-distance-windows.md) — WG-J6 follow-up: distance and CPU windows (#374, partial)
+- [worldgen-v4-cpu/](worldgen-v4-cpu/README.md) — CPU micro-benchmark campaign on the validated revision (incl. #378/#379 repeats)
+- [worldgen-v4-wg-j6/](worldgen-v4-wg-j6/README.md) — WG-J6 twelve-pass benchmark campaign on revision `a087248`
 - [issue-339-worldgen-v3-baseline.md](issue-339-worldgen-v3-baseline.md) — Epic #338 Phase A v3 CPU/GPU worldgen baseline and v4 performance budgets
 
 Historical raw reports removed by the retention policy remain reachable in
 Git history (files deleted under `docs/benchmarks/**`). Syntheses that cited
 raw runs link them via permalinks to the pre-retention revision
-(`d7a2c9345cb8406efc6022d4d3ff462c4995b231`); the files themselves no longer exist in the working tree.
+(`d7a2c9345cb8406efc6022d4d3ff462c4995b231`); those removed files no longer
+exist in the working tree — the machine-checked exceptions above are the only
+raw files kept.

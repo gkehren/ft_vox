@@ -121,7 +121,7 @@ explicit.
                  SDL3 / ImGui / Vulkan (volk, VMA)
                               │
                               ▼
-        Engine.cpp/.hpp  ── owns ──►  WorldRenderer, GameUI, ImGuiLayer,
+        Engine.cpp/.hpp  ── owns ──►  WorldRenderer, DeveloperUi, ImGuiLayer,
         (graphical HOST: main loop,   VkContext/Swapchain/FrameContext,
          input mapping, camera,       Camera, RenderSettings
          pause/focus/benchmark policy,
@@ -239,7 +239,7 @@ graphics stack at all ([`headless-runner.md`](headless-runner.md)).
 | `Chunk` | `src/Chunk/Chunk.hpp` | Derived (render handle) | GPU arena ranges, draw caches, pending mesh payloads, entity light caches, dirty sections, visibility. Binds to a `WorldChunk` (world-owned in game; privately owned for standalone tests/tools) and forwards every voxel read/write. The bridge's per-chunk render record. | C (#207) — **landed** (mesh/light payloads owned by the bridge) |
 | `WorldCollisionView` | `src/World/WorldCollisionView.hpp` | **Authoritative query seam (CPU-only)** | Implements `physics::VoxelCollisionWorld` over `VoxelWorld` with the exact historical collision semantics (scoped shared lock, 16-entry cache, boundary envelope, unknown cells, pending-edit overlay). In `ft_vox_core`. | B (#206) — **landed** |
 | `WorldMobView` | `src/World/WorldMobView.hpp` | **Authoritative mob seam (CPU-only)** | Implements `entities::MobWorld` over `WorldCollisionView` + `TerrainGenerator`; `surface()` keeps the exact biome + grass eligibility scan. Replaces the removed `ChunkMobWorld` adapter; derived entity light sampling is NOT here (the host samples the bridge after the mob snapshot). In `ft_vox_core`'s include closure. | D (#208) — **landed** |
-| `GameUI` | `src/Engine/GameUI.*` | Derived | ImGui panels; reads sim snapshots + render settings + `WorldPersistence::Status` via a plain frame struct (`GameUIFrame`). Biome-map requests/results are validated against the world generation + seed. The #229-era ImGui gameplay surfaces (`GameUIInventory.cpp`, historical) were replaced by the native Game UI (Epic #298): `PlayerHud` (#303) draws the live hotbar from the solo sim snapshot or the confirmed private remote inventory, and the native inventory screen (`GameUiInventoryScreen.cpp` + `InventoryUi.hpp`, #304) plans whole/half gestures and emits one existing Engine command per completed gesture — snapshot-only presentation, UI-local held stack discarded on close. Render/UI-only. | E (#209) — **landed**; Epic #223 F (#229) → Epic #298 Phase E/F (#303/#304) |
+| `DeveloperUi` + native Game UI | `src/Engine/DeveloperUi.*`, `GameUiSample.*`, `PlayerHud.hpp` | Derived | Developer-console panels (hosting `DebugUI/`) + native player screens; read sim snapshots + render settings + `WorldPersistence::Status` via plain frame/view structs. Biome-map requests/results are validated against the world generation + seed. The #229-era ImGui gameplay surfaces (`GameUIInventory.cpp`, historical) were replaced by the native Game UI (Epic #298): `PlayerHud` (#303) draws the live hotbar from the solo sim snapshot or the confirmed private remote inventory, and the native inventory screen (`GameUiInventoryScreen.cpp` + `InventoryUi.hpp`, #304) plans whole/half gestures and emits one existing Engine command per completed gesture — snapshot-only presentation, UI-local held stack discarded on close. Render/UI-only. | E (#209) — **landed**; Epic #223 F (#229) → Epic #298 Phase E/F (#303/#304) |
 | `WorldPersistence` / `SaveService` | `src/World/WorldPersistence.*` | **Authoritative (CPU-only)** | Save facade + async I/O worker; **owned by `VoxelWorld`** (moved out of `ChunkManager` in Phase B — the key inversion the epic required). Epic #223 Phase E (#228) added the gameplay state files `inventory.state` (FTVI) + `items.state` (FTVJ, incl. the entity-id allocator high-water) with the exact `WorldSave` discipline (atomic writes, strict validation, missing-fresh/corrupt-loud). In `ft_vox_core`. | B (#206) — **landed**; Epic #223 E (#228) gameplay files |
 | `MobSystem` | `src/Entities/MobSystem.*` | **Authoritative (CPU-only)** | Fixed-step 60 Hz passive mobs over `entities::MobWorld`. In `ft_vox_core`; owned by `GameSimulation` since Phase D. `MobRenderState` snapshots are derived. | D (#208) — **landed** |
 | `items::Inventory` | `src/Items/Inventory.*` | **Authoritative (CPU-only)** | Fixed 36-slot container (hotbar 0..8) + selected hotbar index; deterministic slot operations with `items::ItemResult` codes; trivially copyable, no heap churn. Owned by `GameSimulation` (Epic #223 B); mutations through commands only; `restore` is a lifecycle-only persistence seam. In `ft_vox_core`. | Epic #223 A/B (#224/#225) — **landed** |
@@ -510,8 +510,8 @@ rendering reasons). Phase A was contracts-only; **Phase B (issue #225) made
 `sim::GameSimulation` the single owner of the inventory** and added the
 gameplay commands + `InventorySnapshot` (§10); Phases C/D (#226/#227) closed
 the loop and wired the host; **Phase E (issue #228) persisted it**
-(inventory.state + items.state, §10). Still ahead: UI #229, headless
-grammar #230:
+(inventory.state + items.state, §10); UI (#229) and headless grammar
+(#230) have since landed. The item-domain contracts:
 
 | Contract | Definition | Notes |
 |---|---|---|
@@ -906,9 +906,9 @@ and designed for replication (§2/§6).
 - **Frame sequencing**: `advanceItems(dt, suspended)` is a separate facade
   step the host calls next to `advanceMobs` (the call site landed in #227,
   `Engine::tickItems`); the world is NOT pumped inside it.
-- **Out of scope**: place-from-hotbar/raycast/Engine rewiring (#227),
-  entity/allocator persistence (#228), rendering/UI (#229), runner
-  grammar/digest (#230).
+- **Deferred to later phases (all since landed)**: place-from-hotbar/raycast/Engine
+  rewiring (#227), entity/allocator persistence (#228), rendering/UI (#229),
+  runner grammar/digest (#230).
 
 ### The Epic #223 Phase D interaction contract (issue #227)
 
@@ -978,7 +978,7 @@ break → drop → pickup → **place (consumes)**.
   loop; FLIGHT behaves exactly as before (creative infinite blocks).
   Visual goldens hold — reference scenes use the creative/bridge path.
   Persistence (#228), UI/HUD + item rendering (#229) and the runner grammar
-  (#230) stay out of scope.
+  (#230) have since landed.
 
 ### The Epic #223 Phase E gameplay-persistence contract (issue #228)
 
@@ -1024,9 +1024,8 @@ unchanged (missing file = fresh, quiet; no migration machinery).
   `items::ItemEntitySystem::restore` are LIFECYCLE-only seams (not gameplay
   commands); the facade calls them with save-layer-validated state.
   Restored entities get previous = position (no interpolation jump).
-- **Out of scope**: UI (#229), runner grammar / multi-process round-trips
-  (#230 — this phase proves round-trips at the facade level), no
-  `world.meta`/`player.state` version bump.
+- **Out of scope**: no `world.meta`/`player.state` version bump (UI #229 and
+  runner grammar / multi-process round-trips #230 have since landed).
 - **Stabilization PR5 update (Phase 3 checkpoints)**: the per-file atomic
   writes above remain, but the COLLECTION is now committed transactionally
   as a generation-based checkpoint with an atomic manifest
@@ -1098,7 +1097,8 @@ consume bounded snapshots and issue explicit commands through callbacks —
   committed. Existing scenes/goldens unchanged (the harness draws no ImGui;
   reference scenes contain no items).
 - **Out of scope**: gameplay rules (already in the sim), command/snapshot
-  semantics, persistence (#228), runner grammar (#230), new item textures.
+  semantics, new item textures (persistence #228 and runner grammar #230 have
+  since landed).
 
 ### The Epic #223 Phase G headless gameplay + closure contract (issue #230)
 
@@ -1162,7 +1162,7 @@ host contract explicit and closed the remaining gaps.
 
 - **`Engine::run` is the documented frame orchestrator.** Sixteen numbered
   steps (events → viewport → acquire → frame clock → benchmark → player
-  simulation → day cycle → streaming → mobs → highlight → frame slots →
+  simulation → day cycle → streaming → mobs → items (9b) → highlight → frame slots →
   ImGui → UBO → record → present → telemetry), with the cohesive blocks
   extracted into named steps (`tickMobs`, `updateFrameUniforms`,
   `recordFrame`, `updateWindowTitle`). Profiler scope names and nesting are
@@ -1207,7 +1207,7 @@ host contract explicit and closed the remaining gaps.
   GPU lifetime stays graphical: `reloadWorld` waits device-idle and flushes
   the retire queue around the transition; uploads are recorded only inside
   `recordFrame` (no new GPU waits).
-- **UI/debug panels keep consuming snapshots.** `GameUIFrame` is unchanged;
+- **UI/debug panels keep consuming snapshots.** The UI frame/view structs are unchanged;
   biome-map requests/results already validate against the world generation
   + seed, and the barrier's `invalidateBiomeMap()` resets the pan/preview
   state with the epoch. No new design work.

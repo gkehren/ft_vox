@@ -4,7 +4,7 @@ Phase B (#300) integrates the native renderer selected in the [Game UI ADR](adr/
 
 ## Launch
 
-Run `ft_vox --seed 42 --game-ui --quality low` from the graphical build output. The translucent Game UI strip anchors to the main scene area. Press C to release the cursor and click the scale button to cycle 100%, 125%, 150% and 175%. The icon is a clipped grass-block side from the current resource pack. The existing Graphics panel can load a new pack and the next Game UI frame resolves the replacement atlas. The Developer UI and legacy gameplay controls remain available. Normal launch uses the existing interface. `--ui-spike` opens the standalone preview over a transient scene.
+Run `ft_vox --seed 42 --game-ui --quality low` from the graphical build output. The translucent Game UI strip anchors to the main scene area. Press C to release the cursor. The strip button shows the current player-UI scale — resolved once per frame by the scale controller from the Settings policy (manual overrides snap to 100%, 125%, 150%, 175% and 200%) — and clicking it only counts a demonstration activation rather than changing the scale. The icon is a clipped grass-block side from the current resource pack. The existing Graphics panel can load a new pack and the next Game UI frame resolves the replacement atlas. The Developer UI and legacy gameplay controls remain available. Normal launch uses the existing interface. `--ui-spike` opens the standalone preview over a transient scene.
 
 Escape opens the native game menu and widget showcase in the opt-in mode. [Game UI interaction](game-ui-interaction.md)
 

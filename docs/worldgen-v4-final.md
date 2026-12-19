@@ -420,12 +420,12 @@ Review hardening applied on top of the first closure pass:
    held-out seed sets. A dropped window, a moved centre, a changed step or a
    shortened seed list is `exit 2`, never a silent pass. A future generator with a
    compatible protocol and extra windows/seeds is still accepted and reported.
-11. **Biome coverage validates every value and keeps a zero.** Non-numeric, boolean,
+7. **Biome coverage validates every value and keeps a zero.** Non-numeric, boolean,
    `null`, NaN/Inf, out-of-[0, 100] or sample-inconsistent coverage is a structural
    error, and a window where the biome is absent contributes `0.0` instead of being
    dropped from the population. Every targeted biome happens to be present in all 8
    macro windows today, so no measured value moved — the semantics are what changed.
-10. **Objective, closure value and tolerance are separated** (4.0–4.3), the
+8. **Objective, closure value and tolerance are separated** (4.0–4.3), the
    `macro_components_per_km2` relaxation was reclassified as a documented change, and
    the §4 audit (4.4) makes every requirement traceable. The two patch-area
    requirements are audited `methodology_unresolved`, so a satisfied guard never
@@ -436,27 +436,27 @@ Review hardening applied on top of the first closure pass:
 
 Second review hardening pass on the `targets` gate (same PR, tooling only):
 
-12. **The gate population is the historical protocol.** §4 verdicts are computed on
+10. **The gate population is the historical protocol.** §4 verdicts are computed on
     the 32 `PROTOCOL_WINDOWS` windows only, with the aggregates recomputed from
     those windows instead of read from the submitted summary. Extra windows stay
     legal and stay structurally validated, but the report counts them on their own
     line (`32 submitted, 32 in the gate population`), so neither a favourable nor
     an unfavourable extension can move a verdict. The caller's summary is never
     mutated.
-13. **A `regression_guard` can no longer claim the objective** (4.3). It returns
+11. **A `regression_guard` can no longer claim the objective** (4.3). It returns
     `PASS_NON_REGRESSION` or a failure, never `PASS_ORIGINAL_TARGET`, and its band is
     one-sided (`≥ 32 b²`, `≥ 1,000 b²`) instead of the old 32–160 / 1,000–5,000 window
     that rejected intermediate improvements.
-14. **A documented band must touch `original`.** For `role: target` entries the gate
+12. **A documented band must touch `original`.** For `role: target` entries the gate
     rejects a band that leaves a gap between itself and the objective (the shape
     `ocean_share` had: 14–26 % against 28–45 %), so an improvement cannot be
     rejected for stepping into the hole. Guards are exempt; the whole
     `documented_changes` section was audited and `ocean_share` was the only case.
-15. **Malformed JSON is a diagnosis, not a traceback.** `kind`/`role`/`status` are
+13. **Malformed JSON is a diagnosis, not a traceback.** `kind`/`role`/`status` are
     type-checked before set membership, every numeric conversion goes through
     `_is_finite_num` (bools and overflowing integers included) and echoed values are
     truncated, so a `10**400` bound prints a bounded message instead of 400 digits.
-16. **A satisfied guard cannot close a requirement.** The audit of 4.4 gained the
+14. **A satisfied guard cannot close a requirement.** The audit of 4.4 gained the
     `methodology_unresolved` status (follow-up id + missing measurement mandatory);
     it makes `Closure contract` unsatisfied until a disposition is recorded,
     while leaving the numeric gate independent. The two patch-area requirements are the only users.
@@ -565,7 +565,7 @@ make a band fit.
 
 ### 5.4 Rasterized link connectivity is no longer exercised by the protocol
 
-With 320-block drainage cells and a 24-block junction inset, a 256-block local
+With 320-block drainage cells and a 120-block junction inset, a 256-block local
 window rarely contains both endpoints of a link, so `raster_links_tested` is 0 in
 every group (v3 tested 30 links). **`0 connected / 0 tested` is not 100 %**, and the
 target document says so: R24 is audited as `external_validation`, not as a measured
@@ -1567,32 +1567,10 @@ here, and that is recorded as a limitation rather than claimed.
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
     engine changes since the v3 capture; only §7.1 isolates worldgen cost.
-12. **CPU budget crossings on the validated revision** (§7.1) — in the original single-run
-    campaign on `a087248`, thirteen per-seed values were above a cap (two *hard*, both on seed 42)
-    and no median contract verdict changed except the tiled biome map (`map_biome_256_zoom0.10`,
-    1,053.5 ms cold / 1,030.8 ms warm against 950 ms soft). In the issue
-    [#379](https://github.com/gkehren/ft_vox/issues/379) repeat campaign (three sequential runs
-    on seed 42, plus one each on 1337 and 863251, built from detached `a087248`), **neither hard
-    crossing reproduced**: `dispersed_pass2` p95 dropped from `3.13` to `2.23–2.37` ms (all
-    `PASS`), `tiled_warm` p95 from `1,275.8` to `898.7–917.7` ms (all `PASS`), `tiled_cold` p95
-    from `1,070.6` to `881.8–921.8` ms (all `PASS`), and the stage-profile `total` from `2.3565`
-    to `1.8339–1.9123` ms/chunk. The only reproducible crossing on `a087248` is a minor soft
-    overrun on seed 42's `micro_chunk_warm` p50 (`1.76–1.80` vs `1.75` ms soft / `2.10` ms hard),
-    plus borderline `micro_chunk_cold` p50 (`1.84–1.86` vs `1.85` ms soft); `1337 repeat 1`
-    showed a single `2.59` ms soft crossing on `dispersed_pass2` p95. `pass2_reused_cache` stays
-    tagged `reference` (**maintainer decision `2026-12-19`**, §10.5) because the Phase A §4
-    baseline figure (`1.87 / 2.26` ms) matches `pass1_empty_cache` (`1.872 / 2.255` ms), not
-    `pass2` (`1.843 / 2.143` ms). The minor seed-42 `micro_chunk_warm` p50 soft overrun on
-    `a087248` (`1.76–1.80` vs `1.75` ms soft / `2.10` ms hard) and borderline `micro_chunk_cold`
-    p50 (`1.84–1.86` vs `1.85` ms soft) are **accepted as documented deviations for `a087248` on
-    `2026-12-19`** (no threshold change, no retroactive engine change on `a087248`).
-    `failed_calls = 0` and `region_stats.fallback_pixels_total = 0` across every original and
-    repeat run. The tiled map overrun is resolved in
-    [#378](https://github.com/gkehren/ft_vox/issues/378) (`map_biome_256_zoom0.10_tiled` p95
-    reduced to `126.0–129.5` ms across all three seeds via sparse 13-cell diamond batched sampling,
-    bit-for-bit identical output, `perf_seed_*_issue378.json`); the `a087248` repeat record closes
-    [#379](https://github.com/gkehren/ft_vox/issues/379). On `HEAD` (`76236d5`), PR #394 already
-    brings seed 42's `micro_chunk_cold`/`warm` p50 down to `1.79` / `1.70` ms (both `PASS`).
+12. **CPU budget crossings on the validated revision** — full per-seed data, the #378/#379
+    repeat campaign and the tiled-map resolution are in §7.1; the resulting decisions
+    (`pass2_reused_cache` tagged `reference`, and the residual seed-42 soft crossings accepted
+    as documented deviations for `a087248` on 2026-12-19) are recorded in §10.5 (I1–I2).
 
 ### 10.1 The ten relaxed thresholds — decision sheet
 
@@ -1722,7 +1700,7 @@ requirement:
 | Artifact | Path |
 | --- | --- |
 | v4 reference summary (32 windows, 3 perf seeds) | `tests/fixtures/worldgen-v4-baseline.json` |
-| v4 target agreement (36 targets / 71 evaluations, 12 documented changes / 23 evaluations, 10 pending approvals, 2 methodology-unresolved, 2 regression guards, 32 audited §4 requirements) | `tests/fixtures/worldgen-v4-targets.json` |
+| v4 target agreement (36 targets / 71 evaluations, 12 documented changes / 23 evaluations, 10 approved deviations (2026-12-16), 0 pending, 2 methodology-unresolved, 2 regression guards, 32 audited §4 requirements) | `tests/fixtures/worldgen-v4-targets.json` |
 | Contact-sheet layout tests (7–12 map layers) | `tests/test_worldgen_contact_sheet.py` |
 | Analyzer CLI (`baseline`, `compare`, `targets`, `pack-sheet`) | `tests/worldgen_analyzer.py` |
 | Target gate tests | `tests/test_worldgen_targets.py` |

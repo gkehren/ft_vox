@@ -1,6 +1,8 @@
 # Regional drainage and rivers above sea level
 
-Historical v3 reference. See [Phase E hydrology](worldgen-v4-hydrology.md) for generator 7.
+Historical v3 reference (superseded). For the current generator 11 behavior see the
+[terrain generation reference](terrain-generation.md), [Phase E hydrology](worldgen-v4-hydrology.md)
+and the [v4 final sign-off](worldgen-v4-final.md).
 
 Generator v3 replaced the flat river mask. Worlds
 recorded with v1 or v2 are rejected because their sparse edits would be

@@ -241,14 +241,18 @@ the original eye and animation time.
 | Game UI / game_ui, game_ui_encode and ImGui | post output and UI atlases → display | live only, smoke shaders are test-only |
 
 Preset IDs follow [applyPresetBody](../src/Engine/EngineDefs.hpp) and
-[the frame UBO](../src/Renderer/WorldRenderer.cpp).
+[the frame UBO](../src/Renderer/WorldRenderer.cpp). The Water SSR steps column
+(steps over world-unit range: High 14 over 40 blocks, Cinematic 26 over 64,
+0 below High) is set in `WorldRenderer::updateFrameUBO`
+([WorldRenderer.cpp](../src/Renderer/WorldRenderer.cpp), `waterQuality`), not
+in `applyPresetBody`.
 
 | ID | Preset | Shadow side | Water SSR steps | AO directions × steps | Bloom iterations | Rays / FXAA |
 |---|---|---:|---:|---|---:|---|
 | 0 | Low | 1024 | 0 | off | 1 | off |
 | 1 | Medium | 1024 | 0 | 4 × 3 | 3 | on |
-| 2 | High | 2048 | 24 | 6 × 4 | 4 | on |
-| 3 | Cinematic | 2048 | 48 | 8 × 4 | 5 | on |
+| 2 | High | 2048 | 14 | 6 × 4 | 4 | on |
+| 3 | Cinematic | 2048 | 26 | 8 × 4 | 5 | on |
 
 Low also disables directional shadow sampling on water. These are work
 limits. Screen coverage, early exits and synchronization affect cost.

@@ -31,14 +31,21 @@ derived time and distance parameters. The visual harness samples the spatial
 field directly so fixed views have no history dependency. The current column
 contract does not publish v4 climate, relief or hydrologic distance. The
 height field approximates relief and a water biome approximates proximity.
-Replace these inputs at this seam as #342 and #343 become available and
-verify the integration in #358. A player-built pond does not change climate.
+The worldgen v4 climate/hydrology phases (#342/#343) have since shipped and
+the #358 integration review is complete (see
+[Rendering V2 integration review](rendering-integration.md)), but replacing
+these inputs at this seam remains open — `sampleEnvironment` still consumes
+the biome + height approximation (`atmosphere::environment(biome, height)`).
+A player-built pond does not change climate.
 
 Day time, sun direction and the existing sky clock remain the shared creative
 inputs. There is no separate wind clock, simulated weather or cloud shadow
-map. #355 can use this same field and clock and modulate the direct sunlight
-term in `shafts.frag.glsl` with its cloud visibility. Current cloud cover does
-not occlude the volume. Automatic mode follows the regional palette and
+map. Phase F (#355, shipped — see [Sky, cloud light and wind](rendering-weather.md))
+uses this same field and clock: cloud cover now modulates the direct sunlight
+term via `cloudSunlight()` (`weather.inc.glsl`, up to 39% removal) in
+`surface_lighting.inc.glsl` (terrain/mobs/items), `water.frag.glsl`,
+`composite.frag.glsl` and `shafts.frag.glsl` (one midpoint estimate).
+Automatic mode follows the regional palette and
 scales fog start/end/density with view distance. Manual mode uses the
 authored fog controls (`fogStart`, `fogEnd`, `fogDensity`, `fogColor`) with
 full linear weight; both modes always publish `atmosphereRange`
@@ -189,8 +196,11 @@ with discrete ~0.25–0.55 ms jumps (e.g. `mountains` Cinematic `Composite`
 p95 `0.0461 → 0.5468 ms` on a 0.044 ms p50 scope, `dry` Low `Water` p99
 `0.1434 → 0.7680 ms`, `dry` Low `Shadow` p95 `0.4491 → 1.0470 ms`) consistent
 with GPU boost-clock / timestamp quantization noise. The remaining matrix,
-live streaming, tail latency and cross-platform checks remain open for the
-#358 integration review.
+live streaming, tail latency and cross-platform checks were taken up in the
+#358 integration review — see
+[Rendering V2 integration review](rendering-integration.md), which records
+the live-streaming cross-check and the Windows-only platform coverage
+limitation.
 
 ## Visual review
 

@@ -4,7 +4,7 @@ Run `ctest --test-dir build -R '^WorldgenRasterConnectivity$' -V` after
 building `test_terrain`, or `python tests/test_worldgen_raster.py build/tests/test_terrain`.
 The test runs the analyzer in fresh directories and checks its JSON, not a stored score.
 
-These are the four [hydrology review](worldgen-v4-hydrology.md) local anchors,
+These are the four [hydrology](worldgen-v4-hydrology.md) local anchors,
 1024 × 1024, step 1. Generator 11, Linux Release, 130767a:
 
 | Seed | Center X,Z | Connected/tested |

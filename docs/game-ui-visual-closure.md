@@ -236,7 +236,7 @@ changes are needed for this closure. [Crafting composition preview](game-ui-desi
 
 The evidence above is from local automated tests and inspection of their
 image output. Maintainer hands-on acceptance is pending, with 0 of 19
-items recorded. [PR #337](https://github.com/gkehren/ft_vox/pull/337)
+items recorded (as of 2026-12-10, the #337 closure revision `c7366a6`). [PR #337](https://github.com/gkehren/ft_vox/pull/337)
 
 ### Gameplay and inventory
 
@@ -271,7 +271,7 @@ items recorded. [PR #337](https://github.com/gkehren/ft_vox/pull/337)
 
 ## Remaining gates and limitations
 
-GitHub Actions for the correction is pending confirmation. Use the
+GitHub Actions for the correction is pending confirmation (as of 2026-12-10, the #337 closure revision `c7366a6`). Use the
 workflow conclusion for the reviewed commit alongside the local results.
 [PR #337 workflow checks](https://github.com/gkehren/ft_vox/pull/337/checks)
 

@@ -40,10 +40,10 @@ and automated visual-regression testing.
 - Passive wildlife (cow, pig, sheep, chicken) with ambient wander AI
 - Optional Developer UI with graphics, streaming, world map and chunk inspector panels (F1 or `--dev-ui`)
 
-See the Game UI controls, the Slate capture and validation report, and the
+See the Game UI controls, the Slate verification and closure reports, and the
 original player and developer verification matrix.
-[Controls](docs/game-ui-interaction.md) · [Slate closure](docs/game-ui-visual-closure.md) ·
-[Game UI baseline](docs/game-ui-closure.md)
+[Controls](docs/game-ui-interaction.md) · [Slate verification](docs/game-ui-slate-verification.md) ·
+[Slate closure](docs/game-ui-visual-closure.md) · [Game UI baseline](docs/game-ui-closure.md)
 - CPU workload telemetry and GPU frame profiling
 - Automated offscreen visual-regression tests
 
@@ -186,7 +186,9 @@ Flight boost, swimming and all movement modes are detailed in
 
 ## Documentation
 
-Detailed technical documentation lives under [`docs/`](docs/):
+Detailed technical documentation lives under [`docs/`](docs/); see the
+[documentation index](docs/README.md) for the full map, including historical
+evidence reports. Key references:
 
 - [Engine architecture](docs/engine-architecture.md)
 - [Simulation / render contracts](docs/simulation-render-contracts.md)

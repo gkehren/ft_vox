@@ -33,27 +33,32 @@ Build `ft_vox` with graphics enabled. The build also places
 manual smoke so that profiles and worlds are isolated.
 
 1. Launch the client normally, release the cursor with **C**, and open
-   **Multiplayer → Show panel**. In **Join**, create two profiles for the
-   smoke. Leave one selected in **Join**. In **Host**, choose the other
-   profile, enter a new world name, and set port **0**.
-2. Leave loopback and auto-join selected, then click **Start server**.
-   Check that the Join button appears with the assigned port after
-   readiness and that the client enters the world with the profile shown
-   in **Host**. Change the selected hotbar slot.
-3. Click **Stop server** and wait for the checkpoint confirmation. Select
-   the saved world, change a worker or streaming preset, and restart.
-   Verify the same profile restores its selected slot. Close the game
-   while hosting and confirm that it exits after the checkpoint.
+   **Multiplayer** from the Game Menu. Create two profiles for the smoke
+   on **Local profiles** (via the **Profiles** button), and select the
+   one to host with. Open **Host server**, enter a new world name, and
+   set port **0**.
+2. Leave the loopback default and **Join automatically when ready**
+   selected, then click **Start server**. Check that the bound address
+   and assigned port appear after readiness and that the client enters
+   the world with the profile shown in **Host server**. Change the
+   selected hotbar slot. Keep the second profile for the guest client.
+3. Click **Stop and save server** and wait for the checkpoint
+   confirmation. Select the saved world, change a worker or streaming
+   preset, and restart. Verify the same profile restores its selected
+   slot. Close the game while hosting and confirm that it exits after
+   the checkpoint.
 4. Hold a world open in a separate CLI server and try to host that same
    world from the game. Repeat with a different world on the occupied
-   port. Confirm the Host log explains each failure and that the CLI
-   server stays up.
-5. When using a trusted LAN or VPN, enter its private interface address.
-   Confirm the panel warns about exposure and reports that exact address.
-   Try joining from a second device on that network if one is available.
-   Test a public or wildcard address to check form validation. Then enter
-   a private address that is absent from the host and check the bind error
-   in the Host log.
+   port. Confirm the Host server page status explains each failure and
+   that the CLI server stays up.
+5. When using a trusted LAN or VPN, open **Private network and streaming
+   options** on the Host server page, enable **Allow trusted LAN / VPN
+   connections**, and enter its private interface address. Confirm the
+   Hosting options page warns about exposure and reports that exact
+   address. Try joining from a second device on that network if one is
+   available. Test a public or wildcard address to check form validation.
+   Then enter a private address that is absent from the host and check
+   the bind error on the Host server page.
 
 `ServerSupervisor` runs on CPU-only builds. It exercises real child
 processes, loopback readiness and join, checkpointed stop and restart,
@@ -69,10 +74,13 @@ ctest --test-dir build-cpu -C Release -R '^(ServerSupervisor|ServerLifecycle|Ser
 
 Run a native Windows graphical build with an isolated save root and follow
 the hosting steps above. Create a world with a selected profile and port
-0. Expand **Host → Server status** and **Players** once it is ready.
+0. Once it is ready, open F1 → Developer → Network / server monitoring
+and expand **Server status** and **Players**.
 
-1. Check that uptime and completed ticks advance, and the checkpoint and
-   seat count agree with the active world and host settings.
+1. Check that uptime and completed ticks advance in **Server status**,
+   that the seat count agrees with the host settings, and that the
+   checkpoint shown on the native **Host server** page matches the
+   active world.
 2. Join from a second client with a distinct profile. Move that client
    outside the host's interest and confirm that its player ID remains
    selectable in the roster. On the guest, check its own **Network** stats
@@ -107,9 +115,10 @@ try {
 
 ### Manual Administration panel check (#288)
 
-1. Launch a newly hosted loopback world and connect a second profile. In
-   **Multiplayer → Administration**, confirm local Owner permission.
-   Refresh players and select the guest's persistent ID.
+1. Launch a newly hosted loopback world and connect a second profile. On
+   **Host server → Administration** (the Local administration page),
+   confirm local Owner permission. Refresh players and select the
+   guest's persistent ID.
 2. Open Ban, confirm the displayed player and world, and cancel. Check
    that the guest stays connected. Open Ban again and confirm. Check the
    result and audit, then try reconnecting with that guest profile.
@@ -125,19 +134,21 @@ try {
 ## In-game join (#284)
 
 Start two loopback servers with separate world saves and ports. Launch
-`ft_vox` normally and open **Multiplayer → Show panel → Join**.
+`ft_vox` normally and open **Multiplayer → Join server** from the Game
+Menu.
 
 1. Create a named profile, enter the first server's address and connect.
    Walk and change the selected hotbar slot. Disconnect and reconnect
-   through the panel. Confirm your position and selected slot persist.
-2. Create a second profile and switch to the second server. The panel
-   shows the departure before connecting. Observe the new terrain and
-   inventory. Switch back to the first server and profile, then use
-   **Return to solo** to check the original world.
+   from the Join server page. Confirm your position and selected slot
+   persist.
+2. Create a second profile and switch to the second server. The Join
+   server page shows the departure before connecting. Observe the new
+   terrain and inventory. Switch back to the first server and profile,
+   then use **Return to solo / menu** to check the original world.
 3. Favorite an endpoint and restart the game. Check the saved profile
-   selection, favorite and recent endpoints. Use **Copy endpoint** on an
-   active connection and check that the clipboard contains just the
-   numeric address and port.
+   selection, favorite and recent endpoints. Use **Copy connected
+   endpoint** on an active connection and check that the clipboard
+   contains just the numeric address and port.
 4. Try an invalid address, an unused port, and an incorrect expected
    seed. Check that the form remains editable. Start an additional
    instance with the same profile to check the duplicate identity
@@ -182,20 +193,24 @@ Use the [two-client setup](dedicated-server.md#connect-two-graphical-clients)
 with two ordinary profiles and matching Release builds. Use separate
 working directories to keep each client's ImGui settings independent.
 
-1. Release the cursor with **C** and choose **Multiplayer → Show panel**
-   on each client. Check that **Join** shows the endpoint and transitions
-   through connection and terrain sync to **Connected**. Expand **Host**,
-   **Players**, and **Administration** to verify that they offer no actions.
+1. Release the cursor with **C** and open F1 → Developer → Network /
+   server monitoring on each client. Check that the tile shows the
+   endpoint and profile and transitions through connection and terrain
+   sync to **Connected**. On the native **Multiplayer** screen, open
+   **Players** and **Connection details** to verify that they offer no
+   actions for a guest.
 2. Watch **Network** while walking, then change the hotbar slot to refresh
    the ping sample. Snapshot age, traffic, and pending inputs should
    update independently on the two clients. Zero corrections and hard
    resets are valid measurements. Last and largest correction stay
    **Unavailable** until the client observes a correction.
-3. Click **Disconnect** in the panel. The endpoint stays visible and the
-   previous session's metrics become **Unavailable**. Use the fast menu's
-   **Reconnect** to start a fresh session. Stop the server to check
-   **Timed out**, or try a second client using an active profile directory
-   to check **Rejected**. Restart with the ordinary profiles to continue.
+3. Click **Disconnect** on the native **Join server** page (the tile
+   directs connection actions to the Game Menu). The endpoint stays
+   visible and the previous session's metrics become **Unavailable**.
+   Use **Reconnect** on the same page to start a fresh session. Stop the
+   server to check **Timed out**, or try a second client using an active
+   profile directory to check **Rejected**. Restart with the ordinary
+   profiles to continue.
 4. Drag the Multiplayer title bar onto a dock target. Use **H** twice to
    hide and restore the tile, close it, and reopen it through the menu.
    **View → Reset layout** undocks it and **View → Apply default developer
@@ -348,196 +363,44 @@ profile recovery with separate Release client processes.
 
 ## Wire v4 profile restart
 
-Two Windows Release clients created distinct profiles with
-`--player-profile` and joined a seed-42 dedicated server on loopback.
-The server streamed 111 terrain frames by the first sampled metric
-of the run. After a graceful stop, it bound a different UDP port and
-both fresh graphical processes reused their original profile directories.
-The server logged restoration of actors 2 and 3, streamed 127 terrain
-frames by the corresponding sample and committed generation 3 on stop.
-
-Both clients initialized Vulkan 1.4.357 on an NVIDIA GeForce RTX 4070 Ti.
-With validation enabled, logs showed the existing swapchain and image-view
-messages `VUID-VkSwapchainCreateInfoKHR-imageFormat-01778` and
-`VUID-VkImageViewCreateInfo-usage-02275` recorded in earlier runs below.
-The window-capture helper was unavailable. Server and client logs supplied
-the evidence for this run. The CPU `ServerRestart` fixture verifies the
-resumed pose, hotbar, inventory and world state in greater detail.
+Historical note (2026-11-20, wire v4, superseded by wire v5): two Windows
+Release clients reused their `--player-profile` directories across a
+server restart, restoring actors 2 and 3 under a fresh epoch and
+committing generation 3 on stop. The run predates the #275 baseline
+compression; see the [closure report](multiplayer-closure.md) for the
+summarized restart evidence and the current-version retests above.
 
 ## Terrain and camera correction for #273
 
-Tested client commit `676f9380b1831a45f710b67679eddd0067b976b6`
-on Windows 11 Pro 10.0.26300, with an NVIDIA GeForce RTX 4070 Ti,
-driver 621.24, and Vulkan 1.4.357. The uninstrumented client was built
-with MSVC in Release mode with `FT_VOX_GRAPHICS=ON`. The matching wire-v3
-dedicated server used the Windows MSVC CPU-only Release build. Each
-process used an isolated working directory, and the clients ran with
-`FT_VOX_VALIDATION=1`.
-
-```powershell
-ft_vox_server.exe --world multiplayer-smoke --saves-root server-saves --seed 42 --port 0 --stop-file stop-initial --metrics-every 180
-# Start two clients with the port printed in the server's ready record.
-ft_vox.exe --connect 127.0.0.1:<port> --seed 42
-# Standalone solo run.
-ft_vox.exe --seed 42 --benchmark 5
-```
-
-- Both clients showed the synchronized-terrain waiting state, connected
-  as distinct players in the same epoch, and reached 29 loaded chunks
-  with 16 and 14 draw entries. Both reported `Disconnected` when the
-  server saved and stopped.
-- The restarted server reopened the save and a newly launched client
-  joined a different world epoch. It reached 29 chunks and 14 draw
-  entries, then disconnected when the server stopped. In a separate
-  attempt that stopped the server while baselines were still streaming,
-  the client entered resync before the harness ended.
-- The five-second solo benchmark wrote its report. `EngineReload` and
-  `VisualRegression` passed on the same GPU.
-- Validation reported the known swapchain warnings
-  `VUID-VkSwapchainCreateInfoKHR-imageFormat-01778` and
-  `VUID-VkImageViewCreateInfo-usage-02275`.
-
-Interactive SDL gameplay remains **unverified**. The Windows input
-helper could not connect to its native pipe after retries and a reset.
-The run covers real Vulkan startup, terrain rendering, server shutdown,
-and fresh-process join after restart. Keyboard movement and yaw, jump and
-sprint, mouse edits during movement, inventory drag/drop, focus and
-capture transitions, boundary walking, menu reconnect, and interactive
-solo play still need a manual pass.
-
-The CPU regressions exercise deferred publication with and without a
-worker lease, support removal and restoration, teleport and epoch reset,
-unrelated edits, sampled obstacles, positive and negative chunk seams,
-unavailable-to-readable backing, and dependency overflow. The existing
-movement profiles still converge to zero position error, and a cold join
-at 150 ms RTT still reaches spawn terrain and inventory in 9.386 seconds.
+Historical note (2026-11-19, client commit `676f938`, wire v3, superseded
+by wire v5): two graphical clients joined a seed-42 dedicated server,
+reached 29 loaded chunks, and recovered across a server restart under a
+new epoch; interactive SDL gameplay remained unverified in that run. The
+terrain/camera correction regressions it introduced are summarized in the
+[closure report](multiplayer-closure.md); see the current-version retests
+above for wire v5 evidence.
 
 ## Movement prediction and interpolation for #258
 
-`WorldReplicationClientTick` runs the production UDP client and server
-transport through a virtual-time IPv4 relay. The movement fixture uses a
-flat walking surface and compares the first 0.01-block displacement with
-a direct, no-network step of the shared controller. The RTT column shows
-the configured path delay. The measured handshake RTT also includes
-server tick and pump time.
-
-| Nominal RTT | Onset in ms, direct / predicted / authority | Peak pending inputs | Corrections / peak blocks | Snapshot gaps | Final prediction error |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Loopback | 17 / 0 / 34 | 5 | 0 / 0 | 0% | 0 blocks |
-| 30 ms | 17 / 0 / 33 | 6 | 0 / 0 | 0% | 0 blocks |
-| 80 ms | 17 / 0 / 67 | 10 | 0 / 0 | 0% | 0 blocks |
-| 150 ms | 16 / 0 / 100 | 14 | 0 / 0 | 0% | 0 blocks |
-| 80 ms join, 40–100 ms movement RTT with faults | 17 / 0 / 84 | 16 | 37 / 0.321 | 20.7% | 0 blocks |
-
-The fault run injects jitter, loss, delayed duplicates, reordering, a
-snapshot gap and a 500 ms frame stall. The movement-only run uses
-approximately 12–15 KiB received and 16–19 KiB sent over six virtual
-seconds. The direct controller baseline uses zero network bytes. A
-separate 150 ms cold join published the spawn chunk and private
-inventory in 9,386 ms without a resync.
-
-Two Windows Release graphical clients ran against the seed-42 dedicated
-server on an NVIDIA GeForce RTX 4070 Ti with driver 621.24 and Vulkan
-validation enabled. Both joined the same epoch with distinct player IDs,
-reached 29 loaded chunks and nonempty draw lists, and reported
-`Disconnected` after an orderly server stop. `EngineReload` and
-`VisualRegression` passed on that GPU. The live clients reported the
-documented swapchain validation warnings
-`VUID-VkSwapchainCreateInfoKHR-imageFormat-01778` and
-`VUID-VkImageViewCreateInfo-usage-02275`. The Windows input helper could
-not connect to its native pipe, so interactive keyboard and menu
-verification remains pending.
+Historical note (2026-11-19, wire v3/v4 era, superseded by wire v5): the
+`WorldReplicationClientTick` relay fixture measured prediction onset,
+pending inputs and corrections across nominal RTTs from loopback to
+150 ms, converging to zero final prediction error, and two graphical
+clients joined the same epoch on a physical GPU. The current scheduler
+and camera behavior is covered by the #277 retests above and the
+[closure report](multiplayer-closure.md).
 
 ## Phase D1 for #257
 
-### Input timing correction
-
-Commit `5d4cb02aa3f2d9cd5c74f8298a2d14436f692294` was built with MSVC
-in Release mode with `FT_VOX_GRAPHICS=ON`. The uninstrumented binaries
-ran on Windows 10.0.26300 with an NVIDIA GeForce RTX 4070 Ti,
-driver 621.24 and Vulkan 1.4.357. The seed-42 smoke save included the
-same small dry stone platform as the earlier run.
-
-The server and both clients used separate working directories under
-`build/issue272-sdl`. These were the launch arguments.
-
-```powershell
-ft_vox_server.exe --world multiplayer-smoke --saves-root server-saves --seed 42 --port 7777 --stop-file stop --metrics-every 180
-$env:FT_VOX_VALIDATION = '1'
-ft_vox.exe --connect 127.0.0.1:7777 --seed 42
-ft_vox.exe --connect 127.0.0.1:7777
-```
-
-Both uninstrumented clients reported **Connected** with different player
-IDs in the same server epoch. Each reached 29 loaded chunks and a
-nonempty draw list. A separate normal solo launch with `ft_vox.exe --seed 42`
-also rendered terrain, and `EngineReload` and `VisualRegression` passed
-on this build. The two networked windows reported the known swapchain validation
-warnings `VUID-VkSwapchainCreateInfoKHR-imageFormat-01778` and
-`VUID-VkImageViewCreateInfo-usage-02275`. See the
-[Vulkan validation guide](vulkan-validation.md).
-
-The native desktop input helper could not connect. Physical keyboard,
-mouse, inventory, focus changes, both players' interaction scenarios,
-and the Multiplayer menu still need a manual pass. The image below
-belongs to the earlier diagnostic run.
-
-`WorldReplicationClientTick` exercised unmodified server admission and
-player physics over a controlled IPv4 relay. The stable-window counts
-track which sent sequences appeared as processed at the authority.
-
-| Nominal RTT | Stable window processed | Result |
-| --- | --- | --- |
-| Loopback | 48/48 | Movement, neutral stop and one jump |
-| 40 ms | 47/47 | Sustained movement |
-| 80 ms | 48/48 | Sustained movement |
-| 120 ms | 48/48 | Sustained movement |
-| 40–100 ms with jitter | 30/48 | Movement resumed after loss, reordering, a snapshot gap and a 500 ms frame stall |
-
-The relay leaves chunk transfer out of the timing fixture. The existing
-stop-and-wait baseline can hit its five-second assembly deadline before
-a cold join is playable at higher RTTs.
-
-### Earlier diagnostic run
-
-The Windows Release client ran on an NVIDIA GeForce RTX 4070 Ti with two
-game processes and one IPv4 loopback server. The world used seed 42 and a
-small stone platform prepared with the headless runner, so the camera
-and both players started above the water. A temporary diagnostic build
-sent movement and actions through the graphical client's usual
-submission methods and read back the displayed Vulkan frame. The
-diagnostic input and readback code are outside the shipped client.
+Historical note (2026-11-19, client commit `5d4cb02`, wire v3, superseded
+by wire v5): the first authoritative graphical client joined a dedicated
+server with distinct player IDs in one epoch, rendered remote avatars,
+and completed shared break/place and item pickup under a temporary
+diagnostic build; interactive input remained unverified in that run.
+Current evidence is summarized in the [closure report](multiplayer-closure.md)
+and the retests above. The image below is from that earlier diagnostic run.
 
 ![A remote avatar, an accepted action, and cobblestone in the local hotbar](images/multiplayer-client-pickup.webp)
-
-- Two distinct player IDs joined the same world and epoch. One player
-  walked away from the shared spawn, and each client rendered the other
-  avatar from its own viewpoint.
-- Client A broke the stone at `(8, 69, 8)` and collected one
-  cobblestone. Client B saw the same cell turn to air and still had an
-  empty inventory. A placed the collected item and its inventory
-  returned to empty. B then broke another block and collected its own item.
-- After an orderly server stop, both running windows reported zero
-  chunks and zero draw entries. The dedicated server checkpoint saved
-  the edits. A restart of the same save followed by reconnect gave
-  both clients a new session scope and render epoch in the same processes.
-- A client expecting seed 43 refused the seed-42 server. A client pointed
-  at a vacant UDP port timed out. Both windows stayed open with zero
-  chunks and zero draw entries, and the client offered reconnect.
-
-The Windows CPU-only suite passed 38 tests. The existing loopback tests
-cover interest exit and return, packet loss, revision gaps, generator
-compatibility, private inventory, and distinct action results.
-`WorldReplication` also checks a replica chunk's occupancy and seam
-after a delta, retirement while a worker holds a lease, and re-entry
-with a new verified image. The Windows Vulkan `EngineReload` and
-`VisualRegression` smoke tests passed, and a five-second solo benchmark
-completed and wrote its report. The interactive window run
-reported the existing swapchain validation warnings documented in the
-[Vulkan validation guide](vulkan-validation.md).
-
-See the [server guide](dedicated-server.md#connect-two-graphical-clients)
-for the normal two-process commands and keyboard controls.
 
 ### Combined UI closure (#309)
 

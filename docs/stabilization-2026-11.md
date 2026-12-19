@@ -1,5 +1,7 @@
 # ft_vox stabilization pass — final report (post-Epic #204/#223)
 
+> **Historical point-in-time report** — all PRs #238–#244 are merged. The normative content is superseded by [adr/gameplay-persistence-transactions.md](adr/gameplay-persistence-transactions.md) and [gameplay-loop.md](gameplay-loop.md); this document is kept for the evidence record (fault-injection matrix, performance numbers).
+
 Baseline: `main @ 345dfa12e55923b7611b8f0abe15dc88920fa806`.
 Scope: the six-phase stabilization mission (raycast hardening, deferred-edit
 consistency, crash-consistent persistence, entity-id exhaustion, item
@@ -9,10 +11,7 @@ boundary and the fixed-step rates (120/60/60 Hz) are preserved.
 
 ## 1. Implementation summary
 
-PRs are **stacked** (each base is the previous PR; retarget to `main` as the
-stack merges). CI (`cpu-boundary`) runs on the `main`-targeted PR #238 and
-re-runs per PR as bases retarget; every step was additionally validated
-locally on Windows MSVC + Linux GCC (WSL2).
+Every step was validated locally on Windows MSVC + Linux GCC (WSL2).
 
 | Phase | Status | PR | Files | Behavioral change | Compatibility |
 |---|---|---|---|---|---|
@@ -20,7 +19,7 @@ locally on Windows MSVC + Linux GCC (WSL2).
 | 2C — authoritative query unification (in PR1) | **completed** | [#238](https://github.com/gkehren/ft_vox/pull/238) | same | Targeting samples the EFFECTIVE state (scoped `WorldCollisionView`, pending-edit overlay) — same state as break/place/physics; one shared lock per march (cheaper than per-cell) | Fluids/vegetation/adjacent-fallback/unknown-cell rules preserved; `isVoxelActive` stays the creative seam |
 | 2 — deferred edit/drop consistency | **completed** | [#239](https://github.com/gkehren/ft_vox/pull/239) | `src/World/VoxelWorld.cpp`, `tests/test_gameplay.cpp`, docs | Investigation: acceptance-boundary model already correct (one break = one drop; overlay-consistent physics/targeting; coalescing; unload bake). **Fixed gap**: `captureAllChunkEdits` now bakes canonical pending edits of in-transit/UNLOADED records at flush (previously a mid-transit flush persisted the pre-edit chunk beside post-edit gameplay state → crash resurrected the block while its drop survived) | Publication ordering (#114) untouched; digests unchanged; regression tests for deferred break/place/unload/border transactions |
 | 4 — entity-id exhaustion | **completed** | [#240](https://github.com/gkehren/ft_vox/pull/240) | `src/Items/ItemEntitySystem.{hpp,cpp}`, `src/Items/ItemTypes.hpp`, `src/Sim/GameSimulation.{hpp,cpp}`, `src/Headless/HeadlessRunner.cpp`, tests, docs | Allocator never wraps: max assignable id `UINT64_MAX-1`, rests at `UINT64_MAX` (valid persisted NEXT); refused spawns consume nothing (`BreakResult::IdExhausted` before the world edit; `ItemResult::IdExhausted` before inventory mutation); id 0 permanently invalid | Append-only result vocabularies; normal spawn path unchanged; exhausted state survives save/reload |
-| 5 — item benchmarks | **completed** | [#241](https://github.com/gkehren/ft_vox/pull/241) | `tests/bench_gameplay_items.cpp`, `tests/CMakeLists.txt`, `benchmarks/gameplay-items.md`, `benchmarks/results/*` | New manual CPU-only benchmark (7 scenarios, JSON/CSV, ≥5 reps, warm-up, baseline-comparable source); added to the CPU link-closure guard | Not in ctest; no runtime change |
+| 5 — item benchmarks | **completed** | [#241](https://github.com/gkehren/ft_vox/pull/241) | `tests/bench_gameplay_items.cpp`, `tests/CMakeLists.txt`, [`benchmarks/gameplay-items.md`](../benchmarks/gameplay-items.md), `benchmarks/results/*` (repo root) | New manual CPU-only benchmark (7 scenarios, JSON/CSV, ≥5 reps, warm-up, baseline-comparable source); added to the CPU link-closure guard | Not in ctest; no runtime change |
 | 3 — crash-consistent checkpoints | **completed** (2 PRs) | [#242](https://github.com/gkehren/ft_vox/pull/242) (ADR + format/recovery layer), [#243](https://github.com/gkehren/ft_vox/pull/243) (runtime integration) | `docs/adr/gameplay-persistence-transactions.md`, `src/World/WorldCheckpoint.{hpp,cpp}`, `src/World/WorldSave.{hpp,cpp}`, `src/World/WorldPersistence.{hpp,cpp}`, `src/World/VoxelWorld.{hpp,cpp}`, `src/Sim/GameSimulation.cpp`, `CMakeLists.txt`, tests, docs | Generation-based checkpoints + atomic manifest; `savePlayerState` = flush barrier → ONE transactional commit (success only when the manifest committed); shutdown/close carry-forward commits; recovery selects the newest fully valid generation, re-seeds the live set, routes gameplay reads; corrupt generation → whole fallback; none valid → explicit refusal; chunk edits INSIDE the checkpoint (scope guard met) | Legacy saves open unchanged (additive migration); root state files + live chunks maintained as rollback shims; `flushWorld` keeps its intermediate-barrier meaning (documented); `PlayerPersistState` moved to `worldsave` with a global alias (source-compatible) |
 | 6 — GPU validation | **completed** | [#244](https://github.com/gkehren/ft_vox/pull/244) | `docs/gpu-validation.md`, `docs/visual-regression.md`, `tests/test_visual_regression.cpp`, 2 new reference PNGs, `.github/workflows/gpu-validation.yml`, execution log | GPU profile doc; `item_population` (128) + `item_max_population` (1024) goldens; `item_rendering_checks` semantic suite (interpolation/culling/atlas reload/cap/epoch reset); optional GPU CI workflow | **No existing golden modified**; strict gate passes unchanged; CPU CI never depends on a GPU |
 
@@ -90,7 +89,7 @@ baseline (`docs/vulkan-validation.md`).
 
 ## 4. Performance results
 
-Full report: `benchmarks/gameplay-items.md`; raw data: `benchmarks/results/`.
+Full report: [`benchmarks/gameplay-items.md`](../benchmarks/gameplay-items.md); raw data: `benchmarks/results/` (repo root).
 Hardware: AMD Ryzen 7 9800X3D, 28 GB; comparison pair both on WSL2 Debian
 GCC 14.2 `-O3`, workers 0, seed 42, 5 reps × (240 warm-up + 600 measured)
 ticks; baseline = `345dfa12` worktree with the identical benchmark source.
@@ -133,17 +132,14 @@ ticks; baseline = `345dfa12` worktree with the identical benchmark source.
 3. **Retention = 2 generations**: corrupt latest + corrupt previous →
    explicit unrecoverable refusal (no silent fresh fallback). Follow-up:
    optional deeper retention / backup rotation policy.
-4. **Stacked PRs**: CI triggers on `main`-targeted PRs; retarget each PR as
-   its base merges (the stack order is #238 → #239 → #240 → #241 → #242 →
-   #243 → #244).
-5. **GPU coverage is one canonical machine/driver**: other GPUs run smoke
+4. **GPU coverage is one canonical machine/driver**: other GPUs run smoke
    mode; the optional `gpu-validation.yml` workflow needs a self-hosted GPU
    runner to execute in CI (until then: manual dispatch on the canonical
    machine, log committed).
-6. **Interactive UI GPU smoke is manual** (harness is ImGui-free by design).
+5. **Interactive UI GPU smoke is manual** (harness is ImGui-free by design).
    Follow-up: an ImGui-rendering smoke harness if UI pixel regression becomes
    a concern.
-7. **Benchmarks are workers=0 only**: async-worker item timing is not
+6. **Benchmarks are workers=0 only**: async-worker item timing is not
    measured (digest parity is covered by `HeadlessRunner`). Follow-up: an
    async timing scenario if worker scheduling becomes a performance question.
 

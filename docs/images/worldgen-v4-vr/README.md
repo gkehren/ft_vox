@@ -120,7 +120,7 @@ would need the controlled experiment described above.
 
 The maintainer authorised re-anchoring the affected scenes (decision **F1**) and
 regenerating the stale references afterwards (decision **F2**), both recorded in §10.5 of
-[`docs/worldgen-v4-final.md`](../../worldgen-v4-final.md#105-decisions-register--2026-12-16).
+[`docs/worldgen-v4-final.md`](../../worldgen-v4-final.md#105-decisions-register--2026-12-16-updated-2026-12-19).
 What changed is the **test harness only**: the generator
 (`TerrainGenerator::kGeneratorVersion = 11`), the shaders, the production renderer, the
 tolerances and every scene invariant are untouched, and no scene is disabled.

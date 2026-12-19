@@ -2,7 +2,7 @@
 
 **Proposed identity decision, pending maintainer sign-off.** Keep generator 11's
 land-rich distribution for v4. Do not shift sea level or continentality to bring
-the historical samples into the original bands. The [closure register](worldgen-v4-final.md#105-decisions-register--2026-12-16)
+the historical samples into the original bands. The [closure register](worldgen-v4-final.md#105-decisions-register--2026-12-16-updated-2026-12-19)
 approved the **regression bands** on 2026-12-16 (#373); it explicitly left #376
 open. That approval is not sign-off on this proposal.
 

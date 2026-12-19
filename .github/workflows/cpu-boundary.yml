@@ -210,7 +210,8 @@ jobs:
       # SDL3 is fetched from the pinned commit (no distro package on the LTS
       # runner). This is a COMPILE gate — the runner has no display server.
       # SDL3's CMake hard-errors when no X11/Wayland dev libraries are present;
-      # the documented escape (README-cmake.md FAQ) is SDL_UNIX_CONSOLE_BUILD,
+      # the documented escape (SDL3's upstream README-cmake.md FAQ, fetched
+      # under _deps) is SDL_UNIX_CONSOLE_BUILD,
       # which builds SDL without windowing. The game/test code still compiles
       # and links against the SDL API.
       - name: Configure (full graphical build)

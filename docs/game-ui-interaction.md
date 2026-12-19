@@ -6,7 +6,7 @@ The native player UI runs on a regular launch. Start the graphical game from its
 ft_vox --seed 42 --game-ui --quality low
 ```
 
-The player HUD is passive and Inventory is a native screen with either Developer UI visibility. The opt-in renderer strip has one scale control when the cursor is free.
+The player HUD is passive and Inventory is a native screen with either Developer UI visibility. The opt-in renderer strip shows the current player-UI scale when the cursor is free — resolved once per frame by the scale controller from the Settings policy (overrides snap to 100%, 125%, 150%, 175% and 200%); its button only counts a demonstration activation rather than changing the scale.
 
 ## Navigation
 

@@ -26,12 +26,12 @@ main.cpp
         │     dispatch, GPU upload, visibility; references sim->world()) [issue #207]
         ├── StagingRing + GpuResourceRetire
         ├── Camera
-        └── ImGuiLayer + GameUI (hotbar HUD + inventory panel, Epic #223)
+        └── ImGuiLayer + DeveloperUi / PlayerHud (developer console + native player screens, Epic #298)
 ```
 
 | Area | Directory | Primary types |
 |------|-----------|---------------|
-| App / loop | `src/Engine/` | `Engine`, `EngineDefs`, `GameUI`, `ImGuiLayer`, `Profiler`, `Benchmark` |
+| App / loop | `src/Engine/` | `Engine`, `EngineDefs`, `DeveloperUi`, `PlayerHud`, `ImGuiLayer`, `Profiler`, `Benchmark` |
 | Simulation facade (CPU-only) | `src/Sim/` | `GameSimulation` (owns world + player + mobs + inventory + item entities; commands, lifecycle, snapshots) |
 | Item domain (CPU-only) | `src/Items/` | `ItemRegistry`, `ItemStack`, `Inventory`, `ItemEntitySystem` (Epic #223); see [`gameplay-loop.md`](gameplay-loop.md) |
 | Headless runner (CPU-only) | `src/Headless/` | `ft_vox_headless` host of `GameSimulation` — no SDL/Vulkan/ImGui (issue #210); gameplay script grammar + digest coverage (issue #230); see [`headless-runner.md`](headless-runner.md) |
@@ -146,7 +146,7 @@ File: `src/Engine/Engine.hpp` / `Engine.cpp`.
 
 - **Windowing:** `SDL_Window *`, size, mouse capture, pause  
 - **Vulkan:** `VkContext`, `VkSwapchain`, `VkFrameContext`, `ImmediateCommands`  
-- **Render:** `WorldRenderer`, ImGui layer, `GameUI`  
+- **Render:** `WorldRenderer`, ImGui layer, `DeveloperUi` (developer console) + `GameUiSample` (native player UI: `PlayerHud` hotbar, `GameUiInventoryScreen`)  
 - **Simulation:** `sim::GameSimulation` (authoritative: `TerrainGenerator`, `VoxelWorld`, `PlayerController`, `MobSystem`) + `ThreadPool`, `ChunkPool`, `RenderWorldBridge` (derived projection referencing `sim->world()`)  
 - **GPU streaming helpers:** `StagingRing`, `GpuResourceRetire`  
 - **View:** `Camera`  
@@ -252,12 +252,16 @@ stage measurements are documented in [workload-telemetry.md](workload-telemetry.
 - **`UiTheme` / `UiScale` / `UiShortcuts` / `UiStatus`** — centralized theme
   (`ui::applyStyle(scale)`, no-drift rebuild), 100–200% UI scaling persisted
   in `imgui.ini`, shared presentation helpers, shortcut display metadata
-- **`GameUI`** — ImGui shell: main menu bar, read-only Status Overlay (F1,
-  density Off/Minimal/Detailed), interactive Player / Gameplay panel
+- **`DeveloperUi`** — developer-console workspace (Epic #298; the retired ImGui
+  `GameUI` shell's panels moved here; F1 shows/hides it): read-only Status
+  Overlay (density Off/Minimal/Detailed), interactive Player / Gameplay panel
   (Movement/Camera/Interaction/World toggles), World/biome map, Help,
-  on-screen hints, F-key shortcut routing and biome-map plumbing (issue #184).
-  The player reaches UI surfaces only as the read-only `playerui::PlayerSnapshot`
-  value carried by `GameUIFrame`
+  on-screen hints and F-key shortcut routing (issue #184); it hosts the
+  `DebugUI/` panels below. The native player screens (`GameUiSample`) present
+  the `PlayerHud` hotbar (read-only `gameui::HudView`), the `E` inventory
+  screen (`GameUiInventoryScreen` + `InventoryUi.hpp` planner) and the settings
+  screen (`GameUiSettingsScreen`). The player reaches UI surfaces only as the
+  read-only `playerui::PlayerSnapshot` value (`src/Engine/PlayerUi.hpp`)
 - **`DebugUI/` (`src/Engine/DebugUI/`)** — developer console panels (issue #179),
   one domain per translation unit, all consuming read-only snapshots in
   `debugui::UiState` instead of reaching into engine subsystems:
@@ -542,7 +546,7 @@ thread-local capacity that depends on the scene.
 - Biome maps use up to eight Low-priority tile lanes, yielding back to the pool
   after each tile. High/Normal work is searched across all queues first. The
   final tile publishes via an atomic completion count; workers never wait for
-  child tasks. GameUI still permits only one map build at a time.
+  child tasks. `DeveloperUi` still permits only one map build at a time.
 
 **Rule:** GPU upload, VMA destroy, and descriptor/buffer free related to live draws happen on the **main thread** after appropriate retire delay — never free mesh buffers still referenced by in-flight frames.
 
@@ -663,7 +667,7 @@ Biome selection is a multi-noise pipeline:
 The 31 biomes include the original climate set plus flower meadows, cherry
 groves, autumn and redwood forests, mangrove swamps, bamboo jungles, moors,
 glaciers, frozen rivers, volcanic terrain, oases, mushroom fields, and coral
-reefs. Their map colors are indexed by `BiomeType` in `GameUI.cpp`; the World
+reefs. Their map colors are indexed by `BiomeType` in `DeveloperUiBiomeMap.hpp` (`kBiomeColors`); the World
 panel displays the complete legend in a scrollable child.
 
 Phase 3 feature placers are world-coordinate deterministic and evaluated from
@@ -762,7 +766,7 @@ static part batch). Each render state also carries
 (trilinear over packed 16-bit voxel light, `RenderWorldBridge::sampleSmoothedLight`)
 — a derived presentation step OUTSIDE the simulation (issue #208; headless
 snapshots leave the light unassigned).
-UI: Player/Gameplay panel "Passive mobs" toggle (`GameUI`, issue #184) with
+UI: Player/Gameplay panel "Passive mobs" toggle (`DeveloperUi`, issue #184) with
 active/visible counters in the Overview console; CPU time
 under the `Mobs` profiler scope, GPU under `GpuPass::Mobs` / `MobShadow0-2`.
 
