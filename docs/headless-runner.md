@@ -200,7 +200,7 @@ position, observed `area`, canonical `digest` (§5) and `save` status:
   closed). Since stabilization PR5 the save also commits a transactional
   gameplay checkpoint (`checkpoints/manifest` in the world directory); `ok`
   means the manifest committed, and a reopen recovers that exact generation
-  (see `docs/adr/gameplay-persistence-transactions.md`). The canonical digest
+  (see [`adr/gameplay-persistence-transactions.md`](adr/gameplay-persistence-transactions.md)). The canonical digest
   is unaffected — checkpoints change durability, not simulation state.
 - `failed` — the explicit save-on-exit (capture / flush / refusable close /
   checkpoint commit) failed; reported as exit 4.
