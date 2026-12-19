@@ -754,6 +754,70 @@ class CpuReport:
         return value
 
 
+def _parse_cpu_report(path: Path, expected_seed: int) -> CpuReport:
+    """Parse and validate one `--analyze-perf` JSON report."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ReportError(f"{path.name}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ReportError(f"{path.name}: the report is not an object")
+    if data.get("seed") != expected_seed:
+        raise ReportError(f"{path.name}: declares seed {data.get('seed')!r}, expected {expected_seed}")
+    if data.get("generator_version") != CPU_GENERATOR_VERSION:
+        raise ReportError(f"{path.name}: generator {data.get('generator_version')!r}, "
+                          f"expected {CPU_GENERATOR_VERSION}")
+    if data.get("schema_version") != CPU_SCHEMA_VERSION:
+        raise ReportError(f"{path.name}: schema {data.get('schema_version')!r}, "
+                          f"expected {CPU_SCHEMA_VERSION}")
+    if data.get("quantile_method") != CPU_QUANTILE_METHOD:
+        raise ReportError(f"{path.name}: quantiles via {data.get('quantile_method')!r}, "
+                          f"expected {CPU_QUANTILE_METHOD!r}")
+    if data.get("ok") is not True:
+        raise ReportError(f"{path.name}: the run did not complete")
+    config = data.get("config")
+    if not isinstance(config, dict):
+        raise ReportError(f"{path.name}: no workload configuration")
+    for key, expected in CPU_CONFIG.items():
+        if key not in config:
+            raise ReportError(f"{path.name}: config.{key} is missing")
+        if config[key] != expected:
+            raise ReportError(f"{path.name}: config.{key}={config[key]!r}, the Phase A "
+                              f"protocol fixes {expected}")
+    extra = sorted(set(config) - set(CPU_CONFIG))
+    if extra:
+        raise ReportError(f"{path.name}: unknown config key(s) {', '.join(extra)} — "
+                          f"a different workload cannot be compared with the budgets")
+    if not isinstance(data.get("cases"), dict) or not data["cases"]:
+        raise ReportError(f"{path.name}: no cases")
+    return CpuReport(expected_seed, path, data["cases"], data.get("memory_bytes") or {},
+                     {k: int(v) for k, v in config.items()})
+
+
+#: Repeat CPU reports on the validated revision `a087248` (issue #379).
+#: (filename, seed, short column label)
+CPU_REPEAT_REGISTRY: tuple[tuple[str, int, str], ...] = (
+    ("perf_seed_42_repeat1.json", 42, "42 r1"),
+    ("perf_seed_42_repeat2.json", 42, "42 r2"),
+    ("perf_seed_42_repeat3.json", 42, "42 r3"),
+    ("perf_seed_1337_repeat1.json", 1337, "1337 r1"),
+    ("perf_seed_863251_repeat1.json", 863251, "863251 r1"),
+)
+
+CPU_REPEAT_CASE_KEYS: tuple[str, ...] = (
+    "chunk_cold",
+    "chunk_warm",
+    "dispersed_cold_p95",
+    "dispersed_cold_p99",
+    "dispersed_warm_p95",
+    "dispersed_warm_p99",
+    "dense_cold_p95",
+    "tiled_cold_p95",
+    "tiled_warm_p95",
+    "fallback_pixels",
+)
+
+
 def load_cpu_reports(directory: Path = CPU_DIR) -> dict[int, CpuReport]:
     """Load the three per-seed CPU reports; reject anything that is not them."""
     reports: dict[int, CpuReport] = {}
@@ -761,47 +825,28 @@ def load_cpu_reports(directory: Path = CPU_DIR) -> dict[int, CpuReport]:
         path = directory / f"perf_seed_{seed}.json"
         if not path.exists():
             raise ReportError(f"missing CPU report: {path.name}")
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ReportError(f"{path.name}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise ReportError(f"{path.name}: the report is not an object")
-        if data.get("seed") != seed:
-            raise ReportError(f"{path.name}: declares seed {data.get('seed')!r}, expected {seed}")
-        if data.get("generator_version") != CPU_GENERATOR_VERSION:
-            raise ReportError(f"{path.name}: generator {data.get('generator_version')!r}, "
-                              f"expected {CPU_GENERATOR_VERSION}")
-        if data.get("schema_version") != CPU_SCHEMA_VERSION:
-            raise ReportError(f"{path.name}: schema {data.get('schema_version')!r}, "
-                              f"expected {CPU_SCHEMA_VERSION}")
-        if data.get("quantile_method") != CPU_QUANTILE_METHOD:
-            raise ReportError(f"{path.name}: quantiles via {data.get('quantile_method')!r}, "
-                              f"expected {CPU_QUANTILE_METHOD!r}")
-        if data.get("ok") is not True:
-            raise ReportError(f"{path.name}: the run did not complete")
-        config = data.get("config")
-        if not isinstance(config, dict):
-            raise ReportError(f"{path.name}: no workload configuration")
-        for key, expected in CPU_CONFIG.items():
-            if key not in config:
-                raise ReportError(f"{path.name}: config.{key} is missing")
-            if config[key] != expected:
-                raise ReportError(f"{path.name}: config.{key}={config[key]!r}, the Phase A "
-                                  f"protocol fixes {expected}")
-        extra = sorted(set(config) - set(CPU_CONFIG))
-        if extra:
-            raise ReportError(f"{path.name}: unknown config key(s) {', '.join(extra)} — "
-                              f"a different workload cannot be compared with the budgets")
-        if not isinstance(data.get("cases"), dict) or not data["cases"]:
-            raise ReportError(f"{path.name}: no cases")
-        reports[seed] = CpuReport(seed, path, data["cases"], data.get("memory_bytes") or {},
-                                  {k: int(v) for k, v in config.items()})
+        reports[seed] = _parse_cpu_report(path, seed)
     extras = sorted(p.name for p in directory.glob("perf_seed_*.json")
                     if p.stem.split("_")[-1].isdigit() and int(p.stem.split("_")[-1]) not in CPU_SEEDS)
     if extras:
         raise ReportError(f"unregistered CPU report(s) in {directory}: {', '.join(extras)}")
     return reports
+
+
+def load_cpu_repeat_reports(directory: Path = CPU_DIR) -> list[tuple[str, CpuReport]]:
+    """Load the registered repeat CPU reports for issue #379; reject missing or stray files."""
+    registered = {name for name, _, _ in CPU_REPEAT_REGISTRY}
+    repeats: list[tuple[str, CpuReport]] = []
+    for filename, seed, label in CPU_REPEAT_REGISTRY:
+        path = directory / filename
+        if not path.exists():
+            raise ReportError(f"missing CPU repeat report: {path.name}")
+        repeats.append((label, _parse_cpu_report(path, seed)))
+    extras = sorted(p.name for p in directory.glob("perf_seed_*_repeat*.json")
+                    if p.name not in registered)
+    if extras:
+        raise ReportError(f"unregistered CPU repeat report(s) in {directory}: {', '.join(extras)}")
+    return repeats
 
 
 def cpu_median(cpu: dict[int, CpuReport], spec: CpuCase) -> float:
@@ -923,6 +968,41 @@ def table_cpu_exceedances(cpu: dict[int, CpuReport]) -> str:
     return _table(["Case", "Seed", "Value", "Soft / hard", "Flag", "Scope"], rows)
 
 
+def _cpu_repeat_cell(report: CpuReport, spec: CpuCase) -> str:
+    value = report.statistic(spec)
+    shown = cpu_value_label(value, spec.unit)
+    verdict = classify(value, spec.soft, spec.hard)
+    if verdict == HARD:
+        return f"{shown} `HARD`"
+    if verdict == SOFT:
+        return f"{shown} `SOFT`"
+    return shown
+
+
+def table_cpu_repeats(cpu: dict[int, CpuReport],
+                      repeats: list[tuple[str, CpuReport]] | None = None) -> str:
+    if repeats is None:
+        repeats = load_cpu_repeat_reports(cpu[CPU_SEEDS[0]].path.parent)
+    by_seed: dict[int, list[tuple[str, CpuReport]]] = {seed: [] for seed in CPU_SEEDS}
+    for label, report in repeats:
+        by_seed.setdefault(report.seed, []).append((label, report))
+    columns: list[tuple[str, CpuReport]] = []
+    for seed in (42, 1337, 863251):
+        columns.append((f"{seed} orig", cpu[seed]))
+        columns.extend(by_seed.get(seed, ()))
+    spec_by_key = {spec.key: spec for spec in CPU_CASES}
+    rows = []
+    for key in CPU_REPEAT_CASE_KEYS:
+        spec = spec_by_key[key]
+        rows.append([
+            spec.label,
+            cpu_budget_label(spec),
+            "contract" if spec.scope == CPU_CONTRACT else "reference",
+            *[_cpu_repeat_cell(report, spec) for _, report in columns],
+        ])
+    return _table(["Case", "Soft / hard", "Scope", *[label for label, _ in columns]], rows)
+
+
 TABLES = {
     "passes": ("Benchmark passes", table_passes),
     "contract": ("Phase A contract verdicts", table_contract),
@@ -936,6 +1016,7 @@ TABLES = {
 CPU_TABLES = {
     "cpu": ("CPU budgets against the Phase A caps", table_cpu),
     "cpu-exceedances": ("Per-seed CPU values above a cap", table_cpu_exceedances),
+    "cpu-repeats": ("CPU repeat campaign on a087248 (issue #379)", table_cpu_repeats),
 }
 ALL_TABLES = {**TABLES, **CPU_TABLES}
 
@@ -1023,9 +1104,13 @@ def update_document(reports: list[PassReport], path: Path = DOC_PATH,
 
 
 def summarize(reports: list[PassReport],
-              cpu: dict[int, CpuReport] | None = None) -> dict[str, object]:
+              cpu: dict[int, CpuReport] | None = None,
+              repeats: list[tuple[str, CpuReport]] | None = None) -> dict[str, object]:
     cpu = load_cpu_reports() if cpu is None else cpu
+    if repeats is None:
+        repeats = load_cpu_repeat_reports(cpu[CPU_SEEDS[0]].path.parent)
     lods = [r for r in reports if r.lod_jobs]
+    spec_by_key = {spec.key: spec for spec in CPU_CASES}
     return {
         "passes": len(reports),
         "scenarios": {s: sum(1 for r in reports if r.scenario == s) for s in (CONTRACT, EXTENDED, INITIAL_LOAD, SWITCH_1024)},
@@ -1060,6 +1145,17 @@ def summarize(reports: list[PassReport],
                  "scope": spec.scope}
                 for spec, seed, value in cpu_exceedances(cpu)
             ],
+            "repeats": {
+                label: {
+                    key: {
+                        "value": round(report.statistic(spec_by_key[key]), 4),
+                        "verdict": classify(report.statistic(spec_by_key[key]),
+                                            spec_by_key[key].soft, spec_by_key[key].hard),
+                    }
+                    for key in CPU_REPEAT_CASE_KEYS
+                }
+                for label, report in repeats
+            },
         },
     }
 

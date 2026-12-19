@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "quantile_method": "nearest_rank",
+  "generator_version": 11,
+  "seed": 42,
+  "ok": true,
+  "config": {
+    "chunk_grid": 16,
+    "dispersed_stride": 31,
+    "micro_chunk_samples": 100,
+    "point_samples": 500,
+    "map_iterations": 20,
+    "map_size": 256
+  },
+  "memory_bytes": {
+    "drainage_cache_per_worker": 77824,
+    "province_cache_per_worker": 264,
+    "geology_cache_per_worker": 516,
+    "generation_scratch_tls_bytes": 1157624,
+    "worldgen_cache_total_per_worker": 78604,
+    "biome_region_dense_scratch_cap": 10650240,
+    "biome_region_tiled_scratch_cap": 696960,
+    "chunk_target_buffers": 87040,
+    "process_peak_rss": 18087936
+  },
+  "chunk_stage_profile_ms_per_chunk": {
+    "chunks": 256,
+    "noise2D": 0.1397,
+    "aquifer": 0.0567,
+    "erosion": 0.0118,
+    "base3D": 0.1838,
+    "spaghetti": 0.0173,
+    "cavern": 0.0086,
+    "voxelFill": 0.4921,
+    "ore": 0.0472,
+    "decoration": 0.0348,
+    "vegetation": 0.2487,
+    "border": 0.2282,
+    "total": 1.8346
+  },
+  "cases": {
+    "micro_chunk_cold": {"category":"micro_cache","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":100,"min":0.9553,"p05":1.3361,"p25":1.6639,"p50":1.8493,"p75":2.1133,"p90":2.2979,"p95":2.4084,"p99":2.5758,"max":2.9167,"mean":1.8857,"stddev":0.3336}},
+    "micro_chunk_warm": {"category":"micro_cache","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":100,"min":0.9318,"p05":1.3616,"p25":1.5777,"p50":1.7956,"p75":2.0390,"p90":2.2346,"p95":2.3044,"p99":2.6099,"max":2.8510,"mean":1.8169,"stddev":0.3267}},
+    "micro_point_getBiomeAt_cold": {"category":"micro_cache","unit":"us/query","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":500,"min":8.9000,"p05":9.2000,"p25":21.8000,"p50":30.8000,"p75":36.6000,"p90":46.2000,"p95":51.4000,"p99":76.9000,"max":155.8000,"mean":30.9900,"stddev":15.1717}},
+    "micro_point_getBiomeAt_warm": {"category":"micro_cache","unit":"us/query","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":500,"min":4.0000,"p05":4.2000,"p25":4.3000,"p50":4.4000,"p75":4.5000,"p90":4.9000,"p95":5.2000,"p99":5.6000,"max":6.8000,"mean":4.4810,"stddev":0.3138}},
+    "micro_point_getTerrainSample_cold": {"category":"micro_cache","unit":"us/query","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":500,"min":8.8000,"p05":9.1000,"p25":21.7000,"p50":30.7000,"p75":36.0000,"p90":46.2000,"p95":51.1000,"p99":65.3000,"max":98.9000,"mean":30.1648,"stddev":12.3753}},
+    "micro_point_getTerrainSample_warm": {"category":"micro_cache","unit":"us/query","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":500,"min":4.0000,"p05":4.2000,"p25":4.3000,"p50":4.4000,"p75":4.5000,"p90":4.9000,"p95":5.1000,"p99":5.6000,"max":15.8000,"mean":4.4946,"stddev":0.5973}},
+    "stream_chunk_adjacent_pass1_empty_cache": {"category":"streaming","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":256,"min":1.5838,"p05":1.6691,"p25":1.7445,"p50":1.8083,"p75":1.9120,"p90":2.0222,"p95":2.0772,"p99":2.1323,"max":2.4141,"mean":1.8359,"stddev":0.1286}},
+    "stream_chunk_adjacent_pass2_reused_cache": {"category":"streaming","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":256,"min":1.5774,"p05":1.6782,"p25":1.7615,"p50":1.8258,"p75":1.9285,"p90":2.0370,"p95":2.0972,"p99":2.5569,"max":2.7163,"mean":1.8633,"stddev":0.1624}},
+    "stream_chunk_dispersed_pass1_empty_cache": {"category":"streaming","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":256,"min":0.8907,"p05":1.0057,"p25":1.4844,"p50":1.7342,"p75":1.9213,"p90":2.1826,"p95":2.2659,"p99":2.4270,"max":2.6527,"mean":1.7056,"stddev":0.3592}},
+    "stream_chunk_dispersed_pass2_reused_cache": {"category":"streaming","unit":"ms/chunk","p95_representative":true,"p99_representative":true,"failed_calls":0,"stats":{"count":256,"min":0.8871,"p05":1.0104,"p25":1.4609,"p50":1.7082,"p75":1.9389,"p90":2.1913,"p95":2.3125,"p99":2.4152,"max":2.6108,"mean":1.7033,"stddev":0.3665}},
+    "map_biome_256_zoom1.0_dense_cold": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":9.9663,"p05":9.9663,"p25":10.0284,"p50":10.0668,"p75":10.1826,"p90":10.3468,"p95":10.5363,"p99":10.7820,"max":10.7820,"mean":10.1512,"stddev":0.1986},"region_stats":{"dense_tiles_total":20,"fallback_pixels_total":0,"peak_scratch_bytes":2704000}},
+    "map_biome_256_zoom1.0_dense_warm": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":9.9108,"p05":9.9108,"p25":9.9599,"p50":10.1620,"p75":10.3520,"p90":10.7733,"p95":10.8014,"p99":13.0134,"max":13.0134,"mean":10.3460,"stddev":0.6611},"region_stats":{"dense_tiles_total":20,"fallback_pixels_total":0,"peak_scratch_bytes":2704000}},
+    "map_biome_256_zoom0.25_tiled_cold": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":151.7700,"p05":151.7700,"p25":152.6231,"p50":153.9170,"p75":155.6580,"p90":161.4210,"p95":163.7358,"p99":163.7361,"max":163.7361,"mean":155.3134,"stddev":3.7142},"region_stats":{"dense_tiles_total":1280,"fallback_pixels_total":0,"peak_scratch_bytes":665640}},
+    "map_biome_256_zoom0.25_tiled_warm": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":151.7136,"p05":151.7136,"p25":152.6023,"p50":153.8832,"p75":157.4011,"p90":163.1225,"p95":163.2073,"p99":170.0483,"max":170.0483,"mean":156.1878,"stddev":4.8854},"region_stats":{"dense_tiles_total":1280,"fallback_pixels_total":0,"peak_scratch_bytes":665640}},
+    "map_biome_256_zoom0.10_tiled_cold": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":859.0705,"p05":859.0705,"p25":871.9866,"p50":888.0329,"p75":900.3426,"p90":908.3513,"p95":921.8464,"p99":926.2008,"max":926.2008,"mean":887.7511,"stddev":19.1110},"region_stats":{"dense_tiles_total":8000,"fallback_pixels_total":0,"peak_scratch_bytes":625000}},
+    "map_biome_256_zoom0.10_tiled_warm": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":864.0162,"p05":864.0162,"p25":869.9378,"p50":874.0545,"p75":882.5290,"p90":893.6220,"p95":898.7073,"p99":900.3196,"max":900.3196,"mean":877.3227,"stddev":10.1568},"region_stats":{"dense_tiles_total":8000,"fallback_pixels_total":0,"peak_scratch_bytes":625000}},
+    "map_sample_256_zoom1.0_dense_cold": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":13.9633,"p05":13.9633,"p25":14.0626,"p50":14.1942,"p75":14.3046,"p90":14.4568,"p95":14.9417,"p99":15.1028,"max":15.1028,"mean":14.2717,"stddev":0.2854},"region_stats":{"dense_tiles_total":20,"fallback_pixels_total":0,"peak_scratch_bytes":2704000}},
+    "map_sample_256_zoom1.0_dense_warm": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":13.9280,"p05":13.9280,"p25":14.2388,"p50":14.3205,"p75":14.4511,"p90":14.8779,"p95":15.7616,"p99":16.1679,"max":16.1679,"mean":14.5067,"stddev":0.5312},"region_stats":{"dense_tiles_total":20,"fallback_pixels_total":0,"peak_scratch_bytes":2704000}},
+    "map_sample_256_zoom0.10_tiled_cold": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":870.0966,"p05":870.0966,"p25":872.7948,"p50":881.9012,"p75":885.9075,"p90":894.1429,"p95":894.5348,"p99":901.1215,"max":901.1215,"mean":881.3997,"stddev":8.8250},"region_stats":{"dense_tiles_total":8000,"fallback_pixels_total":0,"peak_scratch_bytes":625000}},
+    "map_sample_256_zoom0.10_tiled_warm": {"category":"map_region","unit":"ms/map","p95_representative":true,"p99_representative":false,"failed_calls":0,"stats":{"count":20,"min":866.5782,"p05":866.5782,"p25":870.8306,"p50":878.1704,"p75":885.7613,"p90":889.4842,"p95":913.7464,"p99":918.5263,"max":918.5263,"mean":881.2819,"stddev":13.3594},"region_stats":{"dense_tiles_total":8000,"fallback_pixels_total":0,"peak_scratch_bytes":625000}}
+  }
+}

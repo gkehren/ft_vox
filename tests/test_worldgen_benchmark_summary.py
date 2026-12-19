@@ -902,5 +902,69 @@ class ParserShapeTests(unittest.TestCase):
         self.assertIn("no cases", str(ctx.exception))
 
 
+class CpuRepeatTests(unittest.TestCase):
+    """Issue #379 repeat reports on `a087248` get the same validation as the primary run."""
+
+    def _copy_repeats(self, tmp: str) -> Path:
+        directory = Path(tmp)
+        for seed in bs.CPU_SEEDS:
+            source = bs.CPU_DIR / f"perf_seed_{seed}.json"
+            (directory / source.name).write_bytes(source.read_bytes())
+        for filename, _, _ in bs.CPU_REPEAT_REGISTRY:
+            source = bs.CPU_DIR / filename
+            (directory / source.name).write_bytes(source.read_bytes())
+        return directory
+
+    def test_repeat_campaign_loads_and_hard_crossings_do_not_reproduce(self) -> None:
+        cpu = bs.load_cpu_reports()
+        repeats = bs.load_cpu_repeat_reports()
+        self.assertEqual(len(repeats), len(bs.CPU_REPEAT_REGISTRY))
+        by_label = dict(repeats)
+        spec_by_key = {spec.key: spec for spec in bs.CPU_CASES}
+        for label in ("42 r1", "42 r2", "42 r3"):
+            self.assertEqual(
+                bs.classify(by_label[label].statistic(spec_by_key["dispersed_warm_p95"]), 2.50, 3.10),
+                bs.PASS,
+            )
+            self.assertEqual(
+                bs.classify(by_label[label].statistic(spec_by_key["tiled_warm_p95"]), 950.0, 1250.0),
+                bs.PASS,
+            )
+            self.assertEqual(by_label[label].statistic(spec_by_key["fallback_pixels"]), 0.0)
+        table = bs.table_cpu_repeats(cpu, repeats)
+        for label, _ in repeats:
+            self.assertIn(label, table)
+        self.assertIn("Dispersed p95 (pass 2, reused cache) | 2.50 / 3.10 ms | reference | 3.13 `HARD` | 2.31 | 2.37 | 2.23 |", table)
+
+    def test_missing_repeat_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = self._copy_repeats(tmp)
+            (directory / "perf_seed_42_repeat2.json").unlink()
+            with self.assertRaises(bs.ReportError) as ctx:
+                bs.load_cpu_repeat_reports(directory)
+            self.assertIn("missing CPU repeat report", str(ctx.exception))
+
+    def test_unregistered_repeat_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = self._copy_repeats(tmp)
+            (directory / "perf_seed_42_repeat9.json").write_bytes(
+                (bs.CPU_DIR / "perf_seed_42_repeat1.json").read_bytes()
+            )
+            with self.assertRaises(bs.ReportError) as ctx:
+                bs.load_cpu_repeat_reports(directory)
+            self.assertIn("unregistered CPU repeat report", str(ctx.exception))
+
+    def test_wrong_seed_repeat_report_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = self._copy_repeats(tmp)
+            target = directory / "perf_seed_42_repeat1.json"
+            data = __import__("json").loads(target.read_text(encoding="utf-8"))
+            data["seed"] = 1337
+            target.write_text(__import__("json").dumps(data), encoding="utf-8")
+            with self.assertRaises(bs.ReportError) as ctx:
+                bs.load_cpu_repeat_reports(directory)
+            self.assertIn("expected 42", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
