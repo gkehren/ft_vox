@@ -24,8 +24,10 @@ High-level engine ownership remains documented in
   evaluated from world-aligned candidate cells inside the halo covering
   `maxFeatureRadius == 8`. `worldgen::FeatureBounds` survives only as a legacy
   radius preset for callers that do not participate in placement.
-  Rare regional formations use a separate 32x32-cell inset owner and a clipped
-  volume pass that runs after caves, ores, decoration and the neighbor shell.
+  Rare regional formations use a separate inset owner cell (288-block cell with a
+  64-block inset; `test_terrain --landmarks` enumerates a 32x32 grid of these owner
+  cells) and a clipped volume pass that runs after caves, ores, decoration and the
+  neighbor shell.
 - Biome queries (point query `getBiomeAt` and region query `getBiomeRegion`)
   return canonical biome samples for every output coordinate independently of
   display sampling step, using the canonical block-resolution erosion-aware

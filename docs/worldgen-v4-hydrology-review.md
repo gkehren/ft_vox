@@ -1,5 +1,10 @@
 # Hydrology review evidence · #363
 
+> **Historical PR #363 review log.** This document records the Phase E review as it
+> stood at the time. The `VisualRegression` references were subsequently re-anchored,
+> regenerated and are green (35/35); see [worldgen-v4-final.md](worldgen-v4-final.md)
+> §6.4.1 for the resolution.
+
 ## CPU
 
 Windows x64, MSVC Release, seed 1337. Same benchmark grid (16² chunks,
