@@ -168,15 +168,16 @@ validation, legacy scale migration, and precedence.
 ## 4. Components
 
 All painting goes through `gameui::Surface` (one `DrawList`, one `FontView`, one
-theme, one resolved scale, one clip), and `WidgetSet` paints its interactive
-controls through the same surface, so a real button and a gallery sample are
-indistinguishable by construction.
+theme, one resolved scale, one clip). `WidgetSet` paints its interactive
+controls through the same `DrawList`, `FontView`, scale and theme — its `paint`
+takes these as arguments rather than a `Surface` — so a real button and a
+gallery sample are indistinguishable by construction.
 
 | Component | API | Notes |
 | --- | --- | --- |
 | Panel / card | `card`, `cardContent`, `backdrop` | card face at `overlay.card`, modal scrim from `scrim` |
 | Section / header | `sectionHeader`, `divider`, `galleryHeaderHeight` | heading or page title with a rule; reserve the band above page copy and controls |
-| Button | `button(rect, label, ButtonVariant, State)` | `Primary`, `Secondary`, `Quiet`, `Danger` |
+| Button | `button(rect, label, ButtonVariant, State)` | `Primary`, `Secondary`, `Quiet`, `Danger`, `DangerOutline` |
 | List row | `listRow(rect, title, trailing, State)` | selection marker, hover face, trailing value |
 | Form field | `formField(rect, label, value, Validation, State, message)` + `formFieldHeight` | sunk well, validation border + message; the height helper reserves the label band, the control well and the message line, and a squeezed rect drops the message instead of drawing it over the well border |
 | Status indicator | `statusIndicator(rect, Status, text)` | token-colored dot + label; the HUD paints it on the `hudScrim` plate, so it stays readable over bright and dark scenes |
@@ -248,7 +249,7 @@ contrast checks and performance results.
 
 ```cpp
 struct SlotView {
-    AtlasIcon icon;                 // generation-tagged atlas layer (0 = empty)
+    std::optional<AtlasIcon> icon;  // generation-tagged atlas layer; layer 0 is a real texture (BEDROCK), and occupancy (count != 0) is separate from icon validity
     uint32_t count;                 // 0/1 paint no badge, > 99 paints "99+"
     style::State state;             // Selected / Disabled / Focused / Pending / Error
     std::string_view label;         // tooltip/accessibility text
@@ -270,8 +271,10 @@ Open **Design system** from the game menu. Launch with `--game-ui` to also show 
 **HUD mock** entry. Both use the same components and input owner as the live HUD.
 
 - `Screen::Gallery` — sections: design tokens, typography roles, four button
-  variants, list rows (painted states + a real `ListBox`), form field with
-  pending/rejected validation next to the live editor, status + determinate and
+  variants (four of the five `ButtonVariant` values; `DangerOutline` is used on
+  live screens but not sampled in this gallery), list rows (painted states + a
+  real `ListBox`), form field with pending/rejected validation next to the live
+  editor, status + determinate and
   indeterminate progress, notifications/tooltip, a confirmation with real
   actions, the inventory slot strip and the player-UI scale selector. One column
   in a narrow window, two columns once the card is ≥ 900 scaled units wide.

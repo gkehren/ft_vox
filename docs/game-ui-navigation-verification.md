@@ -97,7 +97,7 @@ child process. The session proof's hosted fixtures do not launch a child.
 
 Graphical Linux and macOS runtime, the UI-off scene goldens,
 and an interactive host-to-child force-stop session were outside the local pass.
-The images were inspected locally. Maintainer visual acceptance is pending.
+The images were inspected locally. Maintainer visual acceptance is pending (as of 2026-11-28, the Phase C revision `990a8a1`).
 
 ## Renderer budgets
 
