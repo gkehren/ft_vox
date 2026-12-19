@@ -35,7 +35,7 @@ bool matches(ItemId item, Material group)
 // incarnation order resolves overlap between two actors.
 double entry(const physics::Aabb &box, glm::dvec3 eye, glm::dvec3 ray, double limit)
 {
-    double near = 0.0, far = limit;
+    double tNear = 0.0, tFar = limit;
     for (int axis = 0; axis < 3; ++axis)
     {
         if (std::abs(ray[axis]) < 1e-12)
@@ -46,12 +46,12 @@ double entry(const physics::Aabb &box, glm::dvec3 eye, glm::dvec3 ray, double li
         }
         const double a = (box.min[axis] - eye[axis]) / ray[axis];
         const double b = (box.max[axis] - eye[axis]) / ray[axis];
-        near = std::max(near, std::min(a, b));
-        far = std::min(far, std::max(a, b));
-        if (near >= far)
+        tNear = std::max(tNear, std::min(a, b));
+        tFar = std::min(tFar, std::max(a, b));
+        if (tNear >= tFar)
             return limit;
     }
-    return near;
+    return tNear;
 }
 } // namespace
 
