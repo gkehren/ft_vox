@@ -29,7 +29,7 @@ evidence instead of being presented as equally fresh:
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
 | `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
-| `PENDING_APPROVAL` | Measured and argued, never self-approved: the settled-regime GPU and arena overruns (§7.2.2) and the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), both **temporarily accepted** on `2026-12-16` with their follow-ups. The ten relaxed thresholds, the four methodological deferrals, the flythrough routes, the human visual sign-off and the `VisualRegression` reference set all left this list on `2026-12-16` (§10.5). |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: the settled-regime GPU and arena overruns (§7.2.2) and the tiled-map median of §7.1, **temporarily accepted** on `2026-12-16` with their follow-ups (#374, #378); the two original seed-42 hard crossings did not reproduce in the `2026-12-19` repeat campaign (#379, decisions **I1–I2** in §10.5). The ten relaxed thresholds, the four methodological deferrals, the flythrough routes, the human visual sign-off and the `VisualRegression` reference set all left this list on `2026-12-16` (§10.5). |
 | `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved, with the date, the scope and the reference recorded in `tests/fixtures/worldgen-v4-targets.json` and in §10.1. **Ten are recorded**, all decided on `2026-12-16`; the three flythrough routes are an approved deferral (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)). An approval keeps the original bar and the measured value: it is a recorded decision, never a deletion, and the numeric gate is unchanged. |
 
 Environment for every number measured on this revision:
@@ -991,10 +991,12 @@ block no longer matches a raw report, so no number in this section is transcribe
 <!-- END GENERATED: cpu -->
 
 `contract` rows are rows the Phase A table names. The two `reference` rows carry the same caps
-but the Phase A row does not say which of the two `stream_chunk_dispersed` passes it describes,
-so their median is compared to the caps without being a contract verdict; whether the reused-cache
-pass is in scope is a maintainer decision (§10, item 12). The analyzer peak RSS row has no
-Phase A budget and stays informational.
+but stay outside the Phase A contract verdict (**decided `2026-12-19`, issue #379**, §10.5):
+the Phase A table (`docs/benchmarks/issue-339-worldgen-v3-baseline.md` §4) quotes
+**1.87 / 2.26 ms** as its v3 baseline for `Chunk streaming dispersed p95 / p99`, which matches
+`stream_chunk_dispersed_pass1_empty_cache` (`1.872 / 2.255 ms`) rather than
+`pass2_reused_cache` (`1.843 / 2.143 ms`). Both passes remain visible below. The analyzer peak
+RSS row has no Phase A budget and stays informational.
 
 **Per-seed values above a cap** — a median can hide a single seed:
 
@@ -1054,11 +1056,46 @@ What this re-measurement establishes, and what it does not:
   against a 256 KiB soft / 512 KiB hard cap) and the 10,650,240 B dense map scratch (10.16 MiB
   against 14 / 16 MiB). The map cases also report their own `peak_scratch_bytes` (2.58 MiB worst
   case), which stays far below that retention cap.
-- **The two seed-42 hard crossings still need a reproducibility check.** They are one observation
-  each on one machine; repeating seed `42` is the next measurement, and no optimization is
-  committed before that repeat confirms the value. The seven generator rows seed `42` crosses are
-  tracked in [#379](https://github.com/gkehren/ft_vox/issues/379), the tiled map median in
-  [#378](https://github.com/gkehren/ft_vox/issues/378).
+- **Repeat campaign on `a087248` (issue [#379](https://github.com/gkehren/ft_vox/issues/379)):**
+  five sequential runs built from detached `a087248` (`-DFT_VOX_GRAPHICS=OFF`, Release, MSVC
+  19.52.37029.0, same Ryzen 7 9800X3D) are committed alongside the original reports. **Neither
+  seed-42 hard crossing reproduced**:
+  - `stream_chunk_dispersed_pass2_reused_cache` p95 (soft 2.50 / hard 3.10 ms): orig `3.13` →
+    repeats `2.31 / 2.37 / 2.23` ms (all `PASS`).
+  - `map_biome_256_zoom0.10_tiled_warm` p95 (soft 950 / hard 1,250 ms): orig `1,275.8` → repeats
+    `898.7 / 917.7 / 911.8` ms (all `PASS`; cold repeats `921.8 / 881.8 / 905.1` ms, also all
+    `PASS`; seeds 1337/863251 repeats are `864.9–886.7` / `859.7–865.5` ms).
+  - `stream_chunk_dispersed_pass1_empty_cache` p95/p99, `pass2` p99, and `dense_cold` p95 all
+    passed in all three seed-42 repeats.
+  - Only `micro_chunk_warm` p50 reproduced as a small soft crossing on seed 42 (`1.80 / 1.76 /
+    1.77` ms against the `1.75` ms soft cap, exact `1.7956 / 1.7585 / 1.7715`, +0.5 % to +2.6 %,
+    well below the `2.10` ms hard cap); `micro_chunk_cold` p50 sat right on its `1.85` ms soft cap
+    (`1.8493 / 1.8352 / 1.8605` ms). Conversely, `1337 repeat 1` hit `2.59` ms on
+    `dispersed_pass2` p95 (vs orig `2.18` ms), illustrating run-to-run tail noise on both seeds.
+  - The per-chunk stage profile explains the original seed-42 outlier: every stage in
+    `perf_seed_42.json` was uniformly ~25–30 % slower (`total` `2.3565` ms/chunk vs
+    `1.8346 / 1.8339 / 1.9123` ms/chunk in repeats 1–3).
+  - *(Informational, outside the `a087248` campaign)*: a single reference run on `HEAD`
+    (`76236d5`, which includes PR #394 / `b0672fd` bounding surface perturbation noise and
+    PR #419 / `a40edfd`) measured seed 42 at `micro_chunk_cold` `1.79` ms, `micro_chunk_warm`
+    `1.70` ms, `dispersed_pass1` p95 `2.23` ms, `dispersed_pass2` p95 `2.21` ms, `dense_cold`
+    `11.59` ms, `tiled_cold` `951.7` ms, and `tiled_warm` `909.2` ms (`base3D` dropped from
+    `0.183–0.190` to `0.140` ms/chunk). No `a087248` threshold or source file is modified.
+
+<!-- BEGIN GENERATED: cpu-repeats -->
+| Case | Soft / hard | Scope | 42 orig | 42 r1 | 42 r2 | 42 r3 | 1337 orig | 1337 r1 | 863251 orig | 863251 r1 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Chunk micro cold p50 | 1.85 / 2.25 ms | contract | 2.05 `SOFT` | 1.85 | 1.84 | 1.86 `SOFT` | 1.74 | 1.58 | 1.47 | 1.47 |
+| Chunk micro warm p50 | 1.75 / 2.10 ms | contract | 1.99 `SOFT` | 1.80 `SOFT` | 1.76 `SOFT` | 1.77 `SOFT` | 1.65 | 1.48 | 1.45 | 1.41 |
+| Dispersed p95 (pass 1, empty cache) | 2.50 / 3.10 ms | contract | 2.94 `SOFT` | 2.27 | 2.29 | 2.23 | 2.45 | 2.47 | 2.24 | 2.20 |
+| Dispersed p99 (pass 1, empty cache) | 3.00 / 3.75 ms | contract | 3.39 `SOFT` | 2.43 | 2.61 | 2.47 | 2.93 | 2.98 | 2.63 | 2.36 |
+| Dispersed p95 (pass 2, reused cache) | 2.50 / 3.10 ms | reference | 3.13 `HARD` | 2.31 | 2.37 | 2.23 | 2.18 | 2.59 `SOFT` | 2.25 | 2.14 |
+| Dispersed p99 (pass 2, reused cache) | 3.00 / 3.75 ms | reference | 3.61 `SOFT` | 2.42 | 2.51 | 2.41 | 2.52 | 2.85 | 2.87 | 2.35 |
+| Dense biome map zoom 1.0 p95 (cold) | 16.00 / 25.00 ms | contract | 17.42 `SOFT` | 10.54 | 10.20 | 13.29 | 12.79 | 10.22 | 12.97 | 10.37 |
+| Tiled biome map zoom 0.10 p95 (cold) | 950 / 1,250 ms | contract | 1,070.6 `SOFT` | 921.8 | 881.8 | 905.1 | 1,053.5 `SOFT` | 886.7 | 1,043.8 `SOFT` | 859.7 |
+| Tiled biome map zoom 0.10 p95 (warm) | 950 / 1,250 ms | contract | 1,275.8 `HARD` | 898.7 | 917.7 | 911.8 | 1,019.0 `SOFT` | 864.9 | 1,030.8 `SOFT` | 865.5 |
+| Map fallback pixels (all map cases, total) | must stay 0 | contract | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+<!-- END GENERATED: cpu-repeats -->
 
 Per-chunk stage profile (seed 1337, 256 chunks, `total` field 1.4318 ms/chunk): `noise2D` 0.139,
 aquifer 0.051, erosion 0.014, base 3D 0.141, spaghetti 0.017, cavern 0.009, voxel fill 0.376,
@@ -1455,8 +1492,8 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_comparator.py` | 26/26 OK |
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
-| `python tests/test_worldgen_benchmark_summary.py` | 90/90 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds, report identity, workload and population checks, the region counters (including the `fallbackPixels` **sum** aggregation), the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
-| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 8 published block(s) match worldgen-v4-final.md`, exit 0 |
+| `python tests/test_worldgen_benchmark_summary.py` | 94/94 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds + 5 repeat runs (#379), report identity, workload and population checks, the region counters (including the `fallbackPixels` **sum** aggregation), the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
+| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 9 published block(s) match worldgen-v4-final.md`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: satisfied` (10 deviations approved `2026-12-16`, 0 awaiting approval, 6 requirements on an approved deferral, 4 on the approved visual rubric, 1 approved deferral outside the audit, `technical conditions: 1 satisfied, 0 pending`) |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
@@ -1531,23 +1568,30 @@ here, and that is recorded as a limitation rather than claimed.
    closure; the CPU-only boundary is exercised by CI (`cpu-boundary.yml`).
 11. **`--benchmark` comparability** — the scripted flight includes eight merged
     engine changes since the v3 capture; only §7.1 isolates worldgen cost.
-12. **CPU budget crossings on the validated revision** (§7.1) — thirteen per-seed
-    values are above a cap, two of them above a *hard* cap, and no median contract
-    verdict changes. The tiled biome map (`map_biome_256_zoom0.10`) is the only median
-    over its soft cap on all three seeds (1,053.5 ms cold / 1,030.8 ms warm against 950);
-    seed 42 is the only seed above a cap on the seven generator rows (chunk cold/warm p50,
-    both dispersed passes at p95/p99, dense map cold p95), including a 3.13 ms hard
-    crossing in the reused-cache dispersed pass — a regime the Phase A table does not
-    name. `failed_calls = 0` and `region_stats.fallback_pixels_total = 0` on every map
-    case, so the Phase A completion conditions are met; the share of generator sampling
-    versus map assembly in the tiled case has **not** been profiled, so the overrun is not
-    attributed to the generator. The next measurement is a repeat of seed 42, before any
-    optimization is committed. Tracked as
-    [#378](https://github.com/gkehren/ft_vox/issues/378) (tiled map) and
-    [#379](https://github.com/gkehren/ft_vox/issues/379) (per-seed generator crossings,
-    repeat run, scope of the reused-cache pass); fixing the map cost, re-basing its soft
-    budget, accepting the seed-42 crossings and deciding that scope are maintainer
-    decisions.
+12. **CPU budget crossings on the validated revision** (§7.1) — in the original single-run
+    campaign on `a087248`, thirteen per-seed values were above a cap (two *hard*, both on seed 42)
+    and no median contract verdict changed except the tiled biome map (`map_biome_256_zoom0.10`,
+    1,053.5 ms cold / 1,030.8 ms warm against 950 ms soft). In the issue
+    [#379](https://github.com/gkehren/ft_vox/issues/379) repeat campaign (three sequential runs
+    on seed 42, plus one each on 1337 and 863251, built from detached `a087248`), **neither hard
+    crossing reproduced**: `dispersed_pass2` p95 dropped from `3.13` to `2.23–2.37` ms (all
+    `PASS`), `tiled_warm` p95 from `1,275.8` to `898.7–917.7` ms (all `PASS`), `tiled_cold` p95
+    from `1,070.6` to `881.8–921.8` ms (all `PASS`), and the stage-profile `total` from `2.3565`
+    to `1.8339–1.9123` ms/chunk. The only reproducible crossing on `a087248` is a minor soft
+    overrun on seed 42's `micro_chunk_warm` p50 (`1.76–1.80` vs `1.75` ms soft / `2.10` ms hard),
+    plus borderline `micro_chunk_cold` p50 (`1.84–1.86` vs `1.85` ms soft); `1337 repeat 1`
+    showed a single `2.59` ms soft crossing on `dispersed_pass2` p95. `pass2_reused_cache` stays
+    tagged `reference` (**maintainer decision `2026-12-19`**, §10.5) because the Phase A §4
+    baseline figure (`1.87 / 2.26` ms) matches `pass1_empty_cache` (`1.872 / 2.255` ms), not
+    `pass2` (`1.843 / 2.143` ms). The minor seed-42 `micro_chunk_warm` p50 soft overrun on
+    `a087248` (`1.76–1.80` vs `1.75` ms soft / `2.10` ms hard) and borderline `micro_chunk_cold`
+    p50 (`1.84–1.86` vs `1.85` ms soft) are **accepted as documented deviations for `a087248` on
+    `2026-12-19`** (no threshold change, no retroactive engine change on `a087248`).
+    `failed_calls = 0` and `region_stats.fallback_pixels_total = 0` across every original and
+    repeat run. The tiled map follow-up remains in
+    [#378](https://github.com/gkehren/ft_vox/issues/378); the `a087248` repeat record closes
+    [#379](https://github.com/gkehren/ft_vox/issues/379). On `HEAD` (`76236d5`), PR #394 already
+    brings seed 42's `micro_chunk_cold`/`warm` p50 down to `1.79` / `1.70` ms (both `PASS`).
 
 ### 10.1 The ten relaxed thresholds — decision sheet
 
@@ -1628,11 +1672,11 @@ closing: merging the PR, then #348 and #338 (§10.6, condition 6 now met). The o
 follow-ups (#369–#379, #381) stay open by design and belong to later cycles —
 Worldgen v4.x, Worldgen instrumentation, Rendering V2 and the UI optimisation work.
 
-### 10.5 Decisions register — 2026-12-16
+### 10.5 Decisions register — 2026-12-16 (updated 2026-12-19)
 
-Every decision below was taken by the maintainer on `2026-12-16` and is recorded here with
-its scope. **None of them is requested again**, and none of them rewrites a measurement or
-deletes a requirement. The machine-readable half lives in
+Every decision below was taken by the maintainer on `2026-12-16` (except **I1–I2**, dated
+`2026-12-19`) and is recorded here with its scope. **None of them is requested again**, and none
+of them rewrites a measurement or deletes a requirement. The machine-readable half lives in
 `tests/fixtures/worldgen-v4-targets.json` (`approval`, `disposition`, `deferrals`,
 `technical_conditions`); this table is the human-readable index.
 
@@ -1640,7 +1684,7 @@ deletes a requirement. The machine-readable half lives in
 | --- | --- | --- |
 | **A1–A10** | The ten relaxed thresholds are **approved** | §10.1, one `approval` record per `documented_changes` entry; original bars and measured values unchanged |
 | **B1–B4** | The four methodological deferrals are **approved** (WG-J4, WG-J5, WG-J8, WG-J9) | §10.2; the six gap requirements keep their audit status and carry an approved `disposition`; follow-ups #369, #370, #371, #372 stay open |
-| **C1–C4** | The performance and memory overruns are **temporarily accepted** | §7.1 (tiled map median, seed-42 crossings) and §7.2.2 (settled GPU / arena). No budget, band or threshold moves; #374, #378 and #379 keep the work |
+| **C1–C4** | The performance and memory overruns are **temporarily accepted** | §7.1 (tiled map median, seed-42 crossings) and §7.2.2 (settled GPU / arena). No budget, band or threshold moves; #374 and #378 keep the work (#379 settled by **I1–I2** on `2026-12-19`) |
 | **D1** | The v8/v9 historical comparison is **abandoned** | §10.3, first row: no v8/v9 binary exists and the absolute v11 cost is the measurement that can inform a decision |
 | **D2–D5** | LOD instrumentation and multi-distance validation are **deferred** | §10.3, second row; activity and CPU cost are measured (118,041 jobs), the triangle reduction / isolated GPU impact / transition quality stay `NOT_MEASURED`, tracked as #374 |
 | **D6** | **Windows-only coverage** is accepted for this campaign | §9 and §10 item 10: Linux/macOS were not built or tested; the CPU-only boundary is exercised by CI |
@@ -1652,6 +1696,8 @@ deletes a requirement. The machine-readable half lives in
 | **G1–G4** | The **global in-game validation** is the functional human acceptance of the world; the exact protocol is **not attested** | §6.2 and §6.5: the session is not a scripted traversal, so no measurement or traversability claim is derived from it |
 | **H1** | `a087248` is confirmed as the **engine revision of reference** | §0; every number is stamped with it |
 | **H2** | The epic **closes after this finalisation** | §10.6 |
+| **I1** (`2026-12-19`) | `stream_chunk_dispersed_pass2_reused_cache` stays tagged **`reference`** | §7.1 and §10 item 12 (issue #379): Phase A §4 calibrated the dispersed budget against `pass1_empty_cache` (`1.872 / 2.255` ms), not `pass2` (`1.843 / 2.143` ms); both passes stay reported |
+| **I2** (`2026-12-19`) | Remaining `a087248` seed-42 CPU soft crossing **accepted as a documented deviation** (no threshold change) | §7.1 and §10 item 12 (issue #379): neither hard crossing reproduced in the repeat campaign; `micro_chunk_warm` p50 (`1.76–1.80` vs `1.75` ms soft / `2.10` ms hard) and borderline `micro_chunk_cold` p50 (`1.84–1.86` vs `1.85` ms soft) are accepted for `a087248` without changing thresholds or engine code. On `HEAD` (`76236d5`), PR #394 brings both inside the soft caps (`1.70 / 1.79` ms) |
 
 ### 10.6 Closing conditions
 
