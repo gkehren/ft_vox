@@ -1042,16 +1042,15 @@ What this re-measurement establishes, and what it does not:
   measured twice on this machine and its cold chunk p50 moved from 1.54 to 1.74 ms (about 13 %);
   "±10–15 %" is an observation from that small number of repetitions. A soft-cap margin smaller
   than that spread means "inside the budget on this run", not "comfortably inside it".
-- **The tiled biome map is the one median that breaches a cap**: 1,053.5 / 1,030.8 ms against a
+- **The tiled biome map is the one median that breaches a cap on `a087248`**: 1,053.5 / 1,030.8 ms against a
   950 ms soft cap (+10.9 % / +8.5 %), with seed `42` warm crossing the hard cap as a single
   observation. The cost is measured in the biome-map CPU path of the analyzer
-  (`map_biome_256_zoom0.10`, a `256×256` map at zoom `0.10`); how much of it is generator
-  sampling and how much is map assembly has **not** been profiled here, so it is not attributed
-  to the generator. The completion conditions of the Phase A protocol are met: every map case reports
+  (`map_biome_256_zoom0.10`, a `256×256` map at zoom `0.10`). The completion conditions of the Phase A protocol are met: every map case reports
   `failed_calls = 0` **and** `region_stats.fallback_pixels_total = 0`, with 34,640 dense tiles emitted
   across the eight cases and a peak map scratch of 2.58 MiB against the 10.16 MiB retention cap. The
   map completes and no pixel falls back, so the overrun costs headroom and responsiveness, not
   correctness. Follow-up and decision: [#378](https://github.com/gkehren/ft_vox/issues/378) and §10, item 12.
+  **Resolved in [#378](https://github.com/gkehren/ft_vox/issues/378)** (post-`a087248`, `kGeneratorVersion = 11` unchanged, bit-for-bit identical output): sparse 13-cell Manhattan diamond batched sampling (`TerrainGenerator::sampleSparseDiamondTile`) eliminates the ~93× dense-box oversampling at zoom `0.10`, bringing `map_biome_256_zoom0.10_tiled` p95 down to **127.2 / 129.5 / 126.3 ms** (cold) and **126.0 / 126.2 / 128.5 ms** (warm) across seeds `1337 / 42 / 863251` (all `PASS`, −86.6 % below the 950 ms soft cap, `fallback_pixels_total = 0`, `failed_calls = 0`, tiled peak scratch **133,760 B** vs 625,000 B; raw reports in `docs/benchmarks/worldgen-v4-cpu/perf_seed_*_issue378.json`).
 - **Memory is unchanged and inside its caps**: 78,604 B of worldgen caches per worker (76.8 KiB
   against a 256 KiB soft / 512 KiB hard cap) and the 10,650,240 B dense map scratch (10.16 MiB
   against 14 / 16 MiB). The map cases also report their own `peak_scratch_bytes` (2.58 MiB worst
@@ -1588,8 +1587,10 @@ here, and that is recorded as a limitation rather than claimed.
     p50 (`1.84–1.86` vs `1.85` ms soft) are **accepted as documented deviations for `a087248` on
     `2026-12-19`** (no threshold change, no retroactive engine change on `a087248`).
     `failed_calls = 0` and `region_stats.fallback_pixels_total = 0` across every original and
-    repeat run. The tiled map follow-up remains in
-    [#378](https://github.com/gkehren/ft_vox/issues/378); the `a087248` repeat record closes
+    repeat run. The tiled map overrun is resolved in
+    [#378](https://github.com/gkehren/ft_vox/issues/378) (`map_biome_256_zoom0.10_tiled` p95
+    reduced to `126.0–129.5` ms across all three seeds via sparse 13-cell diamond batched sampling,
+    bit-for-bit identical output, `perf_seed_*_issue378.json`); the `a087248` repeat record closes
     [#379](https://github.com/gkehren/ft_vox/issues/379). On `HEAD` (`76236d5`), PR #394 already
     brings seed 42's `micro_chunk_cold`/`warm` p50 down to `1.79` / `1.70` ms (both `PASS`).
 

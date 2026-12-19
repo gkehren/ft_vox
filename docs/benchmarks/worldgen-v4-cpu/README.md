@@ -10,6 +10,8 @@ comes from. This replaces the Phase J numbers that were previously marked histor
 | `console_seed_<seed>.txt` | The console summary the binary printed for the same original run. |
 | `perf_seed_42_repeat{1,2,3}.json`, `perf_seed_1337_repeat1.json`, `perf_seed_863251_repeat1.json` | The repeat campaign for issue [#379](https://github.com/gkehren/ft_vox/issues/379), built from detached `a087248` (`-DFT_VOX_GRAPHICS=OFF`, Release, same MSVC 19.52.37029.0) and run sequentially on the same Ryzen 7 9800X3D machine. |
 | `console_seed_<seed>_repeat<n>.txt` | The console summary printed for each repeat run. |
+| `perf_seed_{1337,42,863251}_issue378.json` | Post-fix CPU benchmark reports for issue [#378](https://github.com/gkehren/ft_vox/issues/378) (sparse 13-cell Manhattan diamond batched sampling for `Halo = 2` tiled regions), Release MSVC 19.52.37029.0 on the same Ryzen 7 9800X3D machine. `map_biome_256_zoom0.10_tiled` p95 drops to **127.2 / 129.5 / 126.3 ms** (cold) and **126.0 / 126.2 / 128.5 ms** (warm) against the 950 ms soft budget, with `fallback_pixels_total = 0`, `failed_calls = 0`, and tiled peak scratch reduced from 625,000 B to 133,760 B. |
+| `console_seed_<seed>_issue378.txt` | The console summary printed for each issue #378 run. |
 
 The audit tool pins the workload (`chunk_grid 16`, `dispersed_stride 31`, `micro_chunk_samples 100`, `point_samples 500`, `map_iterations 20`, `map_size 256`), the population of every case, the `p95`/`p99` representativeness flags, `failed_calls = 0` and finite positive values: a report produced with another workload, a short population or a `NaN` is refused instead of being compared with the budgets. Nothing here is edited by hand. The report's §7.1 tables are generated from these
 files by `python tests/worldgen_benchmark_summary.py --update-doc`, and
@@ -40,6 +42,16 @@ build/379-a087248-build/tests/Release/test_terrain.exe --analyze-perf \
     --seed $seed --chunk-grid 16 --micro-chunks 100 \
     --point-samples 500 --map-iters 20 \
     --out-json docs/benchmarks/worldgen-v4-cpu/perf_seed_${seed}_repeat${n}.json
+```
+
+```bash
+# Post-fix campaign for issue #378 (sparse 13-cell diamond tiled sampling, Release MSVC)
+for seed in 1337 42 863251; do
+  build/tests/Release/test_terrain.exe --analyze-perf \
+      --seed $seed --chunk-grid 16 --micro-chunks 100 \
+      --point-samples 500 --map-iters 20 \
+      --out-json docs/benchmarks/worldgen-v4-cpu/perf_seed_${seed}_issue378.json
+done
 ```
 
 The flags match the analyzer defaults (`PERF_SEEDS`, `--perf-chunk-grid 16`,
