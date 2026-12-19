@@ -64,7 +64,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 ## World generation
 
 - [World Generation v4 — final](worldgen-v4-final.md) — final integration, calibration and sign-off, generator 11 *(reference)*
-- [Worldgen v4 compatibility ADR](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(reference)*
+- [Worldgen v4 compatibility ADR](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(reference; also listed under ADRs below)*
 - [WG-J2 / #376 land-rich profile](worldgen-land-profile.md) — open follow-up *(reference)*
 - [WG-J9 / R17 Plains walkability](worldgen-lowland-slope.md) — open follow-up *(reference)*
 - [WG-J5 / R24 block raster windows](worldgen-raster-supplement.md) — open follow-up *(reference)*
@@ -87,7 +87,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 - [Game UI backend](adr/game-ui-backend.md) — Game UI / Developer UI backend
 - [Gameplay persistence transactions](adr/gameplay-persistence-transactions.md) — generation-based checkpoints
 - [Multiplayer checkpoints](adr/multiplayer-checkpoints.md) — player identity and checkpoints
-- [Worldgen v4 compatibility](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries
+- [Worldgen v4 compatibility](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(also listed under World generation)*
 
 ## Benchmarks & images
 
