@@ -29,7 +29,7 @@ evidence instead of being presented as equally fresh:
 | `PARTIALLY_COVERED` | Evidence exists but covers only part of the requirement; what is missing is named in the same row (§10.2, §10.3). |
 | `HISTORICAL` | Evidence from an earlier campaign, kept unchanged for the record: the phase galleries (v6–v10, §6.1) and the §7.2 in-game campaign of Phase J. It supports the phase narrative and is **not** evidence about version 11. |
 | `NOT_MEASURED` | The protocol has no measurement at all; a follow-up issue is attached (§10.2). |
-| `PENDING_APPROVAL` | Measured and argued, never self-approved: the settled-regime GPU and arena overruns (§7.2.2) and the CPU budget crossings of §7.1 (tiled map median, two seed-42 hard crossings), both **temporarily accepted** on `2026-12-16` with their follow-ups. The ten relaxed thresholds, the four methodological deferrals, the flythrough routes, the human visual sign-off and the `VisualRegression` reference set all left this list on `2026-12-16` (§10.5). |
+| `PENDING_APPROVAL` | Measured and argued, never self-approved: the settled-regime GPU and arena overruns (§7.2.2) and the tiled-map median of §7.1, **temporarily accepted** on `2026-12-16` with their follow-ups (#374, #378); the two original seed-42 hard crossings did not reproduce in the `2026-12-19` repeat campaign (#379, decisions **I1–I2** in §10.5). The ten relaxed thresholds, the four methodological deferrals, the flythrough routes, the human visual sign-off and the `VisualRegression` reference set all left this list on `2026-12-16` (§10.5). |
 | `APPROVED_DEVIATION` | A deviation the maintainer explicitly approved, with the date, the scope and the reference recorded in `tests/fixtures/worldgen-v4-targets.json` and in §10.1. **Ten are recorded**, all decided on `2026-12-16`; the three flythrough routes are an approved deferral (§6.5, [#381](https://github.com/gkehren/ft_vox/issues/381)). An approval keeps the original bar and the measured value: it is a recorded decision, never a deletion, and the numeric gate is unchanged. |
 
 Environment for every number measured on this revision:
@@ -1672,11 +1672,11 @@ closing: merging the PR, then #348 and #338 (§10.6, condition 6 now met). The o
 follow-ups (#369–#379, #381) stay open by design and belong to later cycles —
 Worldgen v4.x, Worldgen instrumentation, Rendering V2 and the UI optimisation work.
 
-### 10.5 Decisions register — 2026-12-16
+### 10.5 Decisions register — 2026-12-16 (updated 2026-12-19)
 
-Every decision below was taken by the maintainer on `2026-12-16` and is recorded here with
-its scope. **None of them is requested again**, and none of them rewrites a measurement or
-deletes a requirement. The machine-readable half lives in
+Every decision below was taken by the maintainer on `2026-12-16` (except **I1–I2**, dated
+`2026-12-19`) and is recorded here with its scope. **None of them is requested again**, and none
+of them rewrites a measurement or deletes a requirement. The machine-readable half lives in
 `tests/fixtures/worldgen-v4-targets.json` (`approval`, `disposition`, `deferrals`,
 `technical_conditions`); this table is the human-readable index.
 
@@ -1684,7 +1684,7 @@ deletes a requirement. The machine-readable half lives in
 | --- | --- | --- |
 | **A1–A10** | The ten relaxed thresholds are **approved** | §10.1, one `approval` record per `documented_changes` entry; original bars and measured values unchanged |
 | **B1–B4** | The four methodological deferrals are **approved** (WG-J4, WG-J5, WG-J8, WG-J9) | §10.2; the six gap requirements keep their audit status and carry an approved `disposition`; follow-ups #369, #370, #371, #372 stay open |
-| **C1–C4** | The performance and memory overruns are **temporarily accepted** | §7.1 (tiled map median, seed-42 crossings) and §7.2.2 (settled GPU / arena). No budget, band or threshold moves; #374, #378 and #379 keep the work |
+| **C1–C4** | The performance and memory overruns are **temporarily accepted** | §7.1 (tiled map median, seed-42 crossings) and §7.2.2 (settled GPU / arena). No budget, band or threshold moves; #374 and #378 keep the work (#379 settled by **I1–I2** on `2026-12-19`) |
 | **D1** | The v8/v9 historical comparison is **abandoned** | §10.3, first row: no v8/v9 binary exists and the absolute v11 cost is the measurement that can inform a decision |
 | **D2–D5** | LOD instrumentation and multi-distance validation are **deferred** | §10.3, second row; activity and CPU cost are measured (118,041 jobs), the triangle reduction / isolated GPU impact / transition quality stay `NOT_MEASURED`, tracked as #374 |
 | **D6** | **Windows-only coverage** is accepted for this campaign | §9 and §10 item 10: Linux/macOS were not built or tested; the CPU-only boundary is exercised by CI |

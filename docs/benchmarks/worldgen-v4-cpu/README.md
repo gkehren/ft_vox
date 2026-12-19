@@ -31,6 +31,7 @@ done
 
 ```bash
 # Repeat campaign for issue #379 (detached worktree at a087248, CPU-only Release build)
+git worktree add --detach build/379-a087248-src a087248
 cmake -S build/379-a087248-src -B build/379-a087248-build -G "Visual Studio 18 2026" -DFT_VOX_GRAPHICS=OFF
 cmake --build build/379-a087248-build --config Release --target test_terrain
 
