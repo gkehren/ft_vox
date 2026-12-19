@@ -433,6 +433,7 @@ private:
 
 	double deltaTime{0.0};
 	double lastFrame{0.0};
+	double m_renderTimeOrigin{0.0};
 	double frameCount{0.0};
 	double lastTime{0.0};
 	double fps{0.0};

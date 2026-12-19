@@ -238,4 +238,5 @@ private:
 	glm::vec3 m_lightDir{0.4f, 1.0f, 0.2f};
 	float m_time{0.f};
 	std::array<glm::mat4, kCascadeCount> m_cascadeMatrices{};
+	std::optional<glm::vec3> m_shadowGridOrigin;
 };

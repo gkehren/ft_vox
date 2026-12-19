@@ -81,6 +81,7 @@ void WorldRenderer::shutdown()
 	m_context->waitIdle();
 	m_arenas.shutdown();
 	m_builtSceneKey.reset();
+	m_shadowGridOrigin.reset();
 	destroyPipelines();
 	destroyFrameUbos();
 	m_sky.shutdown();
@@ -448,6 +449,7 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 	if (m_builtSceneKey == key)
 		return;
 	m_builtSceneKey.reset();
+	m_shadowGridOrigin.reset();
 	m_sky.recreatePipeline(m_post.hdrFormat(), m_post.depthFormat());
 	destroyPipelines();
 	createPipelines();
@@ -483,9 +485,13 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	std::array<float, kCascadeCount> depthSpans{1.f, 1.f, 1.f};
 	std::array<glm::ivec2, kCascadeCount> gridOffsets{};
 	if (directionalShadows)
-		shadow::buildCascadeUBOFromFront(camera.renderEye(), camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
+	{
+		const glm::vec3 eye = camera.renderEye();
+		const glm::vec3 gridOrigin = shadow::updateGridOrigin(m_shadowGridOrigin, eye);
+		shadow::buildCascadeUBOFromFront(eye, camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
 									0.1f, cascadeFar, aspect, shadow::kDefaultFovYDegrees, m_cascadeMatrices, splits,
-									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets);
+									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, gridOrigin);
+	}
 
 	FrameUBO ubo{};
 	std::copy(waterGrid.begin(), waterGrid.end(), ubo.waterGrid);

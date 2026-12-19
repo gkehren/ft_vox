@@ -33,13 +33,16 @@ const vec2 CSM_POISSON[12] = vec2[](
     vec2( 0.896,  0.412), vec2(-0.322, -0.932), vec2(-0.792, -0.598)
 );
 
-// Stable per-shadow-map-texel rotation angle in [0, 2π): hashed from the
-// texel-snapped light-space position (+cascade), NOT gl_FragCoord, so the
-// disk orientation follows the world through camera translation/rotation
-// instead of crawling across the surface.
-float csmTexelRotationAngle(ivec2 texel, int cascade)
+// Stable per-world-cell rotation angle in [0, 2π): hashed from the world-space
+// surface position (nudged slightly inward along the geometric normal to stay
+// away from integer voxel boundaries), NOT light-space texel or gl_FragCoord.
+// This keeps the disk orientation invariant under camera motion AND sun motion
+// (day-night cycle), eliminating 60 Hz Poisson rotation strobing.
+float csmWorldRotationAngle(vec3 worldPos, vec3 normal, float cellSize, int cascade)
 {
-    uint h = uint(texel.x) * 73856093u ^ uint(texel.y) * 19349663u ^ uint(cascade) * 83492791u;
+    ivec3 cell = ivec3(floor((worldPos - normal * (0.25 * cellSize)) / cellSize));
+    uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^
+             uint(cell.z) * 83492791u ^ uint(cascade) * 2654435761u;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h ^= h >> 16u;
@@ -51,14 +54,6 @@ mat4 csmCascadeMatrix(int c)
     if (c == 0) return frame.cascadeMatrix0;
     if (c == 1) return frame.cascadeMatrix1;
     return frame.cascadeMatrix2;
-}
-
-// Absolute light-grid origin of a cascade (view anchor in texel units).
-ivec2 csmCascadeGridOffset(int c)
-{
-    if (c == 0) return ivec2(frame.cascadeGridOffsets01.xy);
-    if (c == 1) return ivec2(frame.cascadeGridOffsets01.zw);
-    return ivec2(frame.cascadeGridOffsets2.xy);
 }
 
 // Single hardware-PCF shadow comparison for volumetric air samples (no surface
@@ -79,7 +74,10 @@ float csmSamplePointLit(vec3 worldPos, float viewDepth)
 }
 
 // LIT fraction (0.0 = fully shadowed, 1.0 = fully lit) for one cascade.
-float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade)
+// stablePos anchors the PCF rotation hash (rest position on wind-animated
+// foliage, worldPos on static surfaces) so neither sun movement nor foliage
+// sway scrambles the filter orientation.
+float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 lightDir, int cascade)
 {
     vec4 fragPosLS = csmCascadeMatrix(cascade) * vec4(worldPos, 1.0);
     vec3 projCoords = fragPosLS.xyz / max(fragPosLS.w, 1e-6);
@@ -104,13 +102,11 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 normal, vec3 lightDir, int cascade
     vec2 shadowMapSize = vec2(textureSize(shadowMap, 0).xy);
     vec2 radius = (1.5 + float(cascade)) / shadowMapSize;
 
-    // Rotation keyed on the WORLD-STABLE ABSOLUTE texel: local shadow-map
-    // texel + the cascade's absolute grid origin. When the cascade recenters
-    // by N texels the local index shifts by -N while the grid origin shifts
-    // by +N, so the absolute texel (and the Poisson orientation) of a fixed
-    // world point never changes.
-    ivec2 texel = ivec2(floor(projCoords.xy * shadowMapSize)) + csmCascadeGridOffset(cascade);
-    float angle = csmTexelRotationAngle(texel, cascade);
+    // Rotation keyed on the WORLD-SPACE cell at the cascade's texel scale so
+    // the Poisson orientation stays fixed across camera motion, continuous sun
+    // movement (day/night cycle), and foliage sway.
+    float cellSize = max(frame.cascadeTexelWorldSizes[cascade], 1e-3);
+    float angle = csmWorldRotationAngle(stablePos, normal, cellSize, cascade);
     float s = sin(angle);
     float c = cos(angle);
     mat2 rot = mat2(c, -s, s, c);
@@ -183,7 +179,7 @@ float receiverRange(vec3 worldPos, float viewDepth)
     return max(viewDepth, length(worldPos.xz - frame.viewPos.xz));
 }
 
-float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float viewDepth)
+float sampleDirectionalShadow(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 lightDir, float viewDepth)
 {
     if (frame.cascadeSplits.w <= 0.0 || frame.projection[3][3] == 1.0 ||
         viewDepth >= frame.cascadeSplits.z) return 0.0;
@@ -206,7 +202,7 @@ float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float v
         splitEnd = s1;
     }
 
-    float lit = csmSampleCascadeLit(worldPos, normal, lightDir, cascade);
+    float lit = csmSampleCascadeLit(worldPos, stablePos, normal, lightDir, cascade);
 
     if (cascade < 2) {
         float gap = max(splitEnd - splitStart, 1.0);
@@ -214,9 +210,14 @@ float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float v
         float edge = splitEnd - band;
         if (viewDepth > edge) {
             float w = clamp((viewDepth - edge) / max(band, 1e-3), 0.0, 1.0);
-            float litNext = csmSampleCascadeLit(worldPos, normal, lightDir, cascade + 1);
+            float litNext = csmSampleCascadeLit(worldPos, stablePos, normal, lightDir, cascade + 1);
             lit = mix(lit, litNext, w);
         }
     }
     return (1.0 - lit) * (1.0 - smoothstep(0.9 * s2, s2, reach));
+}
+
+float sampleDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir, float viewDepth)
+{
+    return sampleDirectionalShadow(worldPos, worldPos, normal, lightDir, viewDepth);
 }

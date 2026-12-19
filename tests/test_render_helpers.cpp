@@ -293,6 +293,66 @@ int main()
 				ok = fail("absolute shadow texel of a fixed world point changed across camera motion");
 		}
 
+		// Local grid origin hysteresis + day-cycle lever-arm suppression:
+		// keeping the snapping pivot near the camera prevents |pos| * dAngle/dt
+		// from dragging the shadow texel grid at multiple texels/frame far from
+		// world origin while preserving exact texel-locking under camera motion.
+		{
+			std::optional<glm::vec3> origin;
+			const glm::vec3 farCam(500.4f, 116.2f, -500.7f);
+			const glm::vec3 o0 = shadow::updateGridOrigin(origin, farCam);
+			if (o0 != glm::vec3(500.f, 116.f, -501.f))
+				ok = fail("updateGridOrigin must initialize to rounded camera position");
+			const glm::vec3 o1 = shadow::updateGridOrigin(origin, farCam + glm::vec3(20.f, 0.f, 0.f));
+			if (o1 != o0)
+				ok = fail("updateGridOrigin must stay locked within recenter hysteresis radius");
+			const glm::vec3 movedCam = farCam + glm::vec3(40.f, 0.f, 0.f);
+			const glm::vec3 o2 = shadow::updateGridOrigin(origin, movedCam);
+			if (o2 != glm::floor(movedCam + 0.5f))
+				ok = fail("updateGridOrigin must recenter once camera exceeds hysteresis radius");
+
+			// Analytic bounding-sphere radius is invariant to camera pose even far from origin.
+			const auto bNear = shadow::computeFrustumSliceCascade(
+				camPos, front, glm::vec3(1.f, 0.f, 0.f), glm::vec3(0.f, 1.f, 0.f),
+				lightDir, glm::radians(shadow::kDefaultFovYDegrees), 16.f / 9.f, 0.1f, 33.f, 2048, glm::vec3(0.f));
+			const auto bFar = shadow::computeFrustumSliceCascade(
+				glm::vec3(10000.f, 90.f, -10000.f), glm::normalize(glm::vec3(0.7f, -0.3f, 0.6f)),
+				glm::vec3(1.f, 0.f, 0.f), glm::vec3(0.f, 1.f, 0.f),
+				lightDir, glm::radians(shadow::kDefaultFovYDegrees), 16.f / 9.f, 0.1f, 33.f, 2048,
+				glm::vec3(10000.f, 90.f, -10000.f));
+			if (bNear.halfExtentX != bFar.halfExtentX || bNear.halfExtentY != bFar.halfExtentY)
+				ok = fail("analytic cascade radius must not drift with camera position or orientation");
+
+			// One 60 Hz day-cycle step far from origin: local gridOrigin eliminates the
+			// multi-texel world-origin lever-arm shift on a nearby ground receiver.
+			const auto sunAt = [](float dayTime) {
+				const float a = dayTime * 6.2831853f - 1.5707963f;
+				return glm::normalize(glm::vec3(std::cos(a), std::sin(a) * 0.85f + 0.15f, 0.35f));
+			};
+			const glm::vec3 sun0 = sunAt(0.37f);
+			const glm::vec3 sun1 = sunAt(0.37f + 0.002f / 60.f);
+			const glm::vec3 receiver = farCam + glm::vec3(0.f, -10.f, -12.f);
+			auto texelCoord = [&](const glm::vec3 &sun, const glm::vec3 &gridOrig) {
+				std::array<glm::mat4, shadow::kCascadeCount> m{};
+				glm::vec4 s{};
+				shadow::buildCascadeUBOFromFront(farCam, front, glm::vec3(0.f, 1.f, 0.f), sun,
+												nearP, farP, 16.f / 9.f, shadow::kDefaultFovYDegrees, m, s,
+												nullptr, 2048, nullptr, nullptr, gridOrig);
+				const glm::vec3 ls = glm::vec3(m[0] * glm::vec4(receiver, 1.f));
+				return glm::vec2(ls.x * 0.5f + 0.5f, ls.y * 0.5f + 0.5f) * 2048.f;
+			};
+			const auto fracDelta = [](glm::vec2 a, glm::vec2 b) {
+				glm::vec2 d = glm::abs(glm::fract(a) - glm::fract(b));
+				d = glm::min(d, glm::vec2(1.f) - d);
+				return glm::length(d);
+			};
+			const float localPhaseShift = fracDelta(texelCoord(sun0, o0), texelCoord(sun1, o0));
+			const float rawLocalDelta = glm::length(texelCoord(sun0, o0) - texelCoord(sun1, o0));
+			if (!(localPhaseShift < 0.15f && rawLocalDelta < 0.25f))
+				ok = fail("local gridOrigin must keep single-frame day-cycle shadow texel shift sub-quarter-texel (got " +
+						  std::to_string(rawLocalDelta) + ")");
+		}
+
 		if (static_cast<int>(splitVec.w + 0.5f) != shadow::kCascadeCount)
 			ok = fail("cascadeSplits.w must be cascade count");
 		if (!(splitVec.x > 0.f && splitVec.y > splitVec.x && splitVec.z >= splitVec.y - 1e-3f))

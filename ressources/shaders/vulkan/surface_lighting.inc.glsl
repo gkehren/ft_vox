@@ -13,7 +13,7 @@ struct SurfaceLight {
     float visibility;
 };
 
-SurfaceLight evaluateSurfaceLight(vec3 position, vec3 face, vec3 normal, float viewDepth,
+SurfaceLight evaluateSurfaceLight(vec3 position, vec3 stablePosition, vec3 face, vec3 normal, float viewDepth,
                                   float sky, vec3 voxelLight, float transmission)
 {
     SurfaceLight light;
@@ -29,7 +29,7 @@ SurfaceLight evaluateSurfaceLight(vec3 position, vec3 face, vec3 normal, float v
     float energy = clamp(day + dusk * 0.3 + night * 0.20, 0.0, 1.0);
     if (reach * frame.lightParams.y > 0.0 &&
         (light.incident * energy > 0.0 || transmission * (day + dusk) > 0.0))
-        shadow = sampleDirectionalShadow(position, face, light.direction, viewDepth) * reach;
+        shadow = sampleDirectionalShadow(position, stablePosition, face, light.direction, viewDepth) * reach;
     light.visibility = frame.lightParams.y * reach * (1.0 - shadow);
     light.indirect = surfaceAmbient(face, sky, position);
     light.local = max(voxelLight, vec3(0.0));
@@ -38,6 +38,12 @@ SurfaceLight evaluateSurfaceLight(vec3 position, vec3 face, vec3 normal, float v
     if (light.visibility > 0.0)
         light.visibility *= cloudSunlight(position);
     return light;
+}
+
+SurfaceLight evaluateSurfaceLight(vec3 position, vec3 face, vec3 normal, float viewDepth,
+                                  float sky, vec3 voxelLight, float transmission)
+{
+    return evaluateSurfaceLight(position, position, face, normal, viewDepth, sky, voxelLight, transmission);
 }
 
 vec3 directDiffuse(SurfaceLight light)

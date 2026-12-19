@@ -211,7 +211,7 @@ void main()
         shadingNormal = normalize(shadingNormal + tilt + vec3(0.0, 0.20, 0.0));
     }
 
-    SurfaceLight light = evaluateSurfaceLight(vFragPos, norm, shadingNormal, vViewDepth, sky,
+    SurfaceLight light = evaluateSurfaceLight(vFragPos, rest, norm, shadingNormal, vViewDepth, sky,
                                               vBlockLightRGB, surface.w);
     vec3 direct = directDiffuse(light);
     if (surface.w > 0.0) {

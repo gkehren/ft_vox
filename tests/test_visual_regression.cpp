@@ -5320,6 +5320,179 @@ void captureWaterMotion(VisualHarness &h, const fs::path &out)
 	}
 }
 
+void checkShadowStability(VisualHarness &h, const fs::path &out)
+{
+	// Stationary forest scene with solid casters (logs, stone boulders) and
+	// foliage casters (spruce/birch trees) casting shadows onto flat white snow.
+	h.beginScene(-54321);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+	const glm::vec3 eye{496.f, 116.f, -116.f};
+	h.camera().setPosition(eye);
+	h.camera().setYawPitch(90.f, -30.f);
+	h.buildArea(eye, 9);
+
+	struct Metrics
+	{
+		double meanDelta{0.0};
+		double p99Delta{0.0};
+		double maxDelta{0.0};
+		double hotFrac{0.0};      // |d| > 8/255
+		double oscFrac{0.0};      // sign-reversing flicker: d1*d2 < -16 (i.e. >4/255 back-and-forth)
+		double oscStrongFrac{0.0}; // sign-reversing flicker: d1*d2 < -100 (i.e. >10/255 back-and-forth)
+	};
+
+	auto measure = [&](const char *label, bool advanceDay, bool advanceWind, bool moveCam, float baseTime) -> Metrics {
+		constexpr int kFrames = 12;
+		constexpr float kDt = 1.f / 60.f;
+		std::vector<visual::RgbaImage> frames;
+		frames.reserve(kFrames);
+		for (int i = 0; i < kFrames; ++i)
+		{
+			h.setFrameSlot(uint32_t(i & 1));
+			h.shader().dayTime = 0.37f + (advanceDay ? float(i) * kDt * 0.002f : 0.f);
+			deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+			h.camera().setPosition(eye + (moveCam ? glm::vec3(float(i) * 0.03f, 0.f, 0.f) : glm::vec3(0.f)));
+			h.camera().setYawPitch(90.f, -30.f);
+			const float t = baseTime + (advanceWind ? float(i) * kDt : 0.f);
+			frames.push_back(h.renderFrame(t, {}));
+		}
+
+		// Measure across:
+		// 1) Pure snow ground with tree + log shadows: x=[370,455), y=[245,345) (no foreground leaves)
+		// 2) Full frame excluding sky: y=[120,360)
+		const int W = int(frames[0].width);
+		const int H = int(frames[0].height);
+		auto evalRoi = [&](const char *roiName, int x0, int x1, int y0, int y1) -> Metrics {
+			std::vector<double> deltas;
+			size_t totalPairs = 0, hot = 0, osc = 0, oscStrong = 0, totalTriples = 0;
+			double sumDelta = 0.0, maxDelta = 0.0;
+			for (int f = 0; f + 1 < kFrames; ++f)
+			{
+				const auto &a = frames[size_t(f)].pixels;
+				const auto &b = frames[size_t(f + 1)].pixels;
+				for (int y = y0; y < y1; ++y)
+				{
+					for (int x = x0; x < x1; ++x)
+					{
+						const size_t idx = (size_t(y) * size_t(W) + size_t(x)) * 4;
+						const double lA = 0.2126 * a[idx] + 0.7152 * a[idx + 1] + 0.0722 * a[idx + 2];
+						const double lB = 0.2126 * b[idx] + 0.7152 * b[idx + 1] + 0.0722 * b[idx + 2];
+						const double d = std::abs(lB - lA);
+						deltas.push_back(d);
+						sumDelta += d;
+						maxDelta = std::max(maxDelta, d);
+						if (d > 8.0) ++hot;
+						++totalPairs;
+						if (f + 2 < kFrames)
+						{
+							const auto &c = frames[size_t(f + 2)].pixels;
+							const double lC = 0.2126 * c[idx] + 0.7152 * c[idx + 1] + 0.0722 * c[idx + 2];
+							const double d1 = lB - lA;
+							const double d2 = lC - lB;
+							if (d1 * d2 < -16.0) ++osc;
+							if (d1 * d2 < -100.0) ++oscStrong;
+							++totalTriples;
+						}
+					}
+				}
+			}
+			std::sort(deltas.begin(), deltas.end());
+			Metrics m{};
+			m.meanDelta = sumDelta / double(std::max<size_t>(1, totalPairs));
+			m.p99Delta = deltas.empty() ? 0.0 : deltas[size_t(0.99 * double(deltas.size() - 1))];
+			m.maxDelta = maxDelta;
+			m.hotFrac = 100.0 * double(hot) / double(std::max<size_t>(1, totalPairs));
+			m.oscFrac = 100.0 * double(osc) / double(std::max<size_t>(1, totalTriples));
+			m.oscStrongFrac = 100.0 * double(oscStrong) / double(std::max<size_t>(1, totalTriples));
+			std::cout << std::fixed << std::setprecision(3)
+					  << "[shadow_stability] " << label << " [" << roiName << "]"
+					  << ": mean=" << m.meanDelta << "/255 p99=" << m.p99Delta
+					  << " max=" << m.maxDelta
+					  << " hot(>8)=" << m.hotFrac << "%"
+					  << " osc(>4)=" << m.oscFrac << "%"
+					  << " oscStrong(>10)=" << m.oscStrongFrac << "%\n";
+			return m;
+		};
+		// Also write an oscillation heatmap for visual inspection
+		if (!out.empty())
+		{
+			fs::create_directories(out);
+			visual::RgbaImage heat{};
+			heat.width = uint32_t(W);
+			heat.height = uint32_t(H);
+			heat.pixels.assign(size_t(W) * size_t(H) * 4, 0);
+			for (int y = 0; y < H; ++y)
+			{
+				for (int x = 0; x < W; ++x)
+				{
+					const size_t idx = (size_t(y) * size_t(W) + size_t(x)) * 4;
+					double peakOsc = 0.0;
+					for (int f = 0; f + 2 < kFrames; ++f)
+					{
+						const auto &a = frames[size_t(f)].pixels;
+						const auto &b = frames[size_t(f + 1)].pixels;
+						const auto &c = frames[size_t(f + 2)].pixels;
+						const double lA = 0.2126 * a[idx] + 0.7152 * a[idx + 1] + 0.0722 * a[idx + 2];
+						const double lB = 0.2126 * b[idx] + 0.7152 * b[idx + 1] + 0.0722 * b[idx + 2];
+						const double lC = 0.2126 * c[idx] + 0.7152 * c[idx + 1] + 0.0722 * c[idx + 2];
+						const double d1 = lB - lA;
+						const double d2 = lC - lB;
+						if (d1 * d2 < 0.0)
+							peakOsc = std::max(peakOsc, std::min(std::abs(d1), std::abs(d2)));
+					}
+					const uint8_t v = uint8_t(std::clamp(peakOsc * 8.0, 0.0, 255.0));
+					heat.pixels[idx + 0] = v;
+					heat.pixels[idx + 1] = uint8_t(v / 3);
+					heat.pixels[idx + 2] = 0;
+					heat.pixels[idx + 3] = 255;
+				}
+			}
+			std::string fname = label;
+			while (!fname.empty() && fname.back() == ' ') fname.pop_back();
+			visual::writePng((out / (fname + "_osc.png")).string(), heat);
+		}
+		evalRoi("snow_shadows", 370, 455, 245, 345);
+		return evalRoi("scene_lower ", 0, W, 120, H);
+	};
+
+	const Metrics ctrl = measure("control_static      ", false, false, false, 11.f);
+	const Metrics dayHigh = measure("dayCycle_only       ", true,  false, false, 11.f);
+	const Metrics windHigh = measure("wind_only           ", false, true,  false, 11.f);
+	const Metrics bothHigh = measure("dayCycle_and_wind   ", true,  true,  false, 11.f);
+	measure("uptime_float_dayWind", true,  true,  false, 171540.f);
+
+	// Also verify Medium (default 1024px, 8-tap) and Low (1024px, 4-tap) tiers.
+	h.post().applyPreset(GraphicsQualityPreset::Medium);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+	const Metrics dayMed = measure("med_dayCycle_only   ", true,  false, false, 11.f);
+	const Metrics bothMed = measure("med_dayCycle_wind   ", true,  true,  false, 11.f);
+
+	h.post().applyPreset(GraphicsQualityPreset::Low);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+	const Metrics bothLow = measure("low_dayCycle_wind   ", true,  true,  false, 11.f);
+
+	if (ctrl.maxDelta > 0.0)
+		throw std::runtime_error("static shadow control was non-deterministic");
+	if (dayHigh.oscFrac > 1.0 || dayHigh.oscStrongFrac > 0.25 ||
+		dayMed.oscFrac > 1.0 || dayMed.oscStrongFrac > 0.25)
+		throw std::runtime_error("day-cycle shadow oscillation exceeded stability budget");
+	if (bothHigh.oscFrac > 1.5 || bothMed.oscFrac > 1.5 || bothLow.oscFrac > 1.5 || windHigh.oscFrac > 1.0)
+		throw std::runtime_error("combined day-cycle and foliage wind shadow oscillation exceeded budget");
+}
+
 void captureWeatherMotion(VisualHarness &h, const fs::path &out)
 {
 	struct Path
@@ -6203,7 +6376,7 @@ int main(int argc, char **argv)
 	if (!renderingBaseline && onlyScenes.size() == 1 &&
 		(integration || waterReview || postReview || postMotion || onlyScenes.front() == "water_motion" ||
 		 onlyScenes.front() == "weather_motion" || onlyScenes.front() == "weather_coherence" ||
-		 onlyScenes.front() == "weather_depth_order"))
+		 onlyScenes.front() == "weather_depth_order" || onlyScenes.front() == "shadow_stability"))
 	{
 		int result = 0;
 		try
@@ -6222,6 +6395,8 @@ int main(int argc, char **argv)
 				checkWeatherDepthOrder(harness, outDir);
 			else if (onlyScenes.front() == "weather_coherence")
 				checkWeatherCoherence(harness, outDir);
+			else if (onlyScenes.front() == "shadow_stability")
+				checkShadowStability(harness, outDir);
 			else
 				captureWeatherMotion(harness, outDir);
 		}
