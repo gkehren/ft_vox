@@ -65,6 +65,7 @@ class MobRenderer
     size_t textureMip0Bytes() const;
     void prepare(uint32_t frame, const FrameUBO &, const std::vector<entities::MobRenderState> &,
                  bool directionalShadows = true);
+    void recordIndirect(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet);
     void record(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet, int cascade = -1);
     size_t visibleCount() const { return m_visible; }
 
@@ -128,7 +129,7 @@ class MobRenderer
     VkContext *m_context{};
     VkDescriptorSetLayout m_textureLayout{}, m_frameLayout{};
     VkPipelineLayout m_layout{};
-    VkPipeline m_color{}, m_shadow{};
+    VkPipeline m_color{}, m_indirect{}, m_shadow{};
     VkImageView m_shadowView{};
     VkSampler m_shadowSampler{};
     AllocatedBuffer m_vertices{};

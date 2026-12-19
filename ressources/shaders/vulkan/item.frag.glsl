@@ -19,7 +19,6 @@ layout(location=5) in vec3 vBlockLightRGB;
 
 layout(set=1, binding=0) uniform sampler2DArray blockAtlas;
 layout(location=0) out vec4 outColor;
-layout(location=1) out vec4 outIndirect;
 
 void main() {
     vec4 texel = texture(blockAtlas, vec3(texCoord, vLayer));
@@ -35,5 +34,6 @@ void main() {
     float emission = materialTable.mats[uint(vLayer + 0.5)].y * frame.lightingParams.y;
     vec3 indirect = nightAdapt(albedo * light.indirect);
     vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local)) + texel.rgb * emission;
-    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, outIndirect);
+    vec4 aoDiffuse;
+    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, aoDiffuse);
 }

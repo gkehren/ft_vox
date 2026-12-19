@@ -518,8 +518,13 @@ int main(int argc, char **argv)
 					const VkExtent2D sceneExtent{post.hdrColor().width, post.hdrColor().height};
 					VkClearValue gray{};
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
-					for (VkImageView view : {post.hdrColor().view, post.indirectDiffuse().view, post.godSource().view})
+					for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
 					{
+						const VkImageView view = image == post.hdrColor().image
+													 ? post.hdrColor().view
+													 : (image == post.indirectDiffuse().image
+															? post.indirectDiffuse().view
+															: post.godSource().view);
 						if (!settings.legacyRadialRays && view == post.godSource().view)
 							continue;
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -527,9 +532,12 @@ int main(int argc, char **argv)
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 						ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 						ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-						ca.clearValue = view == post.indirectDiffuse().view ? VkClearValue{} : gray;
+						ca.clearValue = view == post.indirectDiffuse().view ? VkClearValue{{0.f, 0.f, 0.f, 1.f}} : gray;
+						const VkExtent2D attExtent = view == post.indirectDiffuse().view
+														 ? VkExtent2D{post.indirectDiffuse().width, post.indirectDiffuse().height}
+														 : sceneExtent;
 						VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-						ri.renderArea = {{0, 0}, sceneExtent};
+						ri.renderArea = {{0, 0}, attExtent};
 						ri.layerCount = 1;
 						ri.colorAttachmentCount = 1;
 						ri.pColorAttachments = &ca;

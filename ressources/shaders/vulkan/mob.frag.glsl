@@ -13,7 +13,6 @@ layout(location=4) in vec3 vBlockLightRGB;
 
 layout(set=1, binding=0) uniform sampler2D mobTexture;
 layout(location=0) out vec4 outColor;
-layout(location=1) out vec4 outIndirect;
 
 void main() {
     vec4 texel = texture(mobTexture, texCoord);
@@ -27,5 +26,6 @@ void main() {
     vec3 albedo = gradeSurfaceAlbedo(texel.rgb);
     vec3 indirect = nightAdapt(albedo * light.indirect);
     vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local));
-    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, outIndirect);
+    vec4 aoDiffuse;
+    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, aoDiffuse);
 }

@@ -1478,7 +1478,8 @@ int main()
 				const std::string name = shaderPath.filename().string();
 				const std::string shaderSrc{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 				const bool gradePolicy = name == "material_grade.inc.glsl";
-                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl";
+                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl" ||
+                                              name == "terrain_indirect.frag.glsl" || name == "mob_indirect.frag.glsl";
                 const bool includesGradePolicy = shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos;
                 const bool callsGradeSurfaceAlbedo = !gradePolicy && shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos;
                 if (includesGradePolicy != expectedConsumer)

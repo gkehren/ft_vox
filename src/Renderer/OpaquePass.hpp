@@ -28,12 +28,13 @@ public:
 	void destroyPipeline();
 
 	void record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-				VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &indirect, AllocatedImage &depth,
+				VkPipelineLayout layout, AllocatedImage &hdr,
+				AllocatedImage &indirect, AllocatedImage &indirectDepth, AllocatedImage &depth,
 				const std::vector<Chunk *> &chunks, const FrameUBO &frame, OverlayRenderer &overlays,
 				const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 				VkGpuProfiler *gpu = nullptr, MobRenderer *mobs = nullptr,
-				ItemEntityRenderer *items = nullptr);
+				ItemEntityRenderer *items = nullptr, bool drawIndirect = true);
 
 	// Indirect commands demanded by the last record (pre-truncation);
 	// WorldRenderer aggregates the passes for the benchmark's peak.
@@ -54,6 +55,7 @@ private:
 	};
 	VkContext *m_context{nullptr};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
+	VkPipeline m_indirectPipeline{VK_NULL_HANDLE};
 	// Debug env switches resolved ONCE at init (review §4.6): getenv used to
 	// run in the per-frame record hot path (2+ calls/frame).
 	bool m_drawDirect{false};

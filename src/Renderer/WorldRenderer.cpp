@@ -391,7 +391,6 @@ void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCo
 	m_shadow.init(context);
 	m_opaque.init(context);
 	createDescriptors();
-	createPipelineLayouts();
 
 	m_materialUbo = createBuffer(m_context->getAllocator(), sizeof(materials::MaterialTableUBO),
 								 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU,
@@ -406,15 +405,17 @@ void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCo
 	m_water.init(context, imm, extent.width, extent.height, VK_FORMAT_D32_SFLOAT);
 	m_post.init(context, imm, m_setLayout0, swapchain.getImageFormat(), swapchain.getColorSpace(),
 				extent.width, extent.height, m_setLayout1, m_set1);
+	createPipelineLayouts();
 	m_sky.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_overlays.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
-    m_mobs.init(context, imm, m_setLayout0, m_shadow.arrayView(), m_shadow.sampler(),
-                m_post.hdrFormat(), m_post.depthFormat(), resourcePackRoot);
-    m_mobStates.reserve(entities::kMaxMobCount);
+	m_mobs.init(context, imm, m_setLayout0, m_shadow.arrayView(),
+				m_shadow.sampler(), m_post.hdrFormat(), m_post.depthFormat(), resourcePackRoot);
+	m_mobStates.reserve(entities::kMaxMobCount);
 	// Dropped items (issue #229): sample the SAME set-1 descriptors as the
 	// terrain (block atlas + shadow array), so pack reloads / shadow resizes
 	// rebind items automatically.
-	m_items.init(context, imm, m_setLayout0, m_setLayout1, m_post.hdrFormat(), m_post.depthFormat());
+	m_items.init(context, imm, m_setLayout0, m_setLayout1,
+				 m_post.hdrFormat(), m_post.depthFormat());
 	m_itemStates.reserve(ItemEntityRenderer::kMaxItems);
 	createPipelines();
 	m_builtSceneKey = scenePipelineKey();
@@ -577,10 +578,15 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	}
 	{
 		PROFILE_SCOPE("Scene");
-		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout, m_post.hdrColor(),
-						m_post.indirectDiffuse(), m_post.sceneDepth(), chunks, *ubo,
+		const bool drawIndirect = m_postSettings.ssaoEnabled && ubo->projection[3][3] != 1.f &&
+								  effectiveSsaoDebugView(m_postSettings) == 0 &&
+								  m_postSettings.atmosphereDebug == 0 &&
+								  ubo->visualParams.z < 0.5f && ubo->visualParams.w < 0.5f;
+		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout,
+						m_post.hdrColor(), m_post.indirectDiffuse(), m_post.indirectDepth(),
+						m_post.sceneDepth(), chunks, *ubo,
 						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
-						&m_items);
+						&m_items, drawIndirect);
 	}
 	{
 		PROFILE_SCOPE("Water");

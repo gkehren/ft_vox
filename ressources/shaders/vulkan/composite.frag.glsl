@@ -61,6 +61,51 @@ vec3 underwaterViewPos(vec2 uv, float depth)
     return viewPosAt(uv, viewDepth(depth, frame.projection), frame.projection);
 }
 
+// Joint bilateral upsample of the half-res indirect diffuse + vertex visibility
+// payload, matching ssaoUpsample.frag.glsl's exact depth-aware shape plus the
+// fp16 sign-bit surface-tag gate (+vis = diffuse, -vis = lava, 0 = sky/empty).
+vec4 sampleIndirectDiffuse(vec2 uv, float surfaceTag, ivec2 fragPixel)
+{
+    ivec2 fullSize = textureSize(sceneDepthBuffer, 0);
+    ivec2 halfSizeI = textureSize(diffuseBuffer, 0);
+
+    float zc = texelFetch(sceneDepthBuffer, fragPixel, 0).r;
+    if (isSkyDepth(zc))
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    float distC = viewDepth(zc, frame.projection);
+    float depthSigma = clamp(0.02 * abs(distC), 0.025, 0.15);
+
+    vec2 halfSize = vec2(halfSizeI);
+    vec2 pHalf = uv * halfSize - 0.5;
+    ivec2 base = ivec2(floor(pHalf));
+    vec2 f = fract(pHalf);
+
+    vec4 acc = vec4(0.0);
+    float wAcc = 0.0;
+    for (int dy = 0; dy < 2; ++dy)
+    {
+        for (int dx = 0; dx < 2; ++dx)
+        {
+            ivec2 tc = clamp(base + ivec2(dx, dy), ivec2(0), halfSizeI - 1);
+            vec4 dTap = texelFetch(diffuseBuffer, tc, 0);
+            if (surfaceTag == kSurfaceDiffuse ? (dTap.a <= 0.0) : (dTap.a >= 0.0))
+                continue;
+            ivec2 pixel = halfDepthPixel(tc, fullSize);
+            float td = texelFetch(sceneDepthBuffer, pixel, 0).r;
+            if (isSkyDepth(td))
+                continue;
+            float depthDiff = abs(viewDepth(td, frame.projection) - distC);
+            if (depthDiff >= 3.0 * depthSigma)
+                continue;
+            vec2 w2 = mix(vec2(1.0) - f, f, vec2(float(dx), float(dy)));
+            float w = w2.x * w2.y * exp(-depthDiff / depthSigma);
+            acc += w * vec4(dTap.rgb, abs(dTap.a));
+            wAcc += w;
+        }
+    }
+    return wAcc > 1e-4 ? acc / wAcc : vec4(0.0, 0.0, 0.0, 1.0);
+}
+
 #ifdef FT_VOX_POST_FINITE_PROBE
 // Diagnostic alpha survives UNORM/sRGB conversion: no attempt is made to
 // infer finiteness from quantized RGB. Offscreen tests bypass FXAA (which
@@ -143,9 +188,9 @@ void main()
         // Safety-only clamp — the horizon-based estimator no longer needs a
         // high global floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
         ao = max(ao, 0.10);
-        if (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava)
+        if ((surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava) && ao < 0.999)
         {
-            vec4 diffuse = texture(diffuseBuffer, vUV);
+            vec4 diffuse = sampleIndirectDiffuse(vUV, surfaceTag, ivec2(gl_FragCoord.xy));
             // The strongest visibility constraint wins on diffuse irradiance.
             // Applying both masks multiplicatively would double-darken it.
             float remaining = min(1.0, ao / max(diffuse.a, 0.001));
