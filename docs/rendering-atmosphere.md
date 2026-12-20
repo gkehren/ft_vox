@@ -102,12 +102,11 @@ PostStack. The shadow descriptor follows the same resize and resource-pack
 updates as opaque shading. No new image, per-frame descriptor rewrite,
 readback, history or synchronization point is required by this feature.
 
-| Preset | Real samples / half-res pixel (samples across 2×2 half-res block) |
-| --- | ---: |
-| Low | 0 |
-| Medium | 4 (16) |
-| High | 6 (24) |
-| Cinematic | 8 (32) |
+Shaft step counts per preset (Low off, Medium 4, High 6, Cinematic 8) are owned
+by the master preset table in
+[rendering-v2.md](rendering-v2.md#what-the-timestamps-cover). Each step spans a
+2×2 half-res block across 4 Bayer phases, so samples across the block are 4× the
+step count (Medium: 4 steps = 16 samples).
 
 Low retains analytical directional haze. Explicitly enabling shafts on Low
 uses four steps. Half-resolution depth is reconstructed from the minimum of

@@ -287,13 +287,10 @@ The distance falloff is applied per sample before the side-local maximum, so far
   - `ssaoRadius` — occluder search radius around the pixel's view-space position at the pixel's view depth, **isotropic**: the UV step per slice direction is derived from both per-axis FOV scales (`invProj[0][0]` horizontal, `invProj[1][1]` vertical).
 - **Output/application:** the half-res shader writes raw AO only — no internal floor, no damping, no intensity. Composite applies `mix(1, ao, clamp(ssaoIntensity, 0, 0.85))` (matching `lighting::clampSsaoIntensity`) and then the safety-only floor `max(ao, 0.10)` (= `lighting::kSsaoAoFloor`; must match `composite.frag`).
 - **Presets** (`PostProcessSettings::applyPreset`; cost scales with directions × steps):
-
-  | Preset | SSAO | Radius (m) | Intensity | Directions × Steps |
-  |--------|------|-----------|-----------|--------------------|
-  | Low | off | 0.4 | 0.25 | 4 × 2 (skipped) |
-  | Medium (defaults) | on | 0.6 | 0.40 | 4 × 3 |
-  | High | on | 0.8 | 0.55 | 6 × 4 |
-  | Cinematic | on | 1.0 | 0.62 | 8 × 4 |
+  tier values (SSAO on/radius/intensity/directions × steps, and every other
+  preset limit) are owned by the master preset table in
+  [rendering-v2.md](rendering-v2.md#what-the-timestamps-cover); the measurements
+  below are this doc's evidence.
 
   GPU cost per enabled tier (RTX 4070 Ti, 1920×1080, `--seed 42 --quality <tier> --benchmark 30 --vsync off`, clean tree at the final commit; the `GpuPass::Ssao` interval covers SSAO + upsample; High/Cinematic include the #148 2048 shadow maps and #149's anisotropic atlas): **Medium 4×3 = 0.058 ms**, **High 6×4 = 0.088 ms**, **Cinematic 8×4 = 0.098 ms** (Post chain 0.176 / 0.229 / 0.249 ms respectively; raw reports are not committed — retention policy in `docs/benchmarks/README.md`). Temporal stability: the harness renders `noon_terrain` at two poses 0.125 units apart under SSAO on / SSAO off / isolated final-AO buffer; the isolated AO buffer must satisfy mean ≤ 20/255, p99 ≤ 40/255 and ≤ 1 % of pixels above 20/255 — measured **mean 1.300, p99 11.0, frac>20 0.03 %** — and the composited AO-on delta must stay within the SSAO-off parallax baseline (measured ratio 0.998).
 - **Debug views:** Render Debug → **SSAO view** (Off / AO (final) / AO (raw) / Normals (view)); passed to composite as push constant `p4.w`. Debug output bypasses tonemap/grade but still applies the swapchain output-transfer contract (`linearToSrgb` on UNORM + SRGB_NONLINEAR). Render Debug owns the selector. Disabling SSAO gates the effective view to Off while preset changes preserve the stored selection. The encoded normal is `gb = xy`, `a = z` (the z sign is stored, not reconstructed).
@@ -350,14 +347,9 @@ When `PostProcessSettings::underwater` is set, `composite.frag` applies underwat
 - **Depth reconstruction:** per pixel, view distance is linearized from scene depth with the GLM `RH_ZO` projection terms (exactly like the water pass) and world position is rebuilt along the view ray (camera position + unprojected NDC ray rotated to world by the view basis). The NDC y reconstruction is **mirrored** (`1 - 2·uv.y`): the production viewport has negative height, so `gl_FragCoord.y = 0` is `ndc.y = +1` — the earlier un-mirrored form reconstructed a vertically mirrored world that stayed invisible while the transport only consumed path lengths (issue #135). Sky/far-plane depth caps the reconstructed point at ~28 m, and the **optical path** is separated from the scene distance: an upward view ray ends at the local surface plane (`p6.x`), so extinction follows the true in-water path length.
 - **Extinction + in-scatter (Beer–Lambert):** `transmittance = exp(-distance * WATER_SIGMA)` with `WATER_SIGMA = vec3(0.42, 0.16, 0.10) * 0.35`, and `in-scatter = WATER_SCATTER_COLOR` (`vec3(0.015, 0.14, 0.24)`) `* (1 - exp(-distance * 0.22)) *` an ambient day/sunset term. These generic defaults are adjusted by the regional medium and live in the shared include `ressources/shaders/vulkan/water_optics.inc.glsl`, used by **both** `water.frag.glsl` (surface water) and `composite.frag.glsl` (camera underwater) — one documented source for the medium's optical constants.
 - **Caustics:** a procedural value-noise pattern (shared helper in the same include) from the reconstructed world XZ + time, added as light before tonemap. Gates: sun elevation (smoothstep on `sunDir.y`), depth below the local water surface (exponential fade), an upward-facing factor derived from depth-buffer gradient normals, and the final SSAO term — so occluded/dark cave floors are not brightened as if sunlit. Since the water pass writes its surface into the depth buffer, a hit reconstructed **on the local surface plane** (`worldPos.y > surfaceY - 0.5`) is the boundary itself, not floor: caustics are skipped for those pixels, otherwise the underside of the surface picks up a projected caustic web.
-- **Quality tiers:**
-
-  | Preset | Underwater model |
-  |--------|------------------|
-  | Low | Extinction + in-scatter only, no caustics |
-  | Medium | + normal-gated submerged caustics |
-  | High | + matching caustics seen from above |
-  | Cinematic | Same model, finer pattern |
+- **Quality tiers:** per-preset underwater and caustics models are owned by the
+  Reflection decisions table in
+  [rendering-water.md](rendering-water.md#reflection-decisions).
 
 - **Surface blend:** `Engine` still samples the camera voxel each frame (`WorldCollisionView`, `Medium::Water`) to set the underwater flag — unchanged — and additionally scans up the column to the local water surface. The surface Y reaches composite via push constant `p6`; the submersion factor (camera Y vs surface Y) blends the effect in over roughly the first half-metre below the surface, so crossing the boundary no longer snaps a full-screen filter on/off. The sentinel value `1e9` means "unknown surface → fully submerged" (debug toggles). When the surface is known, upward view rays also intersect that plane optically: the extinction path ends at the surface (scene distance keeps locating the geometry), so looking at the sky from just below the surface is nearly clear instead of suffering the full sky-column extinction.
 - **Division of responsibilities with exposure (issue #140):** underwater extinction, in-scatter and caustics are scene-medium light transport applied inside composite **before** exposure; the auto-exposure system (HDR metering + temporal adaptation) meters the raw scene HDR **before** composite and owns how the tonemapped result is mapped to display brightness. The underwater medium therefore never feeds back into its own exposure — no runaway darkening/adaptation loop. There is no separate underwater exposure multiplier — the `underwaterStrength` slider only blends the medium effect in; it does not touch exposure. Composite consumes both: `resolveExposure()` picks the adapted auto value or the exact manual setting (`p5.x`), while the medium terms travel in `p6`.
@@ -758,7 +750,7 @@ What the pipeline implements **now** (not a roadmap):
 | ACES/Reinhard, auto/manual exposure, grain, vignette | `composite.frag`; auto exposure meters the raw scene HDR (issue #140) |
 | Spatial AA: FXAA 3.11 dedicated pass (Low: off, Medium+: on) | `fxaa.frag` after composite on the sRGB-encoded tone-mapped LDR target (issue #143); output = swapchain, timed as `SpatialAA` |
 | Camera-underwater medium transport | Engine voxel sample sets underwater flag + local water-surface scan; composite: scene-depth Beer–Lambert extinction/in-scatter + gated caustics before tonemap (`water_optics.inc.glsl`, issue #144) |
-| Quality presets | Low/Med/High/Cinematic — post knobs (incl. spatial AA: off on Low, FXAA 3.11 on from Medium up, issue #143) plus the water path (SSR march budget, water shadows, underwater caustic tier) |
+| Quality presets | Low/Med/High/Cinematic — post knobs (incl. spatial AA: off on Low, FXAA 3.11 on from Medium up, issue #143) plus the water path (SSR march budget, water shadows, underwater caustic tier); value owner: master preset table in [rendering-v2.md](rendering-v2.md#what-the-timestamps-cover), water tiers in [rendering-water.md](rendering-water.md#reflection-decisions) |
 
 ---
 

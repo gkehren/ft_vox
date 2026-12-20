@@ -241,18 +241,23 @@ the original eye and animation time.
 | Game UI / game_ui, game_ui_encode and ImGui | post output and UI atlases → display | live only, smoke shaders are test-only |
 
 Preset IDs follow [applyPresetBody](../src/Engine/EngineDefs.hpp) and
-[the frame UBO](../src/Renderer/WorldRenderer.cpp). The Water SSR steps column
-(steps over world-unit range: High 14 over 40 blocks, Cinematic 26 over 64,
-0 below High) is set in `WorldRenderer::updateFrameUBO`
-([WorldRenderer.cpp](../src/Renderer/WorldRenderer.cpp), `waterQuality`), not
-in `applyPresetBody`.
+[the frame UBO](../src/Renderer/WorldRenderer.cpp). **This table is the single
+source of truth for preset work limits** — other docs point here instead of
+copying values. Column owners in code: shadow map, FXAA, bloom iterations,
+SSAO fields and god-ray enable in `applyPresetBody`
+([EngineDefs.hpp](../src/Engine/EngineDefs.hpp)); receiver taps and the Water
+SSR steps/range in `WorldRenderer::updateFrameUBO`
+([WorldRenderer.cpp](../src/Renderer/WorldRenderer.cpp), `cascadeTexelWorldSizes.w`
+and `waterQuality`); shaft steps in `PostStack`
+([PostStack.cpp](../src/Renderer/PostStack.cpp)). SSR range: High 14 steps over
+40 blocks, Cinematic 26 over 64, 0 below High (sky fallback).
 
-| ID | Preset | Shadow side | Water SSR steps | AO directions × steps | Bloom iterations | Rays / FXAA |
-|---|---|---:|---:|---|---:|---|
-| 0 | Low | 1024 | 0 | off | 1 | off |
-| 1 | Medium | 1024 | 0 | 4 × 3 | 3 | on |
-| 2 | High | 2048 | 14 | 6 × 4 | 4 | on |
-| 3 | Cinematic | 2048 | 26 | 8 × 4 | 5 | on |
+| ID | Preset | Shadow map | Receiver taps | Water SSR steps / range | SSAO directions × steps | SSAO radius (m) / intensity | Bloom blur iterations | Shaft steps | FXAA |
+|---|---|---:|---:|---|---|---:|---:|---|---|
+| 0 | Low | 1024 | 4 | 0 — sky fallback | off (4 × 2 skipped) | 0.4 / 0.25 | 1 | off | off |
+| 1 | Medium | 1024 | 8 | 0 — sky fallback | 4 × 3 | 0.6 / 0.40 | 3 | 4 | on |
+| 2 | High | 2048 | 12 | 14 / 40 blocks | 6 × 4 | 0.8 / 0.55 | 4 | 6 | on |
+| 3 | Cinematic | 2048 | 12 | 26 / 64 blocks | 8 × 4 | 1.0 / 0.62 | 5 | 8 | on |
 
 Low also disables directional shadow sampling on water. These are work
 limits. Screen coverage, early exits and synchronization affect cost.

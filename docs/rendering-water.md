@@ -20,6 +20,11 @@ The shared medium uses the surface region above water and the eye region below. 
 
 ## Reflection decisions
 
+*SSR march step/range values (14 over 40 blocks, 26 over 64) are owned by the
+master preset table in
+[rendering-v2.md](rendering-v2.md#what-the-timestamps-cover); this table owns
+the water-domain reflection and caustics behavior per tier.*
+
 | Tier | Reflection | Caustics |
 |---|---|---|
 | Low | Shared sky and projected clouds | Off |

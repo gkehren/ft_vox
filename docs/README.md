@@ -25,13 +25,13 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 ## Rendering & Vulkan
 
-- [Vulkan graphics architecture](vulkan-graphics.md) — device path, pass graph, shaders, post *(reference)*
+- [Vulkan graphics architecture](vulkan-graphics.md) — device path, pass graph, shaders, post *(reference; preset values owned by [rendering-v2.md](rendering-v2.md), water tiers by [rendering-water.md](rendering-water.md))*
 - [Vulkan validation and injected overlays](vulkan-validation.md) — validation layers, RTSS *(reference)*
-- [Rendering V2 · Voxel Naturalism](rendering-v2.md) — art direction, measurement rules, review budgets *(reference)*
+- [Rendering V2 · Voxel Naturalism](rendering-v2.md) — art direction, measurement rules, review budgets; **source of truth for graphics preset tables** *(reference)*
 - [Material System V2](rendering-materials.md) — shared surface radiance, AO/SSAO ownership, surface tags *(reference)*
 - [Regional atmosphere](rendering-atmosphere.md) — atmosphere and shadowed light shafts (#354) *(reference)*
 - [Post-processing and motion stability](rendering-post.md) — post stack *(reference)*
-- [Water V2](rendering-water.md) — water rendering Phase G (#356) *(reference)*
+- [Water V2](rendering-water.md) — water rendering Phase G (#356); **source of truth for per-tier water reflection/caustics behavior** *(reference)*
 - [Sky, cloud light and wind](rendering-weather.md) — weather (#355) *(reference)*
 - [GPU timestamp profiling](gpu-profiling.md) — GPU profiling *(reference)*
 - [Visual regression testing](visual-regression.md) — offscreen golden-image harness *(reference)*
