@@ -1,4 +1,9 @@
-"""Reproduce the Phase A tables from interval rows, including the repeated subset."""
+"""Reproduce the Phase A tables from interval rows, including the repeated subset.
+
+The generated tables live in docs/benchmarks/rendering-v2-campaigns.md (DOC
+below); they moved out of docs/rendering-v2.md, which keeps only the normative
+art direction, measurement rules and budgets plus pointers to this archive.
+"""
 import argparse
 import csv
 import io
@@ -9,7 +14,7 @@ import check_rendering as check
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "benchmarks/results"
-DOC = ROOT / "docs/rendering-v2.md"
+DOC = ROOT / "docs" / "benchmarks" / "rendering-v2-campaigns.md"
 SPREAD = RESULTS / "rendering-variation.csv"
 SIZES = (1080, 1440, 3440)
 TIERS = ("Low", "Medium", "High", "Cinematic")
