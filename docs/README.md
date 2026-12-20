@@ -64,6 +64,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 ## World generation
 
 - [World Generation v4 — final](worldgen-v4-final.md) — final integration, calibration and sign-off, generator 11 *(reference)*
+- [Worldgen v4 generated benchmark tables](worldgen-v4-benchmarks.md) — GENERATED tables of worldgen-v4-final.md §7, verified by `tests/worldgen_benchmark_summary.py --check` *(generated; do not edit)*
 - [Worldgen v4 compatibility ADR](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(reference; also listed under ADRs below)*
 - [WG-J2 / #376 land-rich profile](worldgen-land-profile.md) — open follow-up *(reference)*
 - [WG-J9 / R17 Plains walkability](worldgen-lowland-slope.md) — open follow-up *(reference)*

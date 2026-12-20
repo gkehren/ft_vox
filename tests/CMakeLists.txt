@@ -568,7 +568,8 @@ add_test(NAME WorldgenContactSheet
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_contact_sheet.py)
 # PR #373 reviews: the twelve WG-J6 raw reports and the three --analyze-perf CPU
 # reports are the source of truth for every performance number in
-# docs/worldgen-v4-final.md 7.1-7.2. This pins the parsers (a missing metric or an
+# docs/worldgen-v4-benchmarks.md (the generated tables of docs/worldgen-v4-final.md
+# 7.1-7.2). This pins the parsers (a missing metric or an
 # empty population is an error, never a zero), the budget classifiers (contract
 # verdicts only for the protocol passes and the Phase A rows, NOT_APPLICABLE
 # elsewhere), the per-seed crossings, the LOD and geometry totals, and the

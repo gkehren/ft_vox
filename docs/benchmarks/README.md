@@ -19,7 +19,8 @@ into `benchmark-results/` (gitignored), not here.
 **Exception — machine-checked raw data sources:** `worldgen-v4-cpu/` and
 `worldgen-v4-wg-j6/` intentionally commit raw console/perf dumps
 (`console_seed_*.txt`, `perf_seed_*.json`, `pass*.txt`). The published tables
-in `docs/worldgen-v4-final.md` §7 are generated from these files by
+in `docs/worldgen-v4-benchmarks.md` (the generated tables of
+`docs/worldgen-v4-final.md` §7) are generated from these files by
 `tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when a
 published block stops matching a raw report — the raw files are the
 maintained source of truth, not development artifacts.

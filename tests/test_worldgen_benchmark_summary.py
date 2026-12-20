@@ -2,9 +2,10 @@
 """Tests for the WG-J6 benchmark report audit (issue #348, PR #373).
 
 `tests/worldgen_benchmark_summary.py` turns the twelve raw reports under
-`docs/benchmarks/worldgen-v4-wg-j6/` into the tables quoted by
-`docs/worldgen-v4-final.md`. The report must never be transcribed by hand, so the
-tool has to fail loudly instead of inventing a number:
+`docs/benchmarks/worldgen-v4-wg-j6/` into the tables published in
+`docs/worldgen-v4-benchmarks.md` (the generated tables of `docs/worldgen-v4-final.md`
+§7). The report must never be transcribed by hand, so the tool has to fail loudly
+instead of inventing a number:
 
 * a metric a report does not print is an error, never a silent zero;
 * an unregistered, missing or duplicated pass is an error;

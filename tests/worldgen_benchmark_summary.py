@@ -2,9 +2,10 @@
 """Parse and audit the WG-J6 benchmark reports (issue #348, PR #373).
 
 The twelve raw reports under `docs/benchmarks/worldgen-v4-wg-j6/` are the source of
-truth for every performance number quoted in `docs/worldgen-v4-final.md`. This tool
-reads them, classifies each pass against the Phase A budgets and prints Markdown or
-JSON, so the report can be regenerated instead of transcribed.
+truth for every performance number quoted in the generated tables of
+`docs/worldgen-v4-final.md` §7, published in `docs/worldgen-v4-benchmarks.md`. This
+tool reads them, classifies each pass against the Phase A budgets and prints Markdown
+or JSON, so the report can be regenerated instead of transcribed.
 
 Usage:
     python tests/worldgen_benchmark_summary.py            # Markdown, all tables
@@ -1021,7 +1022,7 @@ CPU_TABLES = {
 ALL_TABLES = {**TABLES, **CPU_TABLES}
 
 
-DOC_PATH = Path(__file__).resolve().parent.parent / "docs" / "worldgen-v4-final.md"
+DOC_PATH = Path(__file__).resolve().parent.parent / "docs" / "worldgen-v4-benchmarks.md"
 BLOCK_BEGIN = "<!-- BEGIN GENERATED: {name} -->"
 BLOCK_END = "<!-- END GENERATED: {name} -->"
 
