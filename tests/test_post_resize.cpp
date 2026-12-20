@@ -620,6 +620,68 @@ int main(int argc, char **argv)
 		settings.legacyRadialRays = false;
 		recordFrame(imgBig, {kBigW, kBigH});
 
+		// 5b. Internal render resolution scaling (sceneExtent < outputExtent):
+		// exercise BOTH the CAS-sharpened upscale.frag path (fxaaEnabled = false,
+		// useLdr && !aaEnabled) AND the single-pass FXAA+upscale path
+		// (fxaaEnabled = true) across format pairs A and B.
+		{
+			const PostProcessSettings savedSettings = settings;
+			settings.autoExposureEnabled = false;
+			settings.exposure = 1.25f;
+			settings.ssaoEnabled = false;
+			settings.bloomEnabled = false;
+			settings.godRaysEnabled = false;
+			settings.filmGrain = 0.f;
+			settings.vignette = 0.f;
+
+			// Native reference at pair A (kBigW x kBigH).
+			settings.fxaaEnabled = false;
+			sceneFresh = true;
+			recordFrame(imgBig, {kBigW, kBigH});
+			const double nativeMeanA = meanBrightness(context, imm, imgBig, kBigW, kBigH, readback);
+
+			// 50% scaled scene (kW x kH) -> kBigW x kBigH output on pair A:
+			// exercises upscale.frag (fxaa=false) and FXAA+upscale (fxaa=true).
+			post.resize(kW, kH, pairA.format, pairA.colorSpace);
+			sceneFresh = true;
+			settings.fxaaEnabled = false;
+			recordFrame(imgBig, {kBigW, kBigH});
+			const double casMeanA = meanBrightness(context, imm, imgBig, kBigW, kBigH, readback);
+			settings.fxaaEnabled = true;
+			recordFrame(imgBig, {kBigW, kBigH});
+			const double fxaaUpMeanA = meanBrightness(context, imm, imgBig, kBigW, kBigH, readback);
+			if (!(casMeanA > 0.01) || std::abs(casMeanA - nativeMeanA) > 0.03)
+				failTest("CAS upscale at pair A drifted from native brightness (" +
+						 std::to_string(casMeanA) + " vs " + std::to_string(nativeMeanA) + ")");
+			if (!(fxaaUpMeanA > 0.01) || std::abs(fxaaUpMeanA - nativeMeanA) > 0.03)
+				failTest("FXAA+upscale at pair A drifted from native brightness (" +
+						 std::to_string(fxaaUpMeanA) + " vs " + std::to_string(nativeMeanA) + ")");
+
+			// ~67% scaled scene -> kW x kH output on pair B (verifies ShaderSrgb /
+			// second output format transfer after pipeline recreate).
+			const uint32_t scaledW = std::max(1u, (kW * 2u) / 3u);
+			const uint32_t scaledH = std::max(1u, (kH * 2u) / 3u);
+			post.resize(scaledW, scaledH, pairB.format, pairB.colorSpace);
+			sceneFresh = true;
+			settings.fxaaEnabled = false;
+			recordFrame(imgB, {kW, kH});
+			const double casMeanB = meanBrightness(context, imm, imgB, kW, kH, readback);
+			settings.fxaaEnabled = true;
+			recordFrame(imgB, {kW, kH});
+			const double fxaaUpMeanB = meanBrightness(context, imm, imgB, kW, kH, readback);
+			if (!(casMeanB > 0.01) || std::abs(casMeanB - nativeMeanA) > 0.03)
+				failTest("CAS upscale at pair B drifted from native brightness (" +
+						 std::to_string(casMeanB) + " vs " + std::to_string(nativeMeanA) + ")");
+			if (!(fxaaUpMeanB > 0.01) || std::abs(fxaaUpMeanB - nativeMeanA) > 0.03)
+				failTest("FXAA+upscale at pair B drifted from native brightness (" +
+						 std::to_string(fxaaUpMeanB) + " vs " + std::to_string(nativeMeanA) + ")");
+
+			// Restore pair A @ kBigW x kBigH and prior settings for step 6 / finiteProbe.
+			post.resize(kBigW, kBigH, pairA.format, pairA.colorSpace);
+			sceneFresh = true;
+			settings = savedSettings;
+		}
+
 		if (finiteProbe)
 		{
 			// The separate probe composite writes transparent black on any

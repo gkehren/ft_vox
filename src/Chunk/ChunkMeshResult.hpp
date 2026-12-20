@@ -31,6 +31,12 @@ struct SectionMeshPayload
 {
 	std::vector<Vertex> opaqueVertices;
 	std::vector<uint32_t> opaqueIndices;
+	// Sub-range partition of opaqueIndices:
+	//   [0, solidIndexCount)                               -> solid opaque block faces
+	//   [solidIndexCount, size - detailIndexCount)         -> cutout cube faces (leaves, glass)
+	//   [size - detailIndexCount, size)                    -> small detail plants (grass, flowers)
+	uint32_t solidIndexCount{0};
+	uint32_t detailIndexCount{0};
 	std::vector<Vertex> waterVertices;
 	std::vector<uint32_t> waterIndices;
 
@@ -120,6 +126,7 @@ struct MeshBuildResult
 	// Whole-chunk LOD payload (far band only, never section-remeshed).
 	std::vector<Vertex> opaqueVertices;
 	std::vector<uint32_t> opaqueIndices;
+	uint32_t lodSolidIndexCount{0};
 	std::vector<Vertex> waterVertices;
 	std::vector<uint32_t> waterIndices;
 	// Pool-maintained byte counters (valid under the pool mutex): sizes are

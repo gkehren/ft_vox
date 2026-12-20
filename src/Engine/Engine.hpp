@@ -149,6 +149,14 @@ public:
 			worldRenderer->postSettings().shadowMapSize = size;
 	}
 
+	/// Internal scene render resolution scale override in [0.5, 1.0]. Applied
+	/// deferred on the next frame (mirrors setShadowMapSize).
+	void setRenderScale(float scale)
+	{
+		if (worldRenderer)
+			worldRenderer->postSettings().renderScale = std::clamp(scale, 0.5f, 1.0f);
+	}
+
     /// Fixed daylight camera for reproducible world-generation visual review.
     /// Call after initializeNoiseGenerator. Exits after seconds (0 = interactive).
     void setInspectionView(glm::vec3 position, float yaw, float pitch, float seconds);

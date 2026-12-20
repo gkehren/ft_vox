@@ -74,14 +74,17 @@ void main()
     float sky = clamp(vSkyLight, 0.0, 1.0);
     float dayFactor = frame.skyParams.y;
     vec4 variation = materialTable.variation[layer];
-    float strata = sin(dot(rest, vec3(0.047, 0.28, 0.031)) +
-                       0.8 * sin(dot(rest.xz, vec2(0.042, -0.057))));
-    float patchField = sin(dot(rest.xz, vec2(0.12, 0.09))) *
-                       sin(dot(rest, vec3(-0.081, 0.061, 0.15)));
-    float damp = smoothstep(0.03, 0.55, patchField) * mix(0.70, 0.30, sky) * variation.z;
-    float patina = smoothstep(0.28, 0.74, patchField - 0.18 * strata) * variation.y;
-    color *= (1.0 + variation.x * (voxelTone + 0.35 * strata)) *
-             mix(vec3(1.0), vec3(0.80, 0.94, 0.73), patina) * (1.0 - 0.18 * damp);
+    float patchField = 0.0;
+    if (any(notEqual(variation.xyz, vec3(0.0))) || surface.w > 0.0) {
+        float strata = sin(dot(rest, vec3(0.047, 0.28, 0.031)) +
+                           0.8 * sin(dot(rest.xz, vec2(0.042, -0.057))));
+        patchField = sin(dot(rest.xz, vec2(0.12, 0.09))) *
+                     sin(dot(rest, vec3(-0.081, 0.061, 0.15)));
+        float damp = smoothstep(0.03, 0.55, patchField) * mix(0.70, 0.30, sky) * variation.z;
+        float patina = smoothstep(0.28, 0.74, patchField - 0.18 * strata) * variation.y;
+        color *= (1.0 + variation.x * (voxelTone + 0.35 * strata)) *
+                 mix(vec3(1.0), vec3(0.80, 0.94, 0.73), patina) * (1.0 - 0.18 * damp);
+    }
     if (surface.w > 0.0) {
         float crown = sin(dot(rest, vec3(0.39, 0.24, -0.31)) + 1.6 * patchField);
         color *= vec3(1.0) + vec3(0.19, 0.085, -0.09) * crown * surface.w;

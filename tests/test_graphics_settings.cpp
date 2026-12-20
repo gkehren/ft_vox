@@ -22,6 +22,7 @@ bool fail(const std::string &msg)
 bool sameCanonicalSettings(const PostProcessSettings &a, const PostProcessSettings &b)
 {
 	return a.qualityPreset == b.qualityPreset && a.shadowMapSize == b.shadowMapSize &&
+		   a.renderScale == b.renderScale &&
 		   a.fxaaEnabled == b.fxaaEnabled && a.bloomEnabled == b.bloomEnabled &&
 		   a.bloomThreshold == b.bloomThreshold && a.bloomIntensity == b.bloomIntensity &&
 		   a.bloomBlurIterations == b.bloomBlurIterations && a.ssaoEnabled == b.ssaoEnabled &&
@@ -49,6 +50,7 @@ bool sameCanonicalSettings(const PostProcessSettings &a, const PostProcessSettin
 void dirtyPresetFields(PostProcessSettings &pp)
 {
 	pp.shadowMapSize = 512;
+	pp.renderScale = 0.5f;
 	pp.bloomThreshold = 9.0f;
 	pp.ssaoEnabled = !pp.ssaoEnabled;
 	pp.ssaoIntensity = 9.0f;
@@ -68,6 +70,7 @@ int main()
 {
 	bool ok = true;
 	const GraphicsQualityPreset kAllPresets[] = {
+		GraphicsQualityPreset::Performance,
 		GraphicsQualityPreset::Low,
 		GraphicsQualityPreset::Medium,
 		GraphicsQualityPreset::High,
@@ -252,6 +255,7 @@ int main()
 		// state, dirty every post group.
 		PostProcessSettings pp = PostProcessSettings::presetValues(GraphicsQualityPreset::High);
 		pp.shadowMapSize = 4096;
+		pp.renderScale = 0.75f;
 		pp.ssaoDebugView = 3;
 		pp.underwater = true;
 		pp.underwaterStrength = 0.7f;
@@ -302,6 +306,8 @@ int main()
 		// Render Debug diagnostic, submersion is engine runtime state.
 		if (pp.shadowMapSize != 4096)
 			ok = fail("resetGraphicsPost must not touch shadowMapSize (Shadows category)");
+		if (pp.renderScale != 0.75f)
+			ok = fail("resetGraphicsPost must not touch renderScale (General category)");
 		if (pp.qualityPreset != GraphicsQualityPreset::High)
 			ok = fail("resetGraphicsPost must not change the qualityPreset tag");
 		if (pp.ssaoDebugView != 3)
@@ -382,8 +388,9 @@ int main()
 
 	// The panel and the shader upload share this safety range. Presets must
 	// remain unchanged at the CPU clamp, not merely fall near it.
-	for (const auto preset : {GraphicsQualityPreset::Low, GraphicsQualityPreset::Medium,
-	                          GraphicsQualityPreset::High, GraphicsQualityPreset::Cinematic})
+	for (const auto preset : {GraphicsQualityPreset::Performance, GraphicsQualityPreset::Low,
+	                          GraphicsQualityPreset::Medium, GraphicsQualityPreset::High,
+	                          GraphicsQualityPreset::Cinematic})
 	{
 		const auto settings = PostProcessSettings::presetValues(preset);
 		if (lighting::clampSsaoIntensity(settings.ssaoIntensity) != settings.ssaoIntensity)

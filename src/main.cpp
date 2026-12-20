@@ -44,7 +44,8 @@ static void printUsage(const char *argv0)
 			  << "  --no-hud                    Start with the player HUD hidden\n"
 			  << "  --front-bias <value>        Override streaming front load bias [0, "
 			  << kSafeMaxStreamFrontBias << "] (clamped)\n"
-			  << "  --quality <name|0-3>        Graphics preset: low|medium|high|cinematic\n"
+			  << "  --quality <name|0-4>        Graphics preset: performance|low|medium|high|cinematic\n"
+			  << "  --render-scale <0.5-1.0>    Internal scene resolution scale (UI stays native)\n"
 			  << "  --benchmark-warmup <secs>   Override warmup (0 disables it)\n"
 			  << "  --benchmark-map <zoom>      Open fixed-center biome map (zoom 0.1..8)\n"
 			  << "  --benchmark-map-sequential  Compare the previous one-job map path\n"
@@ -93,6 +94,7 @@ int main(int argc, char **argv)
 	int benchmarkViewSwitch = 0;
 	int benchmarkViewDistance = 0;
 	int shadowMapSizeOverride = 0;
+	std::optional<float> renderScaleOverride;
     std::optional<std::array<float, 6>> inspection;
 
 	for (int i = 1; i < argc; ++i)
@@ -341,11 +343,28 @@ int main(int argc, char **argv)
 			frontBiasOverride = val;
 			continue;
 		}
+		if (arg == "--render-scale")
+		{
+			if (i + 1 >= argc)
+			{
+				std::cerr << "Error: --render-scale requires a value in [0.5, 1.0].\n";
+				return kExitUsage;
+			}
+			char *end = nullptr;
+			const float scale = std::strtof(argv[++i], &end);
+			if (end == argv[i] || *end || !std::isfinite(scale) || scale < 0.5f || scale > 1.0f)
+			{
+				std::cerr << "Error: --render-scale must be between 0.5 and 1.0.\n";
+				return kExitUsage;
+			}
+			renderScaleOverride = scale;
+			continue;
+		}
 		if (arg == "--quality")
 		{
 			if (i + 1 >= argc)
 			{
-				std::cerr << "Error: --quality requires low|medium|high|cinematic (or 0-3).\n";
+				std::cerr << "Error: --quality requires performance|low|medium|high|cinematic (or 0-4).\n";
 				return kExitUsage;
 			}
 			const std::string value = argv[++i];
@@ -358,9 +377,11 @@ int main(int argc, char **argv)
 				preset = 2;
 			else if (value == "cinematic" || value == "3")
 				preset = 3;
+			else if (value == "performance" || value == "perf" || value == "4")
+				preset = 4;
 			if (preset < 0)
 			{
-				std::cerr << "Error: --quality accepts low|medium|high|cinematic (or 0-3).\n";
+				std::cerr << "Error: --quality accepts performance|low|medium|high|cinematic (or 0-4).\n";
 				return kExitUsage;
 			}
 			qualityPreset = static_cast<GraphicsQualityPreset>(preset);
@@ -482,6 +503,8 @@ int main(int argc, char **argv)
 			engine.setStreamFrontBias(*frontBiasOverride);
 		if (shadowMapSizeOverride > 0)
 			engine.setShadowMapSize(shadowMapSizeOverride);
+		if (renderScaleOverride)
+			engine.setRenderScale(*renderScaleOverride);
 		if (benchmarkDuration > 0.0f)
 		{
 			BenchmarkConfig &config = engine.benchmark().config();

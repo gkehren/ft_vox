@@ -66,7 +66,9 @@ float sunSpecular(vec3 n, vec3 l, vec3 v, float roughness, float f0)
     float distribution = a2 / (3.14159265 * d * d);
     float visibility = 0.5 / max(0.001, nl * sqrt(nv * nv * (1.0 - a2) + a2)
                                       + nv * sqrt(nl * nl * (1.0 - a2) + a2));
-    float fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - dot(v, h), 0.0, 1.0), 5.0);
+    float omvh = clamp(1.0 - dot(v, h), 0.0, 1.0);
+    float omvh2 = omvh * omvh;
+    float fresnel = f0 + (1.0 - f0) * (omvh2 * omvh2 * omvh);
     return nl * distribution * visibility * fresnel;
 }
 
@@ -190,17 +192,22 @@ void main()
     }
 
     vec4 variation = materialTable.variation[layer];
-    // Broad, slanted mineral bands and sparse sheltered patina. The axes
-    // and amplitudes follow material family and never depend on chunk UVs.
-    float strata = sin(dot(rest, vec3(0.047, 0.28, 0.031)) +
-                      0.8 * sin(dot(rest.xz, vec2(0.042, -0.057))));
-    float patchField = sin(dot(rest.xz, vec2(0.12, 0.09))) *
-                  sin(dot(rest, vec3(-0.081, 0.061, 0.15)));
-    float damp = smoothstep(0.03, 0.55, patchField) * mix(0.70, 0.30, sky) * variation.z;
-    float patina = smoothstep(0.28, 0.74, patchField - 0.18 * strata) * variation.y;
-    color *= (1.0 + variation.x * (voxelTone + 0.35 * strata)) *
-             mix(vec3(1.0), vec3(0.80, 0.94, 0.73), patina) * (1.0 - 0.18 * damp);
-    roughness = mix(roughness, roughness * 0.70, damp);
+    float damp = 0.0;
+    float patina = 0.0;
+    float patchField = 0.0;
+    if (any(notEqual(variation.xyz, vec3(0.0))) || surface.w > 0.0) {
+        // Broad, slanted mineral bands and sparse sheltered patina. The axes
+        // and amplitudes follow material family and never depend on chunk UVs.
+        float strata = sin(dot(rest, vec3(0.047, 0.28, 0.031)) +
+                          0.8 * sin(dot(rest.xz, vec2(0.042, -0.057))));
+        patchField = sin(dot(rest.xz, vec2(0.12, 0.09))) *
+                     sin(dot(rest, vec3(-0.081, 0.061, 0.15)));
+        damp = smoothstep(0.03, 0.55, patchField) * mix(0.70, 0.30, sky) * variation.z;
+        patina = smoothstep(0.28, 0.74, patchField - 0.18 * strata) * variation.y;
+        color *= (1.0 + variation.x * (voxelTone + 0.35 * strata)) *
+                 mix(vec3(1.0), vec3(0.80, 0.94, 0.73), patina) * (1.0 - 0.18 * damp);
+        roughness = mix(roughness, roughness * 0.70, damp);
+    }
     roughness = mix(max(roughness, 0.45), roughness, resolved);
 
     if (surface.w > 0.0) {
@@ -216,7 +223,8 @@ void main()
     vec3 direct = directDiffuse(light);
     if (surface.w > 0.0) {
         float tissue = smoothstep(0.025, 0.48, dot(texColor.rgb, kRec709Luma));
-        float scatter = pow(max(dot(-V, light.direction), 0.0), 3.0);
+        float vl = max(dot(-V, light.direction), 0.0);
+        float scatter = vl * vl * vl;
         float back = 0.5 - 0.5 * dot(norm, light.direction);
         float transmission = surface.w * (0.32 + tissue) * (0.18 + 1.18 * scatter);
         direct += vec3(1.34, 1.05, 0.53) * transmission * back * light.visibility *
@@ -250,7 +258,8 @@ void main()
     if (roughness < 0.5 && surface.z > 0.0 && sky > 0.0) {
         vec3 reflected = reflect(-V, shadingNormal);
         float grazing = 1.0 - clamp(dot(shadingNormal, V), 0.0, 1.0);
-        float fresnel = surface.z + (1.0 - surface.z) * pow(grazing, 5.0);
+        float g2 = grazing * grazing;
+        float fresnel = surface.z + (1.0 - surface.z) * (g2 * g2 * grazing);
         float skyWeight = smoothstep(-0.05, 0.35, reflected.y) * sky * sky;
         vec3 radiance = environmentRadiance(vFragPos, reflected);
         other += radiance * fresnel * skyWeight * (1.0 - roughness) *

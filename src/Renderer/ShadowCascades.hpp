@@ -124,22 +124,26 @@ inline constexpr uint32_t kShadowMapSize = 1024;
 /// Practical cascade split distances in view space (near → far).
 /// cascadeSplits[i] is the far bound of cascade i; cascade 0 starts at nearPlane.
 inline std::array<float, kCascadeCount> computeCascadeSplits(float nearPlane, float farPlane,
-															 float lambda = kCascadeLambda)
+															 float lambda = kCascadeLambda,
+															 int activeCount = kCascadeCount)
 {
 	std::array<float, kCascadeCount> splits{};
+	const int count = std::clamp(activeCount, 1, kCascadeCount);
 	const float n = std::max(nearPlane, 0.01f);
 	const float f = std::max(farPlane, n + 1.0f);
 	const float ratio = f / n;
-	for (int i = 0; i < kCascadeCount; ++i)
+	for (int i = 0; i < count; ++i)
 	{
-		const float p = static_cast<float>(i + 1) / static_cast<float>(kCascadeCount);
+		const float p = static_cast<float>(i + 1) / static_cast<float>(count);
 		const float logSplit = n * std::pow(ratio, p);
 		const float uniSplit = n + (f - n) * p;
 		splits[i] = lambda * logSplit + (1.0f - lambda) * uniSplit;
 	}
-	for (int i = 1; i < kCascadeCount; ++i)
+	for (int i = 1; i < count; ++i)
 		splits[i] = std::max(splits[i], splits[i - 1] + 1.0f);
-	splits[kCascadeCount - 1] = f;
+	splits[count - 1] = f;
+	for (int i = count; i < kCascadeCount; ++i)
+		splits[i] = f;
 	return splits;
 }
 
@@ -355,15 +359,17 @@ inline void buildCascadeUBO(const glm::vec3 &camPos, const glm::vec3 &front, con
 							uint32_t shadowMapResolution = kShadowMapSize,
 							std::array<float, kCascadeCount> *outDepthSpans = nullptr,
 							std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr,
-							std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr)
+							std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr,
+							int activeCount = kCascadeCount)
 {
-	const auto splits = computeCascadeSplits(nearPlane, farPlane);
+	const int count = std::clamp(activeCount, 1, kCascadeCount);
+	const auto splits = computeCascadeSplits(nearPlane, farPlane, kCascadeLambda, count);
 	const float fovY = glm::radians(fovYDegrees);
 	const glm::vec3 f = glm::normalize(front);
 	const glm::vec3 r = glm::normalize(right);
 	const glm::vec3 u = glm::normalize(up);
 	float prev = nearPlane;
-	for (int i = 0; i < kCascadeCount; ++i)
+	for (int i = 0; i < count; ++i)
 	{
 		std::optional<glm::vec3> *cascadeOrigin =
 			persistentOrigins ? &(*persistentOrigins)[static_cast<size_t>(i)] : nullptr;
@@ -381,7 +387,17 @@ inline void buildCascadeUBO(const glm::vec3 &camPos, const glm::vec3 &front, con
 		const float start = i == 0 ? nearPlane : splits[i - 1];
 		prev = splits[i] - kCascadeBlendFraction * (splits[i] - start);
 	}
-	outSplits = glm::vec4(splits[0], splits[1], splits[2], static_cast<float>(kCascadeCount));
+	for (int i = count; i < kCascadeCount; ++i)
+	{
+		outMatrices[i] = outMatrices[count - 1];
+		if (outHalfExtents)
+			(*outHalfExtents)[i] = (*outHalfExtents)[count - 1];
+		if (outDepthSpans)
+			(*outDepthSpans)[i] = (*outDepthSpans)[count - 1];
+		if (outGridOffsets)
+			(*outGridOffsets)[i] = (*outGridOffsets)[count - 1];
+	}
+	outSplits = glm::vec4(splits[0], splits[1], splits[2], static_cast<float>(count));
 }
 
 /// Convenience: build camera basis from position + front + worldUp (same as typical free-look).
@@ -393,7 +409,8 @@ inline void buildCascadeUBOFromFront(const glm::vec3 &camPos, const glm::vec3 &f
 									 uint32_t shadowMapResolution = kShadowMapSize,
 									 std::array<float, kCascadeCount> *outDepthSpans = nullptr,
 									 std::array<glm::ivec2, kCascadeCount> *outGridOffsets = nullptr,
-									 std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr)
+									 std::array<std::optional<glm::vec3>, kCascadeCount> *persistentOrigins = nullptr,
+									 int activeCount = kCascadeCount)
 {
 	const glm::vec3 f = glm::normalize(front);
 	glm::vec3 r = glm::cross(f, glm::normalize(worldUp));
@@ -403,7 +420,7 @@ inline void buildCascadeUBOFromFront(const glm::vec3 &camPos, const glm::vec3 &f
 	const glm::vec3 u = glm::normalize(glm::cross(r, f));
 	buildCascadeUBO(camPos, f, r, u, lightDir, nearPlane, farPlane, aspect, fovYDegrees,
 					outMatrices, outSplits, outHalfExtents, shadowMapResolution, outDepthSpans,
-					outGridOffsets, persistentOrigins);
+					outGridOffsets, persistentOrigins, activeCount);
 }
 
 /// Legacy overload kept for older call sites / tests — builds a default forward camera.

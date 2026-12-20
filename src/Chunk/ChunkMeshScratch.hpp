@@ -41,6 +41,11 @@ struct MeshWorkspace
   std::vector<uint8_t> openGrid;
   // 0 = closed (opaque block), 1 = open air, 2 = open transparent block.
   // Filled only when the section actually holds water.
+  // Scratch indices for alpha-cutout cube faces (leaves, glass, etc.),
+  // appended after solid indices in each section/LOD index buffer so
+  // OpaquePass and ShadowPass can render solid geometry with early-Z/depth-only
+  // pipelines before alpha-tested geometry.
+  std::vector<uint32_t> cutoutIndices;
 
   MeshWorkspace()
   {
@@ -52,6 +57,7 @@ struct MeshWorkspace
     blockQ.reserve(4096);
     waterGrid.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
     openGrid.reserve(CHUNK_HEIGHT * CHUNK_SIZE);
+    cutoutIndices.reserve(4096);
   }
 };
 

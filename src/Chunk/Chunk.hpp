@@ -275,6 +275,12 @@ public:
 		// Y-band index for camera and shadow culling. The section count denotes a
 		// full-height LOD range. Water draws do not use this field.
 		uint32_t opaqueSection{kChunkSectionCount};
+		// Sub-range partition of [cmd.firstIndex, cmd.firstIndex + cmd.indexCount):
+		//   [0, solidIndexCount)                       -> solid opaque faces
+		//   [solidIndexCount, indexCount-detailCount)  -> cutout cube faces (leaves/glass)
+		//   [indexCount-detailCount, indexCount)       -> small detail plants
+		uint32_t solidIndexCount{0};
+		uint32_t detailIndexCount{0};
 	};
 	/// Appends one IndirectDraw per live opaque section (or the single LOD
 	/// range). Returns the number appended. Stale-until-replaced (issue
@@ -389,6 +395,8 @@ public:
 		uint32_t indexSlotBytes{0};
 		uint32_t indexUsedBytes{0};
 		uint32_t indexCount{0}; // live indices (0 = empty section)
+		uint32_t solidIndexCount{0};
+		uint32_t detailIndexCount{0};
 
 		bool empty() const
 		{
@@ -607,6 +615,7 @@ private:
 	// the same shared arenas as the sectioned meshes.
 	MeshArena::Range m_lodOpaqueVertices{};
 	MeshArena::Range m_lodOpaqueIndices{};
+	uint32_t m_lodSolidIndexCount{0};
 	MeshArena::Range m_lodWaterVertices{};
 	MeshArena::Range m_lodWaterIndices{};
 

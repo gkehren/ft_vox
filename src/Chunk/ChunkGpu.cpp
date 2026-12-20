@@ -128,6 +128,8 @@ void Chunk::rebuildIndirectDrawCache()
       d.indexPage = m_lodOpaqueIndices.page;
       d.chunkOrigin = glm::ivec3(getPosition());
       d.opaqueSection = kChunkSectionCount;
+      d.solidIndexCount = std::min(m_lodSolidIndexCount, d.cmd.indexCount);
+      d.detailIndexCount = 0;
       m_cachedOpaqueDrawCount = 1;
     }
 
@@ -167,6 +169,8 @@ void Chunk::rebuildIndirectDrawCache()
       d.vertexPage = slot.vertexPage;
       d.indexPage = slot.indexPage;
       d.chunkOrigin = glm::ivec3(getPosition());
+      d.solidIndexCount = std::min(slot.solidIndexCount, slot.indexCount);
+      d.detailIndexCount = std::min(slot.detailIndexCount, slot.indexCount - d.solidIndexCount);
     }
   }
 
@@ -186,6 +190,8 @@ void Chunk::rebuildIndirectDrawCache()
       d.vertexPage = slot.vertexPage;
       d.indexPage = slot.indexPage;
       d.chunkOrigin = glm::ivec3(getPosition());
+      d.solidIndexCount = std::min(slot.solidIndexCount, slot.indexCount);
+      d.detailIndexCount = std::min(slot.detailIndexCount, slot.indexCount - d.solidIndexCount);
     }
   }
 }
@@ -362,6 +368,12 @@ bool Chunk::prepareSectionReplacement(MeshBuildResult &result, MeshArenas &arena
           ns.indexSlotBytes = p.newI.bytes;
           ns.indexUsedBytes = p.indexBytes;
           ns.indexCount = p.indexBytes / sizeof(uint32_t);
+          if (pi == 0)
+          {
+            ns.solidIndexCount = std::min(result.sections[static_cast<size_t>(s)].solidIndexCount, ns.indexCount);
+            ns.detailIndexCount = std::min(result.sections[static_cast<size_t>(s)].detailIndexCount,
+                                           ns.indexCount - ns.solidIndexCount);
+          }
         }
       }
     }
@@ -715,10 +727,12 @@ void Chunk::uploadToGPU(VmaAllocator allocator, ImmediateCommands &imm, MeshAren
                    result->opaqueIndices.data(), m_lodOpaqueIndices.bytes,
                    m_lodOpaqueIndices.offset);
       opaqueIndexCount = static_cast<uint32_t>(result->opaqueIndices.size());
+      m_lodSolidIndexCount = std::min(result->lodSolidIndexCount, opaqueIndexCount);
     }
     else
     {
       opaqueIndexCount = 0;
+      m_lodSolidIndexCount = 0;
     }
     if (needWater)
     {
@@ -901,6 +915,9 @@ void Chunk::publishLodReplacement(MeshArenas &arenas, GpuReplacement &replacemen
   opaqueIndexCount = replacement.needOpaque
                          ? static_cast<uint32_t>(result.opaqueIndices.size())
                          : 0;
+  m_lodSolidIndexCount = replacement.needOpaque
+                             ? std::min(result.lodSolidIndexCount, opaqueIndexCount)
+                             : 0;
   waterIndexCount = replacement.needWater
                         ? static_cast<uint32_t>(result.waterIndices.size())
                         : 0;

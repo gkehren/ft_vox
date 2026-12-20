@@ -64,16 +64,14 @@ vec3 underwaterViewPos(vec2 uv, float depth)
 // Joint bilateral upsample of the half-res indirect diffuse + vertex visibility
 // payload, matching ssaoUpsample.frag.glsl's exact depth-aware shape plus the
 // fp16 sign-bit surface-tag gate (+vis = diffuse, -vis = lava, 0 = sky/empty).
-vec4 sampleIndirectDiffuse(vec2 uv, float surfaceTag, ivec2 fragPixel)
+vec4 sampleIndirectDiffuse(vec2 uv, float surfaceTag, float zc, float distC)
 {
-    ivec2 fullSize = textureSize(sceneDepthBuffer, 0);
-    ivec2 halfSizeI = textureSize(diffuseBuffer, 0);
-
-    float zc = texelFetch(sceneDepthBuffer, fragPixel, 0).r;
     if (isSkyDepth(zc))
         return vec4(0.0, 0.0, 0.0, 1.0);
-    float distC = viewDepth(zc, frame.projection);
+    ivec2 fullSize = textureSize(sceneDepthBuffer, 0);
+    ivec2 halfSizeI = textureSize(diffuseBuffer, 0);
     float depthSigma = clamp(0.02 * abs(distC), 0.025, 0.15);
+    float invSigma = 1.0 / depthSigma;
 
     vec2 halfSize = vec2(halfSizeI);
     vec2 pHalf = uv * halfSize - 0.5;
@@ -98,7 +96,7 @@ vec4 sampleIndirectDiffuse(vec2 uv, float surfaceTag, ivec2 fragPixel)
             if (depthDiff >= 3.0 * depthSigma)
                 continue;
             vec2 w2 = mix(vec2(1.0) - f, f, vec2(float(dx), float(dy)));
-            float w = w2.x * w2.y * exp(-depthDiff / depthSigma);
+            float w = w2.x * w2.y * exp(-depthDiff * invSigma);
             acc += w * vec4(dTap.rgb, abs(dTap.a));
             wAcc += w;
         }
@@ -175,9 +173,23 @@ void main()
     // into the full-res ldrColor target and fxaa.frag.glsl (FXAA 3.11) renders
     // the swapchain from it; with AA off this pass targets the swapchain
     // directly. The C++ side picks the pipeline/target and sets p4.z.
-    vec4 surface = texelFetch(hdrBuffer, ivec2(gl_FragCoord.xy), 0);
+    ivec2 fragPixel = ivec2(gl_FragCoord.xy);
+    vec4 surface = texelFetch(hdrBuffer, fragPixel, 0);
     vec3 hdrColor = surface.rgb;
     float surfaceTag = floor(surface.a);
+    bool isOpaqueSurface = (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava);
+
+    // Fetch center depth once and reuse across indirect-diffuse upsample,
+    // aerial perspective fog, and above-cloud volume clipping.
+    float rawDepth = 1.0;
+    float linearDepth = 0.0;
+    bool depthLoaded = false;
+    if (isOpaqueSurface && (ssaoEnabled || !underwater))
+    {
+        rawDepth = texelFetch(sceneDepthBuffer, fragPixel, 0).r;
+        linearDepth = viewDepth(rawDepth, frame.projection);
+        depthLoaded = true;
+    }
 
     if (ssaoEnabled)
     {
@@ -188,9 +200,9 @@ void main()
         // Safety-only clamp — the horizon-based estimator no longer needs a
         // high global floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
         ao = max(ao, 0.10);
-        if ((surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava) && ao < 0.999)
+        if (isOpaqueSurface && ao < 0.999)
         {
-            vec4 diffuse = sampleIndirectDiffuse(vUV, surfaceTag, ivec2(gl_FragCoord.xy));
+            vec4 diffuse = sampleIndirectDiffuse(vUV, surfaceTag, rawDepth, linearDepth);
             // The strongest visibility constraint wins on diffuse irradiance.
             // Applying both masks multiplicatively would double-darken it.
             float remaining = min(1.0, ao / max(diffuse.a, 0.001));
@@ -201,10 +213,9 @@ void main()
     // Water already composed its column and air. Only tagged opaque
     // surfaces receive camera air here, after diffuse-only occlusion.
     float haze = 0.0;
-    if (!underwater && (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava))
+    if (!underwater && isOpaqueSurface)
     {
-        float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
-        vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * underwaterViewPos(vUV, raw);
+        vec3 position = frame.viewPos.xyz + transpose(mat3(frame.view)) * viewPosAt(vUV, linearDepth, frame.projection);
         AtmosphereFog fog = evaluateAtmosphereFog(position, unpackSurfaceFactor(surface.a));
 #ifdef FT_VOX_POST_FINITE_PROBE
         injectProbe(fog.amount, 1);
@@ -235,10 +246,10 @@ void main()
     // underwater transport and the parallel overview keep their old path.
     if (!underwater && frame.viewPos.y >= cloudLayerBottom && !orthographic(frame.projection))
     {
-        float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
+        float raw = depthLoaded ? rawDepth : texelFetch(sceneDepthBuffer, fragPixel, 0).r;
         if (!isSkyDepth(raw))
         {
-            vec3 viewHit = underwaterViewPos(vUV, raw);
+            vec3 viewHit = depthLoaded ? viewPosAt(vUV, linearDepth, frame.projection) : underwaterViewPos(vUV, raw);
             vec3 offset = transpose(mat3(frame.view)) * viewHit;
             // Do not enter the walker if a foreground peak stopped the ray
             // above the slab. The volume handles rays starting within it.

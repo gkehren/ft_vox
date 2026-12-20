@@ -88,6 +88,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   // Arena ranges travel with the chunk that describes them (issue #109).
   m_lodOpaqueVertices = other.m_lodOpaqueVertices;
   m_lodOpaqueIndices = other.m_lodOpaqueIndices;
+  m_lodSolidIndexCount = other.m_lodSolidIndexCount;
   m_lodWaterVertices = other.m_lodWaterVertices;
   m_lodWaterIndices = other.m_lodWaterIndices;
   m_cachedOpaqueDrawCount = other.m_cachedOpaqueDrawCount;
@@ -116,6 +117,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   other.m_allocator = VK_NULL_HANDLE;
   other.m_lodOpaqueVertices = {};
   other.m_lodOpaqueIndices = {};
+  other.m_lodSolidIndexCount = 0;
   other.m_lodWaterVertices = {};
   other.m_lodWaterIndices = {};
   other.m_cachedOpaqueDrawCount = 0;

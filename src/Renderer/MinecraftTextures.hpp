@@ -159,6 +159,13 @@ inline bool blockLayerIsTransparent(TextureType t)
 	return kBlockLayers[static_cast<std::size_t>(i)].transparent;
 }
 
+/// True for any block whose texture may discard fragments in the default pack
+/// (transparent blocks plus cactus, whose 16x16 texture carries a 1-px alpha border).
+inline bool blockUsesAlphaCutout(TextureType t)
+{
+	return blockLayerIsTransparent(t) || t == CACTUS || t == CACTUS_TOP;
+}
+
 inline const char *blockLayerFile(TextureType t)
 {
 	const int i = static_cast<int>(t);

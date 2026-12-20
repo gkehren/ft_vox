@@ -49,7 +49,9 @@ public:
 				const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true);
+				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true,
+				bool solidOpaqueFastPath = false, bool skipDetailCasters = false,
+				int activeCascadeCount = kCascadeCount);
 
 	// Indirect commands demanded by the last record, summed over cascades
 	// (pre-truncation); WorldRenderer aggregates for the benchmark's peak.
@@ -71,6 +73,7 @@ private:
 	bool m_reuseNeutralOverview{false};
 	bool m_neutralOverviewReady{false};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
+	VkPipeline m_solidPipeline{VK_NULL_HANDLE};
 	VkPipelineLayout m_layout{VK_NULL_HANDLE};
 
 	void createIndirectBuffers();
@@ -78,7 +81,8 @@ private:
 	// One indirect storage slot per cascade per frame in flight.
 	std::array<std::array<IndirectBatch, kCascadeCount>, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 
-	std::vector<Chunk::IndirectDraw> m_scratch{};
+	std::vector<Chunk::IndirectDraw> m_solidScratch{};
+	std::vector<Chunk::IndirectDraw> m_cutoutScratch{};
 	uint32_t m_lastCommands{0};
-	bool m_cullFarReceivers{false};
+	bool m_cullFarReceivers{true};
 };

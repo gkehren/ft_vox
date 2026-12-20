@@ -52,11 +52,14 @@ void MeshBuildResult::beginBuild(Chunk *chunkOwner, const sim::ChunkIdentity &ch
 	{
 		s.opaqueVertices.clear();
 		s.opaqueIndices.clear();
+		s.solidIndexCount = 0;
+		s.detailIndexCount = 0;
 		s.waterVertices.clear();
 		s.waterIndices.clear();
 	}
 	opaqueVertices.clear();
 	opaqueIndices.clear();
+	lodSolidIndexCount = 0;
 	waterVertices.clear();
 	waterIndices.clear();
 	if (lightStorage && lightPool)
@@ -97,11 +100,14 @@ void MeshBuildResult::detach()
 	{
 		s.opaqueVertices.clear();
 		s.opaqueIndices.clear();
+		s.solidIndexCount = 0;
+		s.detailIndexCount = 0;
 		s.waterVertices.clear();
 		s.waterIndices.clear();
 	}
 	opaqueVertices.clear();
 	opaqueIndices.clear();
+	lodSolidIndexCount = 0;
 	waterVertices.clear();
 	waterIndices.clear();
 }
