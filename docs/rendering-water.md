@@ -20,17 +20,17 @@ The shared medium uses the surface region above water and the eye region below. 
 
 ## Reflection decisions
 
-*SSR march step/range values (14 over 40 blocks, 26 over 64) are owned by the
-master preset table in
-[rendering-v2.md](rendering-v2.md#what-the-timestamps-cover); this table owns
-the water-domain reflection and caustics behavior per tier.*
+*Water SSR march step/range values per tier are owned by the master preset
+table in [rendering-v2.md](rendering-v2.md#what-the-timestamps-cover); this
+table owns the qualitative reflection and caustics behavior per tier (rough
+tap counts are water-domain detail, not preset work limits).*
 
 | Tier | Reflection | Caustics |
 |---|---|---|
-| Low | Shared sky and projected clouds | Off |
-| Medium | Same fallback, directional shadows | Submerged floor |
-| High | 14 coarse samples over 40 blocks, two rough taps | Both sides |
-| Cinematic | 26 over 64 blocks, four rough taps | Both sides with finer ridges |
+| Low | Shared sky and projected clouds (no SSR march) | Off |
+| Medium | Same fallback, directional shadows (no SSR march) | Submerged floor |
+| High | SSR march enabled, two rough taps | Both sides |
+| Cinematic | SSR march enabled, four rough taps | Both sides with finer ridges |
 
 Project the ray once, compare homogeneous depth against current opaque depth, then bisect the first crossing five times. Reject bad crossings immediately. Every bilinear tap checks all four depths for sky, foreground and discontinuities. Reflections also reject points below the water plane. Edge distance, hit thickness, range, horizon angle and missing rough taps reduce confidence. Refraction retains four attempts with exact-texel fallback. The smooth cloud projection is shared with the sky model. Missing offscreen or occluded detail and thin objects skipped between coarse probes remain screen-space limitations.
 
