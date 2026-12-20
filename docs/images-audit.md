@@ -117,6 +117,25 @@ gpu_frame_ms).
 If the maintainer wants nominal links for these manifests, that is a link
 addition in the gallery docs — not a deletion.
 
+### Outcome (2026-12-20)
+
+The maintainer decided every open item; **no file was deleted**. The cleanup
+plan's Phases 1-3 (scenes/, sheets/, v11 PNGs) were all declined — the
+galleries stay published, consistent with the recorded keep decision at
+`worldgen-v4-final.md:1341` and the 31/31 `PENDING_APPROVAL` state of
+`scenes.csv`. The two decision items were resolved by adding links:
+
+- **§2.1 resolved**: `gallery-comparison.png` is now linked from
+  `rendering-materials.md` (Capture review paragraph and the "matched gallery
+  comparison" prose in the Visible benefit row). The image shows matched
+  Phase C vs Material V2 close-ups (day and oblique sun), confirming it as
+  the prose's referent.
+- **§2.2 resolved**: the `baseline_views_manifest.json` link was restored in
+  `worldgen-v4-final.md` §6.1 (gallery table, next to the baseline sheet).
+
+Statistics in this report are unchanged: no file was added, moved or deleted
+under `docs/images/`.
+
 ## 3. Gallery-level-only files (210 files)
 
 These files are not linked individually, but their gallery is. The audit
