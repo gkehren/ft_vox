@@ -1092,7 +1092,7 @@ def update_document(reports: list[PassReport], path: Path = DOC_PATH,
     The document is validated first: a missing, duplicated, inverted or
     overlapping marker raises before anything is written.
     """
-    raw = path.read_text(encoding="utf-8")
+    raw = path.read_bytes().decode("utf-8")
     newline = "\r\n" if "\r\n" in raw else "\n"
     text = raw.replace("\r\n", "\n")
     ranges = marker_ranges(text)
@@ -1100,7 +1100,7 @@ def update_document(reports: list[PassReport], path: Path = DOC_PATH,
     for name in sorted(ranges, key=lambda item: ranges[item][0], reverse=True):
         start, stop = ranges[name]
         text = text[:start] + "\n" + blocks[name].strip("\n") + "\n" + text[stop:]
-    path.write_text(text.replace("\n", newline), encoding="utf-8", newline="")
+    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
     return sorted(blocks)
 
 

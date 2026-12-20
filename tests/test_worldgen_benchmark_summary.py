@@ -416,6 +416,17 @@ class DocumentTests(unittest.TestCase):
             self.assertIn("geometry", updated)
             self.assertEqual(bs.verify_document(self.reports, target), [])
 
+    def test_update_document_preserves_crlf_line_endings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.md"
+            text = self.doc.read_text(encoding="utf-8").replace("\n", "\r\n")
+            target.write_bytes(text.encode("utf-8"))
+            bs.update_document(self.reports, target)
+            raw = target.read_bytes()
+            self.assertGreater(raw.count(b"\r\n"), 0)
+            self.assertEqual(raw.count(b"\r\n"), raw.count(b"\n"))
+            self.assertEqual(bs.verify_document(self.reports, target), [])
+
 
 class CliTests(unittest.TestCase):
     def _run(self, argv: list[str]) -> tuple[int, str, str]:
