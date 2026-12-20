@@ -241,6 +241,13 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 
 	for (int c = 0; c < kCascadeCount; ++c)
 	{
+		// Skip inactive cascades completely when directional shadows are active
+		// (e.g. Performance mode uses 2 cascades and csm.inc.glsl clamps reads
+		// to frame.cascadeSplits.w) — avoids wasted depth clears and stores.
+		// Overview (!directionalShadows) still clears all layers to neutral 1.0.
+		if (directionalShadows && c >= clampedCascades)
+			continue;
+
 		VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 		depthAtt.imageView = m_shadowLayerViews[static_cast<size_t>(c)];
 		depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -263,7 +270,7 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		ShadowPC pc{};
 		pc.lightSpace = cascades[static_cast<size_t>(c)];
 		pc.time = time;
-		if (!directionalShadows || c >= clampedCascades)
+		if (!directionalShadows)
 		{
 			const auto mobPass = static_cast<GpuPass>(uint32_t(GpuPass::MobShadow0) + c);
 			if (gpu) gpu->beginPass(cmd, mobPass);

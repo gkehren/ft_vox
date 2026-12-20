@@ -939,10 +939,14 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   0.f, // former in-composite FXAA flag (issue #143) — AA has its own pass
 					   godRaysProduced ? 1.f : 0.f,
 					   settings.postSaturation);
+	// Gate composite's indirect-diffuse SSAO subtraction on indirectDrawn:
+	// when Pass 1 was skipped (e.g. material/shadow/atmosphere debug views
+	// while ssaoEnabled stays true), m_indirectDiffuse holds stale data from
+	// an earlier frame. SSAO debug views (pc.p4.w) exit before this branch.
 	cpc.p2 = glm::vec4(1.f / static_cast<float>(sceneExt.width),
 					   1.f / static_cast<float>(sceneExt.height),
 					   settings.postContrast,
-					   settings.ssaoEnabled ? 1.f : 0.f);
+					   (settings.ssaoEnabled && indirectDrawn) ? 1.f : 0.f);
 	cpc.p3 = glm::vec4(lighting::clampSsaoIntensity(settings.ssaoIntensity),
 					   settings.underwater ? 1.f : 0.f,
 					   settings.underwaterStrength,

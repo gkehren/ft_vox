@@ -232,8 +232,11 @@ autoexposure::ExposureGpuState VisualHarness::exposureMeterProbe(
 // renderFrame has already synchronized and invalidated this mapped readback.
 glm::vec3 VisualHarness::centerHdr() const
 {
+	const VkExtent2D scene = m_renderer.sceneExtent();
+	const uint32_t w = scene.width ? scene.width : m_extent.width;
+	const uint32_t h = scene.height ? scene.height : m_extent.height;
 	const auto *rgb = static_cast<const uint16_t *>(m_hdrReadback.info.pMappedData)
-					+ 4 * (size_t(m_extent.height / 2) * m_extent.width + m_extent.width / 2);
+					+ 4 * (size_t(h / 2) * w + w / 2);
 	return {glm::unpackHalf1x16(rgb[0]), glm::unpackHalf1x16(rgb[1]), glm::unpackHalf1x16(rgb[2])};
 }
 
@@ -489,13 +492,16 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 							   &region);
 		// HDR readback for the pre-tonemap NaN/Inf scan: recordPost leaves
 		// the HDR target SHADER_READ_ONLY_OPTIMAL (PostStack composite).
+		// Use the actual scene HDR extent (which may be < m_extent when renderScale < 1).
+		const uint32_t hdrW = m_renderer.hdrColor().width;
+		const uint32_t hdrH = m_renderer.hdrColor().height;
 		vkbar::cmdTransitionColor(cmd, m_renderer.hdrColor().image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 								  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
 								  VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 								  VK_PIPELINE_STAGE_TRANSFER_BIT);
 		VkBufferImageCopy hdrRegion{};
 		hdrRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-		hdrRegion.imageExtent = {m_extent.width, m_extent.height, 1};
+		hdrRegion.imageExtent = {hdrW, hdrH, 1};
 		vkCmdCopyImageToBuffer(cmd, m_renderer.hdrColor().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 							   m_hdrReadback.buffer, 1, &hdrRegion);
 		vkbar::cmdTransitionColor(cmd, m_renderer.hdrColor().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -523,7 +529,9 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 				++bad;
 		return bad;
 	};
-	m_lastNonFinite = scanNonFinite(m_hdrReadback, size_t(m_extent.width) * m_extent.height * 4);
+	const uint32_t hdrW = m_renderer.hdrColor().width;
+	const uint32_t hdrH = m_renderer.hdrColor().height;
+	m_lastNonFinite = scanNonFinite(m_hdrReadback, size_t(hdrW) * hdrH * 4);
 	vmaInvalidateAllocation(m_context.getAllocator(), m_readback.allocation, 0, VK_WHOLE_SIZE);
 	auto *data = static_cast<uint8_t *>(m_readback.info.pMappedData);
 

@@ -212,35 +212,18 @@ touch only `water.frag` and `composite.frag` with depfiles enabled. Test a
 touch of the generated block's input `src/Renderer/FrameUBO.hpp` as well.
 Repeat with each available compiler and a clean build for byte parity.
 
-## Fixed PCF receiver experiment (#410)
+## Fixed PCF receiver experiment (#410 — promoted to default)
 
-Set `-DFT_VOX_FIXED_PCF_EXPERIMENT=ON` in a separate Release build tree.
-This emits straight-line 4- and 8-tap paths with the existing distributed
-prefixes, and a 12-tap path with the original order; custom counts still
-use the original loop. Samplers, biases, stencil/depth behavior and cascade
-splits are unchanged. OFF is the default.
+The straight-line 4-, 8-, and 12-tap receiver PCF paths in `csm.inc.glsl`
+(plus the 1-tap hardware PCF path for Performance) are now the default
+implementation; the former `FT_VOX_FIXED_PCF_EXPERIMENT` CMake toggle has been
+removed. Custom tap counts still fall back to the generic loop. Samplers,
+biases, stencil/depth behavior and cascade splits remain unchanged.
 
-Alternate control/candidate with the same seed, pack, and driver for Low,
-Medium, and High. Compare Opaque, Water and GPU Frame p50/p95/p99, and
-inspect both compiled shader size and driver register pressure. Include
-low-sun and moving cascade-boundary views, and compare strict images on the
-reference GPU before promoting a variant. This is separate from changing
-the number of taps or optimizing the caster draw list.
+## Bilateral SSAO gather experiment (#407 — promoted to default)
 
-## Bilateral SSAO gather experiment (#407)
-
-Configure a separate Release tree with `-DFT_VOX_SSAO_GATHER_EXPERIMENT=ON`.
-Only the AO inputs of the full-resolution upsampler change: one gather
-replaces four texel fetches. The representative depths are two full-size
-texels apart, so cannot be read with the same gather. Depth acceptance,
-weighting, fallback, and AO/normal production are unchanged. OFF is the
-default.
-
-For A/B, use the same executable with the matched default vs. candidate
-`ssaoUpsample.frag.spv`, or build both trees. Run
-`ft_vox_visual_tests --strict --scene screen_space` for the even/odd extent
-and plane/crease probes, then take matched High/Cinematic captures at 1080p
-and ultrawide. Compare `SSAO` and `GPU Frame`. The current capture schema
-combines horizon and upsample under `SSAO`; capture the upsample draw
-separately in a GPU profiler before attributing the result to this change.
-This experiment does not yet test a scalar view-depth reconstruction.
+The single `textureGather` AO lookup in `ssaoUpsample.frag.glsl` (together with
+scalar `viewZFromInvProj` depth reconstruction) is now the default
+implementation; the former `FT_VOX_SSAO_GATHER_EXPERIMENT` CMake toggle has
+been removed. Depth acceptance, weighting, fallback, and AO/normal production
+remain unchanged.

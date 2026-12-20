@@ -167,8 +167,12 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 						-static_cast<float>(extent.height), 0.f, 1.f};
 	VkRect2D scissor{{0, 0}, extent};
 
-	// Coarse near-to-far chunk bucketing lets Early-Z reject distant terrain
-	// and vegetation behind foreground trees/hills with O(N) CPU cost.
+	// Coarse near-to-far chunk bucketing (32 buckets, 16 m wide, preserving
+	// residency order inside each bucket) lets Early-Z / HSR reject distant
+	// terrain and vegetation behind foreground trees/hills with O(N) CPU cost.
+	// Pass 1 (indirect diffuse) and Pass 2 (HDR opaque) consume this exact
+	// same command list, so coplanar depth-test winners stay consistent across
+	// both passes.
 	for (auto &bucket : m_opaqueBuckets)
 		bucket.clear();
 	const float camOffsetX = frame.viewPos.x - CHUNK_SIZE * 0.5f;
@@ -362,8 +366,10 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	};
 
 	// Pass 1: half-res indirect-diffuse + vertex-visibility ROP pass (issue #385).
-	// Skipped completely (no clear, no store, no render pass) when SSAO/composite
-	// does not consume the attachment.
+	// Uses the same near-to-far bucketed command list as Pass 2 (residency order
+	// preserved within each 16 m bucket) so ROP ordering stays deterministic and
+	// identical between Pass 1 and Pass 2. Skipped completely (no clear, no
+	// store, no render pass) when SSAO/composite does not consume it.
 	if (drawIndirect)
 	{
 		const VkExtent2D halfExtent{indirect.width, indirect.height};

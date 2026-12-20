@@ -6174,6 +6174,239 @@ void checkScreenSpace(VisualHarness &h, const fs::path &out)
 		throw std::runtime_error("zero bloom sampled stale extraction");
 }
 
+/// GPU coverage for internal render scaling (CAS upscale.frag + combined
+/// FXAA+upscale), the Performance quality preset (512² 2-cascade 1-tap PCF
+/// shadows + >64 m small-detail culling), and stale indirect-diffuse gating
+/// when Pass 1 is skipped during diagnostic debug views.
+void checkRenderScaleAndPerformance(VisualHarness &h)
+{
+	struct ResetGuard
+	{
+		VisualHarness &harness;
+		~ResetGuard()
+		{
+			harness.post().applyPreset(GraphicsQualityPreset::Medium);
+			harness.renderer().applyRenderScale(1.0f);
+			harness.renderer().applyShadowMapSize(1024);
+		}
+	} reset{h};
+
+	h.beginScene(4217);
+	h.renderSettings() = RenderSettings{};
+	h.renderSettings().maxRenderDistance = 256;
+	h.renderSettings().minRenderDistance = 128;
+	h.shader() = ShaderParameters{};
+	h.shader().dayTime = 0.35f;
+	h.shader().automaticAtmosphere = false;
+	updateAtmosphereFromDayTime(h.shader());
+	h.shader().fogStart = 400.f;
+	h.shader().fogEnd = 900.f;
+	h.shader().fogDensity = 0.02f;
+	h.shader().lightDirection = glm::normalize(glm::vec3(0.6f, 0.7f, 0.35f));
+
+	// Build a clean flat test platform spanning X in [-8, 100] at Y = 200
+	// so shadow contrast and >64 m detail culling are isolated from terrain.
+	h.buildArea({40.f, 200.f, 0.f}, 5);
+	for (int x = -8; x <= 96; ++x)
+		for (int z = -16; z <= 16; ++z)
+		{
+			h.chunks().placeVoxel({x, 200, z}, STONE);
+			for (int y = 201; y <= 216; ++y)
+				h.chunks().deleteVoxel({x, y, z});
+		}
+	// Shadow-casting pillar on the sunward side (+X, +Z) of the near floor.
+	for (int y = 201; y <= 210; ++y)
+		for (int x = 16; x <= 18; ++x)
+			for (int z = 2; z <= 4; ++z)
+				h.chunks().placeVoxel({x, y, z}, STONE);
+	// Distant small-detail vegetation staircase (>64 m from camera at X = 0):
+	// rises cleanly in the unobstructed -Z half so it covers a wide, clearly
+	// visible band of the 640x360 frame in Low while remaining >64 m from the
+	// camera (so Performance trims every chunk's detailIndexCount).
+	for (int step = 0; step < 6; ++step)
+	{
+		const int x0 = 72 + step * 3;
+		const int yFloor = 201 + step;
+		for (int x = x0; x < x0 + 3; ++x)
+			for (int z = -14; z <= 0; ++z)
+			{
+				h.chunks().placeVoxel({x, yFloor, z}, STONE);
+				h.chunks().placeVoxel({x, yFloor + 1, z}, ((x + z) & 1) ? FERN : SHORT_GRASS);
+			}
+	}
+	h.remeshEditedChunks();
+
+	auto &cam = h.camera();
+	cam.setMode(CameraMode::PERSPECTIVE);
+	cam.setPosition({0.f, 205.f, 0.f});
+	cam.setYawPitch(0.f, -14.f); // look down +X across near shadow + distant flowers
+
+	const auto meanRgb = [](const visual::RgbaImage &img) {
+		double sum = 0.0;
+		const size_t n = size_t(img.width) * img.height;
+		for (size_t i = 0; i < n; ++i)
+			sum += (img.pixels[i * 4 + 0] + img.pixels[i * 4 + 1] + img.pixels[i * 4 + 2]) / (3.0 * 255.0);
+		return sum / double(n);
+	};
+	const auto renderChecked = [&](const char *label) {
+		const auto a = h.renderFrame(11.f, {});
+		if (!a.valid() || h.lastNonFiniteSamples() ||
+			a.width != h.extent().width || a.height != h.extent().height)
+			throw std::runtime_error(std::string(label) + ": invalid frame or non-finite HDR");
+		const auto b = h.renderFrame(11.f, {});
+		if (a.pixels != b.pixels)
+			throw std::runtime_error(std::string(label) + ": non-deterministic repeat");
+		return a;
+	};
+
+	// 1. Native vs renderScale=0.67 with FXAA off (exercises upscale.frag.glsl CAS path)
+	//    and FXAA on (exercises single-pass FXAA+upscale path).
+	h.post().applyPreset(GraphicsQualityPreset::Low);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.post().fxaaEnabled = false;
+	h.renderer().applyShadowMapSize(1024);
+	h.renderer().applyRenderScale(1.0f);
+	const auto nativeNoAa = renderChecked("native-noaa");
+	const double nativeNoAaMean = meanRgb(nativeNoAa);
+	const uint32_t lowShadowCmds = h.renderer().terrainShadowCommands();
+
+	h.post().renderScale = 0.67f;
+	h.renderer().applyRenderScale(0.67f);
+	const VkExtent2D expectedScaled = WorldRenderer::scaledSceneExtent(h.extent(), 0.67f);
+	if (h.renderer().sceneExtent().width != expectedScaled.width ||
+		h.renderer().sceneExtent().height != expectedScaled.height)
+		throw std::runtime_error("renderScale=0.67 did not resize sceneExtent");
+	const auto casScaled = renderChecked("cas-upscale-0.67");
+	const double casMean = meanRgb(casScaled);
+	if (std::abs(casMean - nativeNoAaMean) > 0.025)
+		throw std::runtime_error("CAS upscale brightness drifted from native (" +
+								 std::to_string(casMean) + " vs " + std::to_string(nativeNoAaMean) + ")");
+
+	h.post().fxaaEnabled = true;
+	h.renderer().applyRenderScale(1.0f);
+	const auto nativeFxaa = renderChecked("native-fxaa");
+	const double nativeFxaaMean = meanRgb(nativeFxaa);
+	h.renderer().applyRenderScale(0.67f);
+	const auto fxaaScaled = renderChecked("fxaa-upscale-0.67");
+	const double fxaaScaledMean = meanRgb(fxaaScaled);
+	if (std::abs(fxaaScaledMean - nativeFxaaMean) > 0.025)
+		throw std::runtime_error("FXAA+upscale brightness drifted from native (" +
+								 std::to_string(fxaaScaledMean) + " vs " + std::to_string(nativeFxaaMean) + ")");
+
+	// 2. Performance preset: 512² 2-cascade shadows, 1-tap PCF, 67% CAS upscale,
+	//    and distant small-detail culling (>64 m).
+	h.post().applyPreset(GraphicsQualityPreset::Performance);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+	h.renderer().applyRenderScale(h.post().renderScale);
+	if (h.renderer().activeShadowMapSize() != 512u)
+		throw std::runtime_error("Performance preset must apply 512 shadow map");
+	const auto perfImg = renderChecked("performance-preset");
+	const uint32_t perfShadowCmds = h.renderer().terrainShadowCommands();
+	if (h.gpuSample().present[size_t(GpuPass::MobShadow2)])
+		throw std::runtime_error("Performance preset must skip inactive cascade 2");
+	if (perfShadowCmds >= lowShadowCmds)
+		throw std::runtime_error("Performance preset did not reduce shadow commands vs Low (" +
+								 std::to_string(perfShadowCmds) + " vs " + std::to_string(lowShadowCmds) + ")");
+
+	// Verify 1-tap hardware PCF shadows actually darken the pillar's shadow on the stone floor.
+	uint8_t floorMin = 255, floorMax = 0;
+	for (uint32_t y = perfImg.height * 60 / 100; y < perfImg.height * 90 / 100; ++y)
+		for (uint32_t x = perfImg.width * 20 / 100; x < perfImg.width * 80 / 100; ++x)
+		{
+			const uint8_t r = perfImg.pixels[4 * (y * perfImg.width + x)];
+			floorMin = std::min(floorMin, r);
+			floorMax = std::max(floorMax, r);
+		}
+	if (int(floorMax) - int(floorMin) < 25)
+		throw std::runtime_error("Performance preset 1-tap shadow contrast missing on floor (" +
+								 std::to_string(floorMin) + ".." + std::to_string(floorMax) + ")");
+
+	// Verify >64 m detail culling: delete the distant fern/grass staircase and
+	// re-render in Performance (must be identical, since detail indices were
+	// already culled past 64 m) vs Low (must differ, since Low draws them).
+	cam.setPosition({0.f, 206.f, -7.f});
+	cam.setYawPitch(0.f, -2.f); // aim straight at the unobstructed X=72..89 terrace
+	h.post().applyPreset(GraphicsQualityPreset::Low);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.renderer().applyShadowMapSize(1024);
+	h.renderer().applyRenderScale(1.0f);
+	const auto lowWithFlowers = renderChecked("low-distant-detail-on");
+
+	h.post().applyPreset(GraphicsQualityPreset::Performance);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.renderer().applyShadowMapSize(512);
+	h.renderer().applyRenderScale(0.67f);
+	const auto perfWithFlowers = renderChecked("perf-distant-detail-on");
+
+	for (int step = 0; step < 6; ++step)
+	{
+		const int x0 = 72 + step * 3;
+		const int yPlant = 202 + step;
+		for (int x = x0; x < x0 + 3; ++x)
+			for (int z = -14; z <= 0; ++z)
+				h.chunks().deleteVoxel({x, yPlant, z});
+	}
+	h.remeshEditedChunks();
+
+	const auto perfNoFlowers = renderChecked("perf-distant-detail-off");
+	h.post().applyPreset(GraphicsQualityPreset::Low);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.renderer().applyShadowMapSize(1024);
+	h.renderer().applyRenderScale(1.0f);
+	const auto lowNoFlowers = renderChecked("low-distant-detail-off");
+
+	const double lowDetailDiff = visual::compareImages(lowWithFlowers, lowNoFlowers, 8).meanAbsError;
+	const double perfDetailDiff = visual::compareImages(perfWithFlowers, perfNoFlowers, 8).meanAbsError;
+	if (lowDetailDiff <= 1e-4)
+		throw std::runtime_error("distant detail fixture was not visible in Low");
+	if (perfDetailDiff != 0.0)
+		throw std::runtime_error("Performance preset failed to cull >64 m small detail plants (diff=" +
+								 std::to_string(perfDetailDiff) + ")");
+
+	// 3. Stale indirect-diffuse guard in diagnostic debug views:
+	//    render a normal Medium frame with SSAO on so m_indirectDiffuse holds
+	//    non-zero values, then enable materialDebug / shadowDebug while leaving
+	//    ssaoEnabled=true (Pass 1 skipped) and assert bit-identical output vs
+	//    ssaoEnabled=false.
+	cam.setPosition({0.f, 205.f, 0.f});
+	cam.setYawPitch(0.f, -14.f);
+	h.post().applyPreset(GraphicsQualityPreset::Medium);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 1.25f;
+	h.post().filmGrain = 0.f;
+	h.post().fxaaEnabled = false;
+	h.renderer().applyRenderScale(1.0f);
+	h.renderer().applyShadowMapSize(1024);
+	(void)renderChecked("prime-indirect-diffuse");
+
+	for (int dbgMode : {1, 2})
+	{
+		h.shader().materialDebug = dbgMode == 1 ? 1.f : 0.f;
+		h.shader().shadowDebug = dbgMode == 2 ? 1.f : 0.f;
+		h.post().ssaoEnabled = true;
+		const auto withSsaoFlag = renderChecked("debug-with-ssao-flag");
+		h.post().ssaoEnabled = false;
+		const auto withoutSsaoFlag = renderChecked("debug-without-ssao-flag");
+		if (withSsaoFlag.pixels != withoutSsaoFlag.pixels)
+			throw std::runtime_error("debug view sampled stale m_indirectDiffuse while Pass 1 was skipped");
+	}
+	h.shader().materialDebug = 0.f;
+	h.shader().shadowDebug = 0.f;
+
+	std::cout << "[render-scale-perf] PASS (CAS=" << casMean << " FXAA+up=" << fxaaScaledMean
+			  << " native=" << nativeNoAaMean << " shadowCmds=" << perfShadowCmds << "/" << lowShadowCmds
+			  << " detailDiff low/perf=" << lowDetailDiff << "/" << perfDetailDiff << ")\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -6656,6 +6889,8 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
 	const bool screenRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
+	const bool renderScalePerfRequested =
+		std::find(onlyScenes.begin(), onlyScenes.end(), "render_scale_perf") != onlyScenes.end();
     const bool materialChecksRequested =
         std::find(onlyScenes.begin(), onlyScenes.end(), "material_surface") != onlyScenes.end();
     if (onlyScenes.empty() || materialChecksRequested)
@@ -6671,7 +6906,8 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !materialChecksRequested)
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested &&
+		!renderScalePerfRequested && !materialChecksRequested)
 	{
 		std::cerr << "FAIL: --scene";
 		for (const std::string &name : onlyScenes)
@@ -6686,7 +6922,7 @@ int main(int argc, char **argv)
 					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
-					 " item_rendering_checks, material_surface, resize_check, screen_space)\n";
+					 " item_rendering_checks, material_surface, resize_check, screen_space, render_scale_perf)\n";
 		++failures;
 	}
 
@@ -6884,6 +7120,16 @@ int main(int argc, char **argv)
 		catch (const std::exception &e)
 		{
 			std::cerr << "FAIL screen-space: " << e.what() << std::endl;
+			++failures;
+		}
+	}
+
+	if (onlyScenes.empty() || renderScalePerfRequested)
+	{
+		try { checkRenderScaleAndPerformance(harness); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "FAIL render-scale-perf: " << e.what() << std::endl;
 			++failures;
 		}
 	}

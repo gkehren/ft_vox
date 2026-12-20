@@ -781,6 +781,15 @@ void Engine::tickStreaming(double dt)
 	PROFILE_SCOPE("Streaming");
 	if (!renderBridge)
 		return;
+	auto effectiveShadowSettings = [&]() {
+		RenderSettings s = renderSettings;
+		if (worldRenderer && worldRenderer->postSettings().qualityPreset == GraphicsQualityPreset::Performance)
+		{
+			s.shadowCascadeFar = std::min(s.shadowCascadeFar, 96.f);
+			s.shadowDistance = std::min(s.shadowDistance, 80.f);
+		}
+		return s;
+	};
 	if (paused || nativePause())
 	{
 		{
@@ -790,13 +799,7 @@ void Engine::tickStreaming(double dt)
 		{
 			PROFILE_SCOPE("CollectLists");
 			renderBridge->collectDrawList(drawList);
-			RenderSettings shadowGather = renderSettings;
-			if (worldRenderer && worldRenderer->postSettings().qualityPreset == GraphicsQualityPreset::Performance)
-			{
-				shadowGather.shadowCascadeFar = std::min(shadowGather.shadowCascadeFar, 96.f);
-				shadowGather.shadowDistance = std::min(shadowGather.shadowDistance, 80.f);
-			}
-			renderBridge->collectShadowList(shadowList, camera, shadowGather, shaderParams.lightDirection);
+			renderBridge->collectShadowList(shadowList, camera, effectiveShadowSettings(), shaderParams.lightDirection);
 		}
 		uploadBudgetThisFrame = 0;
 		return;
@@ -908,13 +911,7 @@ void Engine::tickStreaming(double dt)
 		}
 		PROFILE_SCOPE("CollectLists");
 		renderBridge->collectDrawList(drawList);
-		RenderSettings shadowGather = renderSettings;
-		if (worldRenderer && worldRenderer->postSettings().qualityPreset == GraphicsQualityPreset::Performance)
-		{
-			shadowGather.shadowCascadeFar = std::min(shadowGather.shadowCascadeFar, 96.f);
-			shadowGather.shadowDistance = std::min(shadowGather.shadowDistance, 80.f);
-		}
-		renderBridge->collectShadowList(shadowList, camera, shadowGather, shaderParams.lightDirection);
+		renderBridge->collectShadowList(shadowList, camera, effectiveShadowSettings(), shaderParams.lightDirection);
 	}
 
 	const double now = SDL_GetTicks() / 1000.0;
