@@ -692,7 +692,7 @@ evidence about version 11:
 | [ecology](images/worldgen-v4-ecology/) | 5 (+10 variants) | 6 | no manifest |
 | [geology](images/worldgen-v4-geology/) | 4 (+4 `_v7` twins, 4 atlases) | 7–8 | no manifest |
 | [landmarks](images/worldgen-v4-landmarks/) | 4 | **10** | manifest says 10 |
-| [baseline sheet](images/worldgen-v4-final/baseline_gallery_v4.png) | 8 | 11 | sheet only, no per-view PNG |
+| [baseline sheet](images/worldgen-v4-final/baseline_gallery_v4.png) · [views manifest](images/worldgen-v4-final/baseline_views_manifest.json) | 8 | 11 | sheet only, no per-view PNG |
 | [underground](images/worldgen-v4-underground/) | 6 | 11 | manifest says 11 |
 
 The v3 → v4 comparison galleries stay labelled by landscape type, not presented as
