@@ -20,6 +20,7 @@
 #include <imgui/imgui.h>
 #include <imgui/imgui_impl_vulkan.h>
 
+#include <algorithm>
 #include <cfloat>
 
 namespace debugui
@@ -154,15 +155,21 @@ void drawRenderDebug(UiState &s, DeveloperUiFrame &frame)
 
 	// Pipeline summary: what is active and what it costs.
 	ImGui::SeparatorText("Pipeline");
-	const char *presetNames[] = {"Low", "Medium", "High", "Cinematic"};
+	const char *presetNames[] = {"Low", "Medium", "High", "Cinematic", "Performance"};
+	const int presetIdx = std::clamp(int(pp.qualityPreset), 0, IM_ARRAYSIZE(presetNames) - 1);
 	// qualityPreset still drives runtime tiers (water SSR budget, caustics)
 	// even after the post knobs drift — so a Custom state names the BASE
 	// pack instead of claiming the values are the pack's (issue #185).
 	const bool presetCustom = !PostProcessSettings::matchesPreset(pp, pp.qualityPreset, /*compareFxaa=*/false);
+	const VkExtent2D sceneExt = frame.worldRenderer->sceneExtent();
+	const VkExtent2D outExt = frame.worldRenderer->outputExtent();
 	ImGui::Text("%s: %s   |   shadow map %u (active %u)",
 				presetCustom ? "Base quality pack" : "Quality",
-				presetNames[int(pp.qualityPreset)], uint32_t(pp.shadowMapSize),
+				presetNames[presetIdx], uint32_t(pp.shadowMapSize),
 				frame.worldRenderer->activeShadowMapSize());
+	ImGui::Text("Render scale: %.0f%% (%ux%u -> %ux%u)",
+				frame.worldRenderer->activeRenderScale() * 100.f,
+				sceneExt.width, sceneExt.height, outExt.width, outExt.height);
 	ImGui::Text("Bloom %s  |  FXAA %s  |  SSAO %s  |  God rays %s",
 				pp.bloomEnabled ? "on" : "off", pp.fxaaEnabled ? "on" : "off",
 				pp.ssaoEnabled ? "on" : "off", pp.godRaysEnabled ? "on" : "off");

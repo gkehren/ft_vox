@@ -51,6 +51,7 @@ const char *graphicsQualityPresetName(GraphicsQualityPreset preset)
 	case GraphicsQualityPreset::Medium: return "medium";
 	case GraphicsQualityPreset::High: return "high";
 	case GraphicsQualityPreset::Cinematic: return "cinematic";
+	case GraphicsQualityPreset::Performance: return "performance";
 	}
 	return "medium";
 }
@@ -789,7 +790,13 @@ void Engine::tickStreaming(double dt)
 		{
 			PROFILE_SCOPE("CollectLists");
 			renderBridge->collectDrawList(drawList);
-			renderBridge->collectShadowList(shadowList, camera, renderSettings, shaderParams.lightDirection);
+			RenderSettings shadowGather = renderSettings;
+			if (worldRenderer && worldRenderer->postSettings().qualityPreset == GraphicsQualityPreset::Performance)
+			{
+				shadowGather.shadowCascadeFar = std::min(shadowGather.shadowCascadeFar, 96.f);
+				shadowGather.shadowDistance = std::min(shadowGather.shadowDistance, 80.f);
+			}
+			renderBridge->collectShadowList(shadowList, camera, shadowGather, shaderParams.lightDirection);
 		}
 		uploadBudgetThisFrame = 0;
 		return;
@@ -901,7 +908,13 @@ void Engine::tickStreaming(double dt)
 		}
 		PROFILE_SCOPE("CollectLists");
 		renderBridge->collectDrawList(drawList);
-		renderBridge->collectShadowList(shadowList, camera, renderSettings, shaderParams.lightDirection);
+		RenderSettings shadowGather = renderSettings;
+		if (worldRenderer && worldRenderer->postSettings().qualityPreset == GraphicsQualityPreset::Performance)
+		{
+			shadowGather.shadowCascadeFar = std::min(shadowGather.shadowCascadeFar, 96.f);
+			shadowGather.shadowDistance = std::min(shadowGather.shadowDistance, 80.f);
+		}
+		renderBridge->collectShadowList(shadowList, camera, shadowGather, shaderParams.lightDirection);
 	}
 
 	const double now = SDL_GetTicks() / 1000.0;
@@ -1984,6 +1997,10 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 	if (worldRenderer->postSettings().shadowMapSize > 0 &&
 		worldRenderer->activeShadowMapSize() != uint32_t(worldRenderer->postSettings().shadowMapSize))
 		worldRenderer->applyShadowMapSize(uint32_t(worldRenderer->postSettings().shadowMapSize));
+	// Internal scene render scale change: recreate scene/post targets deferred.
+	const float targetScale = std::clamp(worldRenderer->postSettings().renderScale, 0.5f, 1.0f);
+	if (std::abs(worldRenderer->activeRenderScale() - targetScale) > 1e-4f)
+		worldRenderer->applyRenderScale(targetScale);
 	// Visual immersion follows the eye, including water occupied by kelp.
 	bool underwater = false;
 	float underwaterSurfaceY = kUnknownUnderwaterSurfaceY;

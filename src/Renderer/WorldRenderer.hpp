@@ -147,6 +147,15 @@ public:
 	/// Recreate shadow resources at a new resolution (device idles inside),
 	/// then rewrite every receiver descriptor. Deferred engine trigger.
 	void applyShadowMapSize(uint32_t size);
+	/// Active internal scene render scale in [0.5, 1.0]. Differs from
+	/// postSettings().renderScale until applyRenderScale runs.
+	float activeRenderScale() const { return m_appliedRenderScale; }
+	VkExtent2D sceneExtent() const { return {m_post.width(), m_post.height()}; }
+	VkExtent2D outputExtent() const { return m_outputExtent; }
+	/// Recreate scene/post targets at scaled resolution (device idles inside).
+	/// Deferred engine trigger (mirrors applyShadowMapSize).
+	void applyRenderScale(float scale);
+	static VkExtent2D scaledSceneExtent(VkExtent2D output, float scale);
 	/// HDR scene target for tooling readback (visual regression). Layout is
 	/// SHADER_READ_ONLY_OPTIMAL between frames.
 	AllocatedImage &hdrColor() { return m_post.hdrColor(); }
@@ -212,6 +221,8 @@ private:
 	uint64_t m_scenePipelineGeneration{0};
 	OverlayRenderer m_overlays;
 	PostProcessSettings m_postSettings{};
+	VkExtent2D m_outputExtent{};
+	float m_appliedRenderScale{1.0f};
 	/// Frame delta for auto-exposure adaptation (issue #140).
 	float m_frameDt{1.f / 60.f};
 	MeshArenas m_arenas{};

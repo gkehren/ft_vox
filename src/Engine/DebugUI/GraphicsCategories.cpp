@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstdio>
 
 namespace graphics
@@ -25,6 +26,7 @@ const char *presetName(GraphicsQualityPreset preset)
 {
 	switch (preset)
 	{
+	case GraphicsQualityPreset::Performance: return "Performance";
 	case GraphicsQualityPreset::Low: return "Low";
 	case GraphicsQualityPreset::Medium: return "Medium";
 	case GraphicsQualityPreset::High: return "High";
@@ -71,10 +73,20 @@ void drawGeneral(debugui::UiState &s, DeveloperUiFrame &frame)
 	auto &pp = frame.worldRenderer->postSettings();
 
 	ImGui::SeparatorText("Quality");
-	const char *presetNames[] = {"Low", "Medium", "High", "Cinematic"};
-	int presetIdx = static_cast<int>(pp.qualityPreset);
+	static constexpr GraphicsQualityPreset kComboPresets[] = {
+		GraphicsQualityPreset::Performance,
+		GraphicsQualityPreset::Low,
+		GraphicsQualityPreset::Medium,
+		GraphicsQualityPreset::High,
+		GraphicsQualityPreset::Cinematic,
+	};
+	const char *presetNames[] = {"Performance", "Low", "Medium", "High", "Cinematic"};
+	int presetIdx = 2;
+	for (int i = 0; i < IM_ARRAYSIZE(kComboPresets); ++i)
+		if (kComboPresets[i] == pp.qualityPreset)
+			presetIdx = i;
 	if (ImGui::Combo("Quality", &presetIdx, presetNames, IM_ARRAYSIZE(presetNames)) && frame.applyGraphicsQuality)
-		frame.applyGraphicsQuality(static_cast<GraphicsQualityPreset>(presetIdx));
+		frame.applyGraphicsQuality(kComboPresets[presetIdx]);
 
 	// Issue #185: surface drift from the selected pack instead of hiding it —
 	// matchesPreset ignores the runtime underwater state + debug views.
@@ -96,12 +108,33 @@ void drawGeneral(debugui::UiState &s, DeveloperUiFrame &frame)
 		ImGui::SameLine();
 		ui::statusBadge(presetName(pp.qualityPreset), ui::StatusKind::Ok);
 	}
-	ui::helpMarker("Presets control shadow resolution, bloom, SSAO, god rays, film "
-				   "grain, vignette, post grade and the exposure/tonemap baseline. The pack "
-				   "also drives runtime water tiers in the renderer (SSR march budget, "
-				   "water shadows / caustics). Lighting, atmosphere, water appearance, "
-				   "display, player FXAA, resource packs, UI scale and debug views are unchanged.");
+	ui::helpMarker("Presets control shadow resolution, internal render scale, bloom, SSAO, "
+				   "god rays, film grain, vignette, post grade and the exposure/tonemap baseline. "
+				   "Performance also trims shadows to 2 cascades @ 512 with 1-tap PCF and culls "
+				   "distant small foliage. Lighting, atmosphere, water appearance, display, "
+				   "player FXAA, resource packs, UI scale and debug views are unchanged.");
 	ImGui::TextDisabled("FXAA follows the Game Menu setting or the command-line quality choice.");
+
+	ImGui::SeparatorText("Resolution scale");
+	int scalePct = static_cast<int>(std::lround(std::clamp(pp.renderScale, 0.5f, 1.0f) * 100.f));
+	if (ImGui::SliderInt("Render scale", &scalePct, 50, 100, "%d%%"))
+		pp.renderScale = static_cast<float>(scalePct) / 100.f;
+	if (ImGui::BeginTable("##render_scale_presets", 4))
+	{
+		static constexpr float kScales[4] = {0.50f, 0.67f, 0.75f, 1.00f};
+		static constexpr const char *kLabels[4] = {"50%", "67%", "75%", "100%"};
+		for (int i = 0; i < 4; ++i)
+		{
+			ImGui::TableNextColumn();
+			if (ImGui::Button(kLabels[i], ImVec2(-FLT_MIN, 0)))
+				pp.renderScale = kScales[i];
+		}
+		ImGui::EndTable();
+	}
+	const VkExtent2D sceneExt = frame.worldRenderer->sceneExtent();
+	const VkExtent2D outExt = frame.worldRenderer->outputExtent();
+	ImGui::TextDisabled("Scene: %ux%u  ->  Output: %ux%u (UI native)",
+						sceneExt.width, sceneExt.height, outExt.width, outExt.height);
 }
 
 void drawDisplay(debugui::UiState &s, DeveloperUiFrame &frame)

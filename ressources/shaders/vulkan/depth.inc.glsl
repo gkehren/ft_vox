@@ -37,7 +37,16 @@ ivec2 halfDepthPixel(ivec2 halfPixel, ivec2 size)
 
 vec3 viewPosFromDepth(vec2 uv, float depth, mat4 invProj)
 {
-    vec4 clip = vec4(framebufferToNdc(uv), depth, 1.0);
-    vec4 view = invProj * clip;
-    return view.xyz / max(view.w, 1e-5);
+    vec2 ndc = framebufferToNdc(uv);
+    float invW = 1.0 / max(invProj[2][3] * depth + invProj[3][3], 1e-5);
+    return vec3(
+        (invProj[0][0] * ndc.x + invProj[3][0]) * invW,
+        (invProj[1][1] * ndc.y + invProj[3][1]) * invW,
+        (invProj[2][2] * depth + invProj[3][2]) * invW);
+}
+
+// Scalar view-space Z from depth + invProj (exact for perspective & ortho).
+float viewZFromInvProj(float depth, mat4 invProj)
+{
+    return (invProj[2][2] * depth + invProj[3][2]) / max(invProj[2][3] * depth + invProj[3][3], 1e-5);
 }

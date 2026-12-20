@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -364,6 +365,33 @@ TextureAtlasLoadReport WorldRenderer::reloadResourcePack(const std::string &reso
 	return report;
 }
 
+VkExtent2D WorldRenderer::scaledSceneExtent(VkExtent2D output, float scale)
+{
+	const float clamped = std::clamp(scale, 0.5f, 1.0f);
+	if (clamped >= 0.999f || output.width == 0 || output.height == 0)
+		return output;
+	const uint32_t w = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(output.width) * clamped)));
+	const uint32_t h = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(output.height) * clamped)));
+	return {w, h};
+}
+
+void WorldRenderer::applyRenderScale(float scale)
+{
+	if (!m_context)
+		return;
+	const float clamped = std::clamp(scale, 0.5f, 1.0f);
+	m_appliedRenderScale = clamped;
+	if (m_outputExtent.width == 0 || m_outputExtent.height == 0)
+		return;
+	const VkExtent2D sceneExt = scaledSceneExtent(m_outputExtent, m_appliedRenderScale);
+	if (sceneExt.width == m_post.width() && sceneExt.height == m_post.height())
+		return;
+	m_context->waitIdle();
+	m_post.resize(sceneExt.width, sceneExt.height, m_post.swapchainFormat(), m_post.swapchainColorSpace());
+	m_water.resize(sceneExt.width, sceneExt.height, m_post.depthFormat());
+	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
+}
+
 void WorldRenderer::applyShadowMapSize(uint32_t size)
 {
 	if (!m_context || size == 0 || size == m_shadow.mapSize())
@@ -403,9 +431,12 @@ void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCo
 	writeMaterialDescriptors();
 
 	const auto extent = swapchain.getExtent();
-	m_water.init(context, imm, extent.width, extent.height, VK_FORMAT_D32_SFLOAT);
+	m_outputExtent = extent;
+	m_appliedRenderScale = std::clamp(m_postSettings.renderScale, 0.5f, 1.0f);
+	const VkExtent2D sceneExt = scaledSceneExtent(extent, m_appliedRenderScale);
+	m_water.init(context, imm, sceneExt.width, sceneExt.height, VK_FORMAT_D32_SFLOAT);
 	m_post.init(context, imm, m_setLayout0, swapchain.getImageFormat(), swapchain.getColorSpace(),
-				extent.width, extent.height, m_setLayout1, m_set1);
+				sceneExt.width, sceneExt.height, m_setLayout1, m_set1);
 	createPipelineLayouts();
 	m_sky.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_overlays.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
@@ -440,8 +471,10 @@ ScenePipelineKey WorldRenderer::scenePipelineKey() const
 void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpaceKHR colorSpace)
 {
 	m_context->waitIdle();
-	m_post.resize(extent.width, extent.height, format, colorSpace);
-	m_water.resize(extent.width, extent.height, m_post.depthFormat());
+	m_outputExtent = extent;
+	const VkExtent2D sceneExt = scaledSceneExtent(extent, m_appliedRenderScale);
+	m_post.resize(sceneExt.width, sceneExt.height, format, colorSpace);
+	m_water.resize(sceneExt.width, sceneExt.height, m_post.depthFormat());
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
 	// Always refresh the images and water bindings above. Compare with the
 	// last complete batch, not merely the previous (possibly failed) resize.
@@ -478,7 +511,10 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	const glm::vec3 moonDir = -sunDir;
 	m_lightDir = params.lightDirection;
 
-	const float cascadeFar = std::max(shadowCascadeFar, 64.f);
+	const auto qualityTier = m_postSettings.qualityPreset;
+	const bool perfMode = qualityTier == GraphicsQualityPreset::Performance;
+	const int activeCascades = perfMode ? 2 : kCascadeCount;
+	const float cascadeFar = std::max(perfMode ? std::min(shadowCascadeFar, 96.f) : shadowCascadeFar, 64.f);
 	const float aspect = (aspectH > 1e-5f) ? (aspectW / aspectH) : (16.f / 9.f);
 	glm::vec4 splits{};
 	std::array<float, kCascadeCount> halfExtents{};
@@ -488,7 +524,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	{
 		shadow::buildCascadeUBOFromFront(camera.renderEye(), camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
 									0.1f, cascadeFar, aspect, shadow::kDefaultFovYDegrees, m_cascadeMatrices, splits,
-									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, &m_shadowGridOrigins);
+									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, &m_shadowGridOrigins,
+									activeCascades);
 	}
 
 	FrameUBO ubo{};
@@ -521,8 +558,8 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 		(2.f * halfExtents[1] / float(m_shadow.mapSize())) / depthSpans[1],
 		(2.f * halfExtents[2] / float(m_shadow.mapSize())) / depthSpans[2],
 		float(m_shadow.mapSize()));
-	const auto qualityTier = m_postSettings.qualityPreset;
-	const float receiverTaps = qualityTier == GraphicsQualityPreset::Low ? 4.f :
+	const float receiverTaps = qualityTier == GraphicsQualityPreset::Performance ? 1.f :
+		qualityTier == GraphicsQualityPreset::Low ? 4.f :
 		qualityTier == GraphicsQualityPreset::Medium ? 8.f : 12.f;
 	ubo.cascadeTexelWorldSizes = glm::vec4(
 		2.f * halfExtents[0] / float(m_shadow.mapSize()),
@@ -547,10 +584,11 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.waterSurfaceParams = glm::vec4(glm::clamp(params.waterRoughness, 0.04f, 0.35f),
 									   params.waterDebugView, glm::smoothstep(0.02f, 0.45f, eyeSkylight), seabedRange);
 
+	const float tierNumeric = static_cast<float>(qualityTierIndex(qualityTier));
 	ubo.waterQuality = glm::vec4(
 		qualityTier == GraphicsQualityPreset::Cinematic ? 26.f : qualityTier == GraphicsQualityPreset::High ? 14.f : 0.f,
 		qualityTier == GraphicsQualityPreset::Cinematic ? 64.f : 40.f, 0.35f,
-		m_postSettings.underwaterCaustics ? float(qualityTier) : -float(qualityTier));
+		m_postSettings.underwaterCaustics ? tierNumeric : -tierNumeric);
 
 	std::memcpy(m_frameUbos[frameIndex].uboMapped, &ubo, sizeof(FrameUBO));
 	// Explicit flush (review M16): VMA usually picks HOST_COHERENT memory for
@@ -573,29 +611,36 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 
 	const auto *ubo = static_cast<const FrameUBO *>(m_frameUbos[frameIndex].uboMapped);
 	const bool directionalShadows = ubo->cascadeSplits.w > 0.f;
+	const bool solidOpaqueFastPath = m_textures.allSolidBlocksOpaque();
+	const bool perfMode = m_postSettings.qualityPreset == GraphicsQualityPreset::Performance;
+	const int activeCascades = perfMode ? 2 : kCascadeCount;
+	const float detailMaxDistSq = perfMode ? (64.f * 64.f) : 0.f;
+	const VkExtent2D sceneExt{m_post.width() ? m_post.width() : extent.width,
+							  m_post.height() ? m_post.height() : extent.height};
+	const bool drawIndirect = m_postSettings.ssaoEnabled && ubo->projection[3][3] != 1.f &&
+							  effectiveSsaoDebugView(m_postSettings) == 0 &&
+							  m_postSettings.atmosphereDebug == 0 &&
+							  ubo->visualParams.z < 0.5f && ubo->visualParams.w < 0.5f;
 	{
 		PROFILE_SCOPE("Shadow");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Shadow);
 		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas, *ubo,
-		                drawDataMapped, drawDataBuffer, directionalShadows ? &m_mobs : nullptr, gpu, directionalShadows);
+		                drawDataMapped, drawDataBuffer, directionalShadows ? &m_mobs : nullptr, gpu, directionalShadows,
+		                solidOpaqueFastPath, perfMode, activeCascades);
 		if (gpu) gpu->endPass(cmd, GpuPass::Shadow);
 	}
 	{
 		PROFILE_SCOPE("Scene");
-		const bool drawIndirect = m_postSettings.ssaoEnabled && ubo->projection[3][3] != 1.f &&
-								  effectiveSsaoDebugView(m_postSettings) == 0 &&
-								  m_postSettings.atmosphereDebug == 0 &&
-								  ubo->visualParams.z < 0.5f && ubo->visualParams.w < 0.5f;
-		m_opaque.record(cmd, extent, set0, m_set1, m_pipelineLayout,
+		m_opaque.record(cmd, sceneExt, set0, m_set1, m_pipelineLayout,
 						m_post.hdrColor(), m_post.indirectDiffuse(), m_post.indirectDepth(),
 						m_post.sceneDepth(), chunks, *ubo,
 						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
-						&m_items, drawIndirect);
+						&m_items, drawIndirect, detailMaxDistSq);
 	}
 	{
 		PROFILE_SCOPE("Water");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Water);
-		m_water.record(cmd, frameIndex, extent, set0, m_set1, m_set2Water, m_waterPipelineLayout, m_post.hdrColor(),
+		m_water.record(cmd, frameIndex, sceneExt, set0, m_set1, m_set2Water, m_waterPipelineLayout, m_post.hdrColor(),
 					   m_post.sceneDepth(), chunks, glm::vec3(ubo->viewPos), m_arenas, drawDataMapped, drawDataBuffer);
 		if (gpu) gpu->endPass(cmd, GpuPass::Water);
 	}
@@ -605,7 +650,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Sky");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Sky);
-		m_sky.record(cmd, set0, extent, m_post.hdrColor(),
+		m_sky.record(cmd, set0, sceneExt, m_post.hdrColor(),
                      m_postSettings.legacyRadialRays ? &m_post.godSource() : nullptr,
                      m_post.sceneDepth());
 		if (gpu) gpu->endPass(cmd, GpuPass::Sky);
@@ -648,7 +693,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		}
 		m_post.recordPost(cmd, targetImage, targetView, extent,
 						  frameIndex, set0, effectivePost, sunScreen,
-						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget);
+						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget, drawIndirect);
 		if (gpu) gpu->endPass(cmd, GpuPass::Post);
 	}
 }

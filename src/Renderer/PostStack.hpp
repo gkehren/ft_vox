@@ -39,6 +39,8 @@ public:
 	AllocatedImage &sceneDepth() { return m_sceneDepth; }
 	VkFormat depthFormat() const { return m_depthFormat; }
 	VkFormat hdrFormat() const { return m_hdrFormat; }
+	uint32_t width() const { return m_width; }
+	uint32_t height() const { return m_height; }
 	VkFormat swapchainFormat() const { return m_swapchainFormat; }
 	VkColorSpaceKHR swapchainColorSpace() const { return m_swapchainColorSpace; }
 	colorspace::OutputTransfer outputTransfer() const { return m_outputTransfer; }
@@ -62,7 +64,8 @@ public:
 					const glm::mat4 &projection,
 					float frameDt = 1.f / 60.f,
 					VkGpuProfiler *profiler = nullptr,
-					bool linearUiTarget = false);
+					bool linearUiTarget = false,
+					bool indirectDrawn = true);
 
 	/// Start the next automatic frame from manual EV after a world change.
 	void resetExposure() { m_forceSeed = true; }
@@ -224,8 +227,10 @@ private:
 	/// (issue #143) — the pipeline's color format must match the attachment.
 	VkPipeline m_compositeLdrPipe{VK_NULL_HANDLE};
 	VkPipeline m_fxaaPipe{VK_NULL_HANDLE};
+	VkPipeline m_upscalePipe{VK_NULL_HANDLE};
 	VkPipeline m_compositeUiPipe{VK_NULL_HANDLE};
 	VkPipeline m_fxaaUiPipe{VK_NULL_HANDLE};
+	VkPipeline m_upscaleUiPipe{VK_NULL_HANDLE};
 	VkPipeline m_downsamplePipe{VK_NULL_HANDLE};
 	VkPipeline m_adaptPipe{VK_NULL_HANDLE};
 

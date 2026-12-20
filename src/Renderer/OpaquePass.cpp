@@ -12,6 +12,7 @@
 #include "utils.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <optional>
@@ -31,7 +32,7 @@ void OpaquePass::init(VkContext &context)
 	m_drawDirect = std::getenv("FT_VOX_DRAW_DIRECT") != nullptr;
 	m_validateIndirect = std::getenv("FT_VOX_VALIDATE_INDIRECT") != nullptr;
 	const char *cull = std::getenv("FT_VOX_CULL_OPAQUE_SECTIONS");
-	m_cullSections = cull && std::strcmp(cull, "1") == 0;
+	m_cullSections = !(cull && std::strcmp(cull, "0") == 0);
 	createIndirectBuffers();
 }
 
@@ -137,19 +138,23 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 						const std::vector<Chunk *> &chunks, const FrameUBO &frame, OverlayRenderer &overlays,
 						const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-						VkGpuProfiler *gpu, MobRenderer *mobs, ItemEntityRenderer *items, bool drawIndirect)
+						VkGpuProfiler *gpu, MobRenderer *mobs, ItemEntityRenderer *items, bool drawIndirect,
+						float detailMaxDistSq)
 {
 	if (gpu) gpu->beginPass(cmd, GpuPass::Opaque);
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
 
-	vkbar::cmdTransitionColor(cmd, indirect.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-	vkbar::cmdTransitionDepth(cmd, indirectDepth.image, VK_IMAGE_LAYOUT_UNDEFINED,
-							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
-							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+	if (drawIndirect)
+	{
+		vkbar::cmdTransitionColor(cmd, indirect.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+								  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+		vkbar::cmdTransitionDepth(cmd, indirectDepth.image, VK_IMAGE_LAYOUT_UNDEFINED,
+								  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+								  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+								  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+	}
 	vkbar::cmdTransitionColor(cmd, hdr.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -162,6 +167,25 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 						-static_cast<float>(extent.height), 0.f, 1.f};
 	VkRect2D scissor{{0, 0}, extent};
 
+	// Coarse near-to-far chunk bucketing lets Early-Z reject distant terrain
+	// and vegetation behind foreground trees/hills with O(N) CPU cost.
+	for (auto &bucket : m_opaqueBuckets)
+		bucket.clear();
+	const float camOffsetX = frame.viewPos.x - CHUNK_SIZE * 0.5f;
+	const float camOffsetZ = frame.viewPos.z - CHUNK_SIZE * 0.5f;
+	for (Chunk *chunk : chunks)
+	{
+		if (!chunk || !chunk->hasRenderableOpaqueDraws())
+			continue;
+		const glm::vec3 p = chunk->getPosition();
+		const float dx = p.x - camOffsetX;
+		const float dz = p.z - camOffsetZ;
+		uint32_t bucket = static_cast<uint32_t>(std::sqrt(dx * dx + dz * dz) / kOpaqueBucketWidth);
+		if (bucket >= kOpaqueBucketCount)
+			bucket = kOpaqueBucketCount - 1;
+		m_opaqueBuckets[bucket].push_back(chunk);
+	}
+
 	// Issue #109: one indirect command per live section, grouped by arena
 	// page pair - collected once and shared between the half-res indirect
 	// diffuse pass (#385) and the full-res HDR opaque pass.
@@ -172,36 +196,65 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 		if (opaque::validClip(clip))
 			cameraCull.emplace(clip, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 	}
-	size_t demandedCount = 0;  // after section culling, before capacity truncation
-	size_t count = 0;          // commands actually emitted this frame
+	size_t demandedCount = 0; // after section culling, before capacity truncation
+	size_t count = 0;         // commands actually emitted this frame
 	if (m_scratch.size() < kMaxIndirectCommands)
 		m_scratch.resize(kMaxIndirectCommands);
 	Chunk::IndirectDraw *outPtr = m_scratch.data();
-	for (Chunk *chunk : chunks)
+	for (const auto &bucket : m_opaqueBuckets)
 	{
-		if (!chunk || !chunk->hasRenderableOpaqueDraws())
-			continue;
-		std::span retained(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
-		if (cameraCull)
-			retained = opaque::visibleSections(*cameraCull, retained);
-		if (retained.empty())
-			continue;
-		const size_t n = retained.size();
-		demandedCount += n;
-		if (count + n <= kMaxIndirectCommands)
+		for (Chunk *chunk : bucket)
 		{
-			std::memcpy(outPtr + count, retained.data(), retained.size_bytes());
-			count += n;
-		}
-		else
-		{
-			static bool warned = false;
-			if (!warned)
+			std::span retained(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
+			if (cameraCull)
+				retained = opaque::visibleSections(*cameraCull, retained);
+			if (retained.empty())
+				continue;
+			bool omitDetails = false;
+			if (detailMaxDistSq > 0.f)
 			{
-				warned = true;
-				std::cerr << "[indirect] opaque command capacity exceeded: demanded=" << demandedCount
-				          << " emitted=" << count << " capacity=" << kMaxIndirectCommands
-				          << " chunkCommands=" << n << " - chunk skipped" << std::endl;
+				const glm::vec3 p = chunk->getPosition();
+				const float dx = p.x - camOffsetX;
+				const float dz = p.z - camOffsetZ;
+				omitDetails = (dx * dx + dz * dz) > detailMaxDistSq;
+			}
+			if (!omitDetails)
+			{
+				const size_t n = retained.size();
+				demandedCount += n;
+				if (count + n <= kMaxIndirectCommands)
+				{
+					std::memcpy(outPtr + count, retained.data(), retained.size_bytes());
+					count += n;
+				}
+				else
+				{
+					static bool warned = false;
+					if (!warned)
+					{
+						warned = true;
+						std::cerr << "[indirect] opaque command capacity exceeded: demanded=" << demandedCount
+								  << " emitted=" << count << " capacity=" << kMaxIndirectCommands
+								  << " chunkCommands=" << n << " - chunk skipped" << std::endl;
+					}
+				}
+			}
+			else
+			{
+				for (const Chunk::IndirectDraw &d : retained)
+				{
+					const uint32_t detailSkip = std::min(d.detailIndexCount, d.cmd.indexCount);
+					const uint32_t effectiveCount = d.cmd.indexCount - detailSkip;
+					if (effectiveCount == 0)
+						continue;
+					++demandedCount;
+					if (count < kMaxIndirectCommands)
+					{
+						Chunk::IndirectDraw trimmed = d;
+						trimmed.cmd.indexCount = effectiveCount;
+						outPtr[count++] = trimmed;
+					}
+				}
 			}
 		}
 	}
@@ -214,7 +267,7 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	{
 		assert(count <= kMaxIndirectCommands);
 		assert(baseInstance + count <= voxel_draw::kEntryCount);
-		if (drawDataOut)
+		if (drawDataOut && count > 0)
 		{
 			for (size_t i = 0; i < count; ++i)
 			{
@@ -309,10 +362,9 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	};
 
 	// Pass 1: half-res indirect-diffuse + vertex-visibility ROP pass (issue #385).
-	// Sub-pixel viewport offset aligns every half-res texel tc to the exact
-	// full-res center halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5).
-	// Running through a color attachment guarantees deterministic ROP ordering
-	// with zero imageStore races on double-sided plants or coplanar faces.
+	// Skipped completely (no clear, no store, no render pass) when SSAO/composite
+	// does not consume the attachment.
+	if (drawIndirect)
 	{
 		const VkExtent2D halfExtent{indirect.width, indirect.height};
 		VkRenderingAttachmentInfo indirectAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -344,17 +396,14 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 		vkCmdSetViewport(cmd, 0, 1, &halfVp);
 		vkCmdSetScissor(cmd, 0, 1, &halfSc);
 
-		if (drawIndirect)
-		{
-			VkDescriptorSet sets[2] = {set0, set1};
-			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirectPipeline);
-			issueTerrainDraws(false);
-			if (mobs)
-				mobs->recordIndirect(cmd, frameIndex, set0);
-			if (items)
-				items->recordIndirect(cmd, frameIndex, set0, set1);
-		}
+		VkDescriptorSet sets[2] = {set0, set1};
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirectPipeline);
+		issueTerrainDraws(false);
+		if (mobs)
+			mobs->recordIndirect(cmd, frameIndex, set0);
+		if (items)
+			items->recordIndirect(cmd, frameIndex, set0, set1);
 		endRendering(cmd);
 	}
 

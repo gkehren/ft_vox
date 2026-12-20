@@ -240,14 +240,32 @@ struct RenderTiming
 
 /// Named graphics quality packs. Beyond post knobs, the preset also scales
 /// the water path (SSR march budget from High up, water shadows from Medium
-/// up) — see WorldRenderer::updateFrameUBO.
+/// up) and shadow/foliage budgets (Performance trims to 2 cascades @ 512,
+/// 1-tap hardware PCF, 67% render scale, and distant detail culling).
+/// Ordinals 0..3 are pinned by baseline schemas; Performance is appended at 4.
 enum class GraphicsQualityPreset
 {
 	Low = 0,
 	Medium = 1,
 	High = 2,
 	Cinematic = 3,
+	Performance = 4,
 };
+
+/// Monotonic 0..3 shader feature tier (Performance maps to 0 like Low so
+/// numeric shader tier checks never treat Performance as > Cinematic).
+inline int qualityTierIndex(GraphicsQualityPreset preset)
+{
+	switch (preset)
+	{
+	case GraphicsQualityPreset::Performance:
+	case GraphicsQualityPreset::Low: return 0;
+	case GraphicsQualityPreset::Medium: return 1;
+	case GraphicsQualityPreset::High: return 2;
+	case GraphicsQualityPreset::Cinematic: return 3;
+	}
+	return 1;
+}
 
 /// kUnknownUnderwaterSurfaceY moved to Physics/VoxelCollision.hpp (issue
 /// #206): the world-query sentinel is part of the CPU contract; EngineDefs
@@ -338,10 +356,16 @@ struct PostProcessSettings
 	/// visual tests before the scan landed).
 	float underwaterSurfaceY{kUnknownUnderwaterSurfaceY};
 
-	/// Shadow map resolution tier (issue #137): 1024 (Low/Medium) or 2048
-	/// (High/Cinematic). Changing it recreates the shadow map array — the
-	/// engine applies the change deferred, before the next frame.
+	/// Shadow map resolution tier (issue #137): 512 (Performance), 1024
+	/// (Low/Medium) or 2048 (High/Cinematic). Changing it recreates the shadow
+	/// map array — the engine applies the change deferred, before the next frame.
 	int shadowMapSize{1024};
+
+	/// Internal scene render resolution scale in [0.5, 1.0]. Scene passes
+	/// (Opaque, Water, Sky, SSAO, Bloom, Shafts, Composite) render at the
+	/// scaled extent, while FXAA / CAS upscale, Game UI and Developer UI
+	/// output at full native display resolution (crucial on HiDPI / Retina).
+	float renderScale{1.0f};
 
 	/// Last preset applied via applyPreset (UI combo). Manual tweaks do not
 	/// clear it: UI Custom detection is `!matchesPreset(*this, qualityPreset)`
@@ -377,6 +401,7 @@ inline int effectiveSsaoDebugView(const PostProcessSettings &pp)
 inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset preset)
 {
 	// Shared grade defaults (Medium baseline)
+	pp.renderScale = 1.0f;
 	pp.exposure = 1.25f;
 	pp.exposureCompensation = 0.0f; // EV stops: 0 is neutral
 	pp.toneMapper = 0;
@@ -399,6 +424,30 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 
 	switch (preset)
 	{
+	case GraphicsQualityPreset::Performance:
+		pp.shadowMapSize = 512;
+		pp.renderScale = 0.67f;
+		pp.fxaaEnabled = false;
+		pp.bloomEnabled = false;
+		pp.bloomThreshold = 1.65f;
+		pp.bloomIntensity = 0.0f;
+		pp.bloomBlurIterations = 1;
+		pp.ssaoEnabled = false;
+		pp.ssaoRadius = 0.4f;
+		pp.ssaoIntensity = 0.25f;
+		pp.ssaoDirections = 4;
+		pp.ssaoSteps = 2;
+		pp.godRaysEnabled = false;
+		pp.godRaysDensity = 0.70f;
+		pp.godRaysWeight = 0.015f;
+		pp.godRaysDecay = 0.97f;
+		pp.godRaysExposure = 0.40f;
+		pp.godRaysDynamicBoostEnabled = false;
+		pp.godRaysDramaticBoost = 1.5f;
+		pp.autoExposureEnabled = false;
+		pp.filmGrain = 0.0f;
+		pp.vignette = 0.0f;
+		break;
 	case GraphicsQualityPreset::Low:
 		pp.shadowMapSize = 1024;
 		pp.fxaaEnabled = false; // issue #143 policy: Low drops post AA entirely
@@ -502,7 +551,8 @@ inline bool PostProcessSettings::matchesPreset(const PostProcessSettings &curren
 	// literals applyPresetBody writes, so any hand-edited field diverges
 	// (issue #185 Custom detection must not hide a stale pack behind epsilon).
 	const PostProcessSettings canon = presetValues(preset);
-	return current.shadowMapSize == canon.shadowMapSize && (!compareFxaa || current.fxaaEnabled == canon.fxaaEnabled) &&
+	return current.shadowMapSize == canon.shadowMapSize && current.renderScale == canon.renderScale &&
+		   (!compareFxaa || current.fxaaEnabled == canon.fxaaEnabled) &&
 		   current.bloomEnabled == canon.bloomEnabled && current.bloomThreshold == canon.bloomThreshold &&
 		   current.bloomIntensity == canon.bloomIntensity &&
 		   current.bloomBlurIterations == canon.bloomBlurIterations && current.ssaoEnabled == canon.ssaoEnabled &&

@@ -35,6 +35,10 @@ public:
 	VkFormat getFormat() const { return m_image.format; }
 	bool isValid() const { return m_image.image != VK_NULL_HANDLE; }
 	uint32_t layerSize() const { return m_layerSize; }
+	/// True when every non-transparent block texture layer has alpha >= cutout
+	/// threshold across all mip levels, so solid-block draws can safely use
+	/// early-Z / depth-only pipelines without alpha discard.
+	bool allSolidBlocksOpaque() const { return m_allSolidBlocksOpaque; }
 	const TextureAtlasLoadReport &lastLoadReport() const { return m_lastReport; }
 
 	/// Transparency policy from kBlockLayers (single source of truth).
@@ -50,5 +54,6 @@ private:
 	AllocatedBuffer m_surfaces{};
 	VkSampler m_sampler{VK_NULL_HANDLE};
 	uint32_t m_layerSize{0};
+	bool m_allSolidBlocksOpaque{false};
 	TextureAtlasLoadReport m_lastReport{};
 };

@@ -161,6 +161,7 @@ void main()
 
     const int dirs = clamp(int(pc.p1.x), 1, 8);
     const int steps = clamp(int(pc.p1.y), 1, 4);
+    const float invRadius = 1.0 / max(pc.p0.z, 1e-4);
 
     vec3 V = normalize(P); // camera -> P
     float sum = 0.0;
@@ -246,7 +247,7 @@ void main()
                         {
                             // m * (1 + sin(h - thetaN)): exact integral of
                             // dot(N, d) from the tangent plane to the horizon.
-                            float w = 1.0 - clamp(dist / pc.p0.z, 0.0, 1.0); // linear distance falloff
+                            float w = 1.0 - clamp(dist * invRadius, 0.0, 1.0); // linear distance falloff
                             arcPos = max(arcPos, projLen * (1.0 + (sinH * cosN - cosH * sinN)) * w);
                         }
                     }
@@ -272,7 +273,7 @@ void main()
                         float cosH = lat / rho;
                         if (sinH > sinLowerNeg)
                         {
-                            float w = 1.0 - clamp(dist / pc.p0.z, 0.0, 1.0);
+                            float w = 1.0 - clamp(dist * invRadius, 0.0, 1.0);
                             arcNeg = max(arcNeg, projLen * (1.0 + (sinH * cosNneg - cosH * sinN)) * w);
                         }
                     }

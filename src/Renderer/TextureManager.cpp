@@ -317,6 +317,7 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 	// Resolved once up front so the completion log can report it too.
 	const auto aniso = texture_mips::resolveAnisotropy(context.samplerAnisotropyEnabled(),
 													   context.getDeviceProperties().limits.maxSamplerAnisotropy);
+	bool newAllSolidOpaque = true;
 
 	try
 	{
@@ -376,6 +377,19 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
             {
                 texture_mips::generateLayerChain(layerSize, atlas.data() + layer * layerBytes,
                                                   layerChain.data());
+                if (newAllSolidOpaque && !blockUsesAlphaCutout(static_cast<TextureType>(layer)))
+                {
+                    // Cutout threshold is 0.5 -> alpha byte < 128 (< 0.502) could discard
+                    // under linear mip/texel filtering.
+                    for (size_t a = 3; a < chainBytes; a += 4)
+                    {
+                        if (layerChain[a] < 128u)
+                        {
+                            newAllSolidOpaque = false;
+                            break;
+                        }
+                    }
+                }
                 writeBuffer(context.getAllocator(), staging, layerChain.data(), chainBytes,
                             VkDeviceSize(layer) * chainBytes);
             }
@@ -474,12 +488,14 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 	m_surfaces = newSurfaces;
 	m_sampler = newSampler;
 	m_layerSize = layerSize;
+	m_allSolidBlocksOpaque = newAllSolidOpaque;
 	m_lastReport = cpu.report;
 
 	const std::string anisoText =
 		aniso.enabled ? std::to_string(static_cast<int>(aniso.maxAnisotropy)) + std::string("x") : std::string("off");
 	std::cout << "Texture array: " << layers << " layers (" << layerSize << "x" << layerSize << ", " << mipCount
-			  << " mips, aniso " << anisoText << "), surface detail " << surfaceBytes << " bytes\n";
+			  << " mips, aniso " << anisoText << ", solidFastPath=" << (m_allSolidBlocksOpaque ? "on" : "off")
+			  << "), surface detail " << surfaceBytes << " bytes\n";
 	return m_lastReport;
 }
 
@@ -487,5 +503,6 @@ void TextureManager::swap(TextureManager &other) noexcept {
     using std::swap;
     swap(m_context,other.m_context); swap(m_image,other.m_image); swap(m_sampler,other.m_sampler);
     swap(m_surfaces, other.m_surfaces);
-    swap(m_layerSize,other.m_layerSize); swap(m_lastReport,other.m_lastReport);
+    swap(m_layerSize,other.m_layerSize); swap(m_allSolidBlocksOpaque,other.m_allSolidBlocksOpaque);
+    swap(m_lastReport,other.m_lastReport);
 }

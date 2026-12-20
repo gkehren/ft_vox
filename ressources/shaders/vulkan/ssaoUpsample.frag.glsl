@@ -35,6 +35,7 @@ void main()
 {
     const vec2 halfSize = vec2(textureSize(ssaoHalfRes, 0));
     const ivec2 halfSizeI = ivec2(halfSize);
+    const ivec2 fullDepthSize = textureSize(depthBuffer, 0);
 
     float zc = texture(depthBuffer, vUV).r;
     if (isSkyDepth(zc))
@@ -43,8 +44,9 @@ void main()
         outColor = vec4(1.0, 0.5, 0.5, 1.0);
         return;
     }
-    float zvC = viewPosFromDepth(vUV, zc, pc.invProj).z;
+    float zvC = viewZFromInvProj(zc, pc.invProj);
     const float depthSigma = clamp(0.02 * abs(zvC), 0.025, 0.15); // bounded view-depth sigma (meters)
+    const float invSigma = 1.0 / depthSigma;
 
     // Continuous half-res texel coordinate (textureSize — not
     // 2/resolution — so odd full-res sizes are handled exactly). The four
@@ -52,14 +54,9 @@ void main()
     vec2 pHalf = vUV * halfSize - 0.5;
     ivec2 base = ivec2(floor(pHalf));
     vec2 f = fract(pHalf);
-#if defined(FT_VOX_SSAO_GATHER_EXPERIMENT)
-    // Sample the middle of the *chosen* 2x2 footprint, not its original
-    // interpolation coordinate. Address rounding cannot move its base by a
-    // texel even when vUV * halfSize - 0.5 lands close to an integer.
-    // GLSL gather components are (0,1), (1,1), (1,0), (0,0). Reorder them
-    // to the existing dy-major loop. The linear sampler clamps to edge.
+    // One hardware textureGather replaces four half-res AO texelFetches.
+    // GLSL gather components are (0,1), (1,1), (1,0), (0,0); reorder to dy-major.
     vec4 aoTaps = textureGather(ssaoHalfRes, (vec2(base) + 1.0) / halfSize, 0).wzxy;
-#endif
 
     float aoAcc = 0.0;
     float wAcc = 0.0;
@@ -73,26 +70,20 @@ void main()
             ivec2 tc = clamp(base + ivec2(dx, dy), ivec2(0), halfSizeI - 1);
             vec2 w2 = mix(vec2(1.0) - f, f, vec2(float(dx), float(dy)));
             float spatial = w2.x * w2.y;
-
-#if defined(FT_VOX_SSAO_GATHER_EXPERIMENT)
             float tap = aoTaps[dy * 2 + dx];
-#else
-            float tap = texelFetch(ssaoHalfRes, tc, 0).r;
-#endif
 
             // Representative full-res depth at this half-res texel's CENTER,
             // so the depth weight and the fetched AO describe the same patch.
-            ivec2 pixel = halfDepthPixel(tc, textureSize(depthBuffer, 0));
-            vec2 centerUV = (vec2(pixel) + 0.5) * pc.p0.xy;
+            ivec2 pixel = halfDepthPixel(tc, fullDepthSize);
             float td = texelFetch(depthBuffer, pixel, 0).r;
 
             float w = 0.0;
             if (!isSkyDepth(td)) // sky tap -> weight 0
             {
-                float tapZ = viewPosFromDepth(centerUV, td, pc.invProj).z;
+                float tapZ = viewZFromInvProj(td, pc.invProj);
                 float depthDiff = abs(tapZ - zvC);
                 if (depthDiff >= 3.0 * depthSigma) continue;
-                w = spatial * exp(-depthDiff / depthSigma);
+                w = spatial * exp(-depthDiff * invSigma);
                 if (depthDiff < bestDepthDiff)
                 {
                     bestDepthDiff = depthDiff;

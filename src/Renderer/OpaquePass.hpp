@@ -34,7 +34,8 @@ public:
 				const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 				VkGpuProfiler *gpu = nullptr, MobRenderer *mobs = nullptr,
-				ItemEntityRenderer *items = nullptr, bool drawIndirect = true);
+				ItemEntityRenderer *items = nullptr, bool drawIndirect = true,
+				float detailMaxDistSq = 0.f);
 
 	// Indirect commands demanded by the last record (pre-truncation);
 	// WorldRenderer aggregates the passes for the benchmark's peak.
@@ -48,6 +49,8 @@ private:
 	// (issue #109): commands change every frame, so the CPU rewrites its
 	// slot while the previous frame's copy is still in flight elsewhere.
 	static constexpr uint32_t kMaxIndirectCommands = 65536;
+	static constexpr uint32_t kOpaqueBucketCount = 32;
+	static constexpr float kOpaqueBucketWidth = 16.f;
 	struct IndirectBatch
 	{
 		AllocatedBuffer buf{};
@@ -60,10 +63,11 @@ private:
 	// run in the per-frame record hot path (2+ calls/frame).
 	bool m_drawDirect{false};
 	bool m_validateIndirect{false};
-	bool m_cullSections{false};
+	bool m_cullSections{true};
 	std::array<IndirectBatch, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 	// Reused per-frame scratch: collecting ~15k commands must not
 	// reallocate every frame (issue #109).
+	std::array<std::vector<Chunk *>, kOpaqueBucketCount> m_opaqueBuckets;
 	std::vector<Chunk::IndirectDraw> m_scratch;
 	uint32_t m_debugFrames{0};
 	uint32_t m_lastCommands{0};

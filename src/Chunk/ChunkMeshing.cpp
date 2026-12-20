@@ -238,6 +238,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   };
 
   auto &workspace = chunk_detail::s_meshWorkspace;
+  workspace.cutoutIndices.clear();
   uint32_t indexCounter = 0;
   uint32_t waterIndexCounter = 0;
 
@@ -762,7 +763,10 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           {
             const uint32_t lightBits = uint32_t(originLight) << 14;
             const uint16_t emission = lighting::blockLightEmissionRGB4(static_cast<uint8_t>(quad_type));
-            emitGreedyQuad({vertices, indices, indexCounter}, quad_vertices_local, tc,
+            auto &targetIndices = blockUsesAlphaCutout(quad_type)
+                                      ? workspace.cutoutIndices
+                                      : indices;
+            emitGreedyQuad({vertices, targetIndices, indexCounter}, quad_vertices_local, tc,
                            quad_normal_dir, d, u, v, packedData, packedColor, lightBits, emission,
                            /*countAo=*/true);
           } // !isWater: water quads are emitted by the dedicated fluid pass
@@ -779,6 +783,12 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       }
     }
   }
+
+  // Partition opaqueIndices: solid block faces first, then alpha-cutout cube
+  // faces (leaves, glass), then small detail plants appended below.
+  out.sections[section].solidIndexCount = static_cast<uint32_t>(indices.size());
+  if (!workspace.cutoutIndices.empty())
+    indices.insert(indices.end(), workspace.cutoutIndices.begin(), workspace.cutoutIndices.end());
 
   // --- Fluid pass (issue #120): the water volume is meshed from
   // blockContainsWater alone — fully independent of BlockShape — so
@@ -1019,6 +1029,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   // double-sided foliage and gives consistent stylized vegetation lighting
   // independent of plane orientation. For lily pads +Y is also the
   // geometrically correct face normal.
+  const size_t preDetailIndices = indices.size();
   constexpr uint32_t kDetailLightingNormal = 2u; // +Y stylized foliage lighting
   for (int z = 0; z < CHUNK_SIZE; ++z)
     for (int y = ownerMinY; y <= ownerMaxY; ++y)
@@ -1072,6 +1083,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                 {14.f / 16.f, 14.f / 16.f, 2.f / 16.f}});
         }
       }
+
+  out.sections[section].detailIndexCount = static_cast<uint32_t>(indices.size() - preDetailIndices);
 
   // Accumulate across the per-section builds of one job (issue #107).
   meshSample.data.opaqueVertices += vertices.size();
@@ -1146,6 +1159,8 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
   auto &indices = out.opaqueIndices;
   auto &waterVertices = out.waterVertices;
   auto &waterIndices = out.waterIndices;
+  auto &cutoutIndices = chunk_detail::s_meshWorkspace.cutoutIndices;
+  cutoutIndices.clear();
 
   uint32_t indexCounter = 0;
   uint32_t waterIndexCounter = 0;
@@ -1231,7 +1246,8 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
           v2.packedBiomeColor = v3.packedBiomeColor = packedColor;
 
       auto &tVerts = isWater ? waterVertices : vertices;
-      auto &tIndices = isWater ? waterIndices : indices;
+      auto &tIndices = isWater ? waterIndices
+                               : (blockUsesAlphaCutout(topType) ? cutoutIndices : indices);
       auto &cnt = isWater ? waterIndexCounter : indexCounter;
 
       uint32_t base = cnt;
@@ -1250,6 +1266,10 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
       tIndices.push_back(base + 3);
     }
   }
+
+  out.lodSolidIndexCount = static_cast<uint32_t>(indices.size());
+  if (!cutoutIndices.empty())
+    indices.insert(indices.end(), cutoutIndices.begin(), cutoutIndices.end());
 
   meshSample.data.opaqueVertices = vertices.size();
   meshSample.data.opaqueIndices = indices.size();

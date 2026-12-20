@@ -65,7 +65,7 @@ mat4 csmCascadeMatrix(int c)
 float csmSamplePointLit(vec3 worldPos, float viewDepth)
 {
     int cascade = viewDepth < frame.cascadeSplits.x ? 0
-                : (viewDepth < frame.cascadeSplits.y ? 1 : 2);
+                : ((viewDepth < frame.cascadeSplits.y || frame.cascadeSplits.w < 2.5) ? 1 : 2);
     vec4 fragPosLS = csmCascadeMatrix(cascade) * vec4(worldPos, 1.0);
     vec3 projCoords = fragPosLS.xyz / max(fragPosLS.w, 1e-6);
     projCoords.xy = projCoords.xy * 0.5 + 0.5;
@@ -100,35 +100,37 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 light
     float bias = max(CSM_BIAS_SLOPE * (1.0 - nDotL), CSM_BIAS_BASE)
                * frame.cascadeBiasScales[cascade];
 
+    // Unset counts use the original filter. Cap before conversion so the
+    // loop and divisor stay valid even with malformed frame data.
+    float requestedTaps = frame.cascadeTexelWorldSizes.w;
+    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
+    float layer = float(cascade);
+    float cmpDepth = currentDepth - bias;
+    if (taps == 1)
+        return texture(shadowMap, vec4(projCoords.xy, layer, cmpDepth));
+
     // cascadeBiasScales.w reports the map resolution used to pack the bias.
-    // Use the bound image dimensions for the filter radius and texel grid.
-    vec2 shadowMapSize = vec2(textureSize(shadowMap, 0).xy);
-    vec2 radius = (1.5 + float(cascade)) / shadowMapSize;
+    // Avoid textureSize() when the UBO already carries it.
+    float mapRes = frame.cascadeBiasScales.w > 0.5
+        ? frame.cascadeBiasScales.w
+        : float(textureSize(shadowMap, 0).x);
+    float filterScale = (1.5 + layer) * 2.5 / mapRes;
 
     // Rotation keyed on the WORLD-SPACE cell at the cascade's texel scale so
     // the Poisson orientation stays fixed across camera motion, continuous sun
     // movement (day/night cycle), and foliage sway.
     float cellSize = max(frame.cascadeTexelWorldSizes[cascade], 1e-3);
     float angle = csmWorldRotationAngle(stablePos, normal, cellSize, cascade);
-    float s = sin(angle);
-    float c = cos(angle);
-    mat2 rot = mat2(c, -s, s, c);
+    float s = sin(angle) * filterScale;
+    float c = cos(angle) * filterScale;
+    mat2 rotR = mat2(c, -s, s, c);
 
     // Hardware comparison PCF: texture() already returns the 2x2-filtered
     // lit fraction — accumulate directly (review P1: < 0.5 re-binarization
-    // would discard it).
+    // would discard it). Constant-index straight-line paths let SPIRV-Cross /
+    // Metal unroll cleanly without local index-array spills.
     float lit = 0.0;
-    // Unset counts use the original filter. Cap before conversion so the
-    // loop and divisor stay valid even with malformed frame data.
-    float requestedTaps = frame.cascadeTexelWorldSizes.w;
-    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
-#if defined(FT_VOX_FIXED_PCF_EXPERIMENT)
-    // Keep the accepted prefixes and summation order. Constant indices let
-    // the compiler fold Poisson offsets; the dynamic fallback below still
-    // handles custom counts. No change to rotation, receiver bias, or blend.
-#define CSM_ACCUMULATE_TAP(i) lit += texture(shadowMap, vec4(\
-        projCoords.xy + rot * (CSM_POISSON[i] * radius * 2.5),\
-        float(cascade), currentDepth - bias))
+#define CSM_ACCUMULATE_TAP(i) lit += texture(shadowMap, vec4(projCoords.xy + rotR * CSM_POISSON[i], layer, cmpDepth))
     if (taps == 4 || taps == 8)
     {
         CSM_ACCUMULATE_TAP(1);
@@ -136,12 +138,12 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 light
         CSM_ACCUMULATE_TAP(4);
         CSM_ACCUMULATE_TAP(7);
         if (taps == 4)
-            return lit / 4.0;
+            return lit * 0.25;
         CSM_ACCUMULATE_TAP(2);
         CSM_ACCUMULATE_TAP(5);
         CSM_ACCUMULATE_TAP(6);
         CSM_ACCUMULATE_TAP(10);
-        return lit / 8.0;
+        return lit * 0.125;
     }
     if (taps == 12)
     {
@@ -157,17 +159,16 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 light
         CSM_ACCUMULATE_TAP(9);
         CSM_ACCUMULATE_TAP(10);
         CSM_ACCUMULATE_TAP(11);
-        return lit / 12.0;
+        return lit * (1.0 / 12.0);
     }
 #undef CSM_ACCUMULATE_TAP
-#endif
-    // Keep each prefix distributed across the disk at lower tiers.
+    // Keep each prefix distributed across the disk for custom tap counts.
     const int tapOrder[12] = int[](1, 3, 4, 7, 2, 5, 6, 10, 0, 8, 9, 11);
     for (int i = 0; i < taps; ++i)
     {
-        int tap = taps == 12 ? i : tapOrder[i];
-        vec2 uv = projCoords.xy + rot * (CSM_POISSON[tap] * radius * 2.5);
-        lit += texture(shadowMap, vec4(uv, float(cascade), currentDepth - bias));
+        int tap = tapOrder[i];
+        vec2 uv = projCoords.xy + rotR * CSM_POISSON[tap];
+        lit += texture(shadowMap, vec4(uv, layer, cmpDepth));
     }
     return lit / float(taps);
 }
@@ -192,14 +193,15 @@ float sampleDirectionalShadow(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 l
     float s1 = frame.cascadeSplits.y;
     float s2 = frame.cascadeSplits.z;
 
-    int cascade = 2;
-    float splitStart = s1;
-    float splitEnd = s2;
+    int maxCascade = clamp(int(frame.cascadeSplits.w) - 1, 0, 2);
+    int cascade = maxCascade;
+    float splitStart = maxCascade == 2 ? s1 : (maxCascade == 1 ? s0 : 0.1);
+    float splitEnd = maxCascade == 2 ? s2 : (maxCascade == 1 ? s1 : s0);
     if (viewDepth < s0) {
         cascade = 0;
         splitStart = 0.1;
         splitEnd = s0;
-    } else if (viewDepth < s1) {
+    } else if (viewDepth < s1 && maxCascade >= 1) {
         cascade = 1;
         splitStart = s0;
         splitEnd = s1;
@@ -207,7 +209,7 @@ float sampleDirectionalShadow(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 l
 
     float lit = csmSampleCascadeLit(worldPos, stablePos, normal, lightDir, cascade);
 
-    if (cascade < 2) {
+    if (cascade < maxCascade) {
         float gap = max(splitEnd - splitStart, 1.0);
         float band = gap * 0.12;
         float edge = splitEnd - band;

@@ -33,7 +33,7 @@ void ShadowPass::init(VkContext &context)
 	const char *reuse = std::getenv("FT_VOX_REUSE_NEUTRAL_SHADOW_MAP");
 	m_reuseNeutralOverview = reuse && std::strcmp(reuse, "1") == 0;
 	const char *cull = std::getenv("FT_VOX_CULL_FAR_SHADOW_RECEIVERS");
-	m_cullFarReceivers = cull && std::strcmp(cull, "1") == 0;
+	m_cullFarReceivers = !(cull && std::strcmp(cull, "0") == 0);
 	createResources();
 	createIndirectBuffers();
 }
@@ -137,11 +137,14 @@ void ShadowPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 {
 	m_layout = layout;
 	VkShaderModule vert = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow.vert.spv"));
+	VkShaderModule solidVert = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow_solid.vert.spv"));
 	VkShaderModule frag = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow.frag.spv"));
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
 	};
+	VkPipelineShaderStageCreateInfo solidStage{
+		VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, solidVert, "main", nullptr};
 	VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
 	raster.polygonMode = VK_POLYGON_MODE_FILL;
 	raster.cullMode = VK_CULL_MODE_FRONT_BIT;
@@ -166,7 +169,20 @@ void ShadowPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 					 .setRenderingFormats(nullptr, 0, m_depthFormat)
 					 .build(m_context->getDevice());
 
+	VkPipelineVertexInputStateCreateInfo solidInput = vertexInput;
+	solidInput.vertexAttributeDescriptionCount = 1; // position only
+	m_solidPipeline = GraphicsPipelineBuilder()
+						  .setLayout(layout)
+						  .setShaderStages(&solidStage, 1)
+						  .setVertexInput(&solidInput)
+						  .setRaster(raster)
+						  .setDepth(depth)
+						  .setNoColorAttachments()
+						  .setRenderingFormats(nullptr, 0, m_depthFormat)
+						  .build(m_context->getDevice());
+
 	destroyShaderModule(m_context->getDevice(), vert);
+	destroyShaderModule(m_context->getDevice(), solidVert);
 	destroyShaderModule(m_context->getDevice(), frag);
 }
 
@@ -174,14 +190,17 @@ void ShadowPass::destroyPipeline()
 {
 	if (m_context && m_pipeline != VK_NULL_HANDLE)
 		vkDestroyPipeline(m_context->getDevice(), m_pipeline, nullptr);
-	m_pipeline = VK_NULL_HANDLE;
+	if (m_context && m_solidPipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_context->getDevice(), m_solidPipeline, nullptr);
+	m_pipeline = m_solidPipeline = VK_NULL_HANDLE;
 }
 
 void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Chunk *> &shadowChunks,
 						const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows)
+						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows,
+						bool solidOpaqueFastPath, bool skipDetailCasters, int activeCascadeCount)
 {
 	m_lastCommands = 0;
 	// Shared image access is ordered by the frame chain (or submitAndWait
@@ -195,7 +214,9 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 
 	// Alpha-cut shadows (PR #119): shadow.vert reads the MaterialTable
 	// (set 0, binding 1) and shadow.frag samples the block texture array
-	// (set 1, binding 0) to discard cutout texels.
+	// (set 1, binding 0) to discard cutout texels. Solid batches use
+	// m_solidPipeline (vertex-only depth fast-Z) when the active atlas
+	// guarantees opaque solid layers.
 	const std::array<VkDescriptorSet, 2> sets = {set0, set1};
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0,
 							static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
@@ -213,6 +234,10 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		float pad0 = 0.f, pad1 = 0.f, pad2 = 0.f;
 	};
 	static_assert(sizeof(ShadowPC) == 80, "ShadowPC must match shadow.vert");
+
+	const int clampedCascades = std::clamp(activeCascadeCount, 1, kCascadeCount);
+	const uint32_t batchLimit = indirectBatchLimit(
+		m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
 
 	for (int c = 0; c < kCascadeCount; ++c)
 	{
@@ -233,14 +258,16 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		VkRect2D scissor{{0, 0}, {m_mapSize, m_mapSize}};
 		vkCmdSetViewport(cmd, 0, 1, &vp);
 		vkCmdSetScissor(cmd, 0, 1, &scissor);
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
 
 		ShadowPC pc{};
 		pc.lightSpace = cascades[static_cast<size_t>(c)];
 		pc.time = time;
-		if (!directionalShadows)
+		if (!directionalShadows || c >= clampedCascades)
 		{
+			const auto mobPass = static_cast<GpuPass>(uint32_t(GpuPass::MobShadow0) + c);
+			if (gpu) gpu->beginPass(cmd, mobPass);
+			if (gpu) gpu->endPass(cmd, mobPass);
 			endRendering(cmd);
 			continue;
 		}
@@ -250,16 +277,18 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			pc.lightSpace, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
 		shadow::FarCascadeReceiverCull receiverCull;
-		if (m_cullFarReceivers && c == kCascadeCount - 1)
+		if (m_cullFarReceivers && c == clampedCascades - 1)
 			receiverCull = shadow::FarCascadeReceiverCull(frame.projection, frame.view, glm::vec3(frame.viewPos),
 				pc.lightSpace, frame.cascadeSplits.z, m_mapSize, CHUNK_SIZE, CHUNK_HEIGHT);
 
-		if (m_scratch.size() < kMaxIndirectCommands)
-			m_scratch.resize(kMaxIndirectCommands);
-		size_t scratchCount = 0;      // commands actually emitted this cascade
+		m_solidScratch.clear();
+		m_cutoutScratch.clear();
+		if (m_solidScratch.capacity() < 4096)
+			m_solidScratch.reserve(4096);
+		if (m_cutoutScratch.capacity() < 4096)
+			m_cutoutScratch.reserve(4096);
 		size_t candidates = 0;       // committed draws in intersecting chunks, before section culling
-		size_t cascadeDemanded = 0;   // commands requested (pre-truncation)
-		Chunk::IndirectDraw *outPtr = m_scratch.data();
+		size_t cascadeDemanded = 0;  // commands requested (pre-truncation)
 		for (Chunk *chunk : shadowChunks)
 		{
 			// hasRenderableOpaqueDraws() stays true while a replacement
@@ -275,105 +304,166 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
 			candidates += cCount;
 			const auto *draws = chunk->cachedOpaqueDraws();
-			const size_t remaining = kMaxIndirectCommands - scratchCount;
-			size_t retainedCount = 0;
 			for (uint32_t n = 0; n < cCount; ++n)
 			{
 				const auto &draw = draws[n];
-				if (casterCull.intersectsSection(distances, draw.opaqueSection))
+				if (!casterCull.intersectsSection(distances, draw.opaqueSection))
+					continue;
+				const uint32_t detailSkip = skipDetailCasters ? std::min(draw.detailIndexCount, draw.cmd.indexCount) : 0u;
+				const uint32_t effectiveTotal = draw.cmd.indexCount - detailSkip;
+				if (effectiveTotal == 0)
+					continue;
+				if (solidOpaqueFastPath)
 				{
-					if (retainedCount < remaining)
-						outPtr[scratchCount + retainedCount] = draw;
-					++retainedCount;
+					const uint32_t solidCount = std::min(draw.solidIndexCount, effectiveTotal);
+					const uint32_t cutoutCount = effectiveTotal - solidCount;
+					const size_t needed = (solidCount > 0 ? 1u : 0u) + (cutoutCount > 0 ? 1u : 0u);
+					cascadeDemanded += needed;
+					if (m_solidScratch.size() + m_cutoutScratch.size() + needed <= kMaxIndirectCommands)
+					{
+						if (solidCount > 0)
+						{
+							Chunk::IndirectDraw sd = draw;
+							sd.cmd.indexCount = solidCount;
+							m_solidScratch.push_back(sd);
+						}
+						if (cutoutCount > 0)
+						{
+							Chunk::IndirectDraw cd = draw;
+							cd.cmd.firstIndex += solidCount;
+							cd.cmd.indexCount = cutoutCount;
+							m_cutoutScratch.push_back(cd);
+						}
+					}
+					else
+					{
+						static bool warned = false;
+						if (!warned)
+						{
+							warned = true;
+							std::cerr << "[indirect] shadow command capacity exceeded: demanded="
+									  << cascadeDemanded
+									  << " emitted=" << (m_solidScratch.size() + m_cutoutScratch.size())
+									  << " capacity=" << kMaxIndirectCommands << " - draw skipped" << std::endl;
+						}
+					}
 				}
-			}
-			cascadeDemanded += retainedCount;
-			if (retainedCount <= remaining)
-				scratchCount += retainedCount;
-			else
-			{
-				static bool warned = false;
-				if (!warned)
+				else
 				{
-					warned = true;
-					std::cerr << "[indirect] shadow command capacity exceeded: demanded="
-					          << cascadeDemanded << " emitted=" << scratchCount
-					          << " capacity=" << kMaxIndirectCommands
-					          << " chunkCommands=" << retainedCount << " - chunk skipped" << std::endl;
+					++cascadeDemanded;
+					if (m_solidScratch.size() + m_cutoutScratch.size() + 1 <= kMaxIndirectCommands)
+					{
+						Chunk::IndirectDraw cd = draw;
+						cd.cmd.indexCount = effectiveTotal;
+						m_cutoutScratch.push_back(cd);
+					}
+					else
+					{
+						static bool warned = false;
+						if (!warned)
+						{
+							warned = true;
+							std::cerr << "[indirect] shadow command capacity exceeded: demanded="
+									  << cascadeDemanded
+									  << " emitted=" << (m_solidScratch.size() + m_cutoutScratch.size())
+									  << " capacity=" << kMaxIndirectCommands << " - draw skipped" << std::endl;
+						}
+					}
 				}
 			}
 		}
 		telemetry::registry().add(static_cast<telemetry::Event>(telemetry::ShadowCandidates0 + c), candidates);
 		m_lastCommands += static_cast<uint32_t>(std::min<size_t>(cascadeDemanded, UINT32_MAX));
-		if (scratchCount > 0)
+		const size_t solidCount = m_solidScratch.size();
+		const size_t cutoutCount = m_cutoutScratch.size();
+		const size_t totalCount = solidCount + cutoutCount;
+		if (totalCount > 0)
 		{
-			const size_t count = scratchCount;
-			// Computed once per cascade: batches obey multiDrawIndirect and
-			// maxDrawIndirectCount (see IndirectDrawUtils.hpp).
-			const uint32_t batchLimit = indirectBatchLimit(
-				m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
-
 			const uint32_t baseInstance = voxel_draw::shadowBase(static_cast<uint32_t>(c));
-			assert(baseInstance + count <= voxel_draw::kEntryCount);
+			assert(baseInstance + totalCount <= voxel_draw::kEntryCount);
 			auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(
 				m_indirect[frameIndex][static_cast<size_t>(c)].mapped);
-			std::array<PageBatch, 128> batches{};
-			const GroupedDraws grouped = emitGroupedIndirectDraws(
-				m_scratch.data(), count, baseInstance, dst, drawDataOut, batches);
+			std::array<PageBatch, 128> solidBatches{};
+			std::array<PageBatch, 128> cutoutBatches{};
+			GroupedDraws solidGrouped{};
+			GroupedDraws cutoutGrouped{};
+			if (solidCount > 0)
+			{
+				solidGrouped = emitGroupedIndirectDraws(
+					m_solidScratch.data(), solidCount, baseInstance, dst, drawDataOut, solidBatches);
+			}
+			if (cutoutCount > 0)
+			{
+				cutoutGrouped = emitGroupedIndirectDraws(
+					m_cutoutScratch.data(), cutoutCount, baseInstance + static_cast<uint32_t>(solidCount),
+					dst + solidCount, drawDataOut, cutoutBatches);
+			}
 
 			vmaFlushAllocation(m_context->getAllocator(),
 							   m_indirect[frameIndex][static_cast<size_t>(c)].buf.allocation, 0,
-							   count * sizeof(VkDrawIndexedIndirectCommand));
+							   totalCount * sizeof(VkDrawIndexedIndirectCommand));
 			if (drawDataOut)
 			{
 				vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
-								   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
+								   baseInstance * sizeof(VoxelDrawData), totalCount * sizeof(VoxelDrawData));
 			}
 
-			if (!grouped.usedFallback)
-			{
-				for (size_t b = 0; b < grouped.batchCount; ++b)
+			auto issueShadowStream = [&](const std::vector<Chunk::IndirectDraw> &src, size_t cmdOffset,
+										 const GroupedDraws &grouped, const std::array<PageBatch, 128> &batches) {
+				const size_t count = src.size();
+				if (count == 0)
+					return;
+				if (!grouped.usedFallback)
 				{
-					const uint64_t key = batches[b].key;
-					VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-					VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-					VkDeviceSize voff = 0;
-					vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-					vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-					// One call per batch: drawCount stays under the hardware
-					// ceiling and degrades to per-command draws without
-					// multiDrawIndirect.
-					issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-									   batches[b].first, batches[b].count, batchLimit);
-					telemetry::registry().add(telemetry::ArenaBinds);
+					for (size_t b = 0; b < grouped.batchCount; ++b)
+					{
+						const uint64_t key = batches[b].key;
+						VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
+						VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
+						VkDeviceSize voff = 0;
+						vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
+						vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
+										   cmdOffset + batches[b].first, batches[b].count, batchLimit);
+						telemetry::registry().add(telemetry::ArenaBinds);
+					}
 				}
-			}
-			else
-			{
-				// Rare >128-page-pair fallback: src sorted by key, dst
-				// sequential — emit contiguous same-key runs.
-				size_t i = 0;
-				uint32_t first = 0;
-				while (i < count)
+				else
 				{
-					const uint64_t key = (uint64_t(m_scratch[i].vertexPage) << 32) | m_scratch[i].indexPage;
-					size_t j = i;
-					while (j < count &&
-						   ((uint64_t(m_scratch[j].vertexPage) << 32) | m_scratch[j].indexPage) == key)
-						++j;
-					VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-					VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-					VkDeviceSize voff = 0;
-					vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-					vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-					issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-									   first, j - i, batchLimit);
-					telemetry::registry().add(telemetry::ArenaBinds);
-					first += static_cast<uint32_t>(j - i);
-					i = j;
+					size_t i = 0;
+					uint32_t first = 0;
+					while (i < count)
+					{
+						const uint64_t key = (uint64_t(src[i].vertexPage) << 32) | src[i].indexPage;
+						size_t j = i;
+						while (j < count &&
+							   ((uint64_t(src[j].vertexPage) << 32) | src[j].indexPage) == key)
+							++j;
+						VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
+						VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
+						VkDeviceSize voff = 0;
+						vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
+						vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
+										   cmdOffset + first, j - i, batchLimit);
+						telemetry::registry().add(telemetry::ArenaBinds);
+						first += static_cast<uint32_t>(j - i);
+						i = j;
+					}
 				}
+			};
+
+			if (solidCount > 0)
+			{
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_solidPipeline);
+				issueShadowStream(m_solidScratch, 0, solidGrouped, solidBatches);
 			}
-			telemetry::registry().add(static_cast<telemetry::Event>(telemetry::Shadow0 + c), count);
+			if (cutoutCount > 0)
+			{
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+				issueShadowStream(m_cutoutScratch, solidCount, cutoutGrouped, cutoutBatches);
+			}
+			telemetry::registry().add(static_cast<telemetry::Event>(telemetry::Shadow0 + c), totalCount);
 		}
         const auto mobPass = static_cast<GpuPass>(uint32_t(GpuPass::MobShadow0)+c);
         if (gpu) gpu->beginPass(cmd, mobPass);

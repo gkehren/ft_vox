@@ -471,6 +471,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	VkShaderModule compF = load("composite.frag.spv");
 #endif
 	VkShaderModule fxaaF = load("fxaa.frag.spv");
+	VkShaderModule upscaleF = load("upscale.frag.spv");
 	VkShaderModule downF = load("luminance_downsample.frag.spv");
 	// exposure_adapt.frag writes SSBOs from the fragment stage: without
 	// fragmentStoresAndAtomics the SPIR-V contract (NonWritable) would be
@@ -543,8 +544,8 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	const VkFormat ssaoUpFmt = VK_FORMAT_R8_UNORM;	 // full-res final AO
 	// Shader modules are loaded before the creation block; every throw below
 	// (layout precondition or pipeline creation failure) must release them.
-	const std::array<VkShaderModule, 11> modules = {
-		{fsVert, extractF, blurF, godF, shafts, ssaoF, ssaoUpF, compF, fxaaF, downF, adaptF}};
+	const std::array<VkShaderModule, 12> modules = {
+		{fsVert, extractF, blurF, godF, shafts, ssaoF, ssaoUpF, compF, fxaaF, upscaleF, downF, adaptF}};
 	auto destroyModules = [&]() {
 		for (VkShaderModule m : modules)
 			destroyShaderModule(m_context->getDevice(), m);
@@ -582,10 +583,12 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		// attachment, so the AA-on path gets its own pipeline.
 		makeFS(compF, m_compositeLayout, VK_FORMAT_R8G8B8A8_UNORM, m_compositeLdrPipe);
 		makeFS(fxaaF, m_postLayout1, swapchainFormat, m_fxaaPipe);
+		makeFS(upscaleF, m_postLayout1, swapchainFormat, m_upscalePipe);
 		if (m_swapchainRequiresSrgbEncode)
 		{
 			makeFS(compF, m_compositeLayout, gameui::kLinearTargetFormat, m_compositeUiPipe);
 			makeFS(fxaaF, m_postLayout1, gameui::kLinearTargetFormat, m_fxaaUiPipe);
+			makeFS(upscaleF, m_postLayout1, gameui::kLinearTargetFormat, m_upscaleUiPipe);
 		}
 		const VkFormat lumFmt = VK_FORMAT_R32_SFLOAT;
 		makeFS(downF, m_postLayout1, lumFmt, m_downsamplePipe);
@@ -604,7 +607,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	// so this only verifies the vkCreateGraphicsPipelines results.
 	for (VkPipeline pipe : {m_extractPipe, m_blurPipe, m_godRaysPipe, m_ssaoPipe,
 							m_ssaoUpPipe, m_compositePipe, m_compositeLdrPipe,
-							m_fxaaPipe, m_downsamplePipe})
+							m_fxaaPipe, m_upscalePipe, m_downsamplePipe})
 	{
 		if (!pipe)
 			throw std::runtime_error("PostStack: null pipeline after createPipelines");
@@ -631,8 +634,10 @@ void PostStack::destroyPipelines()
 	d(m_compositePipe);
 	d(m_compositeLdrPipe);
 	d(m_fxaaPipe);
+	d(m_upscalePipe);
 	d(m_compositeUiPipe);
 	d(m_fxaaUiPipe);
+	d(m_upscaleUiPipe);
 	d(m_downsamplePipe);
 	d(m_adaptPipe);
 	// Pipeline layouts are owned by createLayoutsAndDescriptors and survive a
@@ -763,13 +768,20 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						   VkDescriptorSet frameSet0,
 						   const PostProcessSettings &settings, const glm::vec2 &sunScreen,
 						   float sunVisibility, float time, const glm::mat4 &projection,
-						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget)
+						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget, bool indirectDrawn)
 {
-	const uint32_t hw = std::max(1u, extent.width / 2);
-	const uint32_t hh = std::max(1u, extent.height / 2);
+	// Scene/post internal targets live at sceneExt (may be scaled below the
+	// display outputExt when renderScale < 1). Composite always renders 1:1
+	// with sceneExt because it uses texelFetch on HDR/depth; FXAA or the CAS
+	// upscaler brings m_ldr up to outputExt.
+	const VkExtent2D sceneExt{m_width ? m_width : extent.width, m_height ? m_height : extent.height};
+	const VkExtent2D outputExt = extent;
+	const uint32_t hw = std::max(1u, sceneExt.width / 2);
+	const uint32_t hh = std::max(1u, sceneExt.height / 2);
 	const VkExtent2D half{hw, hh};
 
-	vkbar::cmdTransitionColor(cmd, m_indirectDiffuse.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	if (indirectDrawn)
+		vkbar::cmdTransitionColor(cmd, m_indirectDiffuse.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -804,7 +816,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		vkbar::cmdTransitionColor(cmd, m_ssao.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		SsaoPC spc{};
-		spc.p0 = glm::vec4(1.f / static_cast<float>(extent.width), 1.f / static_cast<float>(extent.height),
+		spc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width), 1.f / static_cast<float>(sceneExt.height),
 						   settings.ssaoRadius, 0.f); // w unused (shader reserves it)
 		spc.p1 = glm::vec4(float(settings.ssaoDirections), float(settings.ssaoSteps), 0.f, 0.f);
 		spc.invProj = glm::inverse(projection);
@@ -813,13 +825,13 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
-		// Depth-aware bilateral upsample → full-res final AO
+		// Depth-aware bilateral upsample → scene-res final AO
 		vkbar::cmdTransitionColor(cmd, m_ssaoUp.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		UpsamplePC upc{};
-		upc.p0 = glm::vec4(1.f / static_cast<float>(extent.width), 1.f / static_cast<float>(extent.height), 0.f, 0.f);
+		upc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width), 1.f / static_cast<float>(sceneExt.height), 0.f, 0.f);
 		upc.invProj = spc.invProj;
-		fsDraw(cmd, m_ssaoUpPipe, m_ssaoUpPipeLayout, m_setSsaoUp, m_ssaoUp.view, extent, &upc, sizeof(upc));
+		fsDraw(cmd, m_ssaoUpPipe, m_ssaoUpPipeLayout, m_setSsaoUp, m_ssaoUp.view, sceneExt, &upc, sizeof(upc));
 		vkbar::cmdTransitionColor(cmd, m_ssaoUp.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -902,22 +914,23 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		compositeSources != m_lastCompositeSrc[frameIndex])
 		writeCompositeDescriptors(compositeSources, frameIndex);
 
-	// Composite + spatial AA (issue #143). With AA on, composite writes the
-	// tone-mapped/graded LDR into the full-res sRGB-encoded `m_ldr` target and
-	// the FXAA 3.11 pass renders the swapchain from it — edge detection then
-	// runs on perceptual values, never on linear HDR. With AA off, composite
-	// targets the swapchain directly (legacy path, unchanged). SSAO debug
-	// views bypass AA too: diagnostics must show the raw data unfiltered.
+	// Composite + spatial AA / upscale (issue #143). With AA or renderScale < 1,
+	// composite writes the tone-mapped/graded LDR into the scene-res sRGB-encoded
+	// `m_ldr` target and either FXAA 3.11 or the lightweight CAS upscaler
+	// renders the native-res swapchain from it. With AA off at native scale,
+	// composite targets the swapchain directly (zero extra pass).
 	const int ssaoDebugView = effectiveSsaoDebugView(settings);
 	const bool aaEnabled = settings.fxaaEnabled && ssaoDebugView == 0 && settings.atmosphereDebug == 0;
+	const bool needsUpscale = sceneExt.width != outputExt.width || sceneExt.height != outputExt.height;
+	const bool useLdr = aaEnabled || needsUpscale;
 	// The WSI acquire wait is at COLOR_ATTACHMENT_OUTPUT. The first swapchain
 	// transition must have the same source stage to be chained to that wait.
 	const auto outputStage = linearUiTarget ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT :
 		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	vkbar::cmdTransitionColor(cmd, aaEnabled ? m_ldr.image : swapchainImage,
+	vkbar::cmdTransitionColor(cmd, useLdr ? m_ldr.image : swapchainImage,
 					VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 							0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-							aaEnabled ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : outputStage,
+							useLdr ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : outputStage,
 							VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 	CompPC cpc{};
 	cpc.p0 = glm::vec4(settings.exposure, settings.bloomIntensity, settings.gamma,
@@ -926,8 +939,8 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   0.f, // former in-composite FXAA flag (issue #143) — AA has its own pass
 					   godRaysProduced ? 1.f : 0.f,
 					   settings.postSaturation);
-	cpc.p2 = glm::vec4(1.f / static_cast<float>(extent.width),
-					   1.f / static_cast<float>(extent.height),
+	cpc.p2 = glm::vec4(1.f / static_cast<float>(sceneExt.width),
+					   1.f / static_cast<float>(sceneExt.height),
 					   settings.postContrast,
 					   settings.ssaoEnabled ? 1.f : 0.f);
 	cpc.p3 = glm::vec4(lighting::clampSsaoIntensity(settings.ssaoIntensity),
@@ -935,10 +948,10 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   settings.underwaterStrength,
 					   time);
 	// encodeSrgb (p4.z): the swapchain needs a shader encode on the direct
-	// UNORM path, and the AA-source target ALWAYS stores encoded values so
-	// the FXAA pass sees perceptual luma.
+	// UNORM path, and the LDR intermediate target ALWAYS stores encoded values
+	// so FXAA / CAS sharpening operate on perceptual luma.
 	cpc.p4 = glm::vec4(settings.filmGrain, settings.vignette,
-					   ((m_swapchainRequiresSrgbEncode && !linearUiTarget) || aaEnabled) ? 1.0f : 0.0f,
+					   ((m_swapchainRequiresSrgbEncode && !linearUiTarget) || useLdr) ? 1.0f : 0.0f,
 					   static_cast<float>(ssaoDebugView));
 	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
 #ifdef FT_VOX_POST_FINITE_TEST_SPV
@@ -947,26 +960,26 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 #endif
 	// Camera-underwater medium transport (issue #144): local surface height
 	// for the submersion blend, and the caustic quality tier from the preset
-	// (Low off / Medium submerged / High both sides / Cinematic finer).
+	// (Performance/Low off / Medium submerged / High both sides / Cinematic finer).
 	cpc.p6 = glm::vec4(settings.underwaterSurfaceY,
-					   settings.underwaterCaustics ? static_cast<float>(settings.qualityPreset) : 0.f, 0.f, 0.f);
+					   settings.underwaterCaustics ? static_cast<float>(qualityTierIndex(settings.qualityPreset)) : 0.f, 0.f, 0.f);
 	// Composite is timed as its own nested GpuPass inside Post (SSAO pattern)
 	// so the underwater/composite cost is measurable separately. Set order:
 	// frame set (FrameUBO) first, composite sources second.
 	if (profiler)
 		profiler->beginPass(cmd, GpuPass::Composite);
-	if (aaEnabled)
+	if (useLdr)
 		fsDraw(cmd, m_compositeLdrPipe, m_compositeLayout,
-			   frameSet0, m_ldr.view, extent,
+			   frameSet0, m_ldr.view, sceneExt,
 			   &cpc, sizeof(cpc), m_setComposite[frameIndex % kFramesInFlight]);
 	else
 		fsDraw(cmd, linearUiTarget ? m_compositeUiPipe : m_compositePipe, m_compositeLayout,
-			   frameSet0, swapchainView, extent,
+			   frameSet0, swapchainView, outputExt,
 			   &cpc, sizeof(cpc), m_setComposite[frameIndex % kFramesInFlight]);
 	if (profiler)
 		profiler->endPass(cmd, GpuPass::Composite);
 
-	if (aaEnabled)
+	if (useLdr)
 	{
 		vkbar::cmdTransitionColor(cmd, m_ldr.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 						VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -974,22 +987,36 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 		vkbar::cmdTransitionColor(cmd, swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 							0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, outputStage, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		// FXAA 3.11 spatial AA (issue #143), timed as its own GpuPass. For a
-		// hardware-sRGB swapchain the shader decodes its blend result back to
-		// display-linear so the attachment's fixed-function encode round-trips
-		// the same 8-bit values; for UNORM swapchains the encoded values pass
-		// through unchanged.
-		if (profiler)
-			profiler->beginPass(cmd, GpuPass::SpatialAA);
-		FxaaPC fpc{};
-		fpc.p0 = glm::vec4(1.f / static_cast<float>(extent.width),
-						   1.f / static_cast<float>(extent.height),
-								   m_swapchainRequiresSrgbEncode && !linearUiTarget ? 0.0f : 1.0f,
-								   settings.fxaaLegacyKernel ? 1.f : 0.f);
-		fsDraw(cmd, linearUiTarget ? m_fxaaUiPipe : m_fxaaPipe, m_postLayout1, m_setFxaa, swapchainView, extent,
-			   &fpc, sizeof(fpc));
-		if (profiler)
-			profiler->endPass(cmd, GpuPass::SpatialAA);
+		const float decodeSrgbOut = (m_swapchainRequiresSrgbEncode && !linearUiTarget) ? 0.0f : 1.0f;
+		if (aaEnabled)
+		{
+			// FXAA 3.11 spatial AA (issue #143), timed as its own GpuPass. When
+			// sceneExt < outputExt, FXAA's linear sampling performs smooth
+			// upscaling and edge-directed AA in a single pass.
+			if (profiler)
+				profiler->beginPass(cmd, GpuPass::SpatialAA);
+			FxaaPC fpc{};
+			fpc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width),
+							   1.f / static_cast<float>(sceneExt.height),
+							   decodeSrgbOut,
+							   settings.fxaaLegacyKernel ? 1.f : 0.f);
+			fsDraw(cmd, linearUiTarget ? m_fxaaUiPipe : m_fxaaPipe, m_postLayout1, m_setFxaa, swapchainView, outputExt,
+				   &fpc, sizeof(fpc));
+			if (profiler)
+				profiler->endPass(cmd, GpuPass::SpatialAA);
+		}
+		else
+		{
+			// Lightweight CAS-sharpened upscale when renderScale < 1 and AA is off.
+			const float sharpen = (ssaoDebugView == 0 && settings.atmosphereDebug == 0) ? 0.35f : 0.0f;
+			FxaaPC upc{};
+			upc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width),
+							   1.f / static_cast<float>(sceneExt.height),
+							   decodeSrgbOut,
+							   sharpen);
+			fsDraw(cmd, linearUiTarget ? m_upscaleUiPipe : m_upscalePipe, m_postLayout1, m_setFxaa, swapchainView, outputExt,
+				   &upc, sizeof(upc));
+		}
 	}
 }
 
