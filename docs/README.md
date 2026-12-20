@@ -95,4 +95,5 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 - [Benchmarks index](benchmarks/README.md) — methodology syntheses and raw evidence per issue/PR
 - `images/` — screenshots and capture sets referenced by the docs above
+- [Images audit 2026-12-20](images-audit.md) — orphan & broken-link audit of `docs/images/` (562 files, point-in-time) *(evidence)*
 - `media/` — media attachments (e.g. High Trail)
