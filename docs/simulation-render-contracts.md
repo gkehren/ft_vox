@@ -326,7 +326,7 @@ the inventory; the loop is closed inside the simulation and persisted (§10).
 |---|---|---|
 | Item identity | `items::ItemId : uint16_t` | append-only registry ordinals (1..`kItemCount`), `None = 0` sentinel; saves/wire reference `ItemId`, never `TextureType` |
 | Stack | `items::ItemStack{item,count}` | 4-byte plain value; **canonical empty** `{None,0}` — every operation normalizes drained stacks to it (byte-equal determinism) |
-| Results | `items::ItemResult` | `Ok / Partial / Full / InvalidSlot / EmptyStack / InvalidItem / ItemMismatch / NotPlaceable / IdExhausted / InvalidPlayer` — the command/rejection vocabulary (append-only; `IdExhausted` refuses a drop/break needing a fresh entity id WITHOUT consuming inventory) |
+| Results | `items::ItemResult` | `Ok / Partial / Full / InvalidSlot / EmptyStack / InvalidItem / ItemMismatch / NotPlaceable / IdExhausted / InvalidPlayer` — the command/rejection vocabulary (append-only; `IdExhausted` refuses a drop needing a fresh entity id WITHOUT consuming inventory — break answers the distinct `BreakResult::IdExhausted` before the world edit) |
 | Catalog | `items::ItemDefinition{id,name,maxStack,placeableBlock}` | one static table, one block item per breakable/placeable block; `static_assert`s pin ordinal/name/placeable alignment |
 | Block mappings | `itemForBlock / dropForBlock / isBreakableBlock` | total over the atlas; face variants alias their canonical block; explicit drop table: `STONE→COBBLESTONE`, grass block→`DIRT`, leaves/ores→themselves, `BEDROCK` unbreakable, `WATER`/`LAVA` not breakable by hand |
 | Stack math | `mergeStacks / splitStack / splitHalf / transferStack / makeStack` | pure functions, explicit results, no heap; odd half-split takes the **larger** half (ceil) |
@@ -651,9 +651,12 @@ their sim/render boundary shape:
   (`worldsave::CheckpointStore`); success is reported ONLY when the manifest
   committed, and the legacy per-file writes (player.state / inventory.state /
   items.state) are best-effort compatibility shims — a shim failure is logged
-  but is NOT a save failure. A crash recovers either the previous complete
-  checkpoint or the new one, never a mixture (recovery selects the most recent
-  fully valid generation). `finalizePlayerSpawn` restores inventory + entities
+  but is NOT a save failure. Once a checkpoint has committed, a process crash
+  recovers either the previous complete checkpoint or the new one, never a
+  mixture (recovery selects the most recent fully valid generation); before
+  the first successful commit the legacy per-file policy applies, and power
+  loss remains best-effort (ADR §2.7/§2.9). `finalizePlayerSpawn` restores
+  inventory + entities
   + allocator (corrupt degrades to empty with a loud log). See the
   [gameplay-persistence-transactions ADR](adr/gameplay-persistence-transactions.md).
   `Inventory::restore` / `ItemEntitySystem::restore` are lifecycle-only seams.
@@ -873,9 +876,11 @@ it walks from the actor's eye through effective voxels within
 the `VoxelTargetResult` vocabulary
 (`Valid / InvalidTarget / OutOfReach / TerrainUnavailable / StaleRevision /
 Occupied`; `VoxelInteraction` = `Break / Place`). A placement is valid only
-when the trace reports `hasPlaceFace` — a tied/diagonal crossing enters the
-diagonal cell without crossing a single face suitable for placement and is
-refused (`InvalidTarget`). The remote client uses the same trace
+when the target cell is AIR (otherwise `Occupied`), the trace reports
+`hasPlaceFace` (a tied/diagonal crossing enters the diagonal cell without
+crossing a single face suitable for placement), and the hit's adjacent cell
+equals the target (`hit.adjacent == target`); any mismatch answers
+`InvalidTarget`. The remote client uses the same trace
 (`Engine::remoteTarget`, `src/Engine/EngineMultiplayer.cpp`). An accepted
 intent must be applied through the corresponding gameplay command in the same
 owner turn so its preconditions still hold.

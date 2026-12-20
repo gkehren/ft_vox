@@ -217,7 +217,10 @@ structs + owning system, **no ECS** (#132 stays deferred).
   previous/current — no replay burst on resume.
 - **Physics**: gravity 24 blocks/s², terminal velocity 30, ground friction
   0.5/tick, body size 0.25³ — through `physics::move` on
-  `WorldCollisionView` (the existing solver; **no new physics**).
+  `WorldCollisionView` (the existing solver; **no new physics**). Unknown
+  terrain holds the body (solidity is never inferred, exactly like the
+  player/mob solvers). v1 has no fluid interaction rule: items sink through
+  fluids and settle on the bottom (documented simplification).
 - **Spawn**:
   - break drops: cell center, upward pop 2.0 + horizontal scatter 0.8,
     pickup delay **10 ticks**; jitter derives only from the entity id / edit
