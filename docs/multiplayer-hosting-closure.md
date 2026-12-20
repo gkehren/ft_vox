@@ -4,6 +4,10 @@ This report maps [issue #289](https://github.com/gkehren/ft_vox/issues/289)
 to the tests and operator checks for [Epic #282](https://github.com/gkehren/ft_vox/issues/282).
 The deployment scope is IPv4 loopback and trusted private networks.
 
+Status note (2026-12-20): issue #289 and Epic #282 are both closed
+(2026-11-25). The manual checklist below is reconciled against the Epic in
+[Status against Epic #282](#status-against-epic-282-updated-2026-12-20).
+
 ## Coverage by scenario
 
 | Scenario | Executed coverage |
@@ -132,5 +136,31 @@ Hands-on keyboard and mouse observations and screenshots are pending.
   supported local example. A separate LAN/VPN device remains unverified.
 
 The [graphical smoke guide](multiplayer-client-smoke.md) provides the
-interaction steps. Leave the Epic open until the remaining manual evidence
-is recorded.
+interaction steps.
+
+### Status against Epic #282 (updated 2026-12-20)
+
+[Epic #282](https://github.com/gkehren/ft_vox/issues/282) was closed on
+2026-11-25 by @gkehren as COMPLETED, about 20 minutes after this report's
+last update (`69e4b61`, PR #296). All child issues (#283-#289) are closed
+and all twelve acceptance criteria are checked in the Epic body. The
+closure supersedes this report's earlier instruction to leave the Epic
+open, and it sits uneasily with the Epic's own merge policy ("Do not close
+the Epic before #289 and the full acceptance checklist are completed"):
+the Epic body still records that "the unchecked acceptance items still
+need hands-on Windows panel verification" and that "a separate LAN/VPN
+device remains unverified". Issue #289 instructed to "report unverified UI
+controls explicitly rather than marking them passed", so no checklist item
+above is marked resolved without recorded evidence.
+
+| Checklist item | Evidence found (2026-12-20) | Status |
+| --- | --- | --- |
+| Two-window Host/Join panel flow, owner/roster/Network observation, screenshots | Epic: hands-on panel verification still needed. Partial: the maintainer verified the Join panel in-game ([In-game join #284](multiplayer-client-smoke.md#in-game-join-284): profiles, join, disconnect/reconnect, switching, endpoint persistence, keyboard/mouse capture). Host flow, two-window observation and screenshots: not recorded. | Open — still pertinent (Join side partially covered). |
+| See each other's avatars; mine, place, rearrange stacks, drop and pick up in both windows | Not recorded in the Epic. Adjacent: a maintainer report for #277 ([Local camera cadence](multiplayer-client-smoke.md#local-camera-cadence-for-277)) saw the other player, walking, breaking/placing and dropping — with a dedicated server and two PowerShell clients, before the camera fix. Stack rearrange and pickup in the panel flow: not recorded. | Open — still pertinent. |
+| Panel moderation confirm/cancel, delegated and guest controls, audit, stop from Administration, checkpoint reopen | Not recorded. The smoke guide lists the steps ([Manual Administration panel check #288](multiplayer-client-smoke.md#manual-administration-panel-check-288)) without an execution record. Automated coverage exists (`ServerAdministration`, `--hosting-smoke` Administration callbacks, the closure recovery test). | Open — still pertinent. |
+| Failure presentation, stale roster, lost connection, cursor focus, profile switching, retry, return to solo; LAN/VPN device | Epic: "observing failure presentation" still needed and "a separate LAN/VPN device remains unverified". Partial: "editing after a failed connection" is recorded in [In-game join #284](multiplayer-client-smoke.md#in-game-join-284); retry and return-to-solo offers are verified by the native Join smoke (automated). The Windows computer-use pipe remains unavailable (error 2). | Open — still pertinent; LAN/VPN explicitly unverified by the Epic itself. |
+
+Because the Epic is closed, recording the remaining manual evidence now
+requires a new issue or reopening #282. That decision is left to the
+maintainer; this update only reconciles the document with the Epic's
+actual state.
