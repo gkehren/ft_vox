@@ -1,5 +1,28 @@
 # World Generation v4 — Final integration, calibration and sign-off
 
+<!--
+  EDITING GUIDE — generated vs hand-maintained content.
+
+  This file is HAND-MAINTAINED throughout, narrative included. The nine
+  GENERATED tables of §7 (cpu, cpu-exceedances, cpu-repeats in §7.1;
+  passes in §7.2.1; contract, reference, gaps in §7.2.2; lod, geometry in
+  §7.2.3) live in docs/worldgen-v4-benchmarks.md, each delimited by a
+  BEGIN GENERATED / END GENERATED marker pair that must appear exactly
+  once there. They are rebuilt from the raw reports under docs/benchmarks/
+  by:
+      python tests/worldgen_benchmark_summary.py --update-doc
+  and verified by:
+      python tests/worldgen_benchmark_summary.py --check
+  --check exits 2 with "STALE:" when a published block drifts from the
+  raw reports; the CTest test WorldgenBenchmarkSummary runs the same
+  verification (tests/test_worldgen_benchmark_summary.py). Never retype a
+  generated number: fix the raw report or the tool, then re-run the
+  update. The blockquote pointers below mark where each table used to sit.
+
+  HAND-MAINTAINED here: all narrative, the historical §7.2 Phase J table
+  (which no tool regenerates), and those pointers.
+-->
+
 Authoritative **Phase J** closure report for Epic #338 (issue #348). It records what
 was measured on the final generator, against which reference, and what is still
 open. Phases A–I describe how each layer works; this document is the evidence that
@@ -669,7 +692,7 @@ evidence about version 11:
 | [ecology](images/worldgen-v4-ecology/) | 5 (+10 variants) | 6 | no manifest |
 | [geology](images/worldgen-v4-geology/) | 4 (+4 `_v7` twins, 4 atlases) | 7–8 | no manifest |
 | [landmarks](images/worldgen-v4-landmarks/) | 4 | **10** | manifest says 10 |
-| [baseline sheet](images/worldgen-v4-final/baseline_gallery_v4.png) | 8 | 11 | sheet only, no per-view PNG |
+| [baseline sheet](images/worldgen-v4-final/baseline_gallery_v4.png) · [views manifest](images/worldgen-v4-final/baseline_views_manifest.json) | 8 | 11 | sheet only, no per-view PNG |
 | [underground](images/worldgen-v4-underground/) | 6 | 11 | manifest says 11 |
 
 The v3 → v4 comparison galleries stay labelled by landscape type, not presented as
@@ -956,67 +979,36 @@ Two evidence states share this section and are labelled per subsection:
 | §7.2 In-game table | `HISTORICAL` | the Phase J `ft_vox --benchmark 15` campaign, kept as the v3 → v4 record |
 | §7.2.1–§7.2.4 | `DEMONSTRATED` | twelve passes re-run on `a087248`, raw reports committed verbatim |
 
+The nine generated tables of this section are published in
+[worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md) and verified against the raw
+reports by `python tests/worldgen_benchmark_summary.py --check`; each subsection below
+carries a pointer where its table used to sit.
+
 ### 7.1 CPU (`test_terrain --analyze-perf`, 3 seeds, nearest-rank) — re-measured on `a087248`
 
 Raw reports: [`docs/benchmarks/worldgen-v4-cpu/`](benchmarks/worldgen-v4-cpu/) (one JSON
 report and one console capture per seed; commands, flags and environment in the README there).
-The budgets are the Phase A ones, unchanged. Every value below is produced from those JSON
-files by `tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when a published
-block no longer matches a raw report, so no number in this section is transcribed by hand.
+The budgets are the Phase A ones, unchanged. Every value in the generated tables
+(published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md)) is produced from
+those JSON files by `tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when
+a published block no longer matches a raw report, so no number in these tables is
+transcribed by hand.
 
 **Median verdicts against the Phase A caps**
 
-<!-- BEGIN GENERATED: cpu -->
-| Case | v3 baseline | seed 1337 | seed 42 | seed 863251 | 3-seed median | Soft / hard | Median verdict | Scope |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Chunk micro cold p50 | 1.48 ms | 1.74 | 2.05 | 1.47 | 1.74 | 1.85 / 2.25 ms | `PASS` | contract |
-| Chunk micro warm p50 | 1.40 ms | 1.65 | 1.99 | 1.45 | 1.65 | 1.75 / 2.10 ms | `PASS` | contract |
-| Dispersed p95 (pass 1, empty cache) | 1.87 ms | 2.45 | 2.94 | 2.24 | 2.45 | 2.50 / 3.10 ms | `PASS` | contract |
-| Dispersed p99 (pass 1, empty cache) | 2.26 ms | 2.93 | 3.39 | 2.63 | 2.93 | 3.00 / 3.75 ms | `PASS` | contract |
-| Dispersed p95 (pass 2, reused cache) | — | 2.18 | 3.13 | 2.25 | 2.25 | 2.50 / 3.10 ms | `PASS` | reference |
-| Dispersed p99 (pass 2, reused cache) | — | 2.52 | 3.61 | 2.87 | 2.87 | 3.00 / 3.75 ms | `PASS` | reference |
-| Point `getBiomeAt` warm p50 | 3.5 µs | 4.4 | 4.4 | 4.4 | 4.4 | 6.0 / 10.0 µs | `PASS` | contract |
-| Point `getBiomeAt` warm p95 | 4.2 µs | 5.8 | 5.9 | 5.2 | 5.8 | 8.0 / 15.0 µs | `PASS` | contract |
-| Point `getBiomeAt` cold p95 | 58.7 µs | 50.8 | 52.9 | 46.1 | 50.8 | 90.0 / 150.0 µs | `PASS` | contract |
-| Dense biome map zoom 1.0 p95 (cold) | 9.77 ms | 12.79 | 17.42 | 12.97 | 12.97 | 16.00 / 25.00 ms | `PASS` | contract |
-| Dense biome map zoom 1.0 p95 (warm) | — | 10.21 | 12.20 | 11.16 | 11.16 | 16.00 / 25.00 ms | `PASS` | contract |
-| Tiled biome map zoom 0.10 p95 (cold) | 710.8 ms | 1,053.5 | 1,070.6 | 1,043.8 | 1,053.5 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (warm) | 684.8 ms | 1,019.0 | 1,275.8 | 1,030.8 | 1,030.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Worldgen caches per worker | 52 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 76.8 KiB | 256 / 512 KiB | `PASS` | contract |
-| Dedicated dense map scratch cap | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 10.16 MiB | 14 / 16 MiB | `PASS` | contract |
-| Analyzer process peak RSS | 15.56 MiB | 16.61 MiB | 16.66 MiB | 16.66 MiB | 16.66 MiB | — (informational) | `NOT_APPLICABLE` | reference |
-| Map fallback pixels (all map cases, total) | 0 | 0 | 0 | 0 | 0 (sum) | must stay 0 | `PASS` | contract |
-| Map dense tiles emitted (all map cases, total) | — | 34,640 | 34,640 | 34,640 | 34,640 | — (informational) | `NOT_APPLICABLE` | reference |
-| Peak map scratch (max over map cases) | — | 2.58 MiB | 2.58 MiB | 2.58 MiB | 2.58 MiB | — (informational) | `NOT_APPLICABLE` | reference |
-<!-- END GENERATED: cpu -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#median-verdicts-against-the-phase-a-caps) (§7.1 median verdicts). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 `contract` rows are rows the Phase A table names. The two `reference` rows carry the same caps
 but stay outside the Phase A contract verdict (**decided `2026-12-19`, issue #379**, §10.5):
 the Phase A table (`docs/benchmarks/issue-339-worldgen-v3-baseline.md` §4) quotes
 **1.87 / 2.26 ms** as its v3 baseline for `Chunk streaming dispersed p95 / p99`, which matches
 `stream_chunk_dispersed_pass1_empty_cache` (`1.872 / 2.255 ms`) rather than
-`pass2_reused_cache` (`1.843 / 2.143 ms`). Both passes remain visible below. The analyzer peak
+`pass2_reused_cache` (`1.843 / 2.143 ms`). Both passes remain visible in the generated table. The analyzer peak
 RSS row has no Phase A budget and stays informational.
 
 **Per-seed values above a cap** — a median can hide a single seed:
 
-<!-- BEGIN GENERATED: cpu-exceedances -->
-| Case | Seed | Value | Soft / hard | Flag | Scope |
-| --- | --- | --- | --- | --- | --- |
-| Chunk micro cold p50 | 42 | 2.05 | 1.85 / 2.25 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Chunk micro warm p50 | 42 | 1.99 | 1.75 / 2.10 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Dispersed p95 (pass 1, empty cache) | 42 | 2.94 | 2.50 / 3.10 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Dispersed p99 (pass 1, empty cache) | 42 | 3.39 | 3.00 / 3.75 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Dispersed p95 (pass 2, reused cache) | 42 | 3.13 | 2.50 / 3.10 ms | `HARD_CAP_EXCEEDED` | reference |
-| Dispersed p99 (pass 2, reused cache) | 42 | 3.61 | 3.00 / 3.75 ms | `SOFT_CAP_EXCEEDED` | reference |
-| Dense biome map zoom 1.0 p95 (cold) | 42 | 17.42 | 16.00 / 25.00 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (cold) | 1337 | 1,053.5 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (cold) | 42 | 1,070.6 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (cold) | 863251 | 1,043.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (warm) | 1337 | 1,019.0 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (warm) | 42 | 1,275.8 | 950 / 1,250 ms | `HARD_CAP_EXCEEDED` | contract |
-| Tiled biome map zoom 0.10 p95 (warm) | 863251 | 1,030.8 | 950 / 1,250 ms | `SOFT_CAP_EXCEEDED` | contract |
-<!-- END GENERATED: cpu-exceedances -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#per-seed-values-above-a-cap) (§7.1 per-seed exceedances). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 Eleven of the thirteen crossings are *soft*; two are *hard*, both on seed `42`: the reused-cache
 dispersed pass at 3.13 ms against a 3.10 ms hard cap, and the warm tiled map at 1,275.8 ms
@@ -1081,20 +1073,7 @@ What this re-measurement establishes, and what it does not:
     `11.59` ms, `tiled_cold` `951.7` ms, and `tiled_warm` `909.2` ms (`base3D` dropped from
     `0.183–0.190` to `0.140` ms/chunk). No `a087248` threshold or source file is modified.
 
-<!-- BEGIN GENERATED: cpu-repeats -->
-| Case | Soft / hard | Scope | 42 orig | 42 r1 | 42 r2 | 42 r3 | 1337 orig | 1337 r1 | 863251 orig | 863251 r1 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Chunk micro cold p50 | 1.85 / 2.25 ms | contract | 2.05 `SOFT` | 1.85 | 1.84 | 1.86 `SOFT` | 1.74 | 1.58 | 1.47 | 1.47 |
-| Chunk micro warm p50 | 1.75 / 2.10 ms | contract | 1.99 `SOFT` | 1.80 `SOFT` | 1.76 `SOFT` | 1.77 `SOFT` | 1.65 | 1.48 | 1.45 | 1.41 |
-| Dispersed p95 (pass 1, empty cache) | 2.50 / 3.10 ms | contract | 2.94 `SOFT` | 2.27 | 2.29 | 2.23 | 2.45 | 2.47 | 2.24 | 2.20 |
-| Dispersed p99 (pass 1, empty cache) | 3.00 / 3.75 ms | contract | 3.39 `SOFT` | 2.43 | 2.61 | 2.47 | 2.93 | 2.98 | 2.63 | 2.36 |
-| Dispersed p95 (pass 2, reused cache) | 2.50 / 3.10 ms | reference | 3.13 `HARD` | 2.31 | 2.37 | 2.23 | 2.18 | 2.59 `SOFT` | 2.25 | 2.14 |
-| Dispersed p99 (pass 2, reused cache) | 3.00 / 3.75 ms | reference | 3.61 `SOFT` | 2.42 | 2.51 | 2.41 | 2.52 | 2.85 | 2.87 | 2.35 |
-| Dense biome map zoom 1.0 p95 (cold) | 16.00 / 25.00 ms | contract | 17.42 `SOFT` | 10.54 | 10.20 | 13.29 | 12.79 | 10.22 | 12.97 | 10.37 |
-| Tiled biome map zoom 0.10 p95 (cold) | 950 / 1,250 ms | contract | 1,070.6 `SOFT` | 921.8 | 881.8 | 905.1 | 1,053.5 `SOFT` | 886.7 | 1,043.8 `SOFT` | 859.7 |
-| Tiled biome map zoom 0.10 p95 (warm) | 950 / 1,250 ms | contract | 1,275.8 `HARD` | 898.7 | 917.7 | 911.8 | 1,019.0 `SOFT` | 864.9 | 1,030.8 `SOFT` | 865.5 |
-| Map fallback pixels (all map cases, total) | must stay 0 | contract | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-<!-- END GENERATED: cpu-repeats -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#repeat-campaign-on-a087248) (§7.1 repeat campaign). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 Per-chunk stage profile (seed 1337, 256 chunks, `total` field 1.4318 ms/chunk): `noise2D` 0.139,
 aquifer 0.051, erosion 0.014, base 3D 0.141, spaghetti 0.017, cavern 0.009, voxel fill 0.376,
@@ -1137,22 +1116,7 @@ committed with the first evidence round, 7–12 were added in the previous revie
 and none of the twelve files was modified afterwards. Settings: 1920×1080, view 512, front
 bias 0.3, VSync off, IMMEDIATE, 16-worker pool, default resource pack.
 
-<!-- BEGIN GENERATED: passes -->
-| Pass | Seed | Regime | GPU avg / p95 (ms) | Frame p95 / p99 (ms) | >33.3 ms | TerrainGen (ms) | MeshBuild (ms) | Chunks peak / last | indirect peak | Arena peak | MeshLOD jobs | Queue last load/gen/mesh/light |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 42 | contract (15 s, 2 s warmup) | 1.499 / 1.821 | 3.734 / 4.093 | 0 | 1.952 | 1.961 | 2561 / 2531 | 11900 | 318 MB | 0 | 1583/1/2/0 |
-| 2 | 42 | contract (15 s, 2 s warmup) | 1.468 / 1.825 | 3.744 / 4.221 | 0 | 2.014 | 2.058 | 2566 / 2542 | 11992 | 321 MB | 0 | 1577/1/2/1 |
-| 3 | 42 | contract (15 s, 2 s warmup) | 1.459 / 1.807 | 3.631 / 3.961 | 0 | 1.921 | 1.934 | 2614 / 2561 | 11976 | 324 MB | 0 | 1560/2/2/0 |
-| 4 | 42 | dynamic 1024 switch | 2.135 / 3.217 | 6.563 / 7.601 | 0 | 1.964 | 1.943 | 9575 / 9127 | 40338 | 1166 MB | 0 | 5117/3/2/1 |
-| 5 | 1337 | contract (15 s, 2 s warmup) | 0.932 / 1.223 | 2.426 / 2.695 | 0 | 1.171 | 1.342 | 3445 / 3399 | 9269 | 191 MB | 0 | 920/1/2/1 |
-| 6 | 863251 | contract (15 s, 2 s warmup) | 0.793 / 0.994 | 2.127 / 2.390 | 0 | 1.114 | 1.346 | 3766 / 3538 | 7644 | 156 MB | 0 | 827/1/1/1 |
-| 7 | 42 | settled (60 s, 30 s warmup) | 2.111 / 2.437 | 5.133 / 5.510 | 0 | 1.983 | 1.994 | 4659 / 4630 | 19177 | 754 MB | 16707 | 0/0/1/0 |
-| 8 | 42 | settled (60 s, 30 s warmup) | 2.116 / 2.441 | 5.130 / 5.468 | 0 | 1.981 | 1.993 | 4659 / 4641 | 19177 | 754 MB | 16593 | 0/2/1/1 |
-| 9 | 42 | initial load (15 s, 0 s warmup) | 1.367 / 1.695 | 3.416 / 3.805 | 0 | 1.987 | 2.050 | 2129 / 2127 | 11229 | 283 MB | 0 | 1875/2/3/0 |
-| 10 | 42 | dynamic 1024 switch | 3.095 / 4.847 | 9.777 / 10.866 | 0 | 2.022 | 2.025 | 18389 / 18313 | 56775 | 1818 MB | 13243 | 0/5/0/1 |
-| 11 | 1337 | settled (60 s, 30 s warmup) | 1.146 / 1.399 | 2.868 / 3.173 | 0 | 1.196 | 1.379 | 4647 / 4627 | 13303 | 341 MB | 30615 | 10/2/0/0 |
-| 12 | 863251 | settled (60 s, 30 s warmup) | 0.897 / 1.115 | 2.384 / 2.632 | 0 | 1.182 | 1.421 | 4641 / 4625 | 8972 | 218 MB | 40883 | 2/1/1/0 |
-<!-- END GENERATED: passes -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#721-twelve-benchmark-passes-wg-j6) (§7.2.1 twelve passes). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 
 `Chunks peak / last` separates the residency peak from the value printed by the final
@@ -1180,15 +1144,16 @@ Regimes are not interchangeable:
   loads still pending at the end). Neither pass separates the transition from the
   settled-1024 flight, so no steady-state-1024-only number exists (`NOT_MEASURED`).
 
-Every number in this section — and in §7.1 — is regenerated by
+Every number in the generated tables of this section — and of §7.1 — is regenerated by
 `python tests/worldgen_benchmark_summary.py` from the twelve raw reports and the three
 `--analyze-perf` reports; the tool refuses a missing metric, a missing pass, a duplicated
 pass, an unregistered report, a report whose own
 `Seed`/`Duration`/`Warmup`/`Viewport`/`Revision` header disagrees with the registry, and a
 mean quoted without a population, instead of substituting a value
 (`tests/test_worldgen_benchmark_summary.py`).
-The tables below are delimited by `<!-- BEGIN GENERATED: … -->` markers: `--check`
-compares them with the reports and fails on drift, `--update-doc` rewrites them.
+The tables are published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md),
+delimited by `BEGIN GENERATED` / `END GENERATED` markers: `--check` compares them with
+the reports and fails on drift, `--update-doc` rewrites them.
 
 #### 7.2.2 Budget audit — Phase A contract and reference thresholds
 
@@ -1198,20 +1163,7 @@ passes are `NOT_APPLICABLE` for conformance and are compared with the reference
 thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
 `NOT_APPLICABLE` / `NOT_MEASURED` are used as defined in §0.
 
-<!-- BEGIN GENERATED: contract -->
-| Metric | Soft / hard | P1 | P2 | P3 | P5 | P6 |
-| --- | --- | --- | --- | --- | --- | --- |
-| gpu_avg | 1.5 / 1.85 | 1.499 PASS | 1.468 PASS | 1.459 PASS | 0.932 PASS | 0.793 PASS |
-| gpu_p95 | 2.2 / 2.75 | 1.821 PASS | 1.825 PASS | 1.807 PASS | 1.223 PASS | 0.994 PASS |
-| frame_p95 | 7.5 / 9 | 3.734 PASS | 3.744 PASS | 3.631 PASS | 2.426 PASS | 2.127 PASS |
-| frame_p99 | 12.5 / 15 | 4.093 PASS | 4.221 PASS | 3.961 PASS | 2.695 PASS | 2.390 PASS |
-| terrain_gen | 3.1 / 3.75 | 1.952 PASS | 2.014 PASS | 1.921 PASS | 1.171 PASS | 1.114 PASS |
-| mesh_build | 5.5 / 6.2 | 1.961 PASS | 2.058 PASS | 1.934 PASS | 1.342 PASS | 1.346 PASS |
-| arena_peak_mb | 300 / 400 MB | 318 SOFT_CAP_EXCEEDED | 321 SOFT_CAP_EXCEEDED | 324 SOFT_CAP_EXCEEDED | 191 PASS | 156 PASS |
-| frames_over_33 | — / 2 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
-| staging_failures | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
-| pool_rejected | — / 0 | 0 PASS | 0 PASS | 0 PASS | 0 PASS | 0 PASS |
-<!-- END GENERATED: contract -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#phase-a-contract-verdicts) (§7.2.2 contract verdicts). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 
 - **GPU is back inside both caps in the contract regime**, on all three seeds: worst
@@ -1227,41 +1179,13 @@ thresholds separately. `PASS` / `SOFT_CAP_EXCEEDED` / `HARD_CAP_EXCEEDED` /
 
 Outside the contract, the same budgets are quoted only as reference thresholds:
 
-<!-- BEGIN GENERATED: reference -->
-| Metric | Soft / hard | P4 | P7 | P8 | P9 | P10 | P11 | P12 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gpu_avg | 1.5 / 1.85 | 2.135 | 2.111 | 2.116 | 1.367 | 3.095 | 1.146 | 0.897 |
-| gpu_p95 | 2.2 / 2.75 | 3.217 | 2.437 | 2.441 | 1.695 | 4.847 | 1.399 | 1.115 |
-| frame_p95 | 7.5 / 9 | 6.563 | 5.133 | 5.130 | 3.416 | 9.777 | 2.868 | 2.384 |
-| frame_p99 | 12.5 / 15 | 7.601 | 5.510 | 5.468 | 3.805 | 10.866 | 3.173 | 2.632 |
-| terrain_gen | 3.1 / 3.75 | 1.964 | 1.983 | 1.981 | 1.987 | 2.022 | 1.196 | 1.182 |
-| mesh_build | 5.5 / 6.2 | 1.943 | 1.994 | 1.993 | 2.050 | 2.025 | 1.379 | 1.421 |
-| arena_peak_mb | 300 / 400 MB | 1166 | 754 | 754 | 283 | 1818 | 341 | 218 |
-| frames_over_33 | — / 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| staging_failures | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| pool_rejected | — / 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-<!-- END GENERATED: reference -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#non-protocol-passes-against-the-reference-thresholds) (§7.2.2 reference thresholds). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 
 Every reference-threshold exceedance outside the contract, listed rather than
 summarised:
 
-<!-- BEGIN GENERATED: gaps -->
-- P4 `gpu_avg` = 2.13532 > hard cap 1.85
-- P4 `gpu_p95` = 3.21722 > hard cap 2.75
-- P4 `arena_peak_mb` = 1166.35 > hard cap 400
-- P7 `gpu_avg` = 2.11099 > hard cap 1.85
-- P7 `gpu_p95` = 2.43706 > soft cap 2.2
-- P7 `arena_peak_mb` = 754.279 > hard cap 400
-- P8 `gpu_avg` = 2.11572 > hard cap 1.85
-- P8 `gpu_p95` = 2.4409 > soft cap 2.2
-- P8 `arena_peak_mb` = 754.197 > hard cap 400
-- P10 `gpu_avg` = 3.09535 > hard cap 1.85
-- P10 `gpu_p95` = 4.8471 > hard cap 2.75
-- P10 `frame_p95` = 9.7771 > hard cap 9
-- P10 `arena_peak_mb` = 1818.26 > hard cap 400
-- P11 `arena_peak_mb` = 341.49 > soft cap 300
-<!-- END GENERATED: gaps -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#reference-threshold-exceedances-outside-the-contract) (§7.2.2 exceedances). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 
 Each of these carries `NOT_APPLICABLE` as a *contract* verdict: a 60 s run with a 30 s
@@ -1294,26 +1218,11 @@ renderer item — stay with the maintainer (§10.3, §10.4, issue
 
 **LOD activity is real and measured; LOD effectiveness is not.** An earlier draft
 claimed that no LOD job ran in any pass. That was false: it read the short passes only.
-The table below is generated from the twelve reports: five passes mesh LOD, the
+The generated table ([worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#lod-activity))
+is produced from the twelve reports: five passes mesh LOD, the
 other seven never drain the stream queue far enough to reach the 384-block threshold:
 
-<!-- BEGIN GENERATED: lod -->
-| Pass | Seed | Scenario | MeshLOD jobs | avg ms/job | Worker total ms | mesh.LOD stage total ms | Share of worker time |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
-| 2 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
-| 3 | 42 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
-| 4 | 42 | dynamic 1024 switch | 0 | — | — | — | — |
-| 5 | 1337 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
-| 6 | 863251 | contract (15 s, 2 s warmup) | 0 | — | — | — | — |
-| 7 | 42 | settled (60 s, 30 s warmup) | 16,707 | 0.0190447 | 318.180 | 273.070 | 0.57 % |
-| 8 | 42 | settled (60 s, 30 s warmup) | 16,593 | 0.0190500 | 316.096 | 270.206 | 0.57 % |
-| 9 | 42 | initial load (15 s, 0 s warmup) | 0 | — | — | — | — |
-| 10 | 42 | dynamic 1024 switch | 13,243 | 0.0209197 | 277.039 | 240.323 | 0.34 % |
-| 11 | 1337 | settled (60 s, 30 s warmup) | 30,615 | 0.0144199 | 441.465 | 372.446 | 1.20 % |
-| 12 | 863251 | settled (60 s, 30 s warmup) | 40,883 | 0.0141773 | 579.611 | 488.512 | 1.55 % |
-| **total** |  |  | **118,041** | — | **1932.391** | — | — |
-<!-- END GENERATED: lod -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#lod-activity) (§7.2.3 LOD activity). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 Passes 1–6 and 9 ran no LOD job. The mechanism is in the bridge, not in the campaign:
 `RenderWorldBridge` builds a LOD mesh only for a chunk whose squared distance exceeds
@@ -1345,25 +1254,10 @@ the measured window: `WorkloadTelemetry` adds each sample (`data.opaqueVertices 
 s.opaqueVertices`, `src/Core/WorkloadTelemetry.hpp`). They measure how much geometry the
 run *generated*, never what is resident or what a frame submitted.
 
-<!-- BEGIN GENERATED: geometry -->
-| Pass | Seed | opaqueVertices (cumul.) | opaqueIndices | waterVertices | waterIndices | opaque vertices / measured second |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | 42 | 72,020,072 | 109,555,860 | 286,732 | 430,098 | 4,800,666 |
-| 2 | 42 | 72,223,716 | 109,897,914 | 288,548 | 432,822 | 4,813,887 |
-| 3 | 42 | 73,405,396 | 111,674,058 | 292,400 | 438,600 | 4,893,367 |
-| 4 | 42 | 57,871,472 | 88,045,044 | 226,180 | 339,270 | 3,857,275 |
-| 5 | 1337 | 24,884,968 | 38,845,740 | 181,280 | 271,920 | 1,658,766 |
-| 6 | 863251 | 23,725,308 | 37,125,054 | 208,324 | 312,486 | 1,581,592 |
-| 7 | 42 | 122,854,348 | 187,209,018 | 545,160 | 817,740 | 2,047,497 |
-| 8 | 42 | 122,752,732 | 187,056,882 | 536,100 | 804,150 | 2,045,814 |
-| 9 | 42 | 75,972,040 | 115,635,348 | 298,868 | 448,302 | 5,064,769 |
-| 10 | 42 | 110,612,580 | 168,112,242 | 491,244 | 736,866 | 1,843,454 |
-| 11 | 1337 | 29,120,844 | 45,498,234 | 29,244,904 | 43,867,356 | 485,334 |
-| 12 | 863251 | 30,542,068 | 47,962,098 | 38,914,724 | 58,372,086 | 509,034 |
-<!-- END GENERATED: geometry -->
+> **GENERATED table** — published in [worldgen-v4-benchmarks.md](worldgen-v4-benchmarks.md#cumulative-geometry) (§7.2.3 cumulative geometry). Regenerate with `python tests/worldgen_benchmark_summary.py --update-doc`, verify with `--check`. Never edit generated tables by hand.
 
 
-- The **per-second** column is the only normalisation published here: the reports carry
+- The **per-second** column is the only normalisation in the generated table: the reports carry
   no per-job-type split for the geometry counters, so a per-mesh-job ratio cannot be
   computed without inventing a denominator. It still mixes regimes — a contract second
   spends its time filling the stream queue, a settled second refines ground already
@@ -1492,7 +1386,7 @@ reverse-order and interleaved-seed hashes, cache resets, 4-thread concurrency) a
 | `python tests/test_worldgen_geography.py` | 3/3 OK |
 | `python tests/test_worldgen_relief.py` | 6/6 OK |
 | `python tests/test_worldgen_benchmark_summary.py` | 94/94 OK — 12 passes, 118,041 LOD jobs, 3 CPU seeds + 5 repeat runs (#379), report identity, workload and population checks, the region counters (including the `fallbackPixels` **sum** aggregation), the CLI error path, and every published `§7.1` and `§7.2` block regenerated and verified |
-| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 9 published block(s) match worldgen-v4-final.md`, exit 0 |
+| `python tests/worldgen_benchmark_summary.py --check` | `OK: 12 passes, 118041 LOD jobs, 3 CPU seeds, 9 published block(s) match worldgen-v4-benchmarks.md`, exit 0 |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v4-baseline.json` | `exit 0` — 71/71 required, 23/23 documented (74 `PASS_ORIGINAL_TARGET`, 16 `PASS_DOCUMENTED_DEVIATION`, 4 `PASS_NON_REGRESSION`), `Numeric gate: PASS`, `Closure contract: satisfied` (10 deviations approved `2026-12-16`, 0 awaiting approval, 6 requirements on an approved deferral, 4 on the approved visual rubric, 1 approved deferral outside the audit, `technical conditions: 1 satisfied, 0 pending`) |
 | `python tests/worldgen_analyzer.py targets tests/fixtures/worldgen-v3-baseline.json` | `exit 2` — refused (incomplete summary), as required |
 | `python tests/worldgen_analyzer.py compare …v3… …v4… --allow-partial` | `exit 0`, `PARTIAL`, 536 warnings, all missing Phase E/J aggregate metrics; no window, perf-seed or bucket loss |
@@ -1711,6 +1605,7 @@ requirement:
 | WG-J6 benchmark campaign (12 raw reports, unchanged) | `docs/benchmarks/worldgen-v4-wg-j6/` |
 | CPU campaign (§7.1: 3 JSON reports + 3 console captures) | `docs/benchmarks/worldgen-v4-cpu/` |
 | Benchmark audit tool + tests (every §7.1 and §7.2 table is generated; `--check` fails on a stale block) | `tests/worldgen_benchmark_summary.py`, `tests/test_worldgen_benchmark_summary.py` |
+| Generated benchmark tables (§7.1–§7.2.3, verified by `--check`) | `docs/worldgen-v4-benchmarks.md` |
 | `VisualRegression` evidence (4 sheets, `scenes.csv`, provenance, resolution of §6.4.1) and the live reference set | `docs/images/worldgen-v4-vr/`, `tests/visual-references/` |
 | Visual evidence | `docs/images/worldgen-v4-final/` |
 | Per-phase galleries | `docs/images/worldgen-v4-{ecology,hydrology,geology,vegetation,landmarks,underground}/` |

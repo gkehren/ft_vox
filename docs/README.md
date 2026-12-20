@@ -25,13 +25,14 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 ## Rendering & Vulkan
 
-- [Vulkan graphics architecture](vulkan-graphics.md) — device path, pass graph, shaders, post *(reference)*
+- [Vulkan graphics architecture](vulkan-graphics.md) — device path, pass graph, shaders, post *(reference; preset values owned by [rendering-v2.md](rendering-v2.md), water tiers by [rendering-water.md](rendering-water.md))*
 - [Vulkan validation and injected overlays](vulkan-validation.md) — validation layers, RTSS *(reference)*
-- [Rendering V2 · Voxel Naturalism](rendering-v2.md) — art direction, measurement rules, review budgets *(reference)*
+- [Rendering V2 · Voxel Naturalism](rendering-v2.md) — art direction, measurement rules, review budgets; **source of truth for graphics preset tables** *(reference)*
+- [Rendering V2 campaign records](benchmarks/rendering-v2-campaigns.md) — historical campaign tables archive, generated from `benchmarks/results/` *(evidence, historical)*
 - [Material System V2](rendering-materials.md) — shared surface radiance, AO/SSAO ownership, surface tags *(reference)*
 - [Regional atmosphere](rendering-atmosphere.md) — atmosphere and shadowed light shafts (#354) *(reference)*
 - [Post-processing and motion stability](rendering-post.md) — post stack *(reference)*
-- [Water V2](rendering-water.md) — water rendering Phase G (#356) *(reference)*
+- [Water V2](rendering-water.md) — water rendering Phase G (#356); **source of truth for per-tier water reflection/caustics behavior** *(reference)*
 - [Sky, cloud light and wind](rendering-weather.md) — weather (#355) *(reference)*
 - [GPU timestamp profiling](gpu-profiling.md) — GPU profiling *(reference)*
 - [Visual regression testing](visual-regression.md) — offscreen golden-image harness *(reference)*
@@ -64,6 +65,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 ## World generation
 
 - [World Generation v4 — final](worldgen-v4-final.md) — final integration, calibration and sign-off, generator 11 *(reference)*
+- [Worldgen v4 generated benchmark tables](worldgen-v4-benchmarks.md) — GENERATED tables of worldgen-v4-final.md §7, verified by `tests/worldgen_benchmark_summary.py --check` *(generated; do not edit)*
 - [Worldgen v4 compatibility ADR](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(reference; also listed under ADRs below)*
 - [WG-J2 / #376 land-rich profile](worldgen-land-profile.md) — open follow-up *(reference)*
 - [WG-J9 / R17 Plains walkability](worldgen-lowland-slope.md) — open follow-up *(reference)*
@@ -93,4 +95,5 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 - [Benchmarks index](benchmarks/README.md) — methodology syntheses and raw evidence per issue/PR
 - `images/` — screenshots and capture sets referenced by the docs above
+- [Images audit 2026-12-20](images-audit.md) — orphan & broken-link audit of `docs/images/` (562 files, point-in-time) *(evidence)*
 - `media/` — media attachments (e.g. High Trail)

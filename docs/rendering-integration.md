@@ -17,17 +17,19 @@ Cinematic grade change from Phase A is intentional. The separate automatic
 exposure controller remains on in play. Locking exposure to 1.25 in both
 offscreen revisions makes differences in radiance visible.
 
-| Preset | Shadow side / receiver taps | AO directions × steps | Shaft steps | Surface reflections | Halo radius control | FXAA |
-|---|---|---|---|---|---|---|
-| Low | 1024 / 4 | off | off | sky | 1 | off |
-| Medium | 1024 / 8 | 4 × 3 | 4 | sky | 3 | on |
-| High | 2048 / 12 | 6 × 4 | 6 | 14 steps / 40 blocks | 4 | on |
-| Cinematic | 2048 / 12 | 8 × 4 | 8 | 26 steps / 64 blocks | 5 | on |
+Preset work limits (shadow map, receiver taps, water SSR steps/range, AO
+directions × steps, SSAO radius/intensity, bloom iterations, shaft steps, FXAA)
+are owned by the master preset table in
+[rendering-v2.md](rendering-v2.md#what-the-timestamps-cover), verified against
+`applyPresetBody`, `WorldRenderer::updateFrameUBO` and `PostStack`. This section
+keeps the integration context only.
 
 The old `bloomBlurIterations` field sets radius. All enabled tiers extract
-at half resolution, downsample to quarter and return to half. Low drops
-water shadows and caustics. Medium lights the submerged floor. High and
-Cinematic also light the refracted floor. See [presets](../src/Engine/EngineDefs.hpp),
+at half resolution, downsample to quarter and return to half. Per-tier water
+shadow and caustics behavior is owned by
+[rendering-water.md](rendering-water.md#reflection-decisions)
+(Low drops water shadows and caustics; Medium lights the submerged floor; High
+and Cinematic also light the refracted floor). See [presets](../src/Engine/EngineDefs.hpp),
 [air](rendering-atmosphere.md), [weather](rendering-weather.md),
 [water](rendering-water.md) and [post](rendering-post.md).
 

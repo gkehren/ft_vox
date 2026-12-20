@@ -172,7 +172,10 @@ and patina field. The [landscape comparisons](images/rendering-materials/landsca
 show stronger canopy face separation and brighter exposed terrain on the
 same geometry. The [night and cave comparisons](images/rendering-materials/night-and-cave.png)
 show the preserved night sky and warm lava core with separate rock bounce.
-Twenty-four existing references exceeded image tolerances and were reviewed in
+The [matched close-up comparison](images/rendering-materials/gallery-comparison.png)
+pairs Phase C and Material V2 renders of the same block close-ups (oak bark,
+stone, sand, snow, ice, mud, oak leaves, copper ore, lava) under day and
+oblique sun. Twenty-four existing references exceeded image tolerances and were reviewed in
 pairs before regeneration. The shoreline test now samples separate water and
 sand regions because whole-row luminance mixed both surfaces. Numeric water
 optics, cave emission, SSAO motion and exposure probes remain in the suite.
@@ -272,7 +275,7 @@ which crossed the 16 MiB delta margin at every measured extent.
 | Preset | tiers 0–3 at 1920×1080, 2560×1440 and 3440×1440 |
 | Metric | VMA device-local allocations, `local_bytes` |
 | Before → after (Phase D) | 559.2 → 576.2 MiB, 636.3 → 666.4 MiB, 698.2 → 738.6 MiB (+16.98 / +30.11 / +40.42 MiB) |
-| Visible benefit | Exact separation of vertex and screen-space occlusion on sky and ground diffuse, with direct light, specular, emission and air in-scatter excluded from both masks; borne out by the matched gallery comparison and the tagged AO probe |
+| Visible benefit | Exact separation of vertex and screen-space occlusion on sky and ground diffuse, with direct light, specular, emission and air in-scatter excluded from both masks; borne out by the [matched gallery comparison](images/rendering-materials/gallery-comparison.png) and the tagged AO probe |
 | Fallback | Phase C at `2c417ae`: negative HDR alpha for lava, vertex AO folded into albedo, SSAO on all composed HDR |
 | Owner | @gkehren |
 | Resolution | **Resolved by #385** — half-resolution `RGBA16F` + `D32F` ROP pass with FP16 sign-bit tagging and bilateral upsample (`+3.87 / +5.74 / +7.71 MiB` vs Phase A) |

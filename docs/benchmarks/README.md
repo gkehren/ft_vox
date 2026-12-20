@@ -19,7 +19,8 @@ into `benchmark-results/` (gitignored), not here.
 **Exception — machine-checked raw data sources:** `worldgen-v4-cpu/` and
 `worldgen-v4-wg-j6/` intentionally commit raw console/perf dumps
 (`console_seed_*.txt`, `perf_seed_*.json`, `pass*.txt`). The published tables
-in `docs/worldgen-v4-final.md` §7 are generated from these files by
+in `docs/worldgen-v4-benchmarks.md` (the generated tables of
+`docs/worldgen-v4-final.md` §7) are generated from these files by
 `tests/worldgen_benchmark_summary.py`, whose `--check` mode fails when a
 published block stops matching a raw report — the raw files are the
 maintained source of truth, not development artifacts.
@@ -58,6 +59,7 @@ maintained source of truth, not development artifacts.
 - [worldgen-v4-cpu/](worldgen-v4-cpu/README.md) — CPU micro-benchmark campaign on the validated revision (incl. #378/#379 repeats)
 - [worldgen-v4-wg-j6/](worldgen-v4-wg-j6/README.md) — WG-J6 twelve-pass benchmark campaign on revision `a087248`
 - [issue-339-worldgen-v3-baseline.md](issue-339-worldgen-v3-baseline.md) — Epic #338 Phase A v3 CPU/GPU worldgen baseline and v4 performance budgets
+- [rendering-v2-campaigns.md](rendering-v2-campaigns.md) — Rendering V2 campaign result tables and provenance records (generated from `../benchmarks/results/` by `benchmarks/rendering_summary.py`; archive of the historical sections moved out of `docs/rendering-v2.md`)
 
 Historical raw reports removed by the retention policy remain reachable in
 Git history (files deleted under `docs/benchmarks/**`). Syntheses that cited
