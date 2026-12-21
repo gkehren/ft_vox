@@ -9,6 +9,13 @@ namespace physics
 // never silently change its collision medium.
 inline Cell blockCell(TextureType type)
 {
+    // Defensive range check (issue #480): invalid block ordinals (negative,
+    // COUNT sentinel, values > AIR) must never fail open as available solid
+    // terrain — return an unknown (unavailable, non-solid) cell.
+    const int raw = static_cast<int>(type);
+    if (type != AIR && (raw < 0 || raw >= static_cast<int>(TextureType::COUNT)))
+        return {};
+
     const BlockMedium contained = blockContainedMedium(type);
     Medium medium = Medium::Air;
     if (contained == BlockMedium::Water)

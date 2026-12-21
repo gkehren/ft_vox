@@ -2,6 +2,7 @@
 
 #include <Sim/PlayerId.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -29,7 +30,11 @@ struct TransportSample
 	uint16_t capacity{}, worldSends{}, baselines{};
 	std::array<Player, kMaxPlayers> players{};
 
-	std::span<const Player> roster() const { return std::span{players}.first(count); }
+	bool rosterCountValid() const { return count <= players.size(); }
+	std::span<const Player> roster() const
+	{
+		return std::span{players}.first(std::min<size_t>(count, players.size()));
+	}
 };
 
 // Local inherited pipe only. No peer endpoint, key, capability or role data.
