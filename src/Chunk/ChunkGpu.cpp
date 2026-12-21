@@ -671,8 +671,9 @@ void Chunk::uploadToGPU(VmaAllocator allocator, ImmediateCommands &imm, MeshAren
     throw std::runtime_error("Chunk::uploadToGPU: null allocator");
 
   // Bootstrap path: immediate destroy is OK (caller waited idle or nothing draws yet).
-  if (m_allocator != VK_NULL_HANDLE)
-    releaseGPU();
+  // Always call releaseGPU() unconditionally (it is a no-op when m_arenas is null),
+  // because async uploads bind m_arenas without setting m_allocator (issue #485).
+  releaseGPU();
   m_allocator = allocator;
   m_arenas = &arenas;
 

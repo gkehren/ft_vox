@@ -553,6 +553,16 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 
 		if (distSq > lodThreshSq)
 		{
+			// Issue #485: if this LOD chunk wants an entity light cache, attach
+			// a cross-chunk light halo so the cache includes neighbor emitters.
+			// If halo allocation fails, halo stays null and buildLODMesh leaves
+			// the cache absent for updateEntityLightCaches() to fill later.
+			ChunkLightHalo *halo = nullptr;
+			if (chunk->localLightCacheWanted())
+			{
+				ensureLightHalo(chunk, ci);
+				halo = chunk->lightHalo();
+			}
 			m_pendingMeshJobsCount.fetch_add(1);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
@@ -564,7 +574,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			const uint64_t meshRevision = chunk->meshRevision();
 			// Fire-and-forget (review M4): results flow through
 			// m_completedMeshJobs, the future would be ignored.
-			m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, this, queuedAt, captureEpoch]() {
+			m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, halo, this, queuedAt, captureEpoch]() {
 				const auto t0 = std::chrono::steady_clock::now();
 				GetProfiler().addWorkerSample("MeshQueue",
 					std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
@@ -594,6 +604,11 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						result->homePool->release(result);
 						result = nullptr;
 					}
+				}
+				if (halo)
+				{
+					chunk->setLightHalo(nullptr);
+					m_lightHaloPool.release(halo);
 				}
 				const float ms = std::chrono::duration<float, std::milli>(
 									 std::chrono::steady_clock::now() - t0)

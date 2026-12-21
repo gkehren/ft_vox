@@ -332,7 +332,7 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
     // beyond the chunk so light crosses borders (review fix).
     auto &queue = workspace.blockQ;
     queue.clear();
-    auto seedCell = [&](int x, int y, int z, uint8_t emR, uint8_t emG, uint8_t emB)
+    auto seedCell = [&](int x, int y, int z, uint8_t emR, uint8_t emG, uint8_t emB, bool mayPropagate)
     {
       const size_t i = lightIdx(x, y, z);
       bool improved = false;
@@ -340,7 +340,7 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       if (blockLightR[i] < emR) { blockLightR[i] = emR; improved = true; }
       if (blockLightG[i] < emG) { blockLightG[i] = emG; improved = true; }
       if (blockLightB[i] < emB) { blockLightB[i] = emB; improved = true; }
-      if (improved)
+      if (improved && mayPropagate && isAirLike(x, y, z))
         queue.emplace_back(x, y, z);
     };
     auto seedSource = [&](int x, int y, int z, uint16_t em)
@@ -349,17 +349,25 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
         return;
       uint8_t emR = 0, emG = 0, emB = 0;
       lighting::unpackBlockLightRGB4(em, emR, emG, emB);
-      // Light lives in air cells around the emitter
+      // Seed emitter cell at full strength for face sampling without enqueueing
+      // solid emitters for propagation (issue #485).
+      seedCell(x, y, z, emR, emG, emB, false);
+      // Attenuate once for the 6 direct neighbors so the first step is not free,
+      // and enqueue only air-like neighbors so light never leaks through a
+      // 1-block solid wall while solid faces still sample adjacent light.
+      const uint8_t nextR = static_cast<uint8_t>(emR > 1u ? emR - 1u : 0u);
+      const uint8_t nextG = static_cast<uint8_t>(emG > 1u ? emG - 1u : 0u);
+      const uint8_t nextB = static_cast<uint8_t>(emB > 1u ? emB - 1u : 0u);
+      if ((nextR | nextG | nextB) == 0u)
+        return;
       const int dirs[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
       for (auto &d : dirs)
       {
         const int nx = x + d[0], ny = y + d[1], nz = z + d[2];
         if (nx < lo || nx >= hi || nz < lo || nz >= hi || ny < 0 || ny >= CHUNK_HEIGHT)
           continue;
-        seedCell(nx, ny, nz, emR, emG, emB);
+        seedCell(nx, ny, nz, nextR, nextG, nextB, true);
       }
-      // Also seed emitter cell for face sampling
-      seedCell(x, y, z, emR, emG, emB);
     };
     // Keep source order z/y/x, including across section boundaries. Only
     // published records have authoritative occupancy. Standalone builds that

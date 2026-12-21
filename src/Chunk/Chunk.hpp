@@ -103,11 +103,15 @@ public:
 	/// handle's world record outside the world's edit path.
 	WorldChunk *mutableWorldChunk() { return recordForWrite(); }
 	/// Bind to a world-owned record. Any privately owned record must be
-	/// retired (no voxel storage) — pool chunks always are.
+	/// retired (no voxel storage) — pool chunks always are — and is dropped so
+	/// a subsequent unbindWorldChunk() never resurrects a stale owned record
+	/// and its old position (issue #485).
 	void bindWorldChunk(WorldChunk *record)
 	{
 		assert(record != nullptr);
-		assert(!m_ownedWorld || !m_ownedWorld->hasVoxelStorage());
+		assert(!m_ownedWorld || m_ownedWorld.get() == record || !m_ownedWorld->hasVoxelStorage());
+		if (m_ownedWorld && m_ownedWorld.get() != record)
+			m_ownedWorld.reset();
 		m_position = record->getPosition();
 		m_world = record;
 		m_active = record;
