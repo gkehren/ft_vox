@@ -311,7 +311,10 @@ public:
 	/// false — and recycles the record — when storage allocation fails.
 	bool prepareAndGenerateChunk(WorldChunk *chunk, TerrainGenerator &generator);
 
-	// --- Persistent world lifecycle (issue #180 contracts, unchanged) -----------
+	/// Persistent world lifecycle (issue #180 contracts, unchanged).
+	/// Precondition (issue #478): must be called before asynchronous chunk
+	/// generation is active; returns false if generation jobs or in-transit
+	/// records are currently running.
 	bool openWorld(const std::string &savesRoot, const std::string &worldName, std::string &outError,
 				   bool dedicatedServer = false, bool existingOnly = false);
 	/// Retryable close: quiesce, capture, flush, shutdown. False keeps the
@@ -414,7 +417,7 @@ private:
 	void finishGeneration(WorldChunk *chunk);
 	bool canReadVoxels(const WorldChunk &chunk) const
 	{
-		return chunk.isVoxelBackingReadable() && (!m_playerStreaming || chunk.m_terrainPublished);
+		return chunk.isVoxelBackingReadable() && chunk.m_terrainPublished;
 	}
 
 	// --- Streaming internals (ported from ChunkManager, issue #108) -----------
