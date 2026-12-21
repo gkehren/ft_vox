@@ -2688,6 +2688,75 @@ int main()
 			localPool.release(c);
 		}
 
+		// (c) Async LOD upload -> synchronous full-section uploadToGPU() must free
+		//     every previous LOD range without leaking.
+		{
+			Chunk *c = localPool.acquire(glm::vec3(32.0f, 0.0f, 0.0f));
+			CHECK(c != nullptr, "485 sync-full-after-lod: pool acquire");
+			CHECK(c->prepareVoxelStorageForGeneration(), "485 sync-full-after-lod: prepare");
+			c->generateTerrain(localGen);
+			MeshBuildResult *lodRes = c->getMeshResultPool()->acquire();
+			c->buildLODMesh(*lodRes, c->meshGeneration(), c->meshRevision());
+			c->getMeshResultPool()->finishBuild(lodRes);
+			CHECK(c->publishMeshResult(lodRes), "485 sync-full-after-lod: publish LOD");
+			localStaging.beginFrame(0);
+			CHECK(c->uploadToGPUAsync(vk.allocator.handle(), localStaging, vk.cmd,
+			                          localRetire, localArenas),
+			      "485 sync-full-after-lod: async LOD upload");
+			CHECK(vk.flush(), "485 sync-full-after-lod: flush async LOD");
+			CHECK(vkQueueWaitIdle(vk.queue) == VK_SUCCESS, "485 sync-full-after-lod: idle");
+
+			CHECK(c->generateMesh(), "485 sync-full-after-lod: full mesh");
+			c->uploadToGPU(vk.allocator.handle(), imm, localArenas);
+			c->releaseGPU();
+			CHECK(localArenas.opaqueVertex.liveBytes() == 0 &&
+			          localArenas.opaqueIndex.liveBytes() == 0 &&
+			          localArenas.waterVertex.liveBytes() == 0 &&
+			          localArenas.waterIndex.liveBytes() == 0,
+			      "485 sync-full-after-lod: zero leaked arena bytes after async LOD -> sync full");
+			localPool.release(c);
+		}
+
+		// (d) Injected allocation failure during sync LOD uploadToGPU() after an
+		//     async upload must free both previous and partial ranges cleanly.
+		{
+			Chunk *c = localPool.acquire(glm::vec3(48.0f, 0.0f, 0.0f));
+			CHECK(c != nullptr, "485 sync-oom: pool acquire");
+			CHECK(c->prepareVoxelStorageForGeneration(), "485 sync-oom: prepare");
+			c->generateTerrain(localGen);
+			CHECK(c->generateMesh(), "485 sync-oom: full mesh");
+			localStaging.beginFrame(1);
+			CHECK(c->uploadToGPUAsync(vk.allocator.handle(), localStaging, vk.cmd,
+			                          localRetire, localArenas),
+			      "485 sync-oom: async full upload");
+			CHECK(vk.flush(), "485 sync-oom: flush async");
+			CHECK(vkQueueWaitIdle(vk.queue) == VK_SUCCESS, "485 sync-oom: idle");
+
+			MeshBuildResult *lodRes = c->getMeshResultPool()->acquire();
+			c->buildLODMesh(*lodRes, c->meshGeneration(), c->meshRevision());
+			c->getMeshResultPool()->finishBuild(lodRes);
+			CHECK(c->publishMeshResult(lodRes), "485 sync-oom: publish LOD");
+
+			// Fail the index allocation after vertex allocation succeeds.
+			localArenas.opaqueIndex.setFailNextAllocations(1);
+			bool threw = false;
+			try
+			{
+				c->uploadToGPU(vk.allocator.handle(), imm, localArenas);
+			}
+			catch (const std::runtime_error &)
+			{
+				threw = true;
+			}
+			CHECK(threw, "485 sync-oom: uploadToGPU throws on injected arena OOM");
+			CHECK(localArenas.opaqueVertex.liveBytes() == 0 &&
+			          localArenas.opaqueIndex.liveBytes() == 0 &&
+			          localArenas.waterVertex.liveBytes() == 0 &&
+			          localArenas.waterIndex.liveBytes() == 0,
+			      "485 sync-oom: zero leaked arena bytes after rollback");
+			localPool.release(c);
+		}
+
 		CHECK(vkQueueWaitIdle(vk.queue) == VK_SUCCESS, "485 gpu: final idle");
 		localStaging.shutdown();
 		localArenas.shutdown();
