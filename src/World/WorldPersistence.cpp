@@ -153,15 +153,15 @@ void nameCurrentThread(const char *) {}
 #endif
 } // namespace
 
-// Dirty means "the durable copy does not yet reflect desired": pending work,
-// a failed attempt, or revisions that moved ahead with differing content.
-// Content-equal-but-revision-behind is NOT dirty: the file on disk already
-// carries exactly these overrides.
+// Dirty means "the desired revision is not yet confirmed durable": pending
+// work, a failed attempt, or desiredRevision > durableRevision. Comparing only
+// desired vs durable content is unsafe across rejected A->B->A captures while
+// B is still in flight (issue #477).
 bool WorldPersistence::ChunkPersistenceState::dirty() const
 {
 	if (pending || failed)
 		return true;
-	return desiredRevision > durableRevision && !sameEditList(desired, durable);
+	return desiredRevision > durableRevision;
 }
 
 // ---------------------------------------------------------------------------
@@ -946,6 +946,15 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 			if (it == m_states.end())
 				return;
 			ChunkPersistenceState &state = it->second;
+			// Record what actually reached disk even for stale completions
+			// (issue #477): an in-flight older write that commits while a newer
+			// capture was rejected must update durable/durableRevision so
+			// dirty() and flush() never mistake the older disk state for clean.
+			if (ok && revision > state.durableRevision)
+			{
+				state.durable = finalOverrides;
+				state.durableRevision = revision;
+			}
 			if (revision != state.desiredRevision)
 				return; // stale completion: a newer capture owns this coordinate
 			            // (and must NOT canonicalize desired - issue #180
@@ -960,8 +969,6 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 				                  ") save failed: " + error);
 				return;
 			}
-			state.durable = finalOverrides;
-			state.durableRevision = revision;
 			// Canonicalize desired to the true minimal override set: entries
 			// that reverted to procedural terrain are dropped here - the
 			// worker is the only layer that knows the regenerated base.
@@ -1030,8 +1037,8 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		// attempt did not fail. A re-capture of identical content on a clean
 		// coordinate skips; a FAILED coordinate retries even for identical
 		// content (its durable copy is not confirmed).
-		const bool clean =
-			sameEditList(state.desired, state.durable) && !state.failed && !state.pending;
+		const bool clean = sameEditList(state.desired, state.durable) && !state.failed &&
+		                   !state.pending && state.desiredRevision <= state.durableRevision;
 		if (clean)
 			return;
 
@@ -1057,7 +1064,7 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		// retried by the next capture or flush - never dropped silently.
 		std::lock_guard<std::mutex> lock(m_indexMutex);
 		const auto it = m_states.find(coordKey(chunkX, chunkZ));
-		if (it != m_states.end())
+		if (it != m_states.end() && it->second.desiredRevision == revision)
 			it->second.pending = false;
 		recordErrorLocked("save service queue rejected capture for chunk (" +
 		                  std::to_string(chunkX) + ", " + std::to_string(chunkZ) +
@@ -1129,7 +1136,8 @@ bool WorldPersistence::flush()
 				const auto it = m_states.find(coordKey(request.chunkX, request.chunkZ));
 				if (it != m_states.end())
 				{
-					it->second.pending = false;
+					if (it->second.desiredRevision == request.revision)
+						it->second.pending = false;
 					recordErrorLocked("save service queue rejected retry for chunk (" +
 					                  std::to_string(request.chunkX) + ", " +
 					                  std::to_string(request.chunkZ) + ")");
@@ -1536,18 +1544,20 @@ bool WorldPersistence::readItemsState(worldsave::ItemsPersistState &out) const
 	return true;
 }
 
-void WorldPersistence::shutdown()
+bool WorldPersistence::shutdown()
 {
 	if (!m_service)
 	{
 		m_enabled = false;
-		return;
+		return true;
 	}
-	if (!flush())
+	const bool flushed = flush();
+	if (!flushed)
 		recordError("world save flush during shutdown reported failures (see save stats)");
 	m_service->shutdown();
 	m_service.reset();
 	m_enabled = false;
+	return flushed;
 }
 
 WorldPersistence::Status WorldPersistence::status() const

@@ -177,6 +177,12 @@ GameSimulation::PlayerState *GameSimulation::findPlayer(PlayerId id)
 
 glm::dvec3 GameSimulation::initialize(const Config &config, glm::dvec3 fallbackCenter)
 {
+    // If re-initializing over an already open persistent world, flush and
+    // commit its live gameplay payload BEFORE clearing inventories/items or
+    // resetting m_world (issue #477).
+    if (m_world && m_world->isWorldOpen())
+        shutdown();
+
     int seed = config.seed;
     if (seed <= 0)
     {
@@ -318,7 +324,12 @@ bool GameSimulation::reload(int newSeed)
     // close is the headless path / a no-op there.
     if (m_world && m_world->isWorldOpen())
     {
-        if (!m_world->closeWorld())
+        worldsave::CheckpointPayloads payloads;
+        payloads.playerPresent = false; // carried forward by the store
+        payloads.inventory = worldsave::encodeInventoryState(captureInventoryState());
+        payloads.items = worldsave::encodeItemsState(captureItemsState());
+        payloads.worldEditRevision = m_world->nextEditId();
+        if (!m_world->closeWorld(&payloads))
         {
             std::cerr << "[world] reload aborted: persistent world could not be closed safely"
                       << std::endl;
