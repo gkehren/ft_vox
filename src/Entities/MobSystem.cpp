@@ -67,11 +67,11 @@ void MobSystem::reset(uint64_t seed)
     m_nextReplicationId = 1;
     m_nextObserver = 0;
 }
-bool validSpecies(MobSpecies species)
+static bool validSpecies(MobSpecies species)
 {
     return static_cast<size_t>(species) < kMobSpeciesCount;
 }
-bool validMobState(const Mob &m)
+static bool validMobState(const Mob &m)
 {
     return validSpecies(m.species) &&
            std::isfinite(m.body.position.x) && std::isfinite(m.body.position.y) && std::isfinite(m.body.position.z) &&
