@@ -28,14 +28,19 @@ inline thread_local ThreadPool *t_workerPool = nullptr;
 // older (cold) work to stealers — reducing single-queue lock contention under
 // burst load.
 //
-// Shutdown contract (review M3): the destructor sets stop_, wakes every
-// sleeper and waits for in-flight submissions to finish publishing BEFORE
-// the workers are joined and the queues destroyed. submit()/enqueue() on a
-// stopped (or stopping) pool throw std::runtime_error instead of pushing a
-// task no worker will ever run (a future that never becomes ready would
-// hang its waiter). Hosts must still stop feeding the pool before destroying
-// it; the class now defends itself against the residual race instead of
-// relying on host discipline alone.
+// Shutdown contract (review M3 + issue #475): the destructor sets stop_,
+// wakes every sleeper and waits for in-flight submissions to finish
+// publishing BEFORE the workers are joined and the queues destroyed.
+// submit()/enqueue() on a stopped (or stopping) pool throw
+// std::runtime_error instead of pushing a task no worker will ever run
+// (a future that never becomes ready would hang its waiter). Hosts must
+// still stop feeding the pool before destroying it; the class now defends
+// itself against the residual race instead of relying on host discipline
+// alone. Issue #475 hardening: a lifecycle mutex serializes producer entry
+// with destruction (closing the pre-registration lifetime window), the
+// constructor rolls back cleanly on worker-creation failure, and every task
+// runs inside a catch-all boundary so a throwing job can never reach
+// std::terminate.
 class ThreadPool
 {
 public:
@@ -47,14 +52,44 @@ public:
 		queues_.resize(numThreads);
 		for (size_t i = 0; i < numThreads; ++i)
 			queues_[i] = std::make_unique<LocalQueue>();
-		for (size_t i = 0; i < numThreads; ++i)
-			workers_.emplace_back([this, i]
-								  { workerLoop(i); });
+		// Issue #475 fix 2: constructor rollback on worker-creation failure.
+		// If emplace_back throws after some workers started, we must set
+		// stop_, wake them, and join before propagating the exception —
+		// otherwise workerLoop() sleeps forever (it never checks a stop token)
+		// and construction hangs instead of unwinding.
+		try
+		{
+			for (size_t i = 0; i < numThreads; ++i)
+				workers_.emplace_back([this, i]
+									  { workerLoop(i); });
+		}
+		catch (...)
+		{
+			{
+				std::lock_guard<std::mutex> lk(sleepMux_);
+				stop_.store(true);
+			}
+			cv_.notify_all();
+			for (auto &w : workers_)
+			{
+				if (w.joinable())
+					w.join();
+			}
+			throw;
+		}
 	}
 
 	~ThreadPool()
 	{
+		// Issue #475 fix 1: serialize producer entry with destruction.
+		// The lifecycle mutex closes the pre-registration window: a producer
+		// cannot pass the stop check, be preempted before incrementing the
+		// gate, and then access freed memory after the destructor proceeds.
+		// Both enterEnqueue() and the destructor hold lifecycleMux_ while
+		// checking stop_ and manipulating the gate, so the check-and-increment
+		// is atomic with respect to destruction.
 		{
+			std::lock_guard<std::mutex> lifecycleLk(lifecycleMux_);
 			std::lock_guard<std::mutex> lk(sleepMux_);
 			stop_.store(true);
 		}
@@ -147,14 +182,15 @@ private:
 		std::mutex mx;
 	};
 
-	// Stop-check + in-flight gate (review M3). Double-check pattern: the
-	// gate increment is sequenced before the second stop load, and the
-	// destructor spins on the gate after storing stop — with seq_cst
-	// ordering a submission either observes stop and throws, or publishes
-	// fully before the destructor proceeds (workers keep draining while
-	// the gate is held, so the task always runs). No mutex on the
-	// steady-state path (review M4: the old empty-lock scope serialized
-	// every producer).
+	// Stop-check + in-flight gate (review M3 + issue #475 fix 1).
+	// The lifecycle mutex serializes the stop-check-and-gate-increment
+	// against destruction: the destructor holds lifecycleMux_ while setting
+	// stop_, and enterEnqueue() holds it while checking stop_ and
+	// incrementing the gate. This closes the pre-registration window where
+	// a producer could pass the stop check, be preempted before the gate
+	// increment, and then access freed memory after the destructor observed
+	// a zero gate and destroyed the pool. The double-check pattern is
+	// retained as defense-in-depth; the mutex makes it actually airtight.
 	//
 	// Drain exception: a worker of THIS pool may enqueue follow-up tasks
 	// while the pool drains at shutdown (parent job -> child tiles); the
@@ -166,6 +202,9 @@ private:
 	}
 	void enterEnqueue()
 	{
+		// Issue #475 fix 1: hold the lifecycle mutex across the stop check
+		// and gate increment so destruction cannot interleave between them.
+		std::lock_guard<std::mutex> lifecycleLk(lifecycleMux_);
 		if (!enqueueAllowed())
 			throw std::runtime_error("enqueue on stopped ThreadPool");
 		enqueueGate_.fetch_add(1);
@@ -255,7 +294,20 @@ private:
 		{
 			if (auto task = tryGetTask(id))
 			{
-				task();
+				// Issue #475 fix 3: catch-all exception boundary around every
+				// task. A throwing job must never reach std::terminate and
+				// take down the whole process; the exception is swallowed
+				// here (fire-and-forget jobs publish failures through their
+				// own completion queues) and the worker continues.
+				try
+				{
+					task();
+				}
+				catch (...)
+				{
+					// Swallow: the job's owner is responsible for publishing
+					// failures via its completion queue. The worker survives.
+				}
 				continue;
 			}
 			// Nothing available — sleep until work arrives or the pool has
@@ -294,6 +346,11 @@ private:
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+	// Issue #475 fix 1: serializes producer entry (enterEnqueue) with
+	// destruction. Not cache-line aligned — it is only taken on the
+	// submission path and once in the destructor, never on the worker
+	// steady-state path.
+	std::mutex lifecycleMux_;
 	std::vector<std::unique_ptr<LocalQueue>> queues_;
 	std::mutex sleepMux_;
 	std::condition_variable cv_;

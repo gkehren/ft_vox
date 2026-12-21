@@ -123,6 +123,16 @@ target_link_libraries(test_voxel_world PRIVATE ft_vox_core)
 add_test(NAME VoxelWorld COMMAND test_voxel_world)
 
 # ---------------------------------------------------------------------------
+# ThreadPool concurrency hardening (issue #475): producer-vs-destructor
+# lifetime race, constructor rollback on worker-creation failure, and the
+# task exception boundary that prevents std::terminate. CPU-only, links
+# ONLY ft_vox_core.
+# ---------------------------------------------------------------------------
+add_executable(test_threadpool test_threadpool.cpp)
+target_link_libraries(test_threadpool PRIVATE ft_vox_core)
+add_test(NAME ThreadPool COMMAND test_threadpool)
+
+# ---------------------------------------------------------------------------
 # CPU-only simulation facade acceptance (issue #208, Epic #204 Phase D).
 # Links ONLY ft_vox_core: creates a GameSimulation for a fixed seed and
 # advances it with scripted inputs/edits with NO graphics runtime, camera or
