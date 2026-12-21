@@ -1,15 +1,18 @@
 // Issue #476 regression tests: numeric input validation at simulation
 // boundaries. Every check below pins a specific UB class fixed by the
 // issue: float->int conversions of NaN/inf/out-of-range values, signed
-// loop-counter overflow, and negative-size allocations. CPU-only: links
+// loop-counter overflow, negative-size allocations, and the double->uint64
+// clamp that rounds to exactly 2^64 (review finding 1). CPU-only: links
 // ONLY ft_vox_core (no SDL / Vulkan / ImGui / renderer).
 
 #include <Sim/GameSimulation.hpp>
 #include <Physics/VoxelCollision.hpp>
+#include <Physics/PlayerController.hpp>
 #include <World/VoxelWorld.hpp>
 #include <World/WorldSave.hpp>
 #include <Items/ItemEntitySystem.hpp>
 #include <Items/ItemStack.hpp>
+#include <Entities/MobSystem.hpp>
 #include <Headless/SimDigest.hpp>
 #include <Chunk/StreamHelpers.hpp>
 #include <utils.hpp>
@@ -17,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,8 +34,15 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr float kNaNF = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInfF = std::numeric_limits<float>::infinity();
 
+// 2^64 exactly: the first double outside uint64_t range. The largest double
+// BELOW it is 0x1.fffffffffffffp63 = 2^64 - 2048 (double spacing at 2^63 is
+// 2^11). static_cast<double>(UINT64_MAX) rounds UP to exactly 2^64, which is
+// why a naive clamp-to-double(max) is UB (review finding 1).
+constexpr double kTwoTo64 = 0x1p64;
+constexpr double kLargestDoubleBelow2To64 = 0x1.fffffffffffffp63;
+
 // ---------------------------------------------------------------------------
-// Finding 7: shared helpers in utils.hpp
+// Shared helpers in utils.hpp
 // ---------------------------------------------------------------------------
 void testSharedHelpers()
 {
@@ -53,29 +64,60 @@ void testSharedHelpers()
 	CHECK(checkedTruncToInt(42.9, -100, 100, out) && out == 42, "trunc(42.9) == 42");
 	CHECK(checkedTruncToInt(-42.9, -100, 100, out) && out == -42, "trunc(-42.9) == -42");
 
-	// checkedDoubleToUint64
-	uint64_t uout = 0;
-	CHECK(!checkedDoubleToUint64(kNaN, 1000, uout), "u64(NaN) rejected");
-	CHECK(!checkedDoubleToUint64(-1.0, 1000, uout), "u64(-1) rejected");
-	CHECK(!checkedDoubleToUint64(1e30, 1000, uout), "u64(1e30) exceeds max rejected");
-	CHECK(checkedDoubleToUint64(42.0, 1000, uout) && uout == 42, "u64(42) == 42");
-
-	// isFiniteVec3 / isWithinWorldEnvelope
+	// isFiniteVec3 / isWithinWorldEnvelope (float overload, used by canPlaceVoxel)
 	CHECK(!isFiniteVec3(glm::dvec3(kNaN, 0, 0)), "dvec3 NaN not finite");
 	CHECK(isFiniteVec3(glm::dvec3(1, 2, 3)), "dvec3(1,2,3) finite");
-	CHECK(isWithinWorldEnvelope(glm::dvec3(0, 64, 0), -64.0, 320.0), "origin in envelope");
-	CHECK(!isWithinWorldEnvelope(glm::dvec3(kInf, 64, 0), -64.0, 320.0), "inf X outside envelope");
-	CHECK(!isWithinWorldEnvelope(glm::dvec3(1e30, 64, 0), -64.0, 320.0), "huge X outside envelope");
-
-	// sanitizeNonNegativeDouble
-	CHECK(sanitizeNonNegativeDouble(kNaN, 100.0) == 0.0, "sanitize(NaN) == 0");
-	CHECK(sanitizeNonNegativeDouble(-5.0, 100.0) == 0.0, "sanitize(-5) == 0");
-	CHECK(sanitizeNonNegativeDouble(1e30, 100.0) == 100.0, "sanitize(1e30) clamped to max");
-	CHECK(sanitizeNonNegativeDouble(42.0, 100.0) == 42.0, "sanitize(42) == 42");
+	CHECK(isWithinWorldEnvelope(glm::vec3(0.f, 64.f, 0.f), 0.f, 256.f), "origin in envelope");
+	CHECK(!isWithinWorldEnvelope(glm::vec3(kInfF, 64.f, 0.f), 0.f, 256.f), "inf X outside envelope");
+	CHECK(!isWithinWorldEnvelope(glm::vec3(1e30f, 64.f, 0.f), 0.f, 256.f), "huge X outside envelope");
+	CHECK(!isWithinWorldEnvelope(glm::vec3(kNaNF, 64.f, 0.f), 0.f, 256.f), "NaN X outside envelope");
+	CHECK(!isWithinWorldEnvelope(glm::vec3(0.f, -1.f, 0.f), 0.f, 256.f), "negative Y outside envelope");
+	CHECK(!isWithinWorldEnvelope(glm::vec3(0.f, 256.f, 0.f), 0.f, 256.f), "Y at max outside envelope");
 }
 
 // ---------------------------------------------------------------------------
-// Finding 7: worldToChunkCoord with invalid input
+// Review finding 1: double->uint64 conversions at the top of range.
+// static_cast<double>(UINT64_MAX) == 2^64 exactly, so clamping to it before
+// the cast still yields 2^64 -> UB. These pin the exact-boundary behavior.
+// ---------------------------------------------------------------------------
+void testUint64BoundaryConversions()
+{
+	uint64_t uout = 0;
+	const uint64_t kU64Max = std::numeric_limits<uint64_t>::max();
+
+	// checkedDoubleToUint64 with max == UINT64_MAX (the review's regression case)
+	CHECK(!checkedDoubleToUint64(kTwoTo64, kU64Max, uout),
+		  "checked u64(2^64) with max=UINT64_MAX rejected (was UB)");
+	CHECK(!checkedDoubleToUint64(1e30, kU64Max, uout),
+		  "checked u64(1e30) with max=UINT64_MAX rejected");
+	CHECK(checkedDoubleToUint64(kLargestDoubleBelow2To64, kU64Max, uout) &&
+		  uout == static_cast<uint64_t>(kLargestDoubleBelow2To64),
+		  "checked u64(largest double < 2^64) with max=UINT64_MAX accepted");
+	CHECK(!checkedDoubleToUint64(kNaN, kU64Max, uout), "checked u64(NaN) rejected");
+	CHECK(!checkedDoubleToUint64(-1.0, kU64Max, uout), "checked u64(-1) rejected");
+	CHECK(checkedDoubleToUint64(42.0, 1000, uout) && uout == 42, "checked u64(42) == 42");
+	CHECK(!checkedDoubleToUint64(1001.0, 1000, uout), "checked u64(1001) > max 1000 rejected");
+
+	// clampDoubleToUint64: saturates instead of rejecting, never UB
+	CHECK(clampDoubleToUint64(kTwoTo64, kU64Max) == kU64Max,
+		  "clamp u64(2^64) saturates to UINT64_MAX (was UB)");
+	CHECK(clampDoubleToUint64(1e30, kU64Max) == kU64Max,
+		  "clamp u64(1e30) saturates to UINT64_MAX");
+	CHECK(clampDoubleToUint64(kInf, kU64Max) == kU64Max,
+		  "clamp u64(+inf) saturates to UINT64_MAX");
+	CHECK(clampDoubleToUint64(kLargestDoubleBelow2To64, kU64Max) ==
+		  static_cast<uint64_t>(kLargestDoubleBelow2To64),
+		  "clamp u64(largest double < 2^64) exact");
+	CHECK(clampDoubleToUint64(42.9, kU64Max) == 42, "clamp u64(42.9) == 42 (truncates)");
+	CHECK(clampDoubleToUint64(kNaN, kU64Max) == 0, "clamp u64(NaN) == 0");
+	CHECK(clampDoubleToUint64(-5.0, kU64Max) == 0, "clamp u64(-5) == 0");
+	CHECK(clampDoubleToUint64(0.0, kU64Max) == 0, "clamp u64(0) == 0");
+	CHECK(clampDoubleToUint64(5000.0, 1000) == 1000, "clamp u64(5000) with max 1000 == 1000");
+	CHECK(clampDoubleToUint64(999.9, 1000) == 999, "clamp u64(999.9) with max 1000 == 999");
+}
+
+// ---------------------------------------------------------------------------
+// worldToChunkCoord with invalid input
 // ---------------------------------------------------------------------------
 void testWorldToChunkCoord()
 {
@@ -94,7 +136,7 @@ void testWorldToChunkCoord()
 }
 
 // ---------------------------------------------------------------------------
-// Finding 7: Vertex::packPosition with invalid input
+// Vertex::packPosition with invalid input
 // ---------------------------------------------------------------------------
 void testPackPosition()
 {
@@ -113,7 +155,7 @@ void testPackPosition()
 }
 
 // ---------------------------------------------------------------------------
-// Finding 1: collision entry points with invalid AABBs
+// Collision entry points with invalid AABBs
 // ---------------------------------------------------------------------------
 class EmptyWorld final : public physics::VoxelCollisionWorld
 {
@@ -167,7 +209,8 @@ void testCollisionInvalidAabb()
 }
 
 // ---------------------------------------------------------------------------
-// Finding 2: ItemEntitySystem with invalid spawn transforms and huge dt
+// ItemEntitySystem with invalid spawn transforms and huge dt.
+// 1e30 / (1/60) ~ 6e31 > 2^64: exercises the review-finding-1 clamp path.
 // ---------------------------------------------------------------------------
 void testItemEntitySystemValidation()
 {
@@ -189,17 +232,121 @@ void testItemEntitySystemValidation()
 	const auto id3 = itemSys.spawn(stack, glm::dvec3(0, 64, 0), glm::dvec3(0), 0);
 	CHECK(id3 != 0, "spawn(valid) accepted");
 
-	// update() with huge finite dt must not UB in the dropped-step conversion
+	// update() with huge finite dt: dropped-step quotient exceeds 2^64.
+	// The old clamp (min with static_cast<double>(UINT64_MAX) == 2^64) was UB.
 	itemSys.update(1e30, world, glm::dvec3(0, 64, 0), inventory, false);
-	CHECK(true, "update(1e30 dt) did not crash");
+	CHECK(true, "update(1e30 dt) did not crash (quotient > 2^64)");
 
 	// update() with NaN dt is sanitized to 0
 	itemSys.update(kNaN, world, glm::dvec3(0, 64, 0), inventory, false);
 	CHECK(true, "update(NaN dt) did not crash");
+
+	// update() with invalid settings (fixedStep <= 0) bails out in Release
+	// (was assert-only before issue #476)
+	itemSys.settings.fixedStep = 0.0;
+	itemSys.update(0.016, world, glm::dvec3(0, 64, 0), inventory, false);
+	CHECK(true, "update with fixedStep=0 did not crash (Release)");
+	itemSys.settings.fixedStep = 1.0 / 60.0;
 }
 
 // ---------------------------------------------------------------------------
-// Finding 3: WorldSave decodePlayerState with out-of-envelope X/Z
+// MobSystem: invalid settings, huge dt, huge populate radius (review
+// findings 7+8: the populate scan loop is (2r+1)^2; an unclamped radius
+// would hang for ~2^61 iterations).
+// ---------------------------------------------------------------------------
+class TestMobWorld final : public entities::MobWorld
+{
+public:
+	physics::Cell sample(glm::ivec3) const override { return {true, false}; }
+	std::optional<glm::dvec3> surface(int, int) const override { return std::nullopt; }
+};
+
+void testMobSystemValidation()
+{
+	TestMobWorld world;
+
+	// add() with NaN/inf feet is refused
+	{
+		entities::MobSystem mobs;
+		mobs.reset(42);
+		CHECK(!mobs.add(entities::MobSpecies::Cow, glm::dvec3(kNaN, 0, 0), 1, 0, world),
+			  "mob add(NaN feet) refused");
+		CHECK(!mobs.add(entities::MobSpecies::Cow, glm::dvec3(kInf, 64, 0), 2, 0, world),
+			  "mob add(inf feet) refused");
+	}
+
+	// update() with invalid settings (fixedStep <= 0) bails out in Release
+	{
+		entities::MobSystem mobs;
+		mobs.reset(42);
+		mobs.settings.fixedStep = 0.0;
+		mobs.update(0.016, world, glm::dvec3(0, 64, 0), 100.0, false);
+		CHECK(true, "mob update with fixedStep=0 did not crash (Release)");
+	}
+
+	// update() with huge finite dt: dropped-step quotient exceeds 2^64
+	{
+		entities::MobSystem mobs;
+		mobs.reset(42);
+		mobs.update(1e30, world, glm::dvec3(0, 64, 0), 100.0, false);
+		CHECK(true, "mob update(1e30 dt) did not crash (quotient > 2^64)");
+	}
+
+	// update() with finite-huge spawn radius: populate() must reject the
+	// scan instead of running (2r+1)^2 ~ 2^61 iterations (review finding 8).
+	// This test would HANG without the tight radius cap.
+	{
+		entities::MobSystem mobs;
+		mobs.reset(42);
+		mobs.settings.spawnMax = 1e30;
+		mobs.settings.retireDistance = 1e30;
+		mobs.update(0.016, world, glm::dvec3(0, 64, 0), 1e30, false);
+		CHECK(true, "mob update with 1e30 spawn radius returned promptly");
+	}
+
+	// populate() with non-finite observer is refused (review finding 7)
+	{
+		entities::MobSystem mobs;
+		mobs.reset(42);
+		mobs.settings.spawnMax = 1e30;
+		mobs.settings.retireDistance = 1e30;
+		mobs.update(0.016, world, glm::dvec3(kNaN, 64, 0), 1e30, false);
+		CHECK(true, "mob update with NaN observer did not crash");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// PlayerController: huge dt is clamped before the accumulator; the
+// dropped-step conversion must still be UB-free (review finding 1 site).
+// ---------------------------------------------------------------------------
+void testPlayerControllerValidation()
+{
+	EmptyWorld world;
+	physics::PlayerController controller;
+	controller.reset(glm::dvec3(0, 64, 0));
+
+	// Huge finite dt: advanceWithPolicy clamps dt to 60s before accumulating,
+	// so the dropped-step quotient stays bounded; verify no crash either way.
+	controller.advance(1e30, physics::PlayerInput{}, world);
+	CHECK(true, "player advance(1e30 dt) did not crash");
+
+	// NaN/negative dt are rejected up front
+	controller.advance(kNaN, physics::PlayerInput{}, world);
+	controller.advance(-1.0, physics::PlayerInput{}, world);
+	CHECK(true, "player advance(NaN/negative dt) did not crash");
+
+	// Non-finite input move vector must not poison the body
+	physics::PlayerInput badInput;
+	badInput.move = glm::dvec2(kNaN, kNaN);
+	controller.advance(0.016, badInput, world);
+	CHECK(std::isfinite(controller.body.position.x) &&
+		  std::isfinite(controller.body.position.y) &&
+		  std::isfinite(controller.body.position.z),
+		  "player body stays finite after NaN input");
+}
+
+// ---------------------------------------------------------------------------
+// WorldSave decodePlayerState with out-of-envelope X/Z and out-of-range Y
 // ---------------------------------------------------------------------------
 void testWorldSaveEnvelope()
 {
@@ -240,10 +387,18 @@ void testWorldSaveEnvelope()
 	std::memcpy(corruptZ.data() + 24, &hugeZ, sizeof(double));
 	CHECK(worldsave::decodePlayerState(corruptZ.data(), corruptZ.size(), decoded) == worldsave::SaveStatus::Corrupt,
 		  "out-of-envelope Z rejected");
+
+	// Corrupt Y to 1e30 (offset 16): finite but outside the player Y envelope
+	// (review finding 3: Y needs a range check, not just finiteness)
+	std::vector<uint8_t> corruptY = encoded;
+	const double hugeY = 1e30;
+	std::memcpy(corruptY.data() + 16, &hugeY, sizeof(double));
+	CHECK(worldsave::decodePlayerState(corruptY.data(), corruptY.size(), decoded) == worldsave::SaveStatus::Corrupt,
+		  "out-of-range Y rejected");
 }
 
 // ---------------------------------------------------------------------------
-// Finding 4: canPlaceVoxel validates BEFORE the non-solid early-out
+// canPlaceVoxel validates BEFORE the non-solid early-out
 // ---------------------------------------------------------------------------
 void testCanPlaceVoxelValidation()
 {
@@ -272,9 +427,10 @@ void testCanPlaceVoxelValidation()
 }
 
 // ---------------------------------------------------------------------------
-// Finding 3: VoxelWorld::placeVoxel with invalid coordinates
+// VoxelWorld::placeVoxel and isVoxelActive with invalid coordinates
+// (review finding 4: isVoxelActive only Y-checked before)
 // ---------------------------------------------------------------------------
-void testVoxelWorldPlaceVoxelValidation()
+void testVoxelWorldQueryValidation()
 {
 	sim::GameSimulation sim(nullptr);
 	sim.initialize({.seed = 42, .worldName = {}}, glm::dvec3(8.0, 100.0, 8.0));
@@ -291,11 +447,20 @@ void testVoxelWorldPlaceVoxelValidation()
 	const auto r4 = sim.placeVoxel({0.f, -1.f, 0.f}, STONE);
 	CHECK(!r4.accepted, "placeVoxel(negative Y) rejected");
 
+	// isVoxelActive: NaN Y used to pass the Y-only range check (NaN
+	// comparisons are false) and reach the unguarded X/Z floor->int casts.
+	CHECK(!sim.isVoxelActive({0.f, kNaNF, 0.f}), "isVoxelActive(NaN Y) == false");
+	CHECK(!sim.isVoxelActive({kNaNF, 64.f, 0.f}), "isVoxelActive(NaN X) == false");
+	CHECK(!sim.isVoxelActive({kInfF, 64.f, 0.f}), "isVoxelActive(inf X) == false");
+	CHECK(!sim.isVoxelActive({1e9f, 64.f, 0.f}), "isVoxelActive(out-of-envelope X) == false");
+	CHECK(!sim.isVoxelActive({0.f, 64.f, kInfF}), "isVoxelActive(inf Z) == false");
+
 	sim.shutdown();
 }
 
 // ---------------------------------------------------------------------------
-// Finding 3: restorePlayerState with out-of-envelope saved position
+// restorePlayerState with out-of-envelope X/Z and out-of-range Y
+// (review finding 3: Y range check added)
 // ---------------------------------------------------------------------------
 void testRestorePlayerStateValidation()
 {
@@ -320,13 +485,49 @@ void testRestorePlayerStateValidation()
 	saved.z = kInf;
 	CHECK(!sim.restorePlayerState(saved), "restore(inf Z) refused");
 
+	// Out-of-range Y (finite, inside X/Z envelope) must also be refused
+	saved.z = 0.0;
+	saved.y = 1e30;
+	CHECK(!sim.restorePlayerState(saved), "restore(out-of-range Y) refused");
+	saved.y = -1e30;
+	CHECK(!sim.restorePlayerState(saved), "restore(negative-huge Y) refused");
+
 	sim.shutdown();
 }
 
 // ---------------------------------------------------------------------------
-// Finding 6: StreamHelpers with negative maxRenderDistance
+// Review finding 2: spawnPlayerOnSurface with finite-huge input.
+// The solo flight fallback used to cast floor(1e30) to int BEFORE clamping
+// (UB). Now clamps in double before the cast.
 // ---------------------------------------------------------------------------
-void testStreamHelpersNegativeDistance()
+void testSpawnPlayerOnSurfaceHugeInput()
+{
+	sim::GameSimulation sim(nullptr);
+	sim.initialize({.seed = 42, .worldName = {}}, glm::dvec3(8.0, 100.0, 8.0));
+
+	// Finite-huge X/Z/Y: must not UB in the floor->int casts. The spawn
+	// falls back to a clamped column and returns a finite eye position.
+	const glm::dvec3 eye = sim.spawnPlayerOnSurface(sim.localPlayerId(), glm::dvec3(1e30, 1e30, 1e30));
+	CHECK(std::isfinite(eye.x) && std::isfinite(eye.y) && std::isfinite(eye.z),
+		  "spawn(1e30) returns finite eye");
+
+	const glm::dvec3 eye2 = sim.spawnPlayerOnSurface(sim.localPlayerId(), glm::dvec3(-1e30, -1e30, -1e30));
+	CHECK(std::isfinite(eye2.x) && std::isfinite(eye2.y) && std::isfinite(eye2.z),
+		  "spawn(-1e30) returns finite eye");
+
+	// NaN input: falls back to safe defaults, still finite
+	const glm::dvec3 eye3 = sim.spawnPlayerOnSurface(sim.localPlayerId(), glm::dvec3(kNaN, kNaN, kNaN));
+	CHECK(std::isfinite(eye3.x) && std::isfinite(eye3.y) && std::isfinite(eye3.z),
+		  "spawn(NaN) returns finite eye");
+
+	sim.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// StreamHelpers: negative maxRenderDistance and NaN frontBias
+// (review finding 5: glm::clamp propagates NaN -> UB int cast)
+// ---------------------------------------------------------------------------
+void testStreamHelpersValidation()
 {
 	const glm::ivec3 camChunk{0, 0, 0};
 	const glm::vec3 camPos{0, 64, 0};
@@ -343,10 +544,28 @@ void testStreamHelpersNegativeDistance()
 	// Normal positive value still works
 	const auto fp3 = computeDesiredFootprintFull(camChunk, camPos, camForward, 0.0f, 128);
 	CHECK(fp3.spans.size() > 0 && fp3.spans.size() < 10000, "positive maxRenderDistance -> reasonable footprint");
+
+	// NaN frontBias: normalizedStreamFrontBias must sanitize to 0 instead of
+	// propagating NaN into sqrt -> reachBlocks -> UB int cast (finding 5)
+	CHECK(normalizedStreamFrontBias(kNaNF) == 0.0f, "NaN frontBias sanitized to 0");
+	CHECK(normalizedStreamFrontBias(kInfF) == 0.0f, "+inf frontBias sanitized to 0");
+	CHECK(normalizedStreamFrontBias(-kInfF) == 0.0f, "-inf frontBias sanitized to 0");
+
+	const auto fpNaN = computeDesiredFootprintFull(camChunk, camPos, camForward, kNaNF, 128);
+	CHECK(fpNaN.spans.size() > 0 && fpNaN.spans.size() < 10000,
+		  "NaN frontBias -> bounded footprint (no UB)");
+
+	const auto fpInf = computeDesiredFootprintIncremental(fp3, camChunk, camPos, camForward, kInfF, 128);
+	CHECK(fpInf.spans.size() > 0 && fpInf.spans.size() < 10000,
+		  "inf frontBias incremental -> bounded footprint (no UB)");
+
+	// Brute-force reference sees the same clamps
+	const auto brute = computeDesiredChunkSetBruteForce(camChunk, camPos, camForward, kNaNF, -16);
+	CHECK(brute.size() < 10000, "brute force with NaN bias + negative distance bounded");
 }
 
 // ---------------------------------------------------------------------------
-// Finding 9: validateDigestArea rejects INT_MAX endpoints
+// validateDigestArea rejects INT_MAX endpoints
 // ---------------------------------------------------------------------------
 void testDigestAreaValidation()
 {
@@ -385,15 +604,19 @@ void testDigestAreaValidation()
 int main()
 {
 	testSharedHelpers();
+	testUint64BoundaryConversions();
 	testWorldToChunkCoord();
 	testPackPosition();
 	testCollisionInvalidAabb();
 	testItemEntitySystemValidation();
+	testMobSystemValidation();
+	testPlayerControllerValidation();
 	testWorldSaveEnvelope();
 	testCanPlaceVoxelValidation();
-	testVoxelWorldPlaceVoxelValidation();
+	testVoxelWorldQueryValidation();
 	testRestorePlayerStateValidation();
-	testStreamHelpersNegativeDistance();
+	testSpawnPlayerOnSurfaceHugeInput();
+	testStreamHelpersValidation();
 	testDigestAreaValidation();
 	return testmain::exitCode();
 }

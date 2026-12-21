@@ -712,18 +712,24 @@ glm::dvec3 GameSimulation::spawnPlayerOnSurface(PlayerId id, glm::dvec3 around)
     // WorldCollisionView).
     WorldCollisionView world(*m_world);
     physics::QueryStats queries;
-    // Issue #476: check finiteness BEFORE floor->int (the cast of NaN/inf is
-    // UB; clamping after the cast does not help). Non-finite input falls back
-    // to the origin column.
+    // Issue #476 (review finding 2): check finiteness AND clamp to the
+    // envelope BEFORE floor->int. The previous version cast first and
+    // clamped after, which is UB for finite-huge input (e.g. 1e30):
+    // static_cast<int>(floor(1e30)) is undefined regardless of the
+    // subsequent std::clamp. Non-finite input falls back to safe defaults.
     const bool aroundFinite = std::isfinite(around.x) && std::isfinite(around.y) && std::isfinite(around.z);
     const double safeX = aroundFinite ? around.x : 0.0;
     const double safeY = aroundFinite ? around.y : 100.0;
     const double safeZ = aroundFinite ? around.z : 0.0;
-    const int fx = std::clamp(static_cast<int>(std::floor(safeX)),
-                              static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
-    const int fz = std::clamp(static_cast<int>(std::floor(safeZ)),
-                              static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
-    const int startY = std::clamp(static_cast<int>(std::floor(safeY)), 100, static_cast<int>(CHUNK_HEIGHT));
+    // Clamp in double BEFORE floor+cast; this preserves the original
+    // clamp(floor(x)) semantics for every input while keeping the cast
+    // in range. Envelope bounds are exactly representable as double.
+    const double clampedX = std::clamp(safeX, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const double clampedY = std::clamp(safeY, 100.0, static_cast<double>(CHUNK_HEIGHT));
+    const double clampedZ = std::clamp(safeZ, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const int fx = static_cast<int>(std::floor(clampedX));
+    const int fz = static_cast<int>(std::floor(clampedZ));
+    const int startY = static_cast<int>(std::floor(clampedY));
     physics::Body candidate;
     candidate.size = player->controller.body.size;
     glm::dvec3 fallbackFeet(fx + 0.5, static_cast<double>(CHUNK_HEIGHT) + physics::skin, fz + 0.5);
@@ -863,9 +869,11 @@ bool GameSimulation::restorePlayerState(PlayerId id, const PlayerPersistState &s
     // entry point can also be reached from network/restore paths that bypass
     // the save-layer validation. Reject non-finite or out-of-envelope
     // coordinates here too — never crash, never teleport to an invalid spot.
+    // Y gets the same range check as the save layer (review finding 3).
     if (!std::isfinite(saved.x) || !std::isfinite(saved.y) || !std::isfinite(saved.z) ||
         saved.x < kWorldEnvelopeMinXZ || saved.x >= kWorldEnvelopeMaxXZ ||
-        saved.z < kWorldEnvelopeMinXZ || saved.z >= kWorldEnvelopeMaxXZ)
+        saved.z < kWorldEnvelopeMinXZ || saved.z >= kWorldEnvelopeMaxXZ ||
+        saved.y < kPlayerYMin || saved.y > kPlayerYMax)
         return false;
     // Terrain validation (issue #180 review round 6): the saved file is
     // structurally valid, but the position itself must be usable against the
@@ -1128,12 +1136,9 @@ bool GameSimulation::canPlaceVoxel(const glm::vec3 &worldPos, TextureType type) 
     // (e.g. a cell near INT32_MAX rounds up to 2^31 as float). Non-finite input
     // and positions outside the supported world envelope answer a safe refusal.
     // The bounds are exactly representable floats, so a position passing this
-    // gate floors to an in-range int cell.
-    if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.y) || !std::isfinite(worldPos.z))
-        return false;
-    if (worldPos.x < static_cast<float>(SHRT_MIN) || worldPos.x >= static_cast<float>(SHRT_MAX) ||
-        worldPos.z < static_cast<float>(SHRT_MIN) || worldPos.z >= static_cast<float>(SHRT_MAX) ||
-        worldPos.y < 0.f || worldPos.y >= static_cast<float>(WORLD_HEIGHT))
+    // gate floors to an in-range int cell. Uses the shared envelope helper
+    // (issue #476 review finding 6).
+    if (!isWithinWorldEnvelope(worldPos, 0.f, static_cast<float>(WORLD_HEIGHT)))
         return false;
     // Historical Engine placement rule (issue #209), generalized to EVERY
     // session by issue #247: flying players and non-solid blocks never

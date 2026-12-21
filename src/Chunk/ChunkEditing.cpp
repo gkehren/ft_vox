@@ -113,24 +113,18 @@ bool Chunk::deleteVoxel(const glm::vec3 &position)
   if (!hasVoxelStorage())
     return false;
 
-  // Issue #476: validate finiteness BEFORE the float->int conversions below.
-  if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
-    return false;
-
+  // Issue #476 (review finding 6): shared checked helper rejects non-finite
+  // and out-of-int-range input before any float->int conversion (UB for
+  // NaN/inf/huge). The half-range bound keeps the subsequent ±CHUNK_SIZE
+  // adjustment overflow-free.
   const glm::vec3 &origin = getPosition();
-  const float dx = position.x - origin.x;
-  const float dy = position.y - origin.y;
-  const float dz = position.z - origin.z;
-  if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz))
+  constexpr int kHalfIntMin = std::numeric_limits<int>::min() / 2;
+  constexpr int kHalfIntMax = std::numeric_limits<int>::max() / 2;
+  int x, y, z;
+  if (!checkedTruncToInt(position.x - origin.x, kHalfIntMin, kHalfIntMax, x) ||
+      !checkedTruncToInt(position.y - origin.y, kHalfIntMin, kHalfIntMax, y) ||
+      !checkedTruncToInt(position.z - origin.z, kHalfIntMin, kHalfIntMax, z))
     return false;
-  // Clamp to int range before converting (issue #476).
-  constexpr float kIntMinF = static_cast<float>(std::numeric_limits<int>::min() / 2);
-  constexpr float kIntMaxF = static_cast<float>(std::numeric_limits<int>::max() / 2);
-  if (dx < kIntMinF || dx > kIntMaxF || dy < kIntMinF || dy > kIntMaxF || dz < kIntMinF || dz > kIntMaxF)
-    return false;
-  int x = static_cast<int>(dx);
-  int y = static_cast<int>(dy);
-  int z = static_cast<int>(dz);
   if (x < 0)
     x += CHUNK_SIZE;
   if (z < 0)
@@ -148,24 +142,15 @@ bool Chunk::deleteVoxel(const glm::vec3 &position)
 
 bool Chunk::placeVoxel(const glm::vec3 &position, TextureType type)
 {
-  // Issue #476: validate finiteness BEFORE the float->int conversions below.
-  if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z))
-    return false;
-
+  // Issue #476 (review finding 6): same checked conversion as deleteVoxel.
   const glm::vec3 &origin = getPosition();
-  const float dx = position.x - origin.x;
-  const float dy = position.y - origin.y;
-  const float dz = position.z - origin.z;
-  if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz))
+  constexpr int kHalfIntMin = std::numeric_limits<int>::min() / 2;
+  constexpr int kHalfIntMax = std::numeric_limits<int>::max() / 2;
+  int x, y, z;
+  if (!checkedTruncToInt(position.x - origin.x, kHalfIntMin, kHalfIntMax, x) ||
+      !checkedTruncToInt(position.y - origin.y, kHalfIntMin, kHalfIntMax, y) ||
+      !checkedTruncToInt(position.z - origin.z, kHalfIntMin, kHalfIntMax, z))
     return false;
-  // Clamp to int range before converting (issue #476).
-  constexpr float kIntMinF = static_cast<float>(std::numeric_limits<int>::min() / 2);
-  constexpr float kIntMaxF = static_cast<float>(std::numeric_limits<int>::max() / 2);
-  if (dx < kIntMinF || dx > kIntMaxF || dy < kIntMinF || dy > kIntMaxF || dz < kIntMinF || dz > kIntMaxF)
-    return false;
-  int x = static_cast<int>(dx);
-  int y = static_cast<int>(dy);
-  int z = static_cast<int>(dz);
   if (x < 0)
     x += CHUNK_SIZE;
   if (z < 0)

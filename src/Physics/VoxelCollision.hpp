@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <utils.hpp>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -82,8 +83,7 @@ inline bool isValidAabb(const Aabb &box)
 {
     constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min());
     constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max());
-    return std::isfinite(box.min.x) && std::isfinite(box.min.y) && std::isfinite(box.min.z) &&
-           std::isfinite(box.max.x) && std::isfinite(box.max.y) && std::isfinite(box.max.z) &&
+    return isFiniteVec3(box.min) && isFiniteVec3(box.max) &&
            box.min.x >= kIntMin && box.min.x <= kIntMax &&
            box.min.y >= kIntMin && box.min.y <= kIntMax &&
            box.min.z >= kIntMin && box.min.z <= kIntMax &&
@@ -191,7 +191,7 @@ inline Hit sweep(const VoxelCollisionWorld &world, const Aabb &box, glm::dvec3 d
 {
     Hit nearest;
     // Issue #476: an invalid box or delta means no hit (safe default).
-    if (!isValidAabb(box) || !std::isfinite(delta.x) || !std::isfinite(delta.y) || !std::isfinite(delta.z))
+    if (!isValidAabb(box) || !isFiniteVec3(delta))
         return nearest;
     const Aabb region{glm::min(box.min, box.min + delta) - skin,
                       glm::max(box.max, box.max + delta) + skin};
@@ -242,10 +242,7 @@ inline bool recover(const VoxelCollisionWorld &world, Body &body, QueryStats &st
     // Issue #476: a non-finite body position can never be recovered; leave
     // the body stationary and report failure rather than feeding NaN into
     // the floor->int conversions downstream.
-    if (!std::isfinite(body.position.x) || !std::isfinite(body.position.y) ||
-        !std::isfinite(body.position.z) ||
-        !std::isfinite(body.size.x) || !std::isfinite(body.size.y) ||
-        !std::isfinite(body.size.z))
+    if (!isFiniteVec3(body.position) || !isFiniteVec3(body.size))
     {
         body.velocity = glm::dvec3(0);
         return false;
@@ -297,7 +294,7 @@ inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta,
     body.waitingForTerrain = false;
     // Issue #476: a non-finite delta would poison the sweep region; refuse
     // to move rather than propagate NaN into floor->int conversions.
-    if (!std::isfinite(delta.x) || !std::isfinite(delta.y) || !std::isfinite(delta.z))
+    if (!isFiniteVec3(delta))
     {
         body.velocity = glm::dvec3(0);
         return;

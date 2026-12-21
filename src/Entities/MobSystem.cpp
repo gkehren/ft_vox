@@ -1,4 +1,5 @@
 #include "MobSystem.hpp"
+#include <utils.hpp>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -125,19 +126,20 @@ void MobSystem::populate(const MobWorld &world, glm::dvec3 observer, double radi
     };
     std::array<Candidate, 256> candidates{};
     size_t count = 0;
-    // Clamp to int range before converting (issue #476).
-    constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min()) / 2.0;
-    constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max()) / 2.0;
-    const double rRaw = std::ceil(radius / 16.0);
-    const double cxRaw = std::floor(observer.x / 16.0);
-    const double czRaw = std::floor(observer.z / 16.0);
-    if (rRaw < kIntMin || rRaw > kIntMax ||
-        cxRaw < kIntMin || cxRaw > kIntMax ||
-        czRaw < kIntMin || czRaw > kIntMax)
+    // Issue #476 (review findings 6+8): use the shared checked helpers with
+    // TIGHT bounds, not bare int range. The scan loop below runs (2r+1)^2
+    // iterations, so the previous int-range clamp (r up to ~2^30) allowed
+    // ~2^61 iterations from a finite-huge radius. Cap the chunk radius at
+    // 4096 and the center to the world-envelope chunk range; an absurd
+    // value skips the scan for this tick (safe: spawn is best-effort).
+    constexpr int kMaxPopulateChunkRadius = 4096;
+    constexpr int kMinEnvelopeChunk = SHRT_MIN / CHUNK_SIZE;          // -2048
+    constexpr int kMaxEnvelopeChunk = (SHRT_MAX - 1) / CHUNK_SIZE;    //  2047
+    int r = 0, cx = 0, cz = 0;
+    if (!checkedCeilToInt(radius / 16.0, 0, kMaxPopulateChunkRadius, r) ||
+        !checkedFloorToInt(observer.x / 16.0, kMinEnvelopeChunk, kMaxEnvelopeChunk, cx) ||
+        !checkedFloorToInt(observer.z / 16.0, kMinEnvelopeChunk, kMaxEnvelopeChunk, cz))
         return;
-    const int r = static_cast<int>(rRaw);
-    const int cx = static_cast<int>(cxRaw);
-    const int cz = static_cast<int>(czRaw);
     for (int z = cz - r; z <= cz + r; ++z)
         for (int x = cx - r; x <= cx + r; ++x)
         {
@@ -467,11 +469,11 @@ void MobSystem::update(double dt, const MobWorld &world, std::span<const glm::dv
     }
     if (m_accumulator >= settings.fixedStep)
     {
-        // Issue #476: huge finite m_accumulator / fixedStep -> uint64_t is UB.
-        // Clamp the quotient before converting.
-        const double rawDropped = m_accumulator / settings.fixedStep;
-        const uint64_t dropped = static_cast<uint64_t>(
-            std::min(rawDropped, static_cast<double>(std::numeric_limits<uint64_t>::max())));
+        // Issue #476 (review finding 1): huge finite m_accumulator /
+        // fixedStep -> uint64_t is UB. clampDoubleToUint64 saturates via
+        // an exact 2^64 branch (see utils.hpp).
+        const uint64_t dropped = clampDoubleToUint64(m_accumulator / settings.fixedStep,
+                                                     std::numeric_limits<uint64_t>::max());
         m_dropped += dropped;
         m_accumulator = std::fmod(m_accumulator, settings.fixedStep);
     }

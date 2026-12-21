@@ -570,15 +570,18 @@ bool parseSimScript(const std::filesystem::path &path, SimScript &out, std::stri
 	// against the supported world envelope. parseDouble already rejects
 	// NaN/inf, but a finite huge value (e.g. 1e30) would overflow the
 	// double->float conversion at the sim boundary and reach UB floor->int
-	// conversions downstream.
+	// conversions downstream. Y is bounded to the player vertical envelope
+	// (review finding 3: the previous multiplayer-only check covered Y via
+	// the vec3 comparison; the X/Z-only rewrite had dropped it).
 	for (const ScriptAction &action : out.actions)
 	{
 		if (action.op == ScriptOp::Teleport)
 		{
 			if (action.position.x < kWorldEnvelopeMinXZ || action.position.x >= kWorldEnvelopeMaxXZ ||
-				action.position.z < kWorldEnvelopeMinXZ || action.position.z >= kWorldEnvelopeMaxXZ)
+				action.position.z < kWorldEnvelopeMinXZ || action.position.z >= kWorldEnvelopeMaxXZ ||
+				action.position.y < kPlayerYMin || action.position.y > kPlayerYMax)
 			{
-				error = failAt(action.line, "teleport X/Z coordinates must be in the supported world envelope");
+				error = failAt(action.line, "teleport coordinates must be in the supported world envelope");
 				return false;
 			}
 		}

@@ -5,6 +5,7 @@
 
 #include <Items/ItemEntitySystem.hpp>
 #include <Items/ItemStack.hpp>
+#include <utils.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -210,11 +211,12 @@ void ItemEntitySystem::update(double dt, const physics::VoxelCollisionWorld &wor
     }
     if (m_accumulator >= settings.fixedStep)
     {
-        // Issue #476: huge finite m_accumulator / fixedStep -> uint64_t is UB.
-        // Clamp the quotient before converting.
-        const double rawDropped = m_accumulator / settings.fixedStep;
-        const uint64_t dropped = static_cast<uint64_t>(
-            std::min(rawDropped, static_cast<double>(std::numeric_limits<uint64_t>::max())));
+        // Issue #476 (review finding 1): huge finite m_accumulator /
+        // fixedStep -> uint64_t is UB. clampDoubleToUint64 saturates at
+        // UINT64_MAX via an exact 2^64 branch (clamping to
+        // static_cast<double>(UINT64_MAX) first still yields 2^64 -> UB).
+        const uint64_t dropped = clampDoubleToUint64(m_accumulator / settings.fixedStep,
+                                                     std::numeric_limits<uint64_t>::max());
         m_dropped += dropped;
         m_accumulator = std::fmod(m_accumulator, settings.fixedStep);
     }

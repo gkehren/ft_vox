@@ -44,6 +44,14 @@ inline constexpr double kWorldEnvelopeMaxXZ = static_cast<double>(SHRT_MAX);    
 inline constexpr float  kWorldEnvelopeMinXZFloat = static_cast<float>(SHRT_MIN);
 inline constexpr float  kWorldEnvelopeMaxXZFloat = static_cast<float>(SHRT_MAX);
 
+/// Vertical validation envelope for persisted / teleported / CLI-supplied
+/// player positions: the world column plus margin for creative flight above
+/// the build limit and below the void. Matches the worldsave::decodePlayerState
+/// payload sanity bounds (issue #476 review finding 3: every entry point that
+/// accepts a player Y must apply the same range, not just finiteness).
+inline constexpr double kPlayerYMin = -64.0;
+inline constexpr double kPlayerYMax = static_cast<double>(WORLD_HEIGHT) + 64.0; // 320.0
+
 /// True when every component of `v` is finite (not NaN, not +/-inf).
 inline bool isFiniteVec3(const glm::dvec3 &v)
 {
@@ -57,15 +65,7 @@ inline bool isFiniteVec3(const glm::vec3 &v)
 
 /// True when `v` is finite and inside the supported world envelope:
 /// X/Z in [kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ), Y in [minY, maxY).
-inline bool isWithinWorldEnvelope(const glm::dvec3 &v, double minY, double maxY)
-{
-	if (!isFiniteVec3(v))
-		return false;
-	return v.x >= kWorldEnvelopeMinXZ && v.x < kWorldEnvelopeMaxXZ &&
-	       v.z >= kWorldEnvelopeMinXZ && v.z < kWorldEnvelopeMaxXZ &&
-	       v.y >= minY && v.y < maxY;
-}
-
+/// Used at placement/query boundaries (e.g. GameSimulation::canPlaceVoxel).
 inline bool isWithinWorldEnvelope(const glm::vec3 &v, float minY, float maxY)
 {
 	if (!isFiniteVec3(v))
@@ -124,9 +124,15 @@ inline bool checkedTruncToInt(float value, int min, int max, int &out)
 
 /// Checked double-to-uint64: writes static_cast<uint64_t>(value) to `out`
 /// and returns true only when value is finite, non-negative, and <= max.
+/// Issue #476 review finding 1: static_cast<double>(UINT64_MAX) rounds UP
+/// to exactly 2^64, so a plain `value > static_cast<double>(max)` check
+/// would let value == 2^64 through when max == UINT64_MAX and the
+/// subsequent cast would be UB. Branch on the exact 2^64 boundary first.
 inline bool checkedDoubleToUint64(double value, uint64_t max, uint64_t &out)
 {
 	if (!std::isfinite(value) || value < 0.0)
+		return false;
+	if (value >= 0x1p64) // 2^64: first double outside uint64_t range
 		return false;
 	if (value > static_cast<double>(max))
 		return false;
@@ -134,14 +140,21 @@ inline bool checkedDoubleToUint64(double value, uint64_t max, uint64_t &out)
 	return true;
 }
 
-/// Checked non-negative double: returns the value clamped to [0, max], or
-/// 0.0 when the input is non-finite. Used for dt/accumulator inputs where
-/// the policy is "clamp, never UB" rather than "reject".
-inline double sanitizeNonNegativeDouble(double value, double max)
+/// Clamping double-to-uint64: saturates at `max` instead of rejecting.
+/// Never UB (issue #476 review finding 1): NaN/negative -> 0, +inf and
+/// finite values >= 2^64 -> max. Clamping to static_cast<double>(UINT64_MAX)
+/// first would NOT be safe: that cast rounds up to exactly 2^64, so huge
+/// inputs would still produce 2^64 and the uint64_t cast would be UB.
+inline uint64_t clampDoubleToUint64(double value, uint64_t max)
 {
-	if (!std::isfinite(value))
-		return 0.0;
-	return value < 0.0 ? 0.0 : (value > max ? max : value);
+	if (std::isnan(value) || value <= 0.0)
+		return 0;
+	// +inf compares >= any finite bound, so this branch catches both +inf
+	// and finite values >= 2^64. The cast below is then safe: 0 < value < 2^64.
+	if (value >= 0x1p64) // 2^64
+		return max;
+	const uint64_t v = static_cast<uint64_t>(value);
+	return v > max ? max : v;
 }
 
 /// Resource root resolution (review §4.1): prefer the directory of the
