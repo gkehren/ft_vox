@@ -70,16 +70,11 @@ public:
         if (!chunk || !world.canReadVoxels(*chunk) || !chunk->hasVoxelStorage()) return {};
         const int x = p.x - cx * int(CHUNK_SIZE), z = p.z - cz * int(CHUNK_SIZE);
         TextureType type = static_cast<TextureType>(chunk->getVoxel(x, p.y, z).type);
-        // Match the logical edit state; never resurrect an edit from a recycled
-        // incarnation. Mirrors affect meshing only, not canonical occupancy.
-        // Early-out on the empty queue (review §4.3): the common steady-state
-        // case skips the O(P) scan entirely (mob spawn scans up to 256 cells
-        // per column). Index by chunk hash if P ever grows large.
-        if (!world.m_pendingEdits.empty())
-            for (const auto &edit : world.m_pendingEdits)
-                if (!edit.borderNeighbor && edit.chunk == chunk &&
-                    edit.generation == chunk->generation() && edit.x == x && edit.y == p.y && edit.z == z)
-                    type = edit.type;
+        // Match the logical edit state in O(1); never resurrect an edit from a
+        // recycled incarnation. Mirrors affect meshing only, not canonical occupancy.
+        TextureType pendingType = AIR;
+        if (world.findPendingCanonicalEdit(chunk, x, p.y, z, pendingType))
+            type = pendingType;
         if (outType) *outType = type;
         return physics::blockCell(type);
     }

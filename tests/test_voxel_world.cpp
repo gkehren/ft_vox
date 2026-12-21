@@ -274,8 +274,7 @@ static void testEditSemantics()
 		CHECK(!view.sample({5 * CHUNK_SIZE + 8, 100, 5 * CHUNK_SIZE + 8}).available,
 			  "UNLOADED backing is UNKNOWN even with a pending edit");
 	}
-	CHECK(fresh->prepareVoxelStorageForGeneration(), "fresh prepare");
-	fresh->generateTerrain(gen);
+	CHECK(world.prepareAndGenerateChunk(fresh, gen), "fresh prepare + generate");
 	world.pump();
 	CHECK(fresh->getVoxel(8, 100, 8).type == static_cast<uint8_t>(STONE),
 		  "deferred edit lands after generation");
@@ -635,8 +634,7 @@ static void testPersistenceLifecycle()
 		CHECK(!world.closeWorld(), "close refuses with stranded edits");
 		CHECK(world.isWorldOpen(), "refused close keeps persistence alive");
 		// Resolve: generate the record, land the edit, close again.
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(gen);
+		CHECK(world.prepareAndGenerateChunk(c, gen), "stranded prepare + generate");
 		world.pump();
 		CHECK(!world.hasPendingLogicalEdits(), "stranded edit landed");
 		CHECK(world.closeWorld(), "close succeeds after resolution");
@@ -741,6 +739,112 @@ static void testElevatedRiverMedium()
 		  "riverbed supports the player");
 }
 
+static void testSoloAsyncPublicationGate()
+{
+	TerrainGenerator gen(42);
+	ThreadPool pool(2);
+	VoxelWorld world(&gen, &pool);
+
+	// Bootstrap (0,0,0) synchronously so we have a published neighbor, then load
+	// a wider ring so (1,0,0) is UNLOADED and ready for async generation.
+	world.generateInitialAreaVoxels(glm::vec3(8.f, 100.f, 8.f), 0);
+	WorldStreamSettings settings;
+	settings.maxRenderDistance = 48;
+	settings.minRenderDistance = 16;
+	world.updateStreaming(glm::vec3(8.f, 100.f, 8.f), {1.f, 0.f}, settings);
+	world.processChunkLoading(64);
+	world.generatePendingVoxels(glm::vec3(8.f, 100.f, 8.f), 96.f * 96.f, 16);
+	CHECK(world.asyncBusy(), "async generation dispatched");
+
+	// Wait for workers to finish generating (state becomes GENERATED) WITHOUT
+	// calling pump() (owner publication has not happened yet).
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (world.pendingGenJobs() > 0 && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(world.pendingGenJobs() == 0, "async workers finished before pump");
+
+	// (1,0,0) has state == GENERATED on the worker, but owner has not published
+	// it yet: collision and queries must treat it as unavailable.
+	WorldChunk *neighbor = world.getChunk({1, 0, 0});
+	CHECK(neighbor != nullptr, "neighbor (1,0,0) loaded");
+	{
+		WorldCollisionView view(world);
+		const auto cell = view.sample({16, 1, 0});
+		CHECK(!cell.available, "solo async chunk is not readable before owner publication");
+	}
+	CHECK(!world.isVoxelActive({16.5f, 1.5f, 0.5f}),
+		  "isVoxelActive respects owner publication gate");
+
+	// Shell population on (0,0,0) must not sample the unpublished neighbor (1,0,0).
+	WorldChunk *center = world.getChunk({0, 0, 0});
+	CHECK(center != nullptr, "center (0,0,0) loaded");
+	center->releaseNeighborBorders();
+	world.ensureShellPopulated(center);
+	CHECK(center->sampleForMeshing(CHUNK_SIZE, 1, 0) == AIR,
+		  "border shell does not sample unpublished solo async neighbor");
+
+	// Now publish via pump(): (1,0,0) becomes readable and shell rebuild samples it.
+	world.pump();
+	{
+		WorldCollisionView view(world);
+		const auto cell = view.sample({16, 1, 0});
+		CHECK(cell.available, "solo async chunk becomes readable after pump()");
+	}
+	center->releaseNeighborBorders();
+	world.ensureShellPopulated(center);
+	CHECK(center->sampleForMeshing(CHUNK_SIZE, 1, 0) != AIR,
+		  "border shell samples solo async neighbor once published");
+
+	// Replica publication also sets the readability gate.
+	VoxelWorld replica;
+	std::vector<uint8_t> solid(CHUNK_VOLUME, static_cast<uint8_t>(STONE));
+	CHECK(replica.publishReplicaChunk({0, 0, 0}, std::span<const uint8_t, CHUNK_VOLUME>(solid)),
+		  "replica chunk published");
+	{
+		WorldCollisionView view(replica);
+		const auto cell = view.sample({4, 4, 4});
+		CHECK(cell.available && cell.solid, "replica chunk readable after publication");
+	}
+}
+
+static void testOpenWorldRejectsActiveAsyncWork()
+{
+	TerrainGenerator gen(42);
+	ThreadPool pool(2);
+	VoxelWorld world(&gen, &pool);
+
+	WorldStreamSettings settings;
+	settings.maxRenderDistance = 48;
+	settings.minRenderDistance = 16;
+	world.updateStreaming(glm::vec3(8.f, 100.f, 8.f), {1.f, 0.f}, settings);
+	world.processChunkLoading(64);
+	world.generatePendingVoxels(glm::vec3(8.f, 100.f, 8.f), 96.f * 96.f, 8);
+	CHECK(world.asyncBusy(), "world reports asyncBusy");
+
+	const auto dir = std::filesystem::temp_directory_path() / "ft_vox_test_open_race_478";
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+
+	std::string err;
+	CHECK(!world.openWorld(dir.string(), "live_world", err),
+		  "openWorld rejects opening while async chunk work is active");
+	CHECK(!err.empty(), "openWorld provides diagnostic error when rejected");
+
+	// Quiesce via pump(), then openWorld succeeds.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (world.asyncBusy() && std::chrono::steady_clock::now() < deadline)
+	{
+		world.pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(!world.asyncBusy(), "world quiesced");
+	CHECK(world.openWorld(dir.string(), "live_world", err),
+		  "openWorld succeeds after async work quiesces");
+	CHECK(world.closeWorld(), "closeWorld succeeds");
+	std::filesystem::remove_all(dir, ec);
+}
+
 int main()
 {
 	std::cout.setf(std::ios::unitbuf);
@@ -756,6 +860,8 @@ int main()
 	testPersistenceLifecycle();
 	testUnloadCapture();
 	testDeferredEditUnloadCapture();
+	testSoloAsyncPublicationGate();
+	testOpenWorldRejectsActiveAsyncWork();
 
 	if (testmain::fails == 0)
 	{

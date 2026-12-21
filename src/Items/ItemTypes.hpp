@@ -48,103 +48,104 @@ enum class ItemId : uint16_t
     None = 0, // sentinel: canonical empty stack / no item
 
     // v1 block-item catalog (one item per breakable/placeable block).
-    Bedrock,           // 1  — placeable (creative grant), unbreakable
-    Bricks,            // 2
-    Cobblestone,       // 3
-    Dirt,              // 4
-    Glass,             // 5
-    GrassBlock,        // 6  — places GRASS_TOP; drops DIRT
-    Gravel,            // 7
-    OakLeaves,         // 8
-    OakLog,            // 9
-    OakPlanks,         // 10
-    Sand,              // 11
-    Snow,              // 12
-    StoneBricks,       // 13
-    Stone,             // 14 — drops COBBLESTONE
-    CoalOre,           // 15
-    CopperOre,         // 16
-    DiamondOre,        // 17
-    EmeraldOre,        // 18
-    GoldOre,           // 19
-    IronOre,           // 20
-    LapisOre,          // 21
-    RedstoneOre,       // 22
+    // Every stable ordinal is assigned explicitly (append-only; issue #481).
+    Bedrock = 1,          // placeable (creative grant), unbreakable
+    Bricks = 2,
+    Cobblestone = 3,
+    Dirt = 4,
+    Glass = 5,
+    GrassBlock = 6,       // places GRASS_TOP; drops DIRT
+    Gravel = 7,
+    OakLeaves = 8,
+    OakLog = 9,
+    OakPlanks = 10,
+    Sand = 11,
+    Snow = 12,
+    StoneBricks = 13,
+    Stone = 14,           // drops COBBLESTONE
+    CoalOre = 15,
+    CopperOre = 16,
+    DiamondOre = 17,
+    EmeraldOre = 18,
+    GoldOre = 19,
+    IronOre = 20,
+    LapisOre = 21,
+    RedstoneOre = 22,
     // Wood / vegetation (TextureType append-only expansion)
-    BirchLog,          // 23
-    BirchLeaves,       // 24
-    SpruceLog,         // 25
-    SpruceLeaves,      // 26
-    JungleLog,         // 27
-    JungleLeaves,      // 28
-    AcaciaLog,         // 29
-    AcaciaLeaves,      // 30
-    DarkOakLog,        // 31
-    DarkOakLeaves,     // 32
-    Cactus,            // 33
+    BirchLog = 23,
+    BirchLeaves = 24,
+    SpruceLog = 25,
+    SpruceLeaves = 26,
+    JungleLog = 27,
+    JungleLeaves = 28,
+    AcaciaLog = 29,
+    AcaciaLeaves = 30,
+    DarkOakLog = 31,
+    DarkOakLeaves = 32,
+    Cactus = 33,
     // Climate surfaces
-    RedSand,           // 34
-    Sandstone,         // 35
-    RedSandstone,      // 36
-    Terracotta,        // 37
-    OrangeTerracotta,  // 38
-    RedTerracotta,     // 39
-    YellowTerracotta,  // 40
-    WhiteTerracotta,   // 41
-    BrownTerracotta,   // 42
-    CoarseDirt,        // 43
-    Podzol,            // 44
-    Clay,              // 45
-    Mud,               // 46
-    MossBlock,         // 47
+    RedSand = 34,
+    Sandstone = 35,
+    RedSandstone = 36,
+    Terracotta = 37,
+    OrangeTerracotta = 38,
+    RedTerracotta = 39,
+    YellowTerracotta = 40,
+    WhiteTerracotta = 41,
+    BrownTerracotta = 42,
+    CoarseDirt = 43,
+    Podzol = 44,
+    Clay = 45,
+    Mud = 46,
+    MossBlock = 47,
     // Ice / stone variants
-    Ice,               // 48
-    PackedIce,         // 49
-    BlueIce,           // 50
-    Andesite,          // 51
-    Diorite,           // 52
-    Granite,           // 53
-    Deepslate,         // 54
-    Tuff,              // 55
-    MossyCobblestone,  // 56
+    Ice = 48,
+    PackedIce = 49,
+    BlueIce = 50,
+    Andesite = 51,
+    Diorite = 52,
+    Granite = 53,
+    Deepslate = 54,
+    Tuff = 55,
+    MossyCobblestone = 56,
     // Phase 3 biome blocks
-    CherryLog,         // 57
-    CherryLeaves,      // 58
-    MangroveLog,       // 59
-    MangroveRoots,     // 60
-    MangroveLeaves,    // 61
-    BambooBlock,       // 62
-    BambooStalk,       // 63
-    RedMushroomBlock,  // 64
-    BrownMushroomBlock,// 65
-    MushroomStem,      // 66
-    Basalt,            // 67
-    Blackstone,        // 68
-    Magma,             // 69
-    TubeCoralBlock,    // 70
-    BrainCoralBlock,   // 71
-    BubbleCoralBlock,  // 72
-    FireCoralBlock,    // 73
-    HornCoralBlock,    // 74
+    CherryLog = 57,
+    CherryLeaves = 58,
+    MangroveLog = 59,
+    MangroveRoots = 60,
+    MangroveLeaves = 61,
+    BambooBlock = 62,
+    BambooStalk = 63,
+    RedMushroomBlock = 64,
+    BrownMushroomBlock = 65,
+    MushroomStem = 66,
+    Basalt = 67,
+    Blackstone = 68,
+    Magma = 69,
+    TubeCoralBlock = 70,
+    BrainCoralBlock = 71,
+    BubbleCoralBlock = 72,
+    FireCoralBlock = 73,
+    HornCoralBlock = 74,
     // Phase 4 underground blocks
-    DeepslateCoalOre,     // 75
-    DeepslateCopperOre,   // 76
-    DeepslateDiamondOre,  // 77
-    DeepslateEmeraldOre,  // 78
-    DeepslateGoldOre,     // 79
-    DeepslateIronOre,     // 80
-    DeepslateLapisOre,    // 81
-    DeepslateRedstoneOre, // 82
-    DripstoneBlock,       // 83
+    DeepslateCoalOre = 75,
+    DeepslateCopperOre = 76,
+    DeepslateDiamondOre = 77,
+    DeepslateEmeraldOre = 78,
+    DeepslateGoldOre = 79,
+    DeepslateIronOre = 80,
+    DeepslateLapisOre = 81,
+    DeepslateRedstoneOre = 82,
+    DripstoneBlock = 83,
     // Phase 5 aquatic blocks / details
-    Kelp,              // 84
-    KelpTop,           // 85
-    ShortGrass,        // 86
-    Fern,              // 87
-    Wildflower,        // 88
-    DryShrub,          // 89
-    Seagrass,          // 90
-    LilyPad,           // 91
+    Kelp = 84,
+    KelpTop = 85,
+    ShortGrass = 86,
+    Fern = 87,
+    Wildflower = 88,
+    DryShrub = 89,
+    Seagrass = 90,
+    LilyPad = 91,
 };
 
 /// Number of registry entries (excludes the None sentinel). Append-only pin:
@@ -181,27 +182,38 @@ static_assert(kHotbarSize < kInventorySize, "hotbar is a prefix of the inventory
 /// server reuses the same vocabulary as its rejection codes.
 enum class ItemResult : uint8_t
 {
-    Ok,           // fully applied (a clamped take/transfer of all available
-                  // items is still Ok — availability is not an error)
-    Partial,      // partially applied; the remainder is returned to the caller
-                  // (pickup leaves it in the world, add returns it)
-    Full,         // no capacity anywhere; NOTHING was applied
-    InvalidSlot,  // slot index outside the container bounds
-    EmptyStack,   // source stack/slot is empty; nothing to take
-    InvalidItem,  // unknown item id (None or out of registry with count > 0)
-    ItemMismatch, // merge/transfer/move between two different items
-    NotPlaceable, // item has no placeableBlock (the future place-from-hotbar
-                  // rejection code; no v1 inventory operation returns it)
-    IdExhausted,  // the entity-id allocator reached its representable bound
-                  // (stabilization PR3): a drop that needs a fresh entity id
-                  // is refused WITHOUT consuming inventory items. Append-only
-                  // vocabulary: existing codes never move (save/wire stable).
-    InvalidPlayer, // unknown / retired player session handle (issue #246,
-                  // Epic #245 Phase A): a per-player inventory command is
-                  // refused WITHOUT touching any inventory. The actor-identity
-                  // rejection the future authoritative server validates first
-                  // (epic #245 §1). Append-only vocabulary.
+    Ok = 0,           // fully applied (a clamped take/transfer of all available
+                      // items is still Ok — availability is not an error)
+    Partial = 1,      // partially applied; the remainder is returned to the caller
+                      // (pickup leaves it in the world, add returns it)
+    Full = 2,         // no capacity anywhere; NOTHING was applied
+    InvalidSlot = 3,  // slot index outside the container bounds
+    EmptyStack = 4,   // source stack/slot is empty; nothing to take
+    InvalidItem = 5,  // unknown item id (None or out of registry with count > 0)
+    ItemMismatch = 6, // merge/transfer/move between two different items
+    NotPlaceable = 7, // item has no placeableBlock (the future place-from-hotbar
+                      // rejection code; no v1 inventory operation returns it)
+    IdExhausted = 8,  // the entity-id allocator reached its representable bound
+                      // (stabilization PR3): a drop that needs a fresh entity id
+                      // is refused WITHOUT consuming inventory items. Append-only
+                      // vocabulary: existing codes never move (save/wire stable).
+    InvalidPlayer = 9, // unknown / retired player session handle (issue #246,
+                      // Epic #245 Phase A): a per-player inventory command is
+                      // refused WITHOUT touching any inventory. The actor-identity
+                      // rejection the future authoritative server validates first
+                      // (epic #245 §1). Append-only vocabulary.
 };
+
+static_assert(static_cast<uint8_t>(ItemResult::Ok) == 0);
+static_assert(static_cast<uint8_t>(ItemResult::Partial) == 1);
+static_assert(static_cast<uint8_t>(ItemResult::Full) == 2);
+static_assert(static_cast<uint8_t>(ItemResult::InvalidSlot) == 3);
+static_assert(static_cast<uint8_t>(ItemResult::EmptyStack) == 4);
+static_assert(static_cast<uint8_t>(ItemResult::InvalidItem) == 5);
+static_assert(static_cast<uint8_t>(ItemResult::ItemMismatch) == 6);
+static_assert(static_cast<uint8_t>(ItemResult::NotPlaceable) == 7);
+static_assert(static_cast<uint8_t>(ItemResult::IdExhausted) == 8);
+static_assert(static_cast<uint8_t>(ItemResult::InvalidPlayer) == 9);
 
 // --- Plain-value stacks ---------------------------------------------------------
 

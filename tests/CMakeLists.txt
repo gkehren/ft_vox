@@ -123,6 +123,16 @@ target_link_libraries(test_voxel_world PRIVATE ft_vox_core)
 add_test(NAME VoxelWorld COMMAND test_voxel_world)
 
 # ---------------------------------------------------------------------------
+# ThreadPool concurrency hardening (issue #475): producer-vs-destructor
+# lifetime race, constructor rollback on worker-creation failure, and the
+# task exception boundary that prevents std::terminate. CPU-only, links
+# ONLY ft_vox_core.
+# ---------------------------------------------------------------------------
+add_executable(test_threadpool test_threadpool.cpp)
+target_link_libraries(test_threadpool PRIVATE ft_vox_core)
+add_test(NAME ThreadPool COMMAND test_threadpool)
+
+# ---------------------------------------------------------------------------
 # CPU-only simulation facade acceptance (issue #208, Epic #204 Phase D).
 # Links ONLY ft_vox_core: creates a GameSimulation for a fixed seed and
 # advances it with scripted inputs/edits with NO graphics runtime, camera or
@@ -199,6 +209,22 @@ add_executable(test_item_render_light test_item_render_light.cpp)
 target_include_directories(test_item_render_light PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_item_render_light PRIVATE glm)
 add_test(NAME ItemRenderLight COMMAND test_item_render_light)
+
+# ---------------------------------------------------------------------------
+# Issue #476 regression tests: numeric input validation at simulation
+# boundaries. CPU-only: links ONLY ft_vox_core. Pins the shared
+# checked-conversion helpers, the collision AABB guards, the save-layer
+# envelope checks, the canPlaceVoxel validation ordering, the stream
+# footprint negative-distance clamp, and the digest-area endpoint rejection.
+# SimDigest.cpp is compiled in directly (it lives in the headless runner
+# target, not ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_numeric_validation
+    test_numeric_validation.cpp
+    ${CMAKE_SOURCE_DIR}/src/Headless/SimDigest.cpp
+)
+target_link_libraries(test_numeric_validation PRIVATE ft_vox_core)
+add_test(NAME NumericValidation COMMAND test_numeric_validation)
 
 # Forbidden-include-chain guard (issue #205 acceptance criterion #3): the
 # CPU-only public headers must never transitively include Renderer/, Vulkan/,
@@ -1758,6 +1784,17 @@ set_tests_properties(ServerRoles ServerAdministration PROPERTIES TIMEOUT 120 LAB
 # (or run `ctest -L cpu-only` once enabled).
 option(FT_VOX_CPU_ONLY_BUILD_CHECK "Register the clean CPU-only configure/build gate as a CTest (heavier; recommended for CI)" OFF)
 # ---------------------------------------------------------------------------
+# Persistence durability regressions (issue #477): A->B->A blocked commit,
+# reload/reinitialize live gameplay commit, dedicated force-close, indexed
+# pending edits. CPU-only (links ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_persistence_durability
+    test_persistence_durability.cpp
+)
+target_link_libraries(test_persistence_durability PRIVATE ft_vox_core)
+add_test(NAME PersistenceDurability COMMAND test_persistence_durability)
+
+# ---------------------------------------------------------------------------
 # Public seam runtime validation regressions (issue #480): ItemEntitySystem,
 # ServerStatus, WorkloadTelemetry, BlockPhysics, MobSystem. CPU-only.
 # ---------------------------------------------------------------------------
@@ -1795,10 +1832,11 @@ endif()
 foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
     test_gameplay test_expedition test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
+    test_numeric_validation
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components bench_gameplay_items)
     if(NOT TARGET ${_cpu_test})

@@ -6,10 +6,12 @@
 #include <Items/ItemEntitySystem.hpp>
 #include <Items/ItemRegistry.hpp>
 #include <Items/ItemStack.hpp>
+#include <utils.hpp>
 
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace items
@@ -32,13 +34,19 @@ double random01(uint64_t &state)
     return double(state >> 11) * 0x1.0p-53;
 }
 // Only invariants the fixed-step loop and pickup arithmetic rely on.
+// Issue #476: these were assert-only, so Release accepted fixedStep <= 0
+// (division by zero / huge float->uint64 UB). Now runtime-checked too.
+bool settingsAreValid(const ItemEntitySettings &s)
+{
+    return std::isfinite(s.fixedStep) && s.fixedStep > 0.0 &&
+           s.maxSteps > 0 &&
+           std::isfinite(s.gravity) && std::isfinite(s.terminalVelocity) &&
+           std::isfinite(s.pickupRadius) && s.pickupRadius >= 0.0 &&
+           std::isfinite(s.groundFriction) && s.groundFriction >= 0.0 && s.groundFriction <= 1.0;
+}
 void validateSettings([[maybe_unused]] const ItemEntitySettings &s)
 {
-    assert(std::isfinite(s.fixedStep) && s.fixedStep > 0.0);
-    assert(s.maxSteps > 0);
-    assert(std::isfinite(s.gravity) && std::isfinite(s.terminalVelocity));
-    assert(std::isfinite(s.pickupRadius) && s.pickupRadius >= 0.0);
-    assert(std::isfinite(s.groundFriction) && s.groundFriction >= 0.0 && s.groundFriction <= 1.0);
+    assert(settingsAreValid(s) && "ItemEntitySettings failed validation");
 }
 } // namespace
 
@@ -104,8 +112,8 @@ EntityId ItemEntitySystem::spawn(ItemStack stack, glm::dvec3 position, glm::dvec
     if (stack.isEmpty())
         return 0;
     // Runtime invariant validation BEFORE any overflow despawn or mutation
-    // (issue #480): unknown items, counts above maxStackOf(), and non-finite
-    // transforms are rejected cleanly without touching existing entities.
+    // (issues #476/#480): unknown items, counts above maxStackOf(), and
+    // non-finite transforms are rejected cleanly without touching existing entities.
     if (stack.item == ItemId::None || definition(stack.item) == nullptr)
         return 0;
     const uint16_t maxStack = maxStackOf(stack.item);
@@ -187,6 +195,13 @@ void ItemEntitySystem::update(double dt, const physics::VoxelCollisionWorld &wor
 {
     validateSettings(settings);
     m_queries = {};
+    // Issue #476: Release builds accept invalid settings (assert-only before);
+    // bail out rather than divide by zero or convert huge floats to uint64.
+    if (!settingsAreValid(settings))
+    {
+        m_accumulator = 0;
+        return;
+    }
     if (suspended)
     {
         m_accumulator = 0;
@@ -205,7 +220,12 @@ void ItemEntitySystem::update(double dt, const physics::VoxelCollisionWorld &wor
     }
     if (m_accumulator >= settings.fixedStep)
     {
-        const uint64_t dropped = uint64_t(m_accumulator / settings.fixedStep);
+        // Issue #476 (review finding 1): huge finite m_accumulator /
+        // fixedStep -> uint64_t is UB. clampDoubleToUint64 saturates at
+        // UINT64_MAX via an exact 2^64 branch (clamping to
+        // static_cast<double>(UINT64_MAX) first still yields 2^64 -> UB).
+        const uint64_t dropped = clampDoubleToUint64(m_accumulator / settings.fixedStep,
+                                                     std::numeric_limits<uint64_t>::max());
         m_dropped += dropped;
         m_accumulator = std::fmod(m_accumulator, settings.fixedStep);
     }

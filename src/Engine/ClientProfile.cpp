@@ -55,10 +55,28 @@ net::wire::PlayerKey client::playerKey(const fs::path &profile, ProfileAccess ac
 			throw ProfileCreationError("That profile already exists. Select it or choose a new name.");
 		return writeKey();
 	}
-	if (access == ProfileAccess::Load &&
-		(std::filesystem::symlink_status(profile).type() != std::filesystem::file_type::directory ||
-		 std::filesystem::symlink_status(path).type() != std::filesystem::file_type::regular))
-		throw std::runtime_error("expected a local profile directory and key file");
+	const auto verifyLocalPaths = [&](bool allowMissing) {
+		std::error_code dirEc;
+		const auto dirType = fs::symlink_status(profile, dirEc).type();
+		if (dirType == fs::file_type::not_found)
+		{
+			if (allowMissing)
+				return;
+			throw std::runtime_error("expected a local profile directory and key file");
+		}
+		if (dirEc || dirType != fs::file_type::directory)
+			throw std::runtime_error("expected a local profile directory and key file");
+		std::error_code keyEc;
+		const auto keyType = fs::symlink_status(path, keyEc).type();
+		if (keyType == fs::file_type::not_found && allowMissing)
+			return;
+		if (keyEc || keyType != fs::file_type::regular)
+			throw std::runtime_error("expected a local profile directory and key file");
+	};
+	if (access == ProfileAccess::Load)
+		verifyLocalPaths(false);
+	else if (access == ProfileAccess::LoadOrCreate)
+		verifyLocalPaths(true);
 
 	net::wire::PlayerKey key{};
 	std::vector<uint8_t> bytes;
@@ -69,6 +87,7 @@ net::wire::PlayerKey client::playerKey(const fs::path &profile, ProfileAccess ac
 		// state. Only the caller that created the directory may issue a key.
 		if (create())
 			return writeKey();
+		verifyLocalPaths(false);
 		status = worldsave::readFileInto(path, bytes, key.size());
 	}
 	if (status == worldsave::SaveStatus::Ok && bytes.size() == key.size())
