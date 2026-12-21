@@ -329,6 +329,14 @@ void RenderWorldBridge::rebuildProjectionFromWorld()
 		}
 	}
 
+	// Discard any world events queued before/during the quiesce loop and sync
+	// the drop counter right before taking the authoritative snapshot so no
+	// pre-snapshot event replays onto freshly rebuilt handles.
+	m_eventDrainBuffer.clear();
+	m_world->takeEvents(m_eventDrainBuffer);
+	m_eventDrainBuffer.clear();
+	m_lastDroppedEvents = m_world->droppedEventCount();
+
 	{
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
 		m_pendingBinds.clear();
@@ -361,13 +369,17 @@ void RenderWorldBridge::rebuildProjectionFromWorld()
 
 void RenderWorldBridge::drainWorldEvents()
 {
+	// While quiescing inside rebuildProjectionFromWorld(), never apply stale
+	// pre-rebuild events onto the outdated handle map (issue #486).
+	if (m_rebuildingProjection)
+		return;
 	// Event-loss reconciliation (issue #486): if the world's bounded event
 	// queue overflowed and dropped oldest events, the surviving suffix may be
 	// missing Unloaded/Loaded transitions. Discard the incomplete suffix,
 	// quiesce workers, and rebuild the derived projection from a fresh world
 	// snapshot.
 	const uint64_t dropped = m_world->droppedEventCount();
-	if (dropped != m_lastDroppedEvents && !m_rebuildingProjection)
+	if (dropped != m_lastDroppedEvents)
 	{
 		std::cerr << "[world] event stream dropped " << dropped
 				  << " event(s) — rebuilding render projection from authoritative snapshot\n";

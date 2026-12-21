@@ -467,8 +467,8 @@ int main()
 			}
 		}
 
-		// 6d. Event-queue overflow (>16,384 events) triggers projection rebuild
-		// from authoritative VoxelWorld snapshot.
+		// 6d. Event-queue overflow (>16,384 events) with unload/recycle/reload
+		// triggers projection rebuild from authoritative VoxelWorld snapshot.
 		{
 			TerrainGenerator gen(486);
 			ThreadPool tp(2);
@@ -479,8 +479,28 @@ int main()
 			CHECK(bridge.projectionRebuildCount() == 0,
 				  "486 overflow: zero rebuilds before overflow");
 
-			// Overflow VoxelWorld's 16,384-event buffer directly on the world
-			// without letting the bridge drain intermediate events.
+			// Retire/unload and reload a chunk directly on the world, then
+			// overflow the 16,384-event buffer so the Unloaded/Loaded events
+			// are dropped before the bridge ever drains them.
+			WorldChunk *origRec = world.getChunk({0, 0, 0});
+			const uint64_t origGen = origRec ? origRec->generation() : 0;
+			WorldStreamSettings farWs;
+			farWs.minRenderDistance = 32;
+			farWs.maxRenderDistance = 64;
+			// Move far away so {0,0,0} unloads, then return so it reloads with a new generation.
+			for (int step = 0; step < 65; ++step)
+				world.updateStreaming({1024.f, 100.f, 1024.f}, {0.f, 1.f}, farWs);
+			world.processChunkLoading(64);
+			for (int step = 0; step < 65; ++step)
+				world.updateStreaming({0.f, 100.f, 0.f}, {0.f, 1.f}, farWs);
+			world.processChunkLoading(64);
+			world.generatePendingVoxels({0.f, 100.f, 0.f}, 64.f * 64.f, 64);
+			while (world.pendingGenJobs() > 0)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				world.pump();
+			}
+			world.pump();
 			const glm::vec3 editPos(8.5f, 200.5f, 8.5f);
 			for (int i = 0; i < 17000; ++i)
 			{
@@ -502,8 +522,9 @@ int main()
 			WorldChunk *rec = world.getChunk({0, 0, 0});
 			CHECK(origin != nullptr && rec != nullptr &&
 				      origin->worldChunk() == rec &&
-				      origin->boundGeneration() == rec->generation(),
-				  "486 overflow: rebuilt handle matches live record and generation");
+				      origin->boundGeneration() == rec->generation() &&
+				      rec->generation() != origGen,
+				  "486 overflow: rebuilt handle matches recycled record and new generation");
 		}
 	}
 
