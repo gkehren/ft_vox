@@ -96,7 +96,11 @@ public:
         }
         if (accumulator + 1e-12 >= fixedStep)
         {
-            const auto dropped = static_cast<uint64_t>((accumulator + 1e-12) / fixedStep);
+            // Issue #476: the double->uint64_t conversion is UB for huge
+            // finite values. Clamp before converting.
+            const double rawDropped = (accumulator + 1e-12) / fixedStep;
+            const auto dropped = static_cast<uint64_t>(
+                std::min(rawDropped, static_cast<double>(std::numeric_limits<uint64_t>::max())));
             metrics.droppedSteps += dropped;
             accumulator = std::max(0.0, accumulator - dropped * fixedStep);
         }

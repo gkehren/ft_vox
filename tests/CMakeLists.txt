@@ -200,6 +200,22 @@ target_include_directories(test_item_render_light PRIVATE ${CMAKE_SOURCE_DIR}/sr
 target_link_libraries(test_item_render_light PRIVATE glm)
 add_test(NAME ItemRenderLight COMMAND test_item_render_light)
 
+# ---------------------------------------------------------------------------
+# Issue #476 regression tests: numeric input validation at simulation
+# boundaries. CPU-only: links ONLY ft_vox_core. Pins the shared
+# checked-conversion helpers, the collision AABB guards, the save-layer
+# envelope checks, the canPlaceVoxel validation ordering, the stream
+# footprint negative-distance clamp, and the digest-area endpoint rejection.
+# SimDigest.cpp is compiled in directly (it lives in the headless runner
+# target, not ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_numeric_validation
+    test_numeric_validation.cpp
+    ${CMAKE_SOURCE_DIR}/src/Headless/SimDigest.cpp
+)
+target_link_libraries(test_numeric_validation PRIVATE ft_vox_core)
+add_test(NAME NumericValidation COMMAND test_numeric_validation)
+
 # Forbidden-include-chain guard (issue #205 acceptance criterion #3): the
 # CPU-only public headers must never transitively include Renderer/, Vulkan/,
 # Camera/, SDL3, ImGui, or the render-coupled / not-yet-migrated Chunk headers.
@@ -1785,6 +1801,7 @@ endif()
 foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
     test_gameplay test_expedition test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
+    test_numeric_validation
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs

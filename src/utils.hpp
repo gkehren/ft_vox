@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <climits>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -24,6 +26,123 @@
 /// WORLD_HEIGHT macro and CHUNK_HEIGHT were two unlinked names for 256;
 /// CHUNK_HEIGHT below now derives from this single definition.
 inline constexpr int WORLD_HEIGHT = 256;
+
+// ---------------------------------------------------------------------------
+// Checked numeric conversions (issue #476): public entry points convert
+// floating-point or unchecked integer inputs to int/uint64_t without
+// finite/range validation, which is UB for NaN, infinity, or out-of-range
+// values. These helpers centralize the finite+range gate so every boundary
+// applies the same policy: reject (return false), never crash or wrap.
+// ---------------------------------------------------------------------------
+
+/// Horizontal world envelope: the authoritative simulation supports cell
+/// coordinates in [SHRT_MIN, SHRT_MAX). The bounds are exactly representable
+/// as double and float, so a position passing this gate floors to an
+/// in-range int cell without UB.
+inline constexpr double kWorldEnvelopeMinXZ = static_cast<double>(SHRT_MIN);          // -32768.0
+inline constexpr double kWorldEnvelopeMaxXZ = static_cast<double>(SHRT_MAX);          //  32767.0 (exclusive)
+inline constexpr float  kWorldEnvelopeMinXZFloat = static_cast<float>(SHRT_MIN);
+inline constexpr float  kWorldEnvelopeMaxXZFloat = static_cast<float>(SHRT_MAX);
+
+/// True when every component of `v` is finite (not NaN, not +/-inf).
+inline bool isFiniteVec3(const glm::dvec3 &v)
+{
+	return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline bool isFiniteVec3(const glm::vec3 &v)
+{
+	return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+/// True when `v` is finite and inside the supported world envelope:
+/// X/Z in [kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ), Y in [minY, maxY).
+inline bool isWithinWorldEnvelope(const glm::dvec3 &v, double minY, double maxY)
+{
+	if (!isFiniteVec3(v))
+		return false;
+	return v.x >= kWorldEnvelopeMinXZ && v.x < kWorldEnvelopeMaxXZ &&
+	       v.z >= kWorldEnvelopeMinXZ && v.z < kWorldEnvelopeMaxXZ &&
+	       v.y >= minY && v.y < maxY;
+}
+
+inline bool isWithinWorldEnvelope(const glm::vec3 &v, float minY, float maxY)
+{
+	if (!isFiniteVec3(v))
+		return false;
+	return v.x >= kWorldEnvelopeMinXZFloat && v.x < kWorldEnvelopeMaxXZFloat &&
+	       v.z >= kWorldEnvelopeMinXZFloat && v.z < kWorldEnvelopeMaxXZFloat &&
+	       v.y >= minY && v.y < maxY;
+}
+
+/// Checked floor-to-int: writes floor(value) to `out` and returns true only
+/// when value is finite and floor(value) lands in [min, max] inclusive.
+/// Returns false (leaving `out` untouched) for NaN, +/-inf, or out-of-range.
+inline bool checkedFloorToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	const double f = std::floor(value);
+	if (f < static_cast<double>(min) || f > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(f);
+	return true;
+}
+
+/// Checked ceil-to-int: writes ceil(value) to `out` and returns true only
+/// when value is finite and ceil(value) lands in [min, max] inclusive.
+inline bool checkedCeilToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	const double c = std::ceil(value);
+	if (c < static_cast<double>(min) || c > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(c);
+	return true;
+}
+
+/// Checked truncating float-to-int (static_cast<int> semantics): writes
+/// static_cast<int>(value) to `out` and returns true only when value is
+/// finite and the truncated result lands in [min, max] inclusive.
+inline bool checkedTruncToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	// Truncation toward zero; compare in double to avoid the UB cast.
+	const double t = value < 0.0 ? std::ceil(value) : std::floor(value);
+	if (t < static_cast<double>(min) || t > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(t);
+	return true;
+}
+
+inline bool checkedTruncToInt(float value, int min, int max, int &out)
+{
+	return checkedTruncToInt(static_cast<double>(value), min, max, out);
+}
+
+/// Checked double-to-uint64: writes static_cast<uint64_t>(value) to `out`
+/// and returns true only when value is finite, non-negative, and <= max.
+inline bool checkedDoubleToUint64(double value, uint64_t max, uint64_t &out)
+{
+	if (!std::isfinite(value) || value < 0.0)
+		return false;
+	if (value > static_cast<double>(max))
+		return false;
+	out = static_cast<uint64_t>(value);
+	return true;
+}
+
+/// Checked non-negative double: returns the value clamped to [0, max], or
+/// 0.0 when the input is non-finite. Used for dt/accumulator inputs where
+/// the policy is "clamp, never UB" rather than "reject".
+inline double sanitizeNonNegativeDouble(double value, double max)
+{
+	if (!std::isfinite(value))
+		return 0.0;
+	return value < 0.0 ? 0.0 : (value > max ? max : value);
+}
 
 /// Resource root resolution (review §4.1): prefer the directory of the
 /// running executable so resources are found regardless of the working
@@ -142,9 +261,22 @@ struct Vertex
 
 	static uint32_t packPosition(const glm::vec3 &localPos)
 	{
-		const long qx = std::lround(localPos.x * kPositionScale);
-		const long qy = std::lround(localPos.y * kPositionScale);
-		const long qz = std::lround(localPos.z * kPositionScale);
+		// Issue #476: lround(NaN/inf) is UB. Clamp non-finite inputs to 0
+		// before rounding; the clampQ below still catches out-of-range
+		// finite values and counts them.
+		const float sx = std::isfinite(localPos.x) ? localPos.x : 0.0f;
+		const float sy = std::isfinite(localPos.y) ? localPos.y : 0.0f;
+		const float sz = std::isfinite(localPos.z) ? localPos.z : 0.0f;
+		// Clamp the scaled value to long range before lround (issue #476:
+		// lround of a huge finite float is also UB).
+		constexpr float kLongMaxF = static_cast<float>(std::numeric_limits<long>::max() / 2);
+		constexpr float kLongMinF = static_cast<float>(std::numeric_limits<long>::min() / 2);
+		const float cx = std::clamp(sx * kPositionScale, kLongMinF, kLongMaxF);
+		const float cy = std::clamp(sy * kPositionScale, kLongMinF, kLongMaxF);
+		const float cz = std::clamp(sz * kPositionScale, kLongMinF, kLongMaxF);
+		const long qx = std::lround(cx);
+		const long qy = std::lround(cy);
+		const long qz = std::lround(cz);
 		assert(qx >= 0 && qx <= static_cast<long>(kXMax) && "chunk-local X outside packed range");
 		assert(qy >= 0 && qy <= static_cast<long>(kYMax) && "chunk-local Y outside packed range");
 		assert(qz >= 0 && qz <= static_cast<long>(kZMax) && "chunk-local Z outside packed range");
@@ -235,12 +367,24 @@ inline constexpr int floorDivChunk(int n)
 /// coordinates). The SINGLE definition of this convention (issue #206
 /// review): VoxelWorld::worldToChunkCoord, WorldChunk::coord() and the
 /// render-side reset guard all delegate here so the copies cannot drift.
+/// Issue #476: non-finite or out-of-int-range input would make the
+/// floor->int cast UB; such input maps to chunk (0,0,0).
 inline glm::ivec3 worldToChunkCoord(const glm::vec3 &worldPos)
 {
+	constexpr float kIntMinF = static_cast<float>(std::numeric_limits<int>::min()) / 2.0f;
+	constexpr float kIntMaxF = static_cast<float>(std::numeric_limits<int>::max()) / 2.0f;
+	const auto safeFloorDiv = [](float v) -> int {
+		if (!std::isfinite(v))
+			return 0;
+		const float scaled = v / static_cast<float>(CHUNK_SIZE);
+		if (scaled < kIntMinF || scaled > kIntMaxF)
+			return 0;
+		return static_cast<int>(std::floor(scaled));
+	};
 	return {
-		static_cast<int>(std::floor(worldPos.x / static_cast<float>(CHUNK_SIZE))),
+		safeFloorDiv(worldPos.x),
 		0,
-		static_cast<int>(std::floor(worldPos.z / static_cast<float>(CHUNK_SIZE)))};
+		safeFloorDiv(worldPos.z)};
 }
 
 // Biome types based on temperature and humidity

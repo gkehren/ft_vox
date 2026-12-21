@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace items
@@ -31,13 +32,19 @@ double random01(uint64_t &state)
     return double(state >> 11) * 0x1.0p-53;
 }
 // Only invariants the fixed-step loop and pickup arithmetic rely on.
+// Issue #476: these were assert-only, so Release accepted fixedStep <= 0
+// (division by zero / huge float->uint64 UB). Now runtime-checked too.
+bool settingsAreValid(const ItemEntitySettings &s)
+{
+    return std::isfinite(s.fixedStep) && s.fixedStep > 0.0 &&
+           s.maxSteps > 0 &&
+           std::isfinite(s.gravity) && std::isfinite(s.terminalVelocity) &&
+           std::isfinite(s.pickupRadius) && s.pickupRadius >= 0.0 &&
+           std::isfinite(s.groundFriction) && s.groundFriction >= 0.0 && s.groundFriction <= 1.0;
+}
 void validateSettings([[maybe_unused]] const ItemEntitySettings &s)
 {
-    assert(std::isfinite(s.fixedStep) && s.fixedStep > 0.0);
-    assert(s.maxSteps > 0);
-    assert(std::isfinite(s.gravity) && std::isfinite(s.terminalVelocity));
-    assert(std::isfinite(s.pickupRadius) && s.pickupRadius >= 0.0);
-    assert(std::isfinite(s.groundFriction) && s.groundFriction >= 0.0 && s.groundFriction <= 1.0);
+    assert(settingsAreValid(s) && "ItemEntitySettings failed validation");
 }
 } // namespace
 
@@ -99,6 +106,11 @@ EntityId ItemEntitySystem::spawn(ItemStack stack, glm::dvec3 position, glm::dvec
                                  uint32_t pickupDelayTicks)
 {
     if (stack.isEmpty())
+        return 0;
+    // Issue #476: refuse non-finite spawn transforms before they reach the
+    // physics solver's floor->int conversions (UB for NaN/inf).
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+        !std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
         return 0;
     // Id-exhaustion guard (stabilization PR3): refuse BEFORE the overflow
     // despawn — a spawn that cannot assign an id must not destroy an existing
@@ -173,6 +185,13 @@ void ItemEntitySystem::update(double dt, const physics::VoxelCollisionWorld &wor
 {
     validateSettings(settings);
     m_queries = {};
+    // Issue #476: Release builds accept invalid settings (assert-only before);
+    // bail out rather than divide by zero or convert huge floats to uint64.
+    if (!settingsAreValid(settings))
+    {
+        m_accumulator = 0;
+        return;
+    }
     if (suspended)
     {
         m_accumulator = 0;
@@ -191,7 +210,11 @@ void ItemEntitySystem::update(double dt, const physics::VoxelCollisionWorld &wor
     }
     if (m_accumulator >= settings.fixedStep)
     {
-        const uint64_t dropped = uint64_t(m_accumulator / settings.fixedStep);
+        // Issue #476: huge finite m_accumulator / fixedStep -> uint64_t is UB.
+        // Clamp the quotient before converting.
+        const double rawDropped = m_accumulator / settings.fixedStep;
+        const uint64_t dropped = static_cast<uint64_t>(
+            std::min(rawDropped, static_cast<double>(std::numeric_limits<uint64_t>::max())));
         m_dropped += dropped;
         m_accumulator = std::fmod(m_accumulator, settings.fixedStep);
     }

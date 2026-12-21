@@ -276,7 +276,14 @@ RunOutcome runHeadless(const RunnerOptions &options)
 		}
 		else
 		{
-			const glm::vec3 center(interest);
+			// Issue #476: clamp the double->float conversion to the world
+			// envelope. A finite-but-huge interest (from a corrupted player
+			// position, say) would overflow to inf float and reach UB
+			// floor->int conversions in worldToChunkCoord downstream.
+			const glm::vec3 center(
+				static_cast<float>(std::clamp(interest.x, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0)),
+				static_cast<float>(interest.y),
+				static_cast<float>(std::clamp(interest.z, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0)));
 			world->updateStreaming(center, glm::vec2(0.f, 1.f), streamSettings);
 			world->processChunkLoading(kLoadPerFrame);
 			if (pool)

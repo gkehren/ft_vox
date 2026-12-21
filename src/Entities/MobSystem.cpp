@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace entities
@@ -39,17 +40,23 @@ bool dry(const physics::VoxelCollisionWorld &w, const physics::Body &b, physics:
 // Only invariants the fixed-step loop and populate() arithmetic actually rely
 // on (uint32 group-size subtraction, division by fixedStep, percentage draw).
 // Deliberately lenient about, e.g., retireDistance < spawnMax.
+// Issue #476: these were assert-only, so Release accepted fixedStep <= 0
+// (division by zero / huge float->uint64 UB). Now runtime-checked too.
+bool settingsAreValid(const MobSettings &s)
+{
+    return std::isfinite(s.spawnMin) && std::isfinite(s.spawnMax) && std::isfinite(s.retireDistance) &&
+           std::isfinite(s.spawnInterval) && std::isfinite(s.spawnChance) && std::isfinite(s.fixedStep) &&
+           s.spawnMin >= 0.0 && s.spawnMax >= s.spawnMin &&
+           s.spawnInterval > 0.0 &&
+           s.spawnChance >= 0.0 && s.spawnChance <= 1.0 &&
+           s.minGroupSize > 0 && s.maxGroupSize >= s.minGroupSize &&
+           s.maxGroupAttemptsPerScan > 0 &&
+           s.fixedStep > 0.0 &&
+           s.maxSteps > 0;
+}
 void validateSettings([[maybe_unused]] const MobSettings &s)
 {
-    assert(std::isfinite(s.spawnMin) && std::isfinite(s.spawnMax) && std::isfinite(s.retireDistance));
-    assert(std::isfinite(s.spawnInterval) && std::isfinite(s.spawnChance) && std::isfinite(s.fixedStep));
-    assert(s.spawnMin >= 0.0 && s.spawnMax >= s.spawnMin);
-    assert(s.spawnInterval > 0.0);
-    assert(s.spawnChance >= 0.0 && s.spawnChance <= 1.0);
-    assert(s.minGroupSize > 0 && s.maxGroupSize >= s.minGroupSize);
-    assert(s.maxGroupAttemptsPerScan > 0);
-    assert(s.fixedStep > 0.0);
-    assert(s.maxSteps > 0);
+    assert(settingsAreValid(s) && "MobSettings failed validation");
 }
 } // namespace
 MobSystem::MobSystem()
@@ -72,6 +79,10 @@ bool MobSystem::add(MobSpecies species, glm::dvec3 feet, uint64_t id, uint64_t o
 {
     if (m_mobs.size() >= MobSettings::capacity || size_t(species) >= kMobSpeciesCount ||
         m_nextReplicationId == UINT64_MAX)
+        return false;
+    // Issue #476: refuse non-finite feet positions before they reach the
+    // physics solver's floor->int conversions (UB for NaN/inf).
+    if (!std::isfinite(feet.x) || !std::isfinite(feet.y) || !std::isfinite(feet.z))
         return false;
     for (auto &m : m_mobs)
         if (m.id == id)
@@ -102,6 +113,11 @@ bool MobSystem::add(MobSpecies species, glm::dvec3 feet, uint64_t id, uint64_t o
 }
 void MobSystem::populate(const MobWorld &world, glm::dvec3 observer, double radius)
 {
+    // Issue #476: guard the float->int conversions before they happen.
+    // A non-finite observer or radius would make ceil/floor -> int UB.
+    if (!std::isfinite(observer.x) || !std::isfinite(observer.z) ||
+        !std::isfinite(radius) || radius < 0.0)
+        return;
     struct Candidate
     {
         int x, z;
@@ -109,8 +125,19 @@ void MobSystem::populate(const MobWorld &world, glm::dvec3 observer, double radi
     };
     std::array<Candidate, 256> candidates{};
     size_t count = 0;
-    const int r = int(std::ceil(radius / 16)), cx = int(std::floor(observer.x / 16)),
-              cz = int(std::floor(observer.z / 16));
+    // Clamp to int range before converting (issue #476).
+    constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min()) / 2.0;
+    constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max()) / 2.0;
+    const double rRaw = std::ceil(radius / 16.0);
+    const double cxRaw = std::floor(observer.x / 16.0);
+    const double czRaw = std::floor(observer.z / 16.0);
+    if (rRaw < kIntMin || rRaw > kIntMax ||
+        cxRaw < kIntMin || cxRaw > kIntMax ||
+        czRaw < kIntMin || czRaw > kIntMax)
+        return;
+    const int r = static_cast<int>(rRaw);
+    const int cx = static_cast<int>(cxRaw);
+    const int cz = static_cast<int>(czRaw);
     for (int z = cz - r; z <= cz + r; ++z)
         for (int x = cx - r; x <= cx + r; ++x)
         {
@@ -382,6 +409,13 @@ void MobSystem::update(double dt, const MobWorld &world, std::span<const glm::dv
 {
     validateSettings(settings);
     m_queries = {};
+    // Issue #476: Release builds accept invalid settings (assert-only before);
+    // bail out rather than divide by zero or convert huge floats to uint64.
+    if (!settingsAreValid(settings))
+    {
+        m_accumulator = 0;
+        return;
+    }
     if (suspended)
     {
         m_accumulator = 0;
@@ -433,7 +467,11 @@ void MobSystem::update(double dt, const MobWorld &world, std::span<const glm::dv
     }
     if (m_accumulator >= settings.fixedStep)
     {
-        auto dropped = uint64_t(m_accumulator / settings.fixedStep);
+        // Issue #476: huge finite m_accumulator / fixedStep -> uint64_t is UB.
+        // Clamp the quotient before converting.
+        const double rawDropped = m_accumulator / settings.fixedStep;
+        const uint64_t dropped = static_cast<uint64_t>(
+            std::min(rawDropped, static_cast<double>(std::numeric_limits<uint64_t>::max())));
         m_dropped += dropped;
         m_accumulator = std::fmod(m_accumulator, settings.fixedStep);
     }

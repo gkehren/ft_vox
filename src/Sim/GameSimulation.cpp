@@ -712,11 +712,18 @@ glm::dvec3 GameSimulation::spawnPlayerOnSurface(PlayerId id, glm::dvec3 around)
     // WorldCollisionView).
     WorldCollisionView world(*m_world);
     physics::QueryStats queries;
-    const int fx = std::clamp(static_cast<int>(std::floor(around.x)),
+    // Issue #476: check finiteness BEFORE floor->int (the cast of NaN/inf is
+    // UB; clamping after the cast does not help). Non-finite input falls back
+    // to the origin column.
+    const bool aroundFinite = std::isfinite(around.x) && std::isfinite(around.y) && std::isfinite(around.z);
+    const double safeX = aroundFinite ? around.x : 0.0;
+    const double safeY = aroundFinite ? around.y : 100.0;
+    const double safeZ = aroundFinite ? around.z : 0.0;
+    const int fx = std::clamp(static_cast<int>(std::floor(safeX)),
                               static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
-    const int fz = std::clamp(static_cast<int>(std::floor(around.z)),
+    const int fz = std::clamp(static_cast<int>(std::floor(safeZ)),
                               static_cast<int>(SHRT_MIN), static_cast<int>(SHRT_MAX) - 1);
-    const int startY = std::clamp(static_cast<int>(std::floor(around.y)), 100, static_cast<int>(CHUNK_HEIGHT));
+    const int startY = std::clamp(static_cast<int>(std::floor(safeY)), 100, static_cast<int>(CHUNK_HEIGHT));
     physics::Body candidate;
     candidate.size = player->controller.body.size;
     glm::dvec3 fallbackFeet(fx + 0.5, static_cast<double>(CHUNK_HEIGHT) + physics::skin, fz + 0.5);
@@ -741,15 +748,23 @@ bool GameSimulation::trySpawnPlayerOnWaterSurface(PlayerId id, glm::dvec3 around
     PlayerState *player = findPlayer(id);
     if (!player || !m_world)
         return false;
+    // Issue #476: non-finite input would make floor->int UB below.
+    if (!std::isfinite(around.x) || !std::isfinite(around.z))
+        return false;
     WorldCollisionView world(*m_world);
     physics::QueryStats queries;
+    // Clamp the base column to the int-safe envelope BEFORE converting.
+    const double baseX = std::clamp(around.x, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const double baseZ = std::clamp(around.z, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const int baseIx = static_cast<int>(std::floor(baseX));
+    const int baseIz = static_cast<int>(std::floor(baseZ));
     for (int radius = 0; radius < kBootstrapRadiusChunks * int(CHUNK_SIZE); ++radius)
     for (int dx = -radius; dx <= radius; ++dx)
     for (int dz = -radius; dz <= radius; ++dz)
     {
         if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
-        const int x = static_cast<int>(std::floor(around.x)) + dx;
-        const int z = static_cast<int>(std::floor(around.z)) + dz;
+        const int x = baseIx + dx;
+        const int z = baseIz + dz;
         if (x < SHRT_MIN || x >= SHRT_MAX || z < SHRT_MIN || z >= SHRT_MAX) continue;
         for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
         {
@@ -786,16 +801,24 @@ bool GameSimulation::trySpawnWalkingPlayerOnSurface(PlayerId id, glm::dvec3 arou
     PlayerState *player = findPlayer(id);
     if (!player || !m_world)
         return false;
+    // Issue #476: non-finite input would make floor->int UB below.
+    if (!std::isfinite(around.x) || !std::isfinite(around.z))
+        return false;
     WorldCollisionView world(*m_world);
     physics::QueryStats queries;
+    // Clamp the base column to the int-safe envelope BEFORE converting.
+    const double baseX = std::clamp(around.x, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const double baseZ = std::clamp(around.z, kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ - 1.0);
+    const int baseIx = static_cast<int>(std::floor(baseX));
+    const int baseIz = static_cast<int>(std::floor(baseZ));
     // Closest columns first, bounded by the already bootstrapped region.
     for (int radius = 0; radius < kBootstrapRadiusChunks * int(CHUNK_SIZE); ++radius)
     for (int dx = -radius; dx <= radius; ++dx)
     for (int dz = -radius; dz <= radius; ++dz)
     {
         if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
-        const int x = static_cast<int>(std::floor(around.x)) + dx;
-        const int z = static_cast<int>(std::floor(around.z)) + dz;
+        const int x = baseIx + dx;
+        const int z = baseIz + dz;
         if (x < SHRT_MIN || x >= SHRT_MAX || z < SHRT_MIN || z >= SHRT_MAX) continue;
         for (int y = CHUNK_HEIGHT - 1; y >= 0; --y)
         {
@@ -834,6 +857,15 @@ bool GameSimulation::restorePlayerState(PlayerId id, const PlayerPersistState &s
 {
     PlayerState *player = findPlayer(id);
     if (!player || !m_world)
+        return false;
+    // Issue #476: validate the saved position before it reaches the physics
+    // solver. decodePlayerState already gates save-file loads, but this
+    // entry point can also be reached from network/restore paths that bypass
+    // the save-layer validation. Reject non-finite or out-of-envelope
+    // coordinates here too — never crash, never teleport to an invalid spot.
+    if (!std::isfinite(saved.x) || !std::isfinite(saved.y) || !std::isfinite(saved.z) ||
+        saved.x < kWorldEnvelopeMinXZ || saved.x >= kWorldEnvelopeMaxXZ ||
+        saved.z < kWorldEnvelopeMinXZ || saved.z >= kWorldEnvelopeMaxXZ)
         return false;
     // Terrain validation (issue #180 review round 6): the saved file is
     // structurally valid, but the position itself must be usable against the
@@ -1087,17 +1119,10 @@ bool GameSimulation::cellInWorldEnvelope(glm::ivec3 cell)
 
 bool GameSimulation::canPlaceVoxel(const glm::vec3 &worldPos, TextureType type) const
 {
-    // Historical Engine placement rule (issue #209), generalized to EVERY
-    // session by issue #247: flying players and non-solid blocks never
-    // collide with a body; a solid block is refused when it overlaps ANY
-    // authoritative WALKING player body, so no player can be entombed by
-    // their own or another's edit. Bodies are checked in ascending-PlayerId
-    // order (m_players is id-sorted) — deterministic validation. Logical
-    // pending solids immediately participate in subsequent collision
-    // queries, so a body cannot enter before publication either. Solo (one
-    // session) reproduces the historical local-body rule bit for bit.
-    if (!physics::blockCell(type).solid)
-        return true;
+    // Issue #476: coordinate validation MUST come BEFORE the non-solid
+    // early-out. Previously a non-solid type returned true for NaN/inf/
+    // out-of-envelope positions, bypassing all validation. Now every
+    // position is validated first, regardless of block solidity.
     // Coordinate validation BEFORE floor->int (issue #247 review): a non-finite
     // or out-of-envelope position would make glm::floor -> int conversion UB
     // (e.g. a cell near INT32_MAX rounds up to 2^31 as float). Non-finite input
@@ -1110,6 +1135,17 @@ bool GameSimulation::canPlaceVoxel(const glm::vec3 &worldPos, TextureType type) 
         worldPos.z < static_cast<float>(SHRT_MIN) || worldPos.z >= static_cast<float>(SHRT_MAX) ||
         worldPos.y < 0.f || worldPos.y >= static_cast<float>(WORLD_HEIGHT))
         return false;
+    // Historical Engine placement rule (issue #209), generalized to EVERY
+    // session by issue #247: flying players and non-solid blocks never
+    // collide with a body; a solid block is refused when it overlaps ANY
+    // authoritative WALKING player body, so no player can be entombed by
+    // their own or another's edit. Bodies are checked in ascending-PlayerId
+    // order (m_players is id-sorted) — deterministic validation. Logical
+    // pending solids immediately participate in subsequent collision
+    // queries, so a body cannot enter before publication either. Solo (one
+    // session) reproduces the historical local-body rule bit for bit.
+    if (!physics::blockCell(type).solid)
+        return true;
     const physics::Aabb cell = physics::voxelBounds(glm::ivec3(glm::floor(worldPos)));
     for (const std::unique_ptr<PlayerEntry> &entry : m_players)
     {

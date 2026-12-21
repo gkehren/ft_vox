@@ -328,6 +328,16 @@ int main(int argc, char **argv)
 				error = "--interest expects X,Y,Z";
 				break;
 			}
+			// Issue #476: bound the interest point to the supported world
+			// envelope. A finite-but-huge interest (e.g. 1e30) would overflow
+			// the double->float conversion at the streaming call site and
+			// reach UB floor->int conversions downstream.
+			if (xyz[0] < kWorldEnvelopeMinXZ || xyz[0] >= kWorldEnvelopeMaxXZ ||
+				xyz[2] < kWorldEnvelopeMinXZ || xyz[2] >= kWorldEnvelopeMaxXZ)
+			{
+				error = "--interest X/Z must be in the supported world envelope";
+				break;
+			}
 			options.fixedInterest = true;
 			options.interest = glm::dvec3(xyz[0], xyz[1], xyz[2]);
 		}
