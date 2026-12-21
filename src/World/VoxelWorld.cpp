@@ -140,6 +140,8 @@ void VoxelWorld::registerExternalChunk(const glm::ivec3 &pos, WorldChunk *record
 	m_chunks[pos] = record;
 	m_activeChunks.push_back(record);
 	m_externalRecords.insert(record);
+	if (record->isVoxelBackingReadable())
+		record->m_terrainPublished = true;
 	record->m_contentGeneration = m_nextContentGeneration++;
 	record->m_contentRevision = 0;
 }
@@ -177,6 +179,7 @@ bool VoxelWorld::publishReplicaChunk(glm::ivec3 coord, std::span<const uint8_t, 
 		[](uint8_t material) { return Voxel{material}; });
 	record->recountOccupancy();
 	record->setState(ChunkState::GENERATED);
+	record->m_terrainPublished = true;
 	invalidateReplicaNeighborhood(coord);
 	return true;
 }
@@ -1213,7 +1216,7 @@ void VoxelWorld::ensureShellPopulatedLocked(WorldChunk *chunk)
 	const glm::ivec3 chunkIdx = chunk->coord();
 	const auto neighbor = [this, chunkIdx](glm::ivec3 offset) -> const WorldChunk * {
 		const auto *record = getChunk(chunkIdx + offset);
-		return record && (!(m_replica || m_playerStreaming) || canReadVoxels(*record)) ? record : nullptr;
+		return record && canReadVoxels(*record) ? record : nullptr;
 	};
 	chunk->rebuildBordersFromNeighbors(
 		neighbor({-1, 0, 0}), neighbor({1, 0, 0}), neighbor({0, 0, -1}), neighbor({0, 0, 1}));
@@ -1433,6 +1436,14 @@ bool VoxelWorld::openWorld(const std::string &savesRoot, const std::string &worl
 	if (m_persistence)
 	{
 		outError = "a world is already open";
+		return false;
+	}
+	// Pre-generation requirement (issue #478): generation workers read
+	// m_persistence without holding m_mutex, so installing persistence while
+	// async work is in flight would race pointer lifetime.
+	if (asyncBusy() || anyChunkInTransitForPersistence())
+	{
+		outError = "cannot open world while asynchronous chunk work is active";
 		return false;
 	}
 
@@ -1674,6 +1685,10 @@ bool VoxelWorld::closeWorld()
 
 void VoxelWorld::releasePersistence()
 {
+	// Ensure no terrain generation worker can still dereference m_persistence
+	// through applyPersistentOverrides() before we shut down and destroy it.
+	while (m_pendingGenJobsCount.load() > 0)
+		std::this_thread::yield();
 	m_persistence->shutdown();
 	{
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
