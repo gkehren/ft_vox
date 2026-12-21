@@ -154,9 +154,11 @@ namespace worldsave
 	{
 		outMeta = WorldMeta{};
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(metaPath, bytes);
+		const SaveStatus read = readFileInto(metaPath, bytes, kWorldMetaBytes);
 		if (read != SaveStatus::Ok)
 			return read;
+		if (bytes.size() != kWorldMetaBytes)
+			return SaveStatus::Corrupt;
 		ByteReader r(bytes.data(), bytes.size());
 		char magic[sizeof(kWorldMetaMagic)];
 		r.raw(magic, sizeof(magic));
@@ -331,7 +333,7 @@ namespace worldsave
 	{
 		outEdits.clear();
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(filePath, bytes);
+		const SaveStatus read = readFileInto(filePath, bytes, kMaxChunkFileBytes);
 		if (read != SaveStatus::Ok)
 			return read;
 
