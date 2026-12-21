@@ -4,6 +4,7 @@
 // shared swept-collision primitive (physics::move) — no new solver.
 
 #include <Items/ItemEntitySystem.hpp>
+#include <Items/ItemRegistry.hpp>
 #include <Items/ItemStack.hpp>
 #include <utils.hpp>
 
@@ -92,11 +93,13 @@ void ItemEntitySystem::restore(uint64_t nextEntityId, const std::vector<ItemEnti
     m_queries = {};
 }
 
-void ItemEntitySystem::reserveIds(uint64_t next, uint64_t limit)
+bool ItemEntitySystem::reserveIds(uint64_t next, uint64_t limit)
 {
-    assert(m_nextId <= next && next <= limit);
+    if (next < 1 || next < m_nextId || next > limit || limit > kMaxNextEntityId)
+        return false;
     m_nextId = next;
     m_idLimit = limit;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,8 +111,14 @@ EntityId ItemEntitySystem::spawn(ItemStack stack, glm::dvec3 position, glm::dvec
 {
     if (stack.isEmpty())
         return 0;
-    // Issue #476: refuse non-finite spawn transforms before they reach the
-    // physics solver's floor->int conversions (UB for NaN/inf).
+    // Runtime invariant validation BEFORE any overflow despawn or mutation
+    // (issues #476/#480): unknown items, counts above maxStackOf(), and
+    // non-finite transforms are rejected cleanly without touching existing entities.
+    if (stack.item == ItemId::None || definition(stack.item) == nullptr)
+        return 0;
+    const uint16_t maxStack = maxStackOf(stack.item);
+    if (maxStack == 0 || stack.count > maxStack)
+        return 0;
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
         !std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
         return 0;

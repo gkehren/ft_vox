@@ -121,24 +121,19 @@ class Registry {
 public:
     const bool enabled = [] { const char* e = std::getenv("FT_VOX_TELEMETRY"); return !e || std::strcmp(e, "0") != 0; }();
     void replace(Gauge g, uint64_t before, uint64_t after) {
-        if (!enabled) return;
+        if (!enabled || g >= GaugeCount) return;
         std::lock_guard lock(mutex);
-        // A caller whose 'before' exceeds the tracked value would wrap the
-        // uint64 gauge and corrupt every later reading (review §4.2).
-        assert(data.current[g] >= before && "telemetry replace: gauge underflow");
-        data.current[g] = data.current[g] - before + after;
-        data.peak[g] = std::max(data.peak[g], data.current[g]);
-        if (g >= GpuOpaqueVertex && g <= GpuWaterIndex) {
-            data.current[GpuLiveBytes] = data.current[GpuOpaqueVertex] + data.current[GpuOpaqueIndex]
-                + data.current[GpuWaterVertex] + data.current[GpuWaterIndex];
-            data.peak[GpuLiveBytes] = std::max(data.peak[GpuLiveBytes], data.current[GpuLiveBytes]);
-        }
+        replaceGaugeLocked(g, before, after);
+        if (isGpuComponentGauge(g))
+            recomputeGpuLiveLocked();
     }
     void set(Gauge g, uint64_t value) {
-        if (!enabled) return;
+        if (!enabled || g >= GaugeCount) return;
         std::lock_guard lock(mutex);
         data.current[g] = value;
         data.peak[g] = std::max(data.peak[g], value);
+        if (isGpuComponentGauge(g))
+            recomputeGpuLiveLocked();
     }
     // Batch gauge publication (review §4.8): one mutex acquisition for a
     // whole frame's worth of gauges instead of one per set() call — the
@@ -147,27 +142,49 @@ public:
     void setBatch(std::initializer_list<std::pair<Gauge, uint64_t>> values) {
         if (!enabled) return;
         std::lock_guard lock(mutex);
+        bool touchedGpu = false;
         for (const auto &[g, v] : values) {
+            if (g >= GaugeCount) continue;
             data.current[g] = v;
             data.peak[g] = std::max(data.peak[g], v);
+            if (isGpuComponentGauge(g))
+                touchedGpu = true;
         }
+        if (touchedGpu)
+            recomputeGpuLiveLocked();
     }
     template<size_t N> void replaceCpu(const std::array<uint64_t, N>& before, const std::array<uint64_t, N>& after) {
         if (!enabled) return;
         std::lock_guard lock(mutex);
-        for (size_t i=0; i<N; ++i) {
-            assert(data.current[i] >= before[i] && "telemetry replaceCpu: gauge underflow");
-            data.current[i] = data.current[i] - before[i] + after[i];
-            data.peak[i] = std::max(data.peak[i], data.current[i]);
+        const size_t limit = std::min<size_t>(N, GaugeCount);
+        bool touchedGpu = false;
+        for (size_t i = 0; i < limit; ++i) {
+            const Gauge g = static_cast<Gauge>(i);
+            replaceGaugeLocked(g, before[i], after[i]);
+            if (isGpuComponentGauge(g))
+                touchedGpu = true;
         }
+        if (touchedGpu)
+            recomputeGpuLiveLocked();
         // CpuMeshCapacity is NOT derived here anymore (issue #104): mesh
         // build buffers no longer live on Chunks, so the engine publishes
         // it (with the cpu.opaque/water.* gauges) from MeshResultPoolStats.
     }
     void add(Event e, uint64_t n = 1) {
-        if (enabled) events[e].fetch_add(n, std::memory_order_relaxed);
+        if (!enabled || e >= EventCount) return;
+        std::lock_guard lock(mutex);
+        data.events[e] += n;
     }
-    // Only the main thread resets events. Worker batches carry an epoch.
+    // Epoch-tagged event publication (issue #480): drops events originating
+    // from a prior capture epoch so capture boundaries never misattribute work.
+    void addForEpoch(uint64_t tag, Event e, uint64_t n = 1) {
+        if (!enabled || e >= EventCount) return;
+        std::lock_guard lock(mutex);
+        if (tag != epoch) return;
+        data.events[e] += n;
+    }
+    // Only the main thread resets events. Worker batches and epoch-tagged
+    // events carry an epoch; untagged add() serializes on mutex with reset.
     void beginCapture() {
         std::lock_guard lock(mutex);
         ++epoch;
@@ -182,7 +199,6 @@ public:
             if (!isCaptureLocalGauge(static_cast<Gauge>(i)))
                 data.current[i] = data.peak[i] = previousCurrent[i];
         }
-        for (auto& e : events) e.store(0, std::memory_order_relaxed);
     }
     uint64_t captureEpoch() {
         if (!enabled) return 0;
@@ -213,7 +229,6 @@ public:
         std::lock_guard lock(mutex);
         Snapshot s = std::move(data);
         s.enabled = enabled;
-        for (size_t i=0; i<EventCount; ++i) s.events[i] = events[i].load(std::memory_order_relaxed);
         return s;
     }
     // Non-destructive live view for the developer UI (issue #179): copies the
@@ -238,13 +253,27 @@ public:
         s.peak = data.peak;
         s.stageNs = data.stageNs;
         s.stageCalls = data.stageCalls;
-        for (size_t i=0; i<EventCount; ++i) s.events[i] = events[i].load(std::memory_order_relaxed);
+        s.events = data.events;
         return s;
     }
 private:
+    static bool isGpuComponentGauge(Gauge g) {
+        return g >= GpuOpaqueVertex && g <= GpuWaterIndex;
+    }
+    void replaceGaugeLocked(Gauge g, uint64_t before, uint64_t after) {
+        // Runtime underflow clamp (issue #480): never wrap unsigned subtraction
+        // in Release even if a caller passes before > current.
+        const uint64_t base = (data.current[g] >= before) ? (data.current[g] - before) : 0;
+        data.current[g] = base + after;
+        data.peak[g] = std::max(data.peak[g], data.current[g]);
+    }
+    void recomputeGpuLiveLocked() {
+        data.current[GpuLiveBytes] = data.current[GpuOpaqueVertex] + data.current[GpuOpaqueIndex]
+            + data.current[GpuWaterVertex] + data.current[GpuWaterIndex];
+        data.peak[GpuLiveBytes] = std::max(data.peak[GpuLiveBytes], data.current[GpuLiveBytes]);
+    }
     std::mutex mutex;
     Snapshot data{};
-    std::array<std::atomic<uint64_t>, EventCount> events{};
     uint64_t epoch{1};
 };
 inline Registry& registry() { static Registry r; return r; }

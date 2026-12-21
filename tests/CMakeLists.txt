@@ -1794,6 +1794,16 @@ add_executable(test_persistence_durability
 target_link_libraries(test_persistence_durability PRIVATE ft_vox_core)
 add_test(NAME PersistenceDurability COMMAND test_persistence_durability)
 
+# ---------------------------------------------------------------------------
+# Public seam runtime validation regressions (issue #480): ItemEntitySystem,
+# ServerStatus, WorkloadTelemetry, BlockPhysics, MobSystem. CPU-only.
+# ---------------------------------------------------------------------------
+add_executable(test_public_seam_validation
+    test_public_seam_validation.cpp
+)
+target_link_libraries(test_public_seam_validation PRIVATE ft_vox_core)
+add_test(NAME PublicSeamValidation COMMAND test_public_seam_validation)
+
 if(FT_VOX_CPU_ONLY_BUILD_CHECK)
     add_test(NAME CpuOnlyBuild
         COMMAND ${CMAKE_COMMAND}
@@ -1826,7 +1836,7 @@ foreach(_cpu_test IN ITEMS
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_server_host test_wire_protocol test_udp_transport
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components bench_gameplay_items)
     if(NOT TARGET ${_cpu_test})

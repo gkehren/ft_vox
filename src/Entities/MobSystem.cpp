@@ -75,10 +75,24 @@ void MobSystem::reset(uint64_t seed)
     m_nextReplicationId = 1;
     m_nextObserver = 0;
 }
+static bool validSpecies(MobSpecies species)
+{
+    return static_cast<size_t>(species) < kMobSpeciesCount;
+}
+static bool validMobState(const Mob &m)
+{
+    return validSpecies(m.species) &&
+           std::isfinite(m.body.position.x) && std::isfinite(m.body.position.y) && std::isfinite(m.body.position.z) &&
+           std::isfinite(m.body.velocity.x) && std::isfinite(m.body.velocity.y) && std::isfinite(m.body.velocity.z) &&
+           std::isfinite(m.body.size.x) && std::isfinite(m.body.size.y) && std::isfinite(m.body.size.z) &&
+           m.body.size.x > 0.0 && m.body.size.y > 0.0 && m.body.size.z > 0.0 &&
+           std::isfinite(m.yaw) && std::isfinite(m.targetYaw);
+}
 bool MobSystem::add(MobSpecies species, glm::dvec3 feet, uint64_t id, uint64_t origin,
                     const physics::VoxelCollisionWorld &world)
 {
-    if (m_mobs.size() >= MobSettings::capacity || size_t(species) >= kMobSpeciesCount ||
+    if (m_mobs.size() >= MobSettings::capacity || !validSpecies(species) ||
+        !std::isfinite(feet.x) || !std::isfinite(feet.y) || !std::isfinite(feet.z) ||
         m_nextReplicationId == UINT64_MAX)
         return false;
     // Issue #476: refuse non-finite feet positions before they reach the
@@ -264,7 +278,7 @@ void tickMob(Mob &m, const physics::VoxelCollisionWorld &world, double dt,
     // horizontal velocity below divides by dt — a zero/non-finite step must
     // not poison the body with NaN in Release either.
     assert(std::isfinite(dt) && dt > 0.0 && "tickMob requires a positive finite step");
-    if (!std::isfinite(dt) || dt <= 0.0)
+    if (!std::isfinite(dt) || dt <= 0.0 || !validMobState(m))
         return;
     m.previous = m.body.position;
     m.previousYaw = m.yaw;
