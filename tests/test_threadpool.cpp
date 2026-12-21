@@ -15,18 +15,18 @@ using namespace std::chrono_literals;
 // Issue #475 fix 1: producer entry vs destruction must be race-free.
 //
 // KNOWN LIMITATION (follow-up review N3): destruction-race tests are
-// inherently probabilistic smoke tests. A producer accessing the pool after
-// destruction completes is UB from the test's perspective — the class
-// defends in-flight submissions only, not submissions initiated after the
-// destructor finishes. Deterministic race detection relies on TSan/ASan
-// in CI. These tests serve as crash/hang detectors, not proof of absence
-// of races.
+// inherently probabilistic smoke tests. An external submit-vs-destruction
+// test CANNOT be made airtight from outside the class: any protocol that
+// truly guarantees no post-free submit also serializes away the race.
+// The stopFeeding flag below narrows the window (producers check it between
+// iterations) but the flag load and the submit() call are not atomic — a
+// producer preempted between them can still call submit() on freed memory.
+// In practice the class's own runtime_error (from the stop_ check inside
+// enterEnqueue) is the primary exit path. Deterministic race detection
+// relies on TSan/ASan in CI. These tests serve as crash/hang detectors.
 //
 // DATA RACE FIX (follow-up review N2): producers capture a raw ThreadPool*
-// (not the unique_ptr by reference) and check an atomic "stopFeeding" flag
-// between iterations. Main sets stopFeeding BEFORE pool.reset(), guaranteeing
-// no NEW submit begins after destruction starts. A submit already in flight
-// when reset() begins is inside the class's defended envelope.
+// (not the unique_ptr by reference), eliminating the unique_ptr data race.
 // ---------------------------------------------------------------------------
 static void test_producer_destructor_race()
 {
@@ -150,12 +150,22 @@ static void test_enqueue_on_live_pool()
 	});
 	t.join();
 
-	CHECK(succeeded.load() || threw.load(), "submit on live pool returned cleanly");
+	// On a live pool, submit() must succeed — a runtime_error here would
+	// indicate a spurious-refusal regression.
+	CHECK(succeeded.load(), "submit on live pool succeeded");
+	CHECK(!threw.load(), "submit on live pool did not throw");
 }
 
 // ---------------------------------------------------------------------------
 // Verify worker-pool drain exception: a worker task can enqueue follow-up
-// work into its own pool during shutdown. The child task must actually run.
+// work into its own pool while the pool is draining at shutdown.
+//
+// The parent task spins on a "destroying" flag that main sets immediately
+// before pool.reset(), so the child submit genuinely races the destructor.
+// This exercises the load-bearing production path where enqueueAllowed()
+// returns true via t_workerPool == this while stop_ is set
+// (src/Engine/DeveloperUiBiomeMap.cpp enqueueNext re-submits tiles from
+// within worker tasks).
 //
 // Follow-up review N4: a worker of this pool CANNOT be refused (enqueueAllowed
 // returns true when t_workerPool == this regardless of stop_), so childAccepted
@@ -168,11 +178,18 @@ static void test_worker_self_enqueue_during_drain()
 	std::atomic<int> childRan{0};
 	std::atomic<bool> parentRan{false};
 	std::atomic<bool> childAccepted{false};
+	std::atomic<bool> destroying{false};
 
 	rawPool->submit([&]() {
 		parentRan.store(true);
-		// Enqueue a child task from within a worker — this must be allowed
-		// even during drain (t_workerPool == this).
+		// Spin until main signals that destruction is about to begin.
+		// This makes the child submit genuinely race the destructor,
+		// exercising the drain exception (t_workerPool == this while
+		// stop_ is being set).
+		while (!destroying.load())
+			std::this_thread::yield();
+		// Enqueue a child task from within a worker while the pool is
+		// draining — this must be allowed (t_workerPool == this).
 		try
 		{
 			rawPool->submit([&childRan]() { childRan.fetch_add(1); });
@@ -184,15 +201,16 @@ static void test_worker_self_enqueue_during_drain()
 		}
 	});
 
-	// Wait for the parent to run and the child to execute before destroying.
+	// Wait for the parent to start spinning, then signal destruction.
 	for (int i = 0; i < 200 && !parentRan.load(); ++i)
 		std::this_thread::sleep_for(1ms);
-	for (int i = 0; i < 200 && childRan.load() == 0; ++i)
-		std::this_thread::sleep_for(1ms);
+	destroying.store(true);
+	// Give the child submit a brief window to land before/during reset.
+	std::this_thread::sleep_for(1ms);
 	pool.reset();
 
 	CHECK(parentRan.load(), "parent task executed");
-	CHECK(childAccepted.load(), "worker self-enqueue was accepted (never refused)");
+	CHECK(childAccepted.load(), "worker self-enqueue during drain was accepted");
 	CHECK(childRan.load() >= 1, "child task ran before drain completed");
 }
 
