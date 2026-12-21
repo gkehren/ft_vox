@@ -393,8 +393,6 @@ void Engine::pumpPlayerSession()
 			auto worldSlot = std::make_shared<std::unique_ptr<sim::GameSimulation>>(std::move(sim));
 			try
 			{
-				if (m_beforeSoloSaveAsyncForTests)
-					m_beforeSoloSaveAsyncForTests();
 				m_soloWork = std::async(std::launch::async,
 					[worldSlot, yaw = camera.getYaw(), pitch = camera.getPitch(), action]() mutable -> SoloWorkResult {
 					auto world = std::move(*worldSlot);

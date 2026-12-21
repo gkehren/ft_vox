@@ -118,6 +118,8 @@ void Engine::requestExit()
 	if (m_playerUi &&
 		((!m_uiSpike && !m_inspectionView && !m_benchmark.isActive()) || (sim && sim->isWorldOpen())))
 	{
+		if (m_benchmark.isActive())
+			m_benchmark.cancel();
 		m_uiSpike = false;
 		m_inspectionView = false;
 		if (!m_playerSessionRequest || m_playerSessionRequest->action != gameui::SessionAction::Quit)

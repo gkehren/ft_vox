@@ -258,7 +258,6 @@ private:
 	// Fault/delay seam for the opt-in session lifecycle proof.
 	std::function<void(const std::filesystem::path &)> m_beforeLocalWorldInitializeForTests;
 	std::function<void()> m_afterCatalogWorldFoundForTests;
-	std::function<void()> m_beforeSoloSaveAsyncForTests;
 	std::future<SoloWorkResult> m_soloWork;
 	std::future<gameui::WorldCatalog> m_worldCatalog;
 	std::optional<gameui::SessionRequest> m_playerSessionRequest;
