@@ -152,11 +152,19 @@ namespace worldsave
 	// items::kInventorySize (pinned by a static_assert in WorldSave.cpp);
 	// the raw uint16 item ordinals keep the save layer free of sim types,
 	// exactly like PlayerPersistState::selectedBlock.
+	inline constexpr std::size_t kWorldMetaBytes = 16;
+	inline constexpr std::size_t kChunkFileHeaderBytes = 28;
+	inline constexpr std::size_t kChunkEditRecordBytes = 5;
+	inline constexpr std::size_t kMaxChunkFileBytes =
+		kChunkFileHeaderBytes + static_cast<std::size_t>(CHUNK_VOLUME) * kChunkEditRecordBytes;
 	inline constexpr std::size_t kInventorySlotCount = 36;
 	inline constexpr std::size_t kPlayerStateBytes = 45;
 	inline constexpr std::size_t kInventoryStateBytes = 8 + 1 + 4 * kInventorySlotCount; // 153
 	inline constexpr std::size_t kItemsStateHeaderBytes = 20;
 	inline constexpr std::size_t kItemEntityRecordBytes = 68;
+	inline constexpr std::size_t kMaxItemEntities = 1024;
+	inline constexpr std::size_t kMaxItemsStateBytes =
+		kItemsStateHeaderBytes + kMaxItemEntities * kItemEntityRecordBytes;
 
 	// Chunk-file record region geometry (review §4.3): exported so the
 	// persistence byte accounting shares the format's single definition

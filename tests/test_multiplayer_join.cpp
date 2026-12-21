@@ -172,6 +172,35 @@ void checkProfilesAndPreferences(const fs::path &root)
 		fs::file_size(bob / "player.key") == std::string_view("truncated").size(),
 		"corrupt credentials cannot silently change identity");
 
+	// Issue #479: LoadOrCreate must reject non-directory profiles and symlinks,
+	// matching Load.
+	const auto fileAsProfile = named / "not-a-dir";
+	std::ofstream(fileAsProfile) << "file";
+	CHECK(rejectsProfile(fileAsProfile, ProfileAccess::Load) &&
+		rejectsProfile(fileAsProfile, ProfileAccess::LoadOrCreate),
+		"regular file at profile path rejected in both Load and LoadOrCreate");
+	{
+		std::error_code symEc;
+		const auto symProfile = named / "alice-link";
+		fs::create_directory_symlink(alice, symProfile, symEc);
+		if (!symEc)
+		{
+			CHECK(rejectsProfile(symProfile, ProfileAccess::Load) &&
+				rejectsProfile(symProfile, ProfileAccess::LoadOrCreate),
+				"symlinked profile directory rejected in both Load and LoadOrCreate");
+		}
+		const auto symKeyDir = named / "symkey-profile";
+		fs::create_directories(symKeyDir, symEc);
+		symEc.clear();
+		fs::create_symlink(alice / "player.key", symKeyDir / "player.key", symEc);
+		if (!symEc)
+		{
+			CHECK(rejectsProfile(symKeyDir, ProfileAccess::Load) &&
+				rejectsProfile(symKeyDir, ProfileAccess::LoadOrCreate),
+				"symlinked player.key rejected in both Load and LoadOrCreate");
+		}
+	}
+
 	const auto settings = root / "join-settings.txt";
 	client::JoinPreferences prefs;
 	CHECK(prefs.load(settings) && prefs.recent.empty(), "fresh start without settings is valid");

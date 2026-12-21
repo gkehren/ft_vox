@@ -643,12 +643,31 @@ uint64_t WorldPersistence::coordKey(int32_t chunkX, int32_t chunkZ)
 
 bool WorldPersistence::isValidWorldName(std::string_view name)
 {
-	if (name.empty() || name.find("..") != std::string_view::npos)
+	if (name.empty() || name == "." || name == ".." || name.find("..") != std::string_view::npos)
+		return false;
+	if (name.back() == '.' || name.back() == ' ')
 		return false;
 	constexpr std::string_view kForbidden = "/\\:*?\"<>|";
-	for (const char c : name)
-		if (kForbidden.find(c) != std::string_view::npos)
+	for (const unsigned char uc : name)
+	{
+		if (uc < 0x20u || uc == 0x7Fu)
 			return false;
+		if (kForbidden.find(static_cast<char>(uc)) != std::string_view::npos)
+			return false;
+	}
+	// Reject Windows reserved device names (case-insensitive, bare or with extension).
+	std::string_view stem = name;
+	if (const size_t dot = stem.find('.'); dot != std::string_view::npos)
+		stem = stem.substr(0, dot);
+	std::string upper;
+	upper.reserve(stem.size());
+	for (const char c : stem)
+		upper.push_back((c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c);
+	if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL")
+		return false;
+	if (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) &&
+		upper[3] >= '1' && upper[3] <= '9')
+		return false;
 	return true;
 }
 
@@ -867,10 +886,23 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 							items::ItemEntitySettings::capacity * worldsave::kItemEntityRecordBytes))
 			return info;
 	}
-	if (checkpointMode && !reseedLiveFromCheckpoint(worldDir, chunksDir, checkpointNote))
+	if (checkpointMode)
 	{
-		info.error = "world '" + name + "' checkpoint recovery failed: " + checkpointNote;
-		return info;
+		if (!reseedLiveFromCheckpoint(worldDir, chunksDir, checkpointNote))
+		{
+			info.error = "world '" + name + "' checkpoint recovery failed: " + checkpointNote;
+			return info;
+		}
+		// Best-effort orphan/retention cleanup at open (ADR §2.4/§2.8): never
+		// invalidates the recovered generation.
+		std::string cleanupNote;
+		m_checkpoints->cleanup(cleanupNote);
+		if (!cleanupNote.empty())
+		{
+			if (!checkpointNote.empty())
+				checkpointNote += "; ";
+			checkpointNote += cleanupNote;
+		}
 	}
 
 	// Load every chunk file as the DURABLE baseline of the per-coordinate
@@ -1267,8 +1299,8 @@ bool WorldPersistence::commitCarryForwardCheckpoint(uint64_t worldEditRevision)
 
 	// Inventory + items: missing = canonical fresh (the legacy missing-file
 	// policy); corrupt/unreadable = REFUSE (never silently erase state).
-	const auto load = [&](const char *name, std::vector<uint8_t> &out) {
-		const worldsave::SaveStatus st = worldsave::readFileInto(source / name, out);
+	const auto load = [&](const char *name, std::vector<uint8_t> &out, size_t maxBytes) {
+		const worldsave::SaveStatus st = worldsave::readFileInto(source / name, out, maxBytes);
 		if (st == worldsave::SaveStatus::NotFound)
 		{
 			out.clear();
@@ -1283,7 +1315,8 @@ bool WorldPersistence::commitCarryForwardCheckpoint(uint64_t worldEditRevision)
 	};
 	std::vector<uint8_t> invBytes;
 	std::vector<uint8_t> itemBytes;
-	if (!load("inventory.state", invBytes) || !load("items.state", itemBytes))
+	if (!load("inventory.state", invBytes, worldsave::kInventoryStateBytes) ||
+		!load("items.state", itemBytes, worldsave::kMaxItemsStateBytes))
 		return false;
 	if (invBytes.empty())
 		invBytes = worldsave::encodeInventoryState(worldsave::InventoryPersistState{});
@@ -1331,7 +1364,7 @@ bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &wor
 	for (const fs::path &file : scan.files)
 	{
 		std::vector<uint8_t> bytes;
-		if (worldsave::readFileInto(file, bytes) != worldsave::SaveStatus::Ok ||
+		if (worldsave::readFileInto(file, bytes, worldsave::kMaxChunkFileBytes) != worldsave::SaveStatus::Ok ||
 			!worldsave::writeFileAtomic(chunksDir / file.filename(), bytes))
 		{
 			outError = "failed to re-seed live chunk " + file.filename().string();
@@ -1365,18 +1398,18 @@ bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &wor
 
 	// Root state shims (rollback compatibility): best-effort, loud on
 	// failure — the committed generation stays authoritative regardless.
-	const auto reseedShim = [&](const char *name) {
+	const auto reseedShim = [&](const char *name, size_t maxBytes) {
 		std::vector<uint8_t> bytes;
-		if (worldsave::readFileInto(genDir / name, bytes) == worldsave::SaveStatus::Ok)
+		if (worldsave::readFileInto(genDir / name, bytes, maxBytes) == worldsave::SaveStatus::Ok)
 		{
 			if (!worldsave::writeFileAtomic(worldDir / name, bytes))
 				outError += std::string("legacy shim re-seed failed for ") + name + "; ";
 		}
 	};
-	reseedShim("inventory.state");
-	reseedShim("items.state");
+	reseedShim("inventory.state", worldsave::kInventoryStateBytes);
+	reseedShim("items.state", worldsave::kMaxItemsStateBytes);
 	if (m_checkpoints->activePlayerPresent())
-		reseedShim("player.state");
+		reseedShim("player.state", worldsave::kPlayerStateBytes);
 	else
 	{
 		// No player in the committed state: a stale root shim would restore
@@ -1417,7 +1450,8 @@ bool WorldPersistence::readPlayerState(PlayerPersistState &out) const
 	// Checkpoint mode reads the committed generation (the root file is a
 	// legacy shim); a generation without a player payload has no file here
 	// -> the quiet fresh-world NotFound path, exactly the legacy policy.
-	const worldsave::SaveStatus read = worldsave::readFileInto(gameplaySourceDir() / "player.state", bytes);
+	const worldsave::SaveStatus read =
+		worldsave::readFileInto(gameplaySourceDir() / "player.state", bytes, worldsave::kPlayerStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)
@@ -1487,7 +1521,7 @@ bool WorldPersistence::readInventoryState(worldsave::InventoryPersistState &out)
 
 	std::vector<uint8_t> bytes;
 	const worldsave::SaveStatus read =
-		worldsave::readFileInto(gameplaySourceDir() / "inventory.state", bytes);
+		worldsave::readFileInto(gameplaySourceDir() / "inventory.state", bytes, worldsave::kInventoryStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world / old save: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)
@@ -1527,7 +1561,7 @@ bool WorldPersistence::readItemsState(worldsave::ItemsPersistState &out) const
 
 	std::vector<uint8_t> bytes;
 	const worldsave::SaveStatus read =
-		worldsave::readFileInto(gameplaySourceDir() / "items.state", bytes);
+		worldsave::readFileInto(gameplaySourceDir() / "items.state", bytes, worldsave::kMaxItemsStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world / old save: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)

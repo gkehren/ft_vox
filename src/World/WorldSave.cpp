@@ -21,6 +21,8 @@ namespace worldsave
 	static_assert(kInventoryStateBytes == 153, "inventory.state is exactly 153 bytes");
 	static_assert(kItemsStateHeaderBytes == 20, "items.state header is exactly 20 bytes");
 	static_assert(kItemEntityRecordBytes == 68, "items.state record is exactly 68 bytes");
+	static_assert(kMaxItemEntities == items::ItemEntitySettings::capacity,
+	              "items.state entity cap must match items::ItemEntitySettings::capacity");
 	namespace
 	{
 		bool parseI32Strict(std::string_view text, int32_t &out)
@@ -154,9 +156,11 @@ namespace worldsave
 	{
 		outMeta = WorldMeta{};
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(metaPath, bytes);
+		const SaveStatus read = readFileInto(metaPath, bytes, kWorldMetaBytes);
 		if (read != SaveStatus::Ok)
 			return read;
+		if (bytes.size() != kWorldMetaBytes)
+			return SaveStatus::Corrupt;
 		ByteReader r(bytes.data(), bytes.size());
 		char magic[sizeof(kWorldMetaMagic)];
 		r.raw(magic, sizeof(magic));
@@ -331,7 +335,7 @@ namespace worldsave
 	{
 		outEdits.clear();
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(filePath, bytes);
+		const SaveStatus read = readFileInto(filePath, bytes, kMaxChunkFileBytes);
 		if (read != SaveStatus::Ok)
 			return read;
 
