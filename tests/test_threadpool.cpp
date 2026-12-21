@@ -11,13 +11,23 @@
 
 using namespace std::chrono_literals;
 
+// ---------------------------------------------------------------------------
 // Issue #475 fix 1: producer entry vs destruction must be race-free.
-// A producer that races with the destructor must either successfully
-// enqueue (and have its task executed) or receive a clean
-// std::runtime_error — never access freed memory.
-// Note: this is a probabilistic smoke test; deterministic race detection
-// relies on TSan/ASan in CI. The test passes against pre-fix code because
-// the race window is tiny — its value is as a crash/hang detector.
+//
+// KNOWN LIMITATION (follow-up review N3): destruction-race tests are
+// inherently probabilistic smoke tests. A producer accessing the pool after
+// destruction completes is UB from the test's perspective — the class
+// defends in-flight submissions only, not submissions initiated after the
+// destructor finishes. Deterministic race detection relies on TSan/ASan
+// in CI. These tests serve as crash/hang detectors, not proof of absence
+// of races.
+//
+// DATA RACE FIX (follow-up review N2): producers capture a raw ThreadPool*
+// (not the unique_ptr by reference) and check an atomic "stopFeeding" flag
+// between iterations. Main sets stopFeeding BEFORE pool.reset(), guaranteeing
+// no NEW submit begins after destruction starts. A submit already in flight
+// when reset() begins is inside the class's defended envelope.
+// ---------------------------------------------------------------------------
 static void test_producer_destructor_race()
 {
 	std::atomic<int> totalExecuted{0};
@@ -25,15 +35,19 @@ static void test_producer_destructor_race()
 	for (int iter = 0; iter < 200; ++iter)
 	{
 		auto pool = std::make_unique<ThreadPool>(2);
+		ThreadPool *rawPool = pool.get();
+		std::atomic<bool> stopFeeding{false};
 		std::atomic<bool> producerDone{false};
 		std::atomic<int> tasksExecuted{0};
 
 		std::thread producer([&]() {
 			for (int i = 0; i < 50; ++i)
 			{
+				if (stopFeeding.load())
+					break;
 				try
 				{
-					pool->submit([&tasksExecuted]() { tasksExecuted.fetch_add(1); });
+					rawPool->submit([&tasksExecuted]() { tasksExecuted.fetch_add(1); });
 				}
 				catch (const std::runtime_error &)
 				{
@@ -43,8 +57,9 @@ static void test_producer_destructor_race()
 			producerDone.store(true);
 		});
 
-		// Let the producer get mid-flight, then destroy the pool.
+		// Let the producer get mid-flight, then stop feeding and destroy.
 		std::this_thread::sleep_for(1ms);
+		stopFeeding.store(true);
 		pool.reset();
 		producer.join();
 
@@ -52,12 +67,19 @@ static void test_producer_destructor_race()
 		totalExecuted.fetch_add(tasksExecuted.load());
 	}
 
-	// Across 200 iterations, at least some tasks must have executed
-	// (the pool was functional before destruction).
 	CHECK(totalExecuted.load() > 0, "some tasks executed across race iterations");
 }
 
+// ---------------------------------------------------------------------------
 // Issue #475 fix 2: constructor validation — zero threads must throw.
+//
+// KNOWN LIMITATION (follow-up review N3): this tests only the numThreads==0
+// validation, not the worker-creation rollback path. Deterministic fault
+// injection (overriding operator new to fail during workers_.emplace_back)
+// is platform-fragile and was removed after causing segfaults. The rollback
+// path is verified by code review: the catch block sets stop_, notifies,
+// and joins before rethrowing.
+// ---------------------------------------------------------------------------
 static void test_constructor_validation()
 {
 	bool threw = false;
@@ -72,25 +94,24 @@ static void test_constructor_validation()
 	CHECK(threw, "ThreadPool(0) throws std::invalid_argument");
 }
 
+// ---------------------------------------------------------------------------
 // Issue #475 fix 3: a throwing task must not reach std::terminate.
 // The worker must survive and continue processing subsequent tasks.
 // This test has teeth: it crashes (std::terminate) against the pre-fix header.
+// ---------------------------------------------------------------------------
 static void test_task_exception_boundary()
 {
 	ThreadPool pool(2);
 	std::atomic<int> counter{0};
 	std::atomic<bool> secondTaskRan{false};
 
-	// Submit a task that throws.
 	pool.submit([&counter]() {
 		counter.fetch_add(1);
 		throw std::runtime_error("intentional test exception");
 	});
 
-	// Submit a follow-up task that must still run.
 	pool.submit([&secondTaskRan]() { secondTaskRan.store(true); });
 
-	// Wait for both tasks to have had a chance to run.
 	for (int i = 0; i < 200 && !secondTaskRan.load(); ++i)
 		std::this_thread::sleep_for(1ms);
 
@@ -98,15 +119,19 @@ static void test_task_exception_boundary()
 	CHECK(counter.load() >= 1, "throwing task was attempted");
 
 	// Issue #475 finding 7: swallowed exceptions must be observable.
-	// Wait for the exception count to be published.
 	for (int i = 0; i < 200 && pool.taskExceptionCount() == 0; ++i)
 		std::this_thread::sleep_for(1ms);
 	CHECK(pool.taskExceptionCount() >= 1, "swallowed exception was counted");
 }
 
-// Verify that concurrent submit during destruction either succeeds or
-// throws cleanly — never crashes.
-static void test_enqueue_during_destruction()
+// ---------------------------------------------------------------------------
+// KNOWN LIMITATION (follow-up review N1/N3): this test does NOT race submit
+// against destruction — the pool is a stack object destroyed after join().
+// It verifies only that submit() on a live pool returns cleanly. The
+// destruction-race envelope is covered by test_producer_destructor_race
+// (probabilistic) and TSan/ASan in CI.
+// ---------------------------------------------------------------------------
+static void test_enqueue_on_live_pool()
 {
 	ThreadPool pool(1);
 	std::atomic<bool> threw{false};
@@ -125,48 +150,57 @@ static void test_enqueue_during_destruction()
 	});
 	t.join();
 
-	CHECK(succeeded.load() || threw.load(), "submit during lifetime returned cleanly");
+	CHECK(succeeded.load() || threw.load(), "submit on live pool returned cleanly");
 }
 
+// ---------------------------------------------------------------------------
 // Verify worker-pool drain exception: a worker task can enqueue follow-up
 // work into its own pool during shutdown. The child task must actually run.
+//
+// Follow-up review N4: a worker of this pool CANNOT be refused (enqueueAllowed
+// returns true when t_workerPool == this regardless of stop_), so childAccepted
+// is asserted unconditionally — no silent-pass guard.
+// ---------------------------------------------------------------------------
 static void test_worker_self_enqueue_during_drain()
 {
 	auto pool = std::make_unique<ThreadPool>(2);
+	ThreadPool *rawPool = pool.get();
 	std::atomic<int> childRan{0};
 	std::atomic<bool> parentRan{false};
 	std::atomic<bool> childAccepted{false};
 
-	pool->submit([&]() {
+	rawPool->submit([&]() {
 		parentRan.store(true);
 		// Enqueue a child task from within a worker — this must be allowed
 		// even during drain (t_workerPool == this).
 		try
 		{
-			pool->submit([&childRan]() { childRan.fetch_add(1); });
+			rawPool->submit([&childRan]() { childRan.fetch_add(1); });
 			childAccepted.store(true);
 		}
 		catch (const std::runtime_error &)
 		{
-			// If the pool already stopped, this is acceptable.
+			// A worker of this pool should never be refused; record it.
 		}
 	});
 
-	// Wait for the parent to run and the child to be accepted, then give
-	// the child time to execute before destroying the pool.
+	// Wait for the parent to run and the child to execute before destroying.
 	for (int i = 0; i < 200 && !parentRan.load(); ++i)
 		std::this_thread::sleep_for(1ms);
-	for (int i = 0; i < 200 && childAccepted.load() && childRan.load() == 0; ++i)
+	for (int i = 0; i < 200 && childRan.load() == 0; ++i)
 		std::this_thread::sleep_for(1ms);
 	pool.reset();
 
 	CHECK(parentRan.load(), "parent task executed");
-	// If the child submit was accepted, the drain contract guarantees it runs.
-	if (childAccepted.load())
-		CHECK(childRan.load() >= 1, "accepted child task ran before drain completed");
+	CHECK(childAccepted.load(), "worker self-enqueue was accepted (never refused)");
+	CHECK(childRan.load() >= 1, "child task ran before drain completed");
 }
 
+// ---------------------------------------------------------------------------
 // Stress: many producers racing with destruction.
+// Same data-race fix as test_producer_destructor_race (N2): raw pointer +
+// atomic stopFeeding flag.
+// ---------------------------------------------------------------------------
 static void test_multi_producer_destruction_stress()
 {
 	std::atomic<int> totalCompleted{0};
@@ -174,6 +208,8 @@ static void test_multi_producer_destruction_stress()
 	for (int iter = 0; iter < 50; ++iter)
 	{
 		auto pool = std::make_unique<ThreadPool>(4);
+		ThreadPool *rawPool = pool.get();
+		std::atomic<bool> stopFeeding{false};
 		std::atomic<int> completed{0};
 		std::vector<std::thread> producers;
 
@@ -182,9 +218,11 @@ static void test_multi_producer_destruction_stress()
 			producers.emplace_back([&]() {
 				for (int i = 0; i < 20; ++i)
 				{
+					if (stopFeeding.load())
+						break;
 					try
 					{
-						pool->submit([&completed]() { completed.fetch_add(1); });
+						rawPool->submit([&completed]() { completed.fetch_add(1); });
 					}
 					catch (const std::runtime_error &)
 					{
@@ -195,6 +233,7 @@ static void test_multi_producer_destruction_stress()
 		}
 
 		std::this_thread::sleep_for(1ms);
+		stopFeeding.store(true);
 		pool.reset();
 
 		for (auto &t : producers)
@@ -213,16 +252,15 @@ static void test_basic_functionality()
 	for (int i = 0; i < 100; ++i)
 		pool.submit([&counter]() { counter.fetch_add(1); });
 
-	// Wait for all tasks.
 	for (int i = 0; i < 500 && counter.load() < 100; ++i)
 		std::this_thread::sleep_for(1ms);
 
 	CHECK(counter.load() == 100, "all 100 submitted tasks executed");
 
-	// Test enqueue/future path.
 	auto fut = pool.enqueue([]() {});
 	fut.wait();
 	CHECK(true, "enqueue future resolved");
+	CHECK(pool.taskExceptionCount() == 0, "no exceptions in basic run");
 }
 
 int main()
@@ -231,7 +269,7 @@ int main()
 	test_producer_destructor_race();
 	test_constructor_validation();
 	test_task_exception_boundary();
-	test_enqueue_during_destruction();
+	test_enqueue_on_live_pool();
 	test_worker_self_enqueue_during_drain();
 	test_multi_producer_destruction_stress();
 	return testmain::exitCode();

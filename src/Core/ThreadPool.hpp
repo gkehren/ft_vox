@@ -225,19 +225,13 @@ private:
 		enqueueGate_.fetch_add(1);
 		if (!enqueueAllowed())
 		{
-			enqueueGate_.fetch_sub(1);
-			notifyIfStopping();
-			throw std::runtime_error("enqueue on stopped ThreadPool");
-		}
-	}
-	// A refused submission decremented the gate without publishing: wake
-	// any worker whose exit predicate was waiting on that gate.
-	void notifyIfStopping()
-	{
-		if (stop_.load() && sleepers_.load() > 0)
-		{
+			// Same protocol as ~EnqueueGate: decrement + notify under
+			// sleepMux_, state change first (follow-up review N1).
 			std::lock_guard<std::mutex> lk(sleepMux_);
-			cv_.notify_all();
+			enqueueGate_.fetch_sub(1);
+			if (stop_.load() && sleepers_.load() > 0)
+				cv_.notify_all();
+			throw std::runtime_error("enqueue on stopped ThreadPool");
 		}
 	}
 
@@ -247,15 +241,21 @@ private:
 		explicit EnqueueGate(ThreadPool &p) : pool(p) { pool.enterEnqueue(); }
 		~EnqueueGate()
 		{
-			// Issue #475 finding 4: notify BEFORE decrementing the gate.
-			// The destructor spins on the gate; if we decremented first,
-			// it could observe gate==0 and proceed into member destruction
-			// while we are preempted between the decrement and the notify
-			// (which touches sleepMux_/cv_). Reversing the order closes
-			// that residual window: the gate reaches zero only after every
-			// other member access is done.
-			pool.notifyIfStopping();
+			// Issue #475 finding 4 + follow-up review N1: decrement the
+			// gate and notify UNDER sleepMux_, state change first.
+			// The worker wait predicate reads enqueueGate_ under sleepMux_;
+			// doing both the decrement and the notify while holding the
+			// same lock makes them atomic with respect to the predicate:
+			// a woken worker always observes gate==0 (no lost wakeup), and
+			// no member is touched after the lock is released (the
+			// destructor cannot get past join() — which requires workers
+			// to exit, which requires sleepMux_ — while this lock is held).
+			// The previous notify-then-decrement order inverted the
+			// condition-variable protocol and could deadlock shutdown.
+			std::lock_guard<std::mutex> lk(pool.sleepMux_);
 			pool.enqueueGate_.fetch_sub(1);
+			if (pool.stop_.load() && pool.sleepers_.load() > 0)
+				pool.cv_.notify_all();
 		}
 		EnqueueGate(const EnqueueGate &) = delete;
 		EnqueueGate &operator=(const EnqueueGate &) = delete;
