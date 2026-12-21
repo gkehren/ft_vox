@@ -1037,6 +1037,17 @@ struct TerrainUndergroundTestAccess
 	{
 		TerrainGenerator::stepOreWalk(wx, wy, wz, salt, step, minY, maxY);
 	}
+	static TextureType voxelTypeAt(const TerrainGenerator &gen, int worldX, int worldY, int worldZ,
+								   int terrainHeight, BiomeType biome, float temperature,
+								   float humidity, float slope, float density,
+								   BiomeType materialBiome, bool sediment, int waterLevel,
+								   const worldgen::GeologySample &geology)
+	{
+		return gen.getVoxelTypeAt(worldX, worldY, worldZ, terrainHeight, biome, temperature,
+								  humidity, slope, density,
+								  TerrainGenerator::SurfaceMaterial{materialBiome, sediment},
+								  waterLevel, geology);
+	}
 };
 
 static void testOreReachValidation()
@@ -7143,6 +7154,113 @@ static int landmarkSurvey(bool audit)
 	return samples.size() == 8 ? 0 : 1;
 }
 
+static void testWorldgenCorrectness484()
+{
+	TerrainGenerator gen(1337);
+
+	// 1. Unaligned chunk origins across all 4 mod-4 residue classes (positive & negative),
+	// including origin % 4 == 2 where the inclusive candidate loop spans 13x13 = 169 cells.
+	const int origins[] = {0, 1, 2, 3, -1, -2, -3, -4, 18, -14};
+	for (int cx : origins)
+	{
+		for (int cz : {2, -2, 1, -3})
+		{
+			const auto c1 = gen.generateChunk(cx, cz);
+			const auto c2 = gen.generateChunk(cx, cz);
+			CHECK(c1.voxels.size() == c2.voxels.size() && !c1.voxels.empty(),
+				  "unaligned chunk origin generates non-empty deterministic chunk");
+			CHECK(std::memcmp(c1.voxels.data(), c2.voxels.data(),
+							  c1.voxels.size() * sizeof(c1.voxels[0])) == 0,
+				  "unaligned chunk origin generation is bit-identical across calls");
+		}
+	}
+
+	// 2. Exact -1.0f density must be treated as negative (air above water, water at/below water),
+	// never overridden to (terrainHeight - worldY) as a legacy sentinel.
+	const auto geo = gen.sampleGeology(0, 0);
+	const TextureType airAtMinusOne = TerrainUndergroundTestAccess::voxelTypeAt(
+		gen, 0, 70, 0, 75, BIOME_PLAINS, 0.0f, 0.0f, 0.0f, -1.0f,
+		BIOME_PLAINS, false, 64, geo);
+	CHECK(airAtMinusOne == TextureType::AIR,
+		  "density == -1.0f above waterLevel resolves to AIR even when worldY < terrainHeight");
+
+	const TextureType waterAtMinusOne = TerrainUndergroundTestAccess::voxelTypeAt(
+		gen, 0, 60, 0, 65, BIOME_PLAINS, 0.0f, 0.0f, 0.0f, -1.0f,
+		BIOME_PLAINS, false, 64, geo);
+	CHECK(waterAtMinusOne == TextureType::WATER,
+		  "density == -1.0f at/below waterLevel resolves to WATER even when worldY < terrainHeight");
+
+	// 3. SupportCell::compatibleWith() handles every SupportPolicy enumerator.
+	auto makeCell = [](uint16_t flags) {
+		worldgen::SupportCell c{};
+		c.deltaY = 0;
+		c.flags = static_cast<uint16_t>(worldgen::SupportCell::kValid | flags);
+		return c;
+	};
+	CHECK(makeCell(worldgen::SupportCell::kDrySoil).compatibleWith(worldgen::SupportPolicy::DrySoil),
+		  "SupportCell matches DrySoil when dry");
+	CHECK(makeCell(worldgen::SupportCell::kDrySoil).compatibleWith(worldgen::SupportPolicy::FungalGround),
+		  "SupportCell matches FungalGround when dry");
+	CHECK(makeCell(worldgen::SupportCell::kOasisSand).compatibleWith(worldgen::SupportPolicy::OasisSand),
+		  "SupportCell matches OasisSand when dry");
+	CHECK(makeCell(worldgen::SupportCell::kShallowBed).compatibleWith(worldgen::SupportPolicy::ShallowWater),
+		  "SupportCell matches ShallowWater when non-river");
+	CHECK(!makeCell(worldgen::SupportCell::kShallowBed | worldgen::SupportCell::kTouchesRiver)
+			   .compatibleWith(worldgen::SupportPolicy::ShallowWater),
+		  "SupportCell rejects ShallowWater when touching river");
+	CHECK(makeCell(worldgen::SupportCell::kAridSand).compatibleWith(worldgen::SupportPolicy::AridSand),
+		  "SupportCell matches AridSand when dry");
+	CHECK(!makeCell(worldgen::SupportCell::kAridSand | worldgen::SupportCell::kSubmerged)
+			   .compatibleWith(worldgen::SupportPolicy::AridSand),
+		  "SupportCell rejects AridSand when submerged");
+	CHECK(makeCell(worldgen::SupportCell::kGlacialIce).compatibleWith(worldgen::SupportPolicy::GlacialIce),
+		  "SupportCell matches GlacialIce when dry");
+	CHECK(makeCell(worldgen::SupportCell::kSubmerged | worldgen::SupportCell::kSubmergedBed)
+			  .compatibleWith(worldgen::SupportPolicy::SubmergedBed),
+		  "SupportCell matches SubmergedBed when submerged");
+	CHECK(!makeCell(worldgen::SupportCell::kSubmergedBed)
+			   .compatibleWith(worldgen::SupportPolicy::SubmergedBed),
+		  "SupportCell rejects SubmergedBed when not submerged");
+	CHECK(makeCell(worldgen::SupportCell::kRockyGround).compatibleWith(worldgen::SupportPolicy::RockyGround),
+		  "SupportCell matches RockyGround when dry");
+
+	// 4. Ground-prop species parity for BIOME_OASIS (palm -> jungle) and BIOME_SNOWY_TUNDRA (spruce).
+	for (uint32_t h : {0u, 1u, 7u, 19u})
+	{
+		CHECK(worldgen::groundPropLeafForBiome(BIOME_OASIS, h) == TextureType::JUNGLE_LEAVES,
+			  "BIOME_OASIS ground props use JUNGLE_LEAVES matching palm trees");
+		CHECK(worldgen::groundPropLogForBiome(BIOME_OASIS, h) == TextureType::JUNGLE_LOG,
+			  "BIOME_OASIS ground props use JUNGLE_LOG matching palm trees");
+		CHECK(worldgen::groundPropLeafForBiome(BIOME_SNOWY_TUNDRA, h) == TextureType::SPRUCE_LEAVES,
+			  "BIOME_SNOWY_TUNDRA ground props use SPRUCE_LEAVES matching spruce trees");
+		CHECK(worldgen::groundPropLogForBiome(BIOME_SNOWY_TUNDRA, h) == TextureType::SPRUCE_LOG,
+			  "BIOME_SNOWY_TUNDRA ground props use SPRUCE_LOG matching spruce trees");
+	}
+
+	// 5. sampleSurfaceBlock() shoreline +2 wet-bank rule vs dry surface at waterLevel + 3.
+	TerrainGenerator::SurfaceContext ctx{};
+	ctx.biome = BIOME_PLAINS;
+	ctx.surfaceBiome = BIOME_PLAINS;
+	ctx.temperature = 0.0f;
+	ctx.humidity = 0.0f;
+	ctx.slope = 0.0f;
+	ctx.waterLevel = 64;
+	ctx.effectiveWaterLevel = 64;
+	ctx.sediment = false;
+	ctx.geology = geo;
+
+	ctx.postErosionHeight = 65; // waterLevel + 1 (wet-bank band)
+	const TextureType bankPlus1 = gen.sampleSurfaceBlock(0, 0, ctx);
+	ctx.postErosionHeight = 66; // waterLevel + 2 (wet-bank band)
+	const TextureType bankPlus2 = gen.sampleSurfaceBlock(0, 0, ctx);
+	ctx.postErosionHeight = 67; // waterLevel + 3 (dry surface)
+	const TextureType dryPlus3 = gen.sampleSurfaceBlock(0, 0, ctx);
+	CHECK(bankPlus1 != TextureType::GRASS_TOP && bankPlus2 != TextureType::GRASS_TOP,
+		  "sampleSurfaceBlock applies wet-bank/riparian substrate at waterLevel + 1 and + 2");
+	CHECK(dryPlus3 == TextureType::GRASS_TOP,
+		  "sampleSurfaceBlock returns dry biome surfaceBlock at waterLevel + 3");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && std::strcmp(argv[1], "--landmark-check") == 0)
@@ -7408,6 +7526,7 @@ int main(int argc, char **argv)
 	testRegionalGeologyVoxelContinuity();
 	testForestCompositionAndVegetationContract();
 	testWorldInvariants();
+	testWorldgenCorrectness484();
 
 	if (testmain::fails != 0)
 	{
