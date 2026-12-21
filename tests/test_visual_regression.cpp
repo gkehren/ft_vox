@@ -6572,6 +6572,52 @@ int main(int argc, char **argv)
 	if (strict)
 		smoke = false;
 
+	// Issue #482: validate mutually exclusive modes and every requested scene
+	// name BEFORE any GPU/Vulkan initialization so invalid CLI input fails fast
+	// with exit 1 instead of silently ignoring bogus names or returning 77.
+	{
+		const int exclusiveModes = (renderingBaseline ? 1 : 0) + (waterAudit ? 1 : 0) +
+								   (panCapture ? 1 : 0) + (worldgen ? 1 : 0);
+		if (exclusiveModes > 1)
+		{
+			std::cerr << "FAIL: conflicting mode flags (choose at most one of --rendering-baseline,"
+						 " --water-audit, --pan-capture, --worldgen)\n";
+			return 1;
+		}
+		if (!renderingBaseline && !onlyScenes.empty())
+		{
+			const std::vector<SceneSpec> knownSpecs = buildSceneTable();
+			const auto isKnownScene = [&](const std::string &name) {
+				for (const SceneSpec &s : knownSpecs)
+					if (s.name == name)
+						return true;
+				static constexpr const char *kSpecialScenes[] = {
+					"water_review", "water_motion", "weather_motion", "weather_coherence",
+					"weather_depth_order", "shadow_stability", "resize_check",
+					"auto_exposure_adaptation", "auto_exposure_meter", "underwater_optics",
+					"underwater_exposure", "water_surface_terms", "godray_alignment",
+					"screen_space", "render_scale_perf", "material_surface", "item_rendering_checks",
+					"integration_motion", "post_review", "post_motion"};
+				for (const char *special : kSpecialScenes)
+					if (name == special)
+						return true;
+				return false;
+			};
+			std::vector<std::string> unknown;
+			for (const std::string &name : onlyScenes)
+				if (!isKnownScene(name))
+					unknown.push_back(name);
+			if (!unknown.empty())
+			{
+				std::cerr << "FAIL: unknown --scene name(s):";
+				for (const std::string &u : unknown)
+					std::cerr << " " << u;
+				std::cerr << "\n";
+				return 1;
+			}
+		}
+	}
+
 	VisualHarness harness;
 	const bool hiResMode = waterAudit || panCapture || renderingBaseline;
 	if (renderingBaseline && ultrawide)

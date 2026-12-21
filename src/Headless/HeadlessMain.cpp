@@ -433,8 +433,19 @@ int main(int argc, char **argv)
 
 	if (!error.empty())
 	{
-		std::cerr << "ERROR: " << error << "\n\n";
-		printUsage(std::cerr);
+		std::cerr << "ERROR: " << error << "\n";
+		if (!options.json)
+		{
+			std::cerr << "\n";
+			printUsage(std::cerr);
+		}
+		headless::RunOutcome usageOutcome;
+		usageOutcome.code = headless::ExitCode::Usage;
+		usageOutcome.message = error;
+		usageOutcome.seed = options.seed;
+		usageOutcome.workers = options.workers;
+		usageOutcome.interestRadius = options.interestRadius;
+		printSummary(usageOutcome, options.json);
 		return static_cast<int>(headless::ExitCode::Usage);
 	}
 

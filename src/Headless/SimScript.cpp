@@ -109,9 +109,11 @@ bool parseBlockName(const std::string &token, TextureType &out)
 		out = AIR;
 		return true;
 	}
-	// Numeric ordinal (append-only enum; AIR sits after COUNT).
+	// Numeric ordinal (append-only enum; AIR sits after COUNT — never accept
+	// the COUNT sentinel itself, matching isPersistableBlockType(), issue #482).
 	int ordinal = 0;
-	if (parseInt(token, ordinal) && ordinal >= 0 && ordinal <= static_cast<int>(AIR))
+	if (parseInt(token, ordinal) &&
+		((ordinal >= 0 && ordinal < static_cast<int>(COUNT)) || ordinal == static_cast<int>(AIR)))
 	{
 		out = static_cast<TextureType>(ordinal);
 		return true;
@@ -565,6 +567,11 @@ bool parseSimScript(const std::filesystem::path &path, SimScript &out, std::stri
 			return false;
 		}
 		out.actions.push_back(std::move(action));
+	}
+	if (file.bad())
+	{
+		error = "I/O error while reading script '" + path.string() + "'";
+		return false;
 	}
 	// Issue #476: validate ALL teleport positions (not just multiplayer)
 	// against the supported world envelope. parseDouble already rejects

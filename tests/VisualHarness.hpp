@@ -161,6 +161,14 @@ public:
 	uint64_t m_frameCounter{0};
 	uint32_t m_frameSlot{0};
 	bool m_waterGridEnabled{true};
+	bool m_sdlInit{false};
+	bool m_vulkanLoaded{false};
+	bool m_contextInit{false};
+	bool m_swapchainInit{false};
+	bool m_immInit{false};
+	bool m_retireInit{false};
+	bool m_rendererInit{false};
+	bool m_gpuInit{false};
 	bool m_deviceReady{false};
 	bool m_rendererReady{false};
 
