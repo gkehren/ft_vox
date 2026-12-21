@@ -15,8 +15,13 @@ using namespace std::chrono_literals;
 // A producer that races with the destructor must either successfully
 // enqueue (and have its task executed) or receive a clean
 // std::runtime_error — never access freed memory.
+// Note: this is a probabilistic smoke test; deterministic race detection
+// relies on TSan/ASan in CI. The test passes against pre-fix code because
+// the race window is tiny — its value is as a crash/hang detector.
 static void test_producer_destructor_race()
 {
+	std::atomic<int> totalExecuted{0};
+
 	for (int iter = 0; iter < 200; ++iter)
 	{
 		auto pool = std::make_unique<ThreadPool>(2);
@@ -44,7 +49,12 @@ static void test_producer_destructor_race()
 		producer.join();
 
 		CHECK(producerDone.load(), "producer thread completed without hanging");
+		totalExecuted.fetch_add(tasksExecuted.load());
 	}
+
+	// Across 200 iterations, at least some tasks must have executed
+	// (the pool was functional before destruction).
+	CHECK(totalExecuted.load() > 0, "some tasks executed across race iterations");
 }
 
 // Issue #475 fix 2: constructor validation — zero threads must throw.
@@ -64,6 +74,7 @@ static void test_constructor_validation()
 
 // Issue #475 fix 3: a throwing task must not reach std::terminate.
 // The worker must survive and continue processing subsequent tasks.
+// This test has teeth: it crashes (std::terminate) against the pre-fix header.
 static void test_task_exception_boundary()
 {
 	ThreadPool pool(2);
@@ -85,6 +96,12 @@ static void test_task_exception_boundary()
 
 	CHECK(secondTaskRan.load(), "task after throwing task still executed");
 	CHECK(counter.load() >= 1, "throwing task was attempted");
+
+	// Issue #475 finding 7: swallowed exceptions must be observable.
+	// Wait for the exception count to be published.
+	for (int i = 0; i < 200 && pool.taskExceptionCount() == 0; ++i)
+		std::this_thread::sleep_for(1ms);
+	CHECK(pool.taskExceptionCount() >= 1, "swallowed exception was counted");
 }
 
 // Verify that concurrent submit during destruction either succeeds or
@@ -112,12 +129,13 @@ static void test_enqueue_during_destruction()
 }
 
 // Verify worker-pool drain exception: a worker task can enqueue follow-up
-// work into its own pool during shutdown.
+// work into its own pool during shutdown. The child task must actually run.
 static void test_worker_self_enqueue_during_drain()
 {
 	auto pool = std::make_unique<ThreadPool>(2);
 	std::atomic<int> childRan{0};
 	std::atomic<bool> parentRan{false};
+	std::atomic<bool> childAccepted{false};
 
 	pool->submit([&]() {
 		parentRan.store(true);
@@ -126,6 +144,7 @@ static void test_worker_self_enqueue_during_drain()
 		try
 		{
 			pool->submit([&childRan]() { childRan.fetch_add(1); });
+			childAccepted.store(true);
 		}
 		catch (const std::runtime_error &)
 		{
@@ -133,16 +152,25 @@ static void test_worker_self_enqueue_during_drain()
 		}
 	});
 
-	// Give tasks time to run, then destroy.
-	std::this_thread::sleep_for(10ms);
+	// Wait for the parent to run and the child to be accepted, then give
+	// the child time to execute before destroying the pool.
+	for (int i = 0; i < 200 && !parentRan.load(); ++i)
+		std::this_thread::sleep_for(1ms);
+	for (int i = 0; i < 200 && childAccepted.load() && childRan.load() == 0; ++i)
+		std::this_thread::sleep_for(1ms);
 	pool.reset();
 
 	CHECK(parentRan.load(), "parent task executed");
+	// If the child submit was accepted, the drain contract guarantees it runs.
+	if (childAccepted.load())
+		CHECK(childRan.load() >= 1, "accepted child task ran before drain completed");
 }
 
 // Stress: many producers racing with destruction.
 static void test_multi_producer_destruction_stress()
 {
+	std::atomic<int> totalCompleted{0};
+
 	for (int iter = 0; iter < 50; ++iter)
 	{
 		auto pool = std::make_unique<ThreadPool>(4);
@@ -171,8 +199,9 @@ static void test_multi_producer_destruction_stress()
 
 		for (auto &t : producers)
 			t.join();
+		totalCompleted.fetch_add(completed.load());
 	}
-	CHECK(true, "multi-producer destruction stress completed without crash");
+	CHECK(totalCompleted.load() > 0, "stress: some tasks completed across iterations");
 }
 
 // Verify basic functionality still works: tasks execute and futures resolve.

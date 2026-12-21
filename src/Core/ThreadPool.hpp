@@ -4,6 +4,7 @@
 #include <deque>
 #include <thread>
 #include <mutex>
+#include <shared_mutex>
 #include <future>
 #include <condition_variable>
 #include <atomic>
@@ -36,11 +37,21 @@ inline thread_local ThreadPool *t_workerPool = nullptr;
 // (a future that never becomes ready would hang its waiter). Hosts must
 // still stop feeding the pool before destroying it; the class now defends
 // itself against the residual race instead of relying on host discipline
-// alone. Issue #475 hardening: a lifecycle mutex serializes producer entry
-// with destruction (closing the pre-registration lifetime window), the
-// constructor rolls back cleanly on worker-creation failure, and every task
-// runs inside a catch-all boundary so a throwing job can never reach
-// std::terminate.
+// alone.
+//
+// Issue #475 hardening:
+// - A shared_mutex (lifecycleMux_) serializes producer entry with
+//   destruction. Producers take a SHARED lock (concurrent with each
+//   other — no producer-vs-producer serialization, preserving review M4's
+//   hot-path requirement); the destructor takes an EXCLUSIVE lock while
+//   setting stop_, so it cannot interleave between a producer's stop
+//   check and its gate increment. This closes the pre-registration
+//   lifetime race without re-introducing producer serialization.
+// - The constructor rolls back cleanly on worker-creation failure (sets
+//   stop_, wakes workers, joins them) instead of hanging.
+// - Every task runs inside a catch-all boundary so a throwing job can
+//   never reach std::terminate. Swallowed exceptions are counted in
+//   taskExceptionCount_ for observability.
 class ThreadPool
 {
 public:
@@ -82,14 +93,13 @@ public:
 	~ThreadPool()
 	{
 		// Issue #475 fix 1: serialize producer entry with destruction.
-		// The lifecycle mutex closes the pre-registration window: a producer
-		// cannot pass the stop check, be preempted before incrementing the
-		// gate, and then access freed memory after the destructor proceeds.
-		// Both enterEnqueue() and the destructor hold lifecycleMux_ while
-		// checking stop_ and manipulating the gate, so the check-and-increment
-		// is atomic with respect to destruction.
+		// The destructor takes the EXCLUSIVE lock on lifecycleMux_ while
+		// setting stop_. Producers hold a SHARED lock across their stop
+		// check + gate increment, so the destructor cannot interleave
+		// between those two steps. Shared locks let producers proceed
+		// concurrently with each other (no hot-path serialization).
 		{
-			std::lock_guard<std::mutex> lifecycleLk(lifecycleMux_);
+			std::unique_lock<std::shared_mutex> lifecycleLk(lifecycleMux_);
 			std::lock_guard<std::mutex> lk(sleepMux_);
 			stop_.store(true);
 		}
@@ -146,6 +156,10 @@ public:
 		return enqueue(TaskPriority::Normal, std::forward<F>(f));
 	}
 
+	/// Number of task exceptions swallowed by the worker catch-all boundary
+	/// (issue #475 fix 3 observability). Diagnostic only.
+	size_t taskExceptionCount() const { return taskExceptionCount_.load(); }
+
 private:
 	// Move-only type-erased callable (review M4): a tiny hand-rolled vtable
 	// instead of std::function, so a job costs exactly one allocation and
@@ -183,14 +197,12 @@ private:
 	};
 
 	// Stop-check + in-flight gate (review M3 + issue #475 fix 1).
-	// The lifecycle mutex serializes the stop-check-and-gate-increment
-	// against destruction: the destructor holds lifecycleMux_ while setting
-	// stop_, and enterEnqueue() holds it while checking stop_ and
-	// incrementing the gate. This closes the pre-registration window where
-	// a producer could pass the stop check, be preempted before the gate
-	// increment, and then access freed memory after the destructor observed
-	// a zero gate and destroyed the pool. The double-check pattern is
-	// retained as defense-in-depth; the mutex makes it actually airtight.
+	// Producers hold a SHARED lock on lifecycleMux_ across the stop check
+	// and gate increment; the destructor holds the EXCLUSIVE lock while
+	// setting stop_. This makes the check-and-increment atomic with respect
+	// to destruction WITHOUT serializing producers against each other
+	// (shared locks are concurrent). The double-check pattern is retained
+	// as defense-in-depth.
 	//
 	// Drain exception: a worker of THIS pool may enqueue follow-up tasks
 	// while the pool drains at shutdown (parent job -> child tiles); the
@@ -202,9 +214,12 @@ private:
 	}
 	void enterEnqueue()
 	{
-		// Issue #475 fix 1: hold the lifecycle mutex across the stop check
-		// and gate increment so destruction cannot interleave between them.
-		std::lock_guard<std::mutex> lifecycleLk(lifecycleMux_);
+		// Issue #475 fix 1: hold a SHARED lock across the stop check and
+		// gate increment. The destructor needs the EXCLUSIVE lock to set
+		// stop_, so it cannot interleave here. Shared locks allow multiple
+		// producers to hold the lock simultaneously (no serialization
+		// between producers — review M4 hot-path requirement preserved).
+		std::shared_lock<std::shared_mutex> lifecycleLk(lifecycleMux_);
 		if (!enqueueAllowed())
 			throw std::runtime_error("enqueue on stopped ThreadPool");
 		enqueueGate_.fetch_add(1);
@@ -232,8 +247,15 @@ private:
 		explicit EnqueueGate(ThreadPool &p) : pool(p) { pool.enterEnqueue(); }
 		~EnqueueGate()
 		{
-			pool.enqueueGate_.fetch_sub(1);
+			// Issue #475 finding 4: notify BEFORE decrementing the gate.
+			// The destructor spins on the gate; if we decremented first,
+			// it could observe gate==0 and proceed into member destruction
+			// while we are preempted between the decrement and the notify
+			// (which touches sleepMux_/cv_). Reversing the order closes
+			// that residual window: the gate reaches zero only after every
+			// other member access is done.
 			pool.notifyIfStopping();
+			pool.enqueueGate_.fetch_sub(1);
 		}
 		EnqueueGate(const EnqueueGate &) = delete;
 		EnqueueGate &operator=(const EnqueueGate &) = delete;
@@ -296,17 +318,15 @@ private:
 			{
 				// Issue #475 fix 3: catch-all exception boundary around every
 				// task. A throwing job must never reach std::terminate and
-				// take down the whole process; the exception is swallowed
-				// here (fire-and-forget jobs publish failures through their
-				// own completion queues) and the worker continues.
+				// take down the whole process. The exception is counted for
+				// observability (taskExceptionCount_) and the worker continues.
 				try
 				{
 					task();
 				}
 				catch (...)
 				{
-					// Swallow: the job's owner is responsible for publishing
-					// failures via its completion queue. The worker survives.
+					taskExceptionCount_.fetch_add(1, std::memory_order_relaxed);
 				}
 				continue;
 			}
@@ -343,14 +363,14 @@ private:
 	alignas(kCacheLine) std::atomic<size_t> taskCount_;
 	alignas(kCacheLine) std::atomic<size_t> sleepers_{0};
 	alignas(kCacheLine) std::atomic<size_t> enqueueGate_{0};
+	alignas(kCacheLine) std::atomic<size_t> taskExceptionCount_{0};
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
-	// Issue #475 fix 1: serializes producer entry (enterEnqueue) with
-	// destruction. Not cache-line aligned — it is only taken on the
-	// submission path and once in the destructor, never on the worker
-	// steady-state path.
-	std::mutex lifecycleMux_;
+	// Issue #475 fix 1: serializes producer entry (shared lock) with
+	// destruction (exclusive lock). Producers hold shared locks
+	// concurrently; only the destructor excludes them.
+	std::shared_mutex lifecycleMux_;
 	std::vector<std::unique_ptr<LocalQueue>> queues_;
 	std::mutex sleepMux_;
 	std::condition_variable cv_;
