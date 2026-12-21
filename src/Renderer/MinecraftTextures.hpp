@@ -244,6 +244,7 @@ inline TextureType blockBottomFace(TextureType t)
 	switch (t)
 	{
 	case GRASS_SIDE:
+	case GRASS_TOP:
 		return DIRT;
 	case OAK_LOG:
 		return OAK_LOG_TOP;
@@ -276,6 +277,18 @@ inline TextureType blockBottomFace(TextureType t)
 	}
 }
 
+/// Side-face atlas layer (±X, ±Z).
+inline TextureType blockSideFace(TextureType t)
+{
+	switch (t)
+	{
+	case GRASS_TOP:
+		return GRASS_SIDE;
+	default:
+		return t;
+	}
+}
+
 /// Atlas layer for a face given world-space normal (dominant axis).
 inline TextureType blockFaceTexture(TextureType t, float normalY)
 {
@@ -283,7 +296,7 @@ inline TextureType blockFaceTexture(TextureType t, float normalY)
 		return blockTopFace(t);
 	if (normalY < -0.9f)
 		return blockBottomFace(t);
-	return t;
+	return blockSideFace(t);
 }
 
 inline std::string trimTrailingSlashes(std::string path)
