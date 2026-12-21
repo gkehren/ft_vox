@@ -1512,6 +1512,9 @@ static void test_worldgen_api_boundaries_483()
 		  "getTerrainSample(INT_MIN, INT_MIN) returns valid biome");
 	CHECK(static_cast<int>(sMax.biome) >= 0 && static_cast<int>(sMax.biome) < BIOME_COUNT,
 		  "getTerrainSample(INT_MAX, INT_MAX) returns valid biome");
+	const auto extremeChunk = gen.generateChunk(imin, imax);
+	CHECK(!extremeChunk.voxels.empty(),
+		  "generateChunk(INT_MIN, INT_MAX) clamps safely without signed overflow");
 }
 
 int main(int argc, char **argv)
