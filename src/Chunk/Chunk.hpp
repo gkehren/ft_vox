@@ -111,6 +111,7 @@ public:
 		m_position = record->getPosition();
 		m_world = record;
 		m_active = record;
+		m_boundGeneration = record->generation();
 	}
 	/// Drop the world binding (unload path); voxel access falls back to the
 	/// owned record (created lazily on next standalone use). The render state
@@ -120,8 +121,13 @@ public:
 	{
 		m_world = nullptr;
 		m_active = m_ownedWorld.get();
+		m_boundGeneration = 0;
 	}
 	bool isWorldBound() const { return m_world != nullptr; }
+	/// Generation stamped on the bound WorldChunk at bindWorldChunk() time
+	/// (survives VoxelWorld::releaseRecord() bumping the record's generation
+	/// before the bridge drains the corresponding Unloaded event, issue #486).
+	uint64_t boundGeneration() const { return m_boundGeneration; }
 
 	// --- Forwarded authoritative state ---------------------------------------
 	const glm::vec3 &getPosition() const
@@ -545,6 +551,7 @@ private:
 	std::unique_ptr<WorldChunk> m_ownedWorld;
 	WorldChunk *m_world{nullptr};
 	WorldChunk *m_active{nullptr};
+	uint64_t m_boundGeneration{0};
 	glm::vec3 m_position{0.0f};
 	VoxelPool *m_voxelPool{nullptr};
 	BorderPool *m_borderPool{nullptr};

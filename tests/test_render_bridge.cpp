@@ -58,6 +58,21 @@ struct RenderBridgeProbe
 	{
 		return b.bindRecord(coord, b.world().getChunk(coord));
 	}
+	static void failNextSubmit(RenderWorldBridge &b) { b.m_failNextSubmitForTest = true; }
+	static void dispatchUnloadedEvent(RenderWorldBridge &b, const WorldEvent &e)
+	{
+		std::lock_guard<std::shared_mutex> lk(b.m_mutex);
+		b.onWorldUnloaded(e);
+	}
+	static void dispatchGeneratedEvent(RenderWorldBridge &b, const WorldEvent &e)
+	{
+		std::lock_guard<std::shared_mutex> lk(b.m_mutex);
+		b.onWorldGenerated(e);
+	}
+	static size_t activeHaloCount(const RenderWorldBridge &b)
+	{
+		return b.m_lightHaloPool.activeCount();
+	}
 };
 
 // Drain async gen/mesh/light jobs to completion, mirroring the engine's
@@ -336,6 +351,160 @@ int main()
 			  "reattached bridge remeshes a non-edited previously-MESHED chunk");
 		CHECK(farChunk && RenderBridgeProbe::pendingSectionsBuilt(farChunk) != 0,
 			  "reattached remesh carries geometry (sectionsBuilt != 0)");
+	}
+
+	// --- 6. Issue #486 regressions: delayed-worker teardown, throwing submit,
+	//        event-overflow rebuild, and stale lifecycle event validation -------
+	{
+		// 6a. Delayed-worker teardown quiescence: bridge destructor must wait
+		// for in-flight mesh workers to finish before releasing handles/state.
+		{
+			TerrainGenerator gen(486);
+			ThreadPool tp(1);
+			ChunkPool pool(256);
+			VoxelWorld world(&gen, &tp);
+			std::atomic<bool> blockerFinished{false};
+			{
+				RenderWorldBridge bridge(&world, &tp, &pool);
+				populate(bridge, {0.f, 100.f, 0.f});
+				// Block the sole worker for 60ms, then queue a mesh job behind it
+				// and immediately destroy the bridge while the worker is busy.
+				tp.submit(TaskPriority::High, [&blockerFinished]() {
+					std::this_thread::sleep_for(std::chrono::milliseconds(60));
+					blockerFinished.store(true, std::memory_order_release);
+				});
+				Camera cam({0.f, 100.f, 0.f});
+				bridge.meshPendingChunks(cam, streamSettings(), 1);
+				CHECK(bridge.pendingMeshJobs() == 1,
+					  "486 teardown: mesh job queued behind delayed worker");
+			} // ~RenderWorldBridge must block until worker finishes & releases chunks.
+			CHECK(blockerFinished.load(std::memory_order_acquire),
+				  "486 teardown: bridge waited for delayed worker before destroying state");
+			CHECK(pool.acquiredCount() == 0,
+				  "486 teardown: all chunk handles cleanly returned to pool after quiesce");
+		}
+
+		// 6b. Throwing submit rollback: restores in-transit lease, dirty sections,
+		// borrowed light halo, and pending counter on both mesh and light dispatch.
+		{
+			TerrainGenerator gen(486);
+			ThreadPool tp(2);
+			ChunkPool pool(256);
+			VoxelWorld world(&gen, &tp);
+			RenderWorldBridge bridge(&world, &tp, &pool);
+			populate(bridge, {0.f, 100.f, 0.f});
+			Chunk *origin = bridge.getChunk({0, 0, 0});
+			CHECK(origin != nullptr, "486 submit-rollback: origin bound");
+			if (origin)
+			{
+				const size_t halosBefore = RenderBridgeProbe::activeHaloCount(bridge);
+				RenderBridgeProbe::failNextSubmit(bridge);
+				Camera cam({0.f, 100.f, 0.f});
+				bridge.meshPendingChunks(cam, streamSettings(), 1);
+				CHECK(bridge.pendingMeshJobs() == 0,
+					  "486 submit-rollback: pendingMeshJobs rolled back to 0");
+				CHECK(!origin->isInTransit(),
+					  "486 submit-rollback: chunk inTransit lease released");
+				CHECK(origin->lightHalo() == nullptr,
+					  "486 submit-rollback: chunk lightHalo detached");
+				CHECK(RenderBridgeProbe::activeHaloCount(bridge) == halosBefore,
+					  "486 submit-rollback: borrowed halo returned to pool");
+				CHECK(origin->dirtySections() != 0,
+					  "486 submit-rollback: dirty section mask restored");
+
+				// Subsequent normal mesh succeeds cleanly on the rolled-back chunk.
+				meshAll(bridge, {0.f, 100.f, 0.f});
+				CHECK(origin->getState() == ChunkState::MESHED,
+					  "486 submit-rollback: chunk meshes normally after rollback");
+
+				// Light-cache dispatch submit rollback.
+				origin->releaseLightStorage();
+				origin->setLocalLightCacheWanted(true);
+				RenderBridgeProbe::failNextSubmit(bridge);
+				bridge.updateEntityLightCaches(cam, streamSettings(), 1);
+				CHECK(bridge.pendingLightJobs() == 0,
+					  "486 light-rollback: pendingLightJobs rolled back to 0");
+				CHECK(!origin->isInTransit(),
+					  "486 light-rollback: chunk inTransit lease released");
+				CHECK(origin->lightHalo() == nullptr,
+					  "486 light-rollback: chunk lightHalo detached");
+				CHECK(RenderBridgeProbe::activeHaloCount(bridge) == halosBefore,
+					  "486 light-rollback: borrowed halo returned to pool");
+			}
+		}
+
+		// 6c. Stale Generated / Unloaded lifecycle events are ignored by generation guard.
+		{
+			TerrainGenerator gen(486);
+			ThreadPool tp(2);
+			ChunkPool pool(256);
+			VoxelWorld world(&gen, &tp);
+			RenderWorldBridge bridge(&world, &tp, &pool);
+			populate(bridge, {0.f, 100.f, 0.f});
+			meshAll(bridge, {0.f, 100.f, 0.f});
+			Chunk *origin = bridge.getChunk({0, 0, 0});
+			CHECK(origin != nullptr && origin->getState() == ChunkState::MESHED,
+				  "486 stale-events: origin meshed");
+			if (origin)
+			{
+				const uint64_t staleGen = origin->boundGeneration() + 999u;
+				WorldEvent staleUnloaded{};
+				staleUnloaded.kind = WorldEventKind::Unloaded;
+				staleUnloaded.coord = {0, 0, 0};
+				staleUnloaded.generation = staleGen;
+				RenderBridgeProbe::dispatchUnloadedEvent(bridge, staleUnloaded);
+				CHECK(bridge.getChunk({0, 0, 0}) == origin,
+					  "486 stale-events: stale Unloaded does not evict newer incarnation");
+
+				origin->takeDirtySections();
+				WorldEvent staleGenEvent{};
+				staleGenEvent.kind = WorldEventKind::Generated;
+				staleGenEvent.coord = {0, 0, 0};
+				staleGenEvent.generation = staleGen;
+				RenderBridgeProbe::dispatchGeneratedEvent(bridge, staleGenEvent);
+				CHECK(origin->dirtySections() == 0,
+					  "486 stale-events: stale Generated does not dirty newer incarnation");
+			}
+		}
+
+		// 6d. Event-queue overflow (>16,384 events) triggers projection rebuild
+		// from authoritative VoxelWorld snapshot.
+		{
+			TerrainGenerator gen(486);
+			ThreadPool tp(2);
+			ChunkPool pool(256);
+			VoxelWorld world(&gen, &tp);
+			RenderWorldBridge bridge(&world, &tp, &pool);
+			populate(bridge, {0.f, 100.f, 0.f});
+			CHECK(bridge.projectionRebuildCount() == 0,
+				  "486 overflow: zero rebuilds before overflow");
+
+			// Overflow VoxelWorld's 16,384-event buffer directly on the world
+			// without letting the bridge drain intermediate events.
+			const glm::vec3 editPos(8.5f, 200.5f, 8.5f);
+			for (int i = 0; i < 17000; ++i)
+			{
+				if ((i & 1) == 0)
+					world.placeVoxel(editPos, STONE);
+				else
+					world.deleteVoxel(editPos);
+			}
+			CHECK(world.droppedEventCount() > 0,
+				  "486 overflow: world event buffer overflowed and recorded drops");
+
+			// Draining on the bridge must detect the drop and rebuild projection.
+			bridge.publishReplicaChanges();
+			CHECK(bridge.projectionRebuildCount() == 1,
+				  "486 overflow: bridge rebuilt projection from authoritative snapshot");
+			CHECK(RenderBridgeProbe::renderHandleCount(bridge) == world.chunkCount(),
+				  "486 overflow: rebuilt handle count matches authoritative world");
+			Chunk *origin = bridge.getChunk({0, 0, 0});
+			WorldChunk *rec = world.getChunk({0, 0, 0});
+			CHECK(origin != nullptr && rec != nullptr &&
+				      origin->worldChunk() == rec &&
+				      origin->boundGeneration() == rec->generation(),
+				  "486 overflow: rebuilt handle matches live record and generation");
+		}
 	}
 
 	if (testmain::fails != 0)

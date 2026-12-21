@@ -116,33 +116,31 @@ RenderWorldBridge::~RenderWorldBridge()
 	if (m_world->isWorldOpen())
 		drainAsyncJobsForPersistence();
 
-	// Generic teardown: best-effort drain of async work so we don't release
-	// chunks still in workers. After the quiesce above the completion queues
-	// are normally empty; this only sweeps stragglers from a world that was
-	// never opened.
-	// Progress + bound (review §4.6): the old spin only watched counters —
-	// without publishing completions it could never make progress, and a
-	// pool stopped before the bridge (host order violation) would hang it
-	// forever. Publish inside the loop, and after a generous deadline report
-	// loudly and stop waiting: a destroyed ThreadPool has JOINED its workers,
-	// so no worker can still reference a handle past that point.
-	const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-	while (m_world->pendingGenJobs() > 0 || m_pendingMeshJobsCount.load() > 0 ||
-		   m_pendingLightJobsCount.load() > 0)
+	// Generic teardown (issue #486): require PROVEN worker quiescence before
+	// releasing any bridge or chunk state. Every worker lambda decrements its
+	// pending counter as its final action (via RAII guard with release order);
+	// never treat a timeout as permission to free state while workers still
+	// hold raw `this` and `Chunk*`. Log periodically if a stall persists.
+	auto nextWarnAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (m_world->pendingGenJobs() > 0 ||
+		   m_pendingMeshJobsCount.load(std::memory_order_acquire) > 0 ||
+		   m_pendingLightJobsCount.load(std::memory_order_acquire) > 0)
 	{
 		processFinishedJobs();
-		if (m_world->pendingGenJobs() == 0 && m_pendingMeshJobsCount.load() == 0 &&
-			m_pendingLightJobsCount.load() == 0)
+		if (m_world->pendingGenJobs() == 0 &&
+			m_pendingMeshJobsCount.load(std::memory_order_acquire) == 0 &&
+			m_pendingLightJobsCount.load(std::memory_order_acquire) == 0)
 			break;
-		if (std::chrono::steady_clock::now() >= drainDeadline)
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= nextWarnAt)
 		{
-			std::cerr << "[bridge] teardown drain timed out: gen=" << m_world->pendingGenJobs()
-					  << " mesh=" << m_pendingMeshJobsCount.load()
-					  << " light=" << m_pendingLightJobsCount.load()
-					  << " — workers must be quiesced before the bridge is destroyed" << std::endl;
-			break;
+			std::cerr << "[bridge] teardown waiting for workers: gen=" << m_world->pendingGenJobs()
+					  << " mesh=" << m_pendingMeshJobsCount.load(std::memory_order_acquire)
+					  << " light=" << m_pendingLightJobsCount.load(std::memory_order_acquire)
+					  << std::endl;
+			nextWarnAt = now + std::chrono::seconds(5);
 		}
-		std::this_thread::yield();
+		std::this_thread::sleep_for(std::chrono::microseconds(500));
 	}
 
 	std::vector<CompletedMeshJob> completed;
@@ -204,11 +202,35 @@ glm::ivec3 RenderWorldBridge::worldToChunkCoord(const glm::vec3 &worldPos)
 
 Chunk *RenderWorldBridge::bindRecord(const glm::ivec3 &coord, WorldChunk *record)
 {
-	// Idempotent: a duplicate bind for an already-registered coord returns the
-	// existing handle instead of acquiring a second one and orphaning the first
-	// in m_activeChunks (issue #207 review). Callers may still pre-check.
+	if (!record)
+		return nullptr;
+	// Idempotent when coord is already bound to the EXACT same record and
+	// generation; if the coordinate holds a stale handle from a recycled or
+	// replaced incarnation (issue #486), retire it first and rebind cleanly.
 	if (auto it = m_chunks.find(coord); it != m_chunks.end())
-		return it->second;
+	{
+		Chunk *existing = it->second;
+		if (existing && existing->worldChunk() == record &&
+			existing->boundGeneration() == record->generation())
+			return existing;
+		if (existing)
+		{
+			const size_t activeIdx = existing->getActiveIndex();
+			if (activeIdx < m_activeChunks.size() && m_activeChunks[activeIdx] == existing)
+			{
+				Chunk *lastChunk = m_activeChunks.back();
+				m_activeChunks[activeIdx] = lastChunk;
+				lastChunk->setActiveIndex(activeIdx);
+				m_activeChunks.pop_back();
+				existing->setActiveIndex(SIZE_MAX);
+			}
+			removeChunkFromCommitGroups(existing);
+			existing->unbindWorldChunk();
+			m_deferredRelease.push_back(existing);
+			m_deferredReleaseAge = 0;
+		}
+		m_chunks.erase(it);
+	}
 	if (!m_chunkPool)
 		return nullptr;
 	Chunk *chunk = m_chunkPool->acquire(glm::vec3(
@@ -263,18 +285,98 @@ void RenderWorldBridge::attachToWorld()
 	drainWorldEvents();
 }
 
+void RenderWorldBridge::rebuildProjectionFromWorld()
+{
+	m_rebuildingProjection = true;
+	struct ResetGuard
+	{
+		bool &flag;
+		~ResetGuard() { flag = false; }
+	} guard{m_rebuildingProjection};
+
+	// Quiesce in-flight render jobs before unbinding/replacing handles so no
+	// worker dereferences a handle retired by the rebuild (issue #486).
+	while (renderJobsBusy())
+	{
+		processFinishedJobs();
+		if (!renderJobsBusy())
+			break;
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+
+	// Discard any buffered completion results from pre-rebuild handles.
+	{
+		std::vector<CompletedMeshJob> completed;
+		std::vector<CompletedLightJob> completedLight;
+		{
+			std::lock_guard<std::mutex> lock(m_completedJobsMutex);
+			completed.swap(m_completedMeshJobs);
+			completedLight.swap(m_completedLightJobs);
+		}
+		for (auto &job : completed)
+		{
+			if (job.result && job.result->homePool)
+				job.result->homePool->release(job.result);
+			if (job.chunk)
+				job.chunk->setInTransit(false);
+		}
+		for (auto &job : completedLight)
+		{
+			if (job.storage && job.pool)
+				job.pool->release(job.storage);
+			if (job.chunk)
+				job.chunk->setInTransit(false);
+		}
+	}
+
+	{
+		std::lock_guard<std::shared_mutex> lock(m_mutex);
+		m_pendingBinds.clear();
+		discardAllCommitGroups();
+		for (auto &[pos, chunkPtr] : m_chunks)
+		{
+			if (!chunkPtr)
+				continue;
+			chunkPtr->setActiveIndex(SIZE_MAX);
+			chunkPtr->unbindWorldChunk();
+			m_deferredRelease.push_back(chunkPtr);
+			m_deferredReleaseAge = 0;
+		}
+		m_chunks.clear();
+		m_activeChunks.clear();
+
+		for (WorldChunk *record : m_world->activeChunksSnapshot())
+		{
+			if (!record)
+				continue;
+			const glm::ivec3 coord = record->coord();
+			if (!m_chunkPool)
+				break;
+			if (!bindRecord(coord, record))
+				m_pendingBinds.push_back(coord);
+		}
+	}
+	++m_projectionRebuildCount;
+}
+
 void RenderWorldBridge::drainWorldEvents()
 {
-	// Observability (issue #206 review): the world bounds its event stream and
-	// drops the oldest events if a consumer falls behind. Surface that loss
-	// once per change instead of leaving droppedEventCount() test-only. At
-	// frame cadence this never fires.
+	// Event-loss reconciliation (issue #486): if the world's bounded event
+	// queue overflowed and dropped oldest events, the surviving suffix may be
+	// missing Unloaded/Loaded transitions. Discard the incomplete suffix,
+	// quiesce workers, and rebuild the derived projection from a fresh world
+	// snapshot.
 	const uint64_t dropped = m_world->droppedEventCount();
-	if (dropped != m_lastDroppedEvents)
+	if (dropped != m_lastDroppedEvents && !m_rebuildingProjection)
 	{
 		std::cerr << "[world] event stream dropped " << dropped
-				  << " event(s) — render consumer fell behind the authoritative world\n";
+				  << " event(s) — rebuilding render projection from authoritative snapshot\n";
 		m_lastDroppedEvents = dropped;
+		m_eventDrainBuffer.clear();
+		m_world->takeEvents(m_eventDrainBuffer);
+		m_eventDrainBuffer.clear();
+		rebuildProjectionFromWorld();
+		return;
 	}
 	// Reuse one persistent buffer across the several drains per frame instead
 	// of allocating a fresh vector each time (issue #219). clear() keeps the
@@ -332,10 +434,12 @@ void RenderWorldBridge::onReplicaChanged(const glm::ivec3 &coord)
 
 void RenderWorldBridge::onWorldLoaded(const WorldEvent &e)
 {
-	if (m_chunks.find(e.coord) != m_chunks.end())
-		return;
 	WorldChunk *record = m_world->getChunk(e.coord);
 	if (!record)
+		return;
+	// Identity guard (issue #486): ignore stale Loaded events whose generation
+	// no longer matches the currently resident record at this coordinate.
+	if (e.generation != 0 && record->generation() != e.generation)
 		return;
 	if (!bindRecord(e.coord, record))
 	{
@@ -377,6 +481,10 @@ void RenderWorldBridge::onWorldUnloaded(const WorldEvent &e)
 		m_chunks.erase(it);
 		return;
 	}
+	// Identity guard (issue #486): if this coordinate is already bound to a
+	// different incarnation (generation), do not retire it on a stale Unloaded.
+	if (e.generation != 0 && chunk->isWorldBound() && chunk->boundGeneration() != e.generation)
+		return;
 	const size_t activeIdx = chunk->getActiveIndex();
 	if (activeIdx < m_activeChunks.size() && m_activeChunks[activeIdx] == chunk)
 	{
@@ -416,6 +524,13 @@ void RenderWorldBridge::onWorldGenerated(const WorldEvent &e)
 	if (it == m_chunks.end() || !it->second)
 		return;
 	Chunk *chunk = it->second;
+	// Identity guard (issue #486): stale Generated events from an older
+	// incarnation must not mark a newer handle generated or dirty neighbors.
+	if (chunk->worldChunk() == nullptr ||
+		(e.generation != 0 &&
+		 (chunk->meshGeneration() != e.generation ||
+		  (chunk->isWorldBound() && chunk->boundGeneration() != e.generation))))
+		return;
 	// Publish the render flags the pre-split generateTerrain() set inline
 	// (the worker only touches authoritative state now).
 	chunk->notifyTerrainGenerated();
@@ -553,7 +668,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 
 		if (distSq > lodThreshSq)
 		{
-			m_pendingMeshJobsCount.fetch_add(1);
+			m_pendingMeshJobsCount.fetch_add(1, std::memory_order_relaxed);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
 			const auto queuedAt = std::chrono::steady_clock::now();
@@ -564,48 +679,72 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			const uint64_t meshRevision = chunk->meshRevision();
 			// Fire-and-forget (review M4): results flow through
 			// m_completedMeshJobs, the future would be ignored.
-			m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, this, queuedAt, captureEpoch]() {
-				const auto t0 = std::chrono::steady_clock::now();
-				GetProfiler().addWorkerSample("MeshQueue",
-					std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
-				// Build into a pooled result block (issue #104): the mesh
-				// payload never lives on the Chunk itself.
-				MeshBuildResult *result = nullptr;
-				try
+			try
+			{
+				if (m_failNextSubmitForTest)
 				{
-					result = chunk->getMeshResultPool()->acquire();
+					m_failNextSubmitForTest = false;
+					throw std::runtime_error("injected LOD submit failure");
 				}
-				catch (const std::bad_alloc &)
-				{
-					result = nullptr; // retry next dispatch; keep the chunk unstuck
-				}
-				if (result)
-				{
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, this, queuedAt, captureEpoch]() noexcept {
+					// Outermost RAII guard: decrement is strictly the final action
+					// touching `this`, guaranteeing teardown quiescence (issue #486).
+					struct PendingGuard
+					{
+						std::atomic<size_t> &counter;
+						~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
+					} pendingGuard{m_pendingMeshJobsCount};
+
+					MeshBuildResult *result = nullptr;
 					try
 					{
-						chunk->buildLODMesh(*result, meshGeneration, meshRevision);
-						// Publish sizes/capacities into the pool aggregates
-						// after the last vector mutation, outside the
-						// MeshSample timing window.
-						chunk->getMeshResultPool()->finishBuild(result);
+						const auto t0 = std::chrono::steady_clock::now();
+						GetProfiler().addWorkerSample("MeshQueue",
+							std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
+						// Build into a pooled result block (issue #104): the mesh
+						// payload never lives on the Chunk itself.
+						result = chunk->getMeshResultPool()->acquire();
+						if (result)
+						{
+							chunk->buildLODMesh(*result, meshGeneration, meshRevision);
+							// Publish sizes/capacities into the pool aggregates
+							// after the last vector mutation, outside the
+							// MeshSample timing window.
+							chunk->getMeshResultPool()->finishBuild(result);
+						}
+						const float ms = std::chrono::duration<float, std::milli>(
+											 std::chrono::steady_clock::now() - t0)
+											 .count();
+						GetProfiler().addWorkerSample("MeshLOD", ms, captureEpoch);
 					}
-					catch (const std::bad_alloc &)
+					catch (...)
 					{
-						result->homePool->release(result);
+						if (result && result->homePool)
+							result->homePool->release(result);
 						result = nullptr;
 					}
-				}
-				const float ms = std::chrono::duration<float, std::milli>(
-									 std::chrono::steady_clock::now() - t0)
-									 .count();
-				GetProfiler().addWorkerSample("MeshLOD", ms, captureEpoch);
 
-				{
-					std::lock_guard<std::mutex> lk(m_completedJobsMutex);
-					m_completedMeshJobs.push_back({chunk, result});
-				}
-				m_pendingMeshJobsCount.fetch_sub(1);
-			});
+					try
+					{
+						std::lock_guard<std::mutex> lk(m_completedJobsMutex);
+						m_completedMeshJobs.push_back({chunk, result});
+					}
+					catch (...)
+					{
+						if (result && result->homePool)
+							result->homePool->release(result);
+						chunk->setInTransit(false);
+					}
+				});
+			}
+			catch (...)
+			{
+				// Submission rollback (issue #486): restore lease and counter so
+				// a stopped/throwing pool never strands the chunk.
+				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
+				chunk->setInTransit(false);
+				break;
+			}
 		}
 		else
 		{
@@ -631,7 +770,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 				chunk->setInTransit(false);
 				continue;
 			}
-			m_pendingMeshJobsCount.fetch_add(1);
+			m_pendingMeshJobsCount.fetch_add(1, std::memory_order_relaxed);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
 			const auto queuedAt = std::chrono::steady_clock::now();
@@ -647,56 +786,89 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			uint16_t sectionMask = chunk->takeDirtySections();
 			if (sectionMask == 0 || chunk->isLODMesh() || chunk->hasUnuploadedFullMesh())
 				sectionMask = kAllSectionMask;
-			m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, sectionMask, halo, this, queuedAt, captureEpoch]() {
-				const auto t0 = std::chrono::steady_clock::now();
-				GetProfiler().addWorkerSample("MeshQueue",
-					std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
-				MeshBuildResult *result = nullptr;
-				try
+			try
+			{
+				if (m_failNextSubmitForTest)
 				{
-					result = chunk->getMeshResultPool()->acquire();
+					m_failNextSubmitForTest = false;
+					throw std::runtime_error("injected mesh submit failure");
 				}
-				catch (const std::bad_alloc &)
-				{
-					result = nullptr; // retry next dispatch; keep the chunk unstuck
-				}
-				if (!result)
-				{
-					// The mask was consumed at dispatch: re-arm it so the
-					// sections are rebuilt on the retry (issue #107).
-					chunk->markSectionsDirty(sectionMask);
-				}
-				if (result)
-				{
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, sectionMask, halo, this, queuedAt, captureEpoch]() noexcept {
+					struct PendingGuard
+					{
+						std::atomic<size_t> &counter;
+						~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
+					} pendingGuard{m_pendingMeshJobsCount};
+
+					struct HaloGuard
+					{
+						Chunk *c;
+						ChunkLightHalo *h;
+						LightHaloPool &pool;
+						~HaloGuard()
+						{
+							c->setLightHalo(nullptr);
+							if (h)
+								pool.release(h);
+						}
+					} haloGuard{chunk, halo, m_lightHaloPool};
+
+					MeshBuildResult *result = nullptr;
 					try
 					{
-						chunk->buildMesh(*result, meshGeneration, meshRevision, sectionMask);
-						chunk->getMeshResultPool()->finishBuild(result);
+						const auto t0 = std::chrono::steady_clock::now();
+						GetProfiler().addWorkerSample("MeshQueue",
+							std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
+						result = chunk->getMeshResultPool()->acquire();
+						if (!result)
+						{
+							// The mask was consumed at dispatch: re-arm it so the
+							// sections are rebuilt on the retry (issue #107).
+							chunk->markSectionsDirty(sectionMask);
+						}
+						else
+						{
+							chunk->buildMesh(*result, meshGeneration, meshRevision, sectionMask);
+							chunk->getMeshResultPool()->finishBuild(result);
+						}
+						const float ms = std::chrono::duration<float, std::milli>(
+											 std::chrono::steady_clock::now() - t0)
+											 .count();
+						GetProfiler().addWorkerSample("MeshBuild", ms, captureEpoch);
 					}
-					catch (const std::bad_alloc &)
+					catch (...)
 					{
-						result->homePool->release(result);
+						if (result && result->homePool)
+							result->homePool->release(result);
 						chunk->markSectionsDirty(sectionMask);
 						result = nullptr;
 					}
-				}
-				// Detach the halo borrow while the chunk is still in transit
-				// (no main-thread hand can touch it) so the pooled block
-				// serves the next job (issue #141 review fix).
-				chunk->setLightHalo(nullptr);
-				if (halo)
-					m_lightHaloPool.release(halo);
-				const float ms = std::chrono::duration<float, std::milli>(
-									 std::chrono::steady_clock::now() - t0)
-									 .count();
-				GetProfiler().addWorkerSample("MeshBuild", ms, captureEpoch);
 
-				{
-					std::lock_guard<std::mutex> lk(m_completedJobsMutex);
-					m_completedMeshJobs.push_back({chunk, result});
-				}
-				m_pendingMeshJobsCount.fetch_sub(1);
-			});
+					try
+					{
+						std::lock_guard<std::mutex> lk(m_completedJobsMutex);
+						m_completedMeshJobs.push_back({chunk, result});
+					}
+					catch (...)
+					{
+						if (result && result->homePool)
+							result->homePool->release(result);
+						chunk->markSectionsDirty(sectionMask);
+						chunk->setInTransit(false);
+					}
+				});
+			}
+			catch (...)
+			{
+				// Submission rollback (issue #486): restore lease, dirty mask,
+				// borrowed halo, and pending counter.
+				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
+				chunk->markSectionsDirty(sectionMask);
+				chunk->setLightHalo(nullptr);
+				m_lightHaloPool.release(halo);
+				chunk->setInTransit(false);
+				break;
+			}
 		}
 	}
 }
@@ -771,61 +943,88 @@ void RenderWorldBridge::updateEntityLightCaches(const Camera &camera, const Rend
 		// mesh job, edit or unload can touch this chunk until the light
 		// result is published (or discarded) on the main thread.
 		chunk->setInTransit(true);
-		m_pendingLightJobsCount.fetch_add(1);
+		m_pendingLightJobsCount.fetch_add(1, std::memory_order_relaxed);
 		m_lightJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 		const auto captureEpoch = GetProfiler().captureEpoch();
 		const auto queuedAt = std::chrono::steady_clock::now();
 		const sim::ChunkIdentity identity = chunk->chunkIdentity();
-		m_threadPool->submit(prio, [chunk, identity, halo, this, queuedAt, captureEpoch]() {
-			const auto t0 = std::chrono::steady_clock::now();
-			// Own queue bucket (issue #173 review): light-cache wait time is
-			// observable separately from real mesh jobs, so pool starvation
-			// of one pipeline cannot hide inside the other's numbers.
-			GetProfiler().addWorkerSample("LightCacheQueue",
-				std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
-			// Worker stays read-only on published chunk state (issue #172):
-			// the only products are the pooled storage block and telemetry.
-			ChunkLightPool *pool = chunk->getLightPool();
-			ChunkLightStorage *storage = nullptr;
-			if (pool)
+		try
+		{
+			if (m_failNextSubmitForTest)
 			{
-				try
-				{
-					storage = pool->acquire();
-				}
-				catch (const std::bad_alloc &)
-				{
-					storage = nullptr; // retry a later tick once published
-				}
+				m_failNextSubmitForTest = false;
+				throw std::runtime_error("injected light submit failure");
 			}
-			if (storage)
-			{
+			m_threadPool->submit(prio, [chunk, identity, halo, this, queuedAt, captureEpoch]() noexcept {
+				struct PendingGuard
+				{
+					std::atomic<size_t> &counter;
+					~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
+				} pendingGuard{m_pendingLightJobsCount};
+
+				struct HaloGuard
+				{
+					Chunk *c;
+					ChunkLightHalo *h;
+					LightHaloPool &pool;
+					~HaloGuard()
+					{
+						c->setLightHalo(nullptr);
+						if (h)
+							pool.release(h);
+					}
+				} haloGuard{chunk, halo, m_lightHaloPool};
+
+				ChunkLightPool *pool = chunk->getLightPool();
+				ChunkLightStorage *storage = nullptr;
 				try
 				{
-					chunk->buildLightCache(*storage);
+					const auto t0 = std::chrono::steady_clock::now();
+					// Own queue bucket (issue #173 review): light-cache wait time is
+					// observable separately from real mesh jobs, so pool starvation
+					// of one pipeline cannot hide inside the other's numbers.
+					GetProfiler().addWorkerSample("LightCacheQueue",
+						std::chrono::duration<float, std::milli>(t0 - queuedAt).count(), captureEpoch);
+					// Worker stays read-only on published chunk state (issue #172):
+					// the only products are the pooled storage block and telemetry.
+					if (pool)
+						storage = pool->acquire();
+					if (storage)
+						chunk->buildLightCache(*storage);
+					const float ms = std::chrono::duration<float, std::milli>(
+										 std::chrono::steady_clock::now() - t0)
+										 .count();
+					GetProfiler().addWorkerSample("LightCache", ms, captureEpoch);
 				}
-				catch (const std::bad_alloc &)
+				catch (...)
 				{
-					pool->release(storage);
+					if (storage && pool)
+						pool->release(storage);
 					storage = nullptr;
 				}
-			}
-			// Detach the halo borrow while the chunk is still in transit
-			// (no main-thread hand can touch it), same contract as mesh jobs.
-			chunk->setLightHalo(nullptr);
-			if (halo)
-				m_lightHaloPool.release(halo);
-			const float ms = std::chrono::duration<float, std::milli>(
-								 std::chrono::steady_clock::now() - t0)
-								 .count();
-			GetProfiler().addWorkerSample("LightCache", ms, captureEpoch);
 
-			{
-				std::lock_guard<std::mutex> lk(m_completedJobsMutex);
-				m_completedLightJobs.push_back({chunk, storage, pool, identity});
-			}
-			m_pendingLightJobsCount.fetch_sub(1);
-		});
+				try
+				{
+					std::lock_guard<std::mutex> lk(m_completedJobsMutex);
+					m_completedLightJobs.push_back({chunk, storage, pool, identity});
+				}
+				catch (...)
+				{
+					if (storage && pool)
+						pool->release(storage);
+					chunk->setInTransit(false);
+				}
+			});
+		}
+		catch (...)
+		{
+			// Submission rollback (issue #486): restore lease, halo, and counter.
+			m_pendingLightJobsCount.fetch_sub(1, std::memory_order_release);
+			chunk->setLightHalo(nullptr);
+			m_lightHaloPool.release(halo);
+			chunk->setInTransit(false);
+			break;
+		}
 	}
 }
 
