@@ -1458,6 +1458,62 @@ static int benchmark_maps()
 	return testmain::exitCode();
 }
 
+static void test_worldgen_api_boundaries_483()
+{
+	// Finding 1: worldToVoxelColumn maps +inf -> INT_MAX, -inf/NaN -> INT_MIN,
+	// and a 16x1 grid with step=1e38f must not index out of bounds.
+	const float pinf = std::numeric_limits<float>::infinity();
+	const float ninf = -std::numeric_limits<float>::infinity();
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float fmax = std::numeric_limits<float>::max();
+	CHECK(worldToVoxelColumn(pinf) == std::numeric_limits<int>::max(),
+		  "worldToVoxelColumn(+inf) == INT_MAX");
+	CHECK(worldToVoxelColumn(ninf) == std::numeric_limits<int>::min(),
+		  "worldToVoxelColumn(-inf) == INT_MIN");
+	CHECK(worldToVoxelColumn(nan) == std::numeric_limits<int>::min(),
+		  "worldToVoxelColumn(NaN) == INT_MIN");
+	CHECK(worldToVoxelColumn(fmax) == std::numeric_limits<int>::max(),
+		  "worldToVoxelColumn(FLT_MAX) == INT_MAX");
+	CHECK(worldToVoxelColumn(-fmax) == std::numeric_limits<int>::min(),
+		  "worldToVoxelColumn(-FLT_MAX) == INT_MIN");
+
+	TerrainGenerator gen(42);
+	std::vector<BiomeType> out;
+	CHECK(gen.getBiomeRegion(0.0f, 0.0f, 1e38f, 16, 1, out) && out.size() == 16,
+		  "16x1 grid with step=1e38f succeeds without OOB dense reads");
+	CHECK(gen.getBiomeRegion(fmax, -fmax, 1e38f, 8, 8, out) && out.size() == 64,
+		  "FLT_MAX center with huge step succeeds safely");
+
+	// Finding 2: mismatched BiomeRegionScratch (simulating a mid-resize
+	// exception after temperature grew) must still grow all other 9 fields.
+	TerrainGenerator::BiomeRegionScratch scratch;
+	scratch.temperature.resize(4096);
+	scratch.humidity.clear();
+	scratch.weirdness.clear();
+	scratch.river.clear();
+	scratch.continental.clear();
+	scratch.erosion.clear();
+	scratch.peaksValleys.clear();
+	scratch.ridge.clear();
+	scratch.height.clear();
+	scratch.erosionTemp.clear();
+	const BiomeRegionGrid grid = makeBiomeRegionGrid(0.f, 0.f, 1.f, 16, 16);
+	CHECK(gen.getBiomeRegion(grid, out, &scratch) && out.size() == 256,
+		  "getBiomeRegion recovers from partially-resized scratch buffers");
+	CHECK(scratch.humidity.size() >= 256 && scratch.erosionTemp.size() >= 256,
+		  "all scratch vectors resized independently after partial mismatch");
+
+	// Finding 3: extreme INT_MIN/INT_MAX coordinates do not overflow signed math.
+	const int imin = std::numeric_limits<int>::min();
+	const int imax = std::numeric_limits<int>::max();
+	const auto sMin = gen.getTerrainSample(imin, imin);
+	const auto sMax = gen.getTerrainSample(imax, imax);
+	CHECK(static_cast<int>(sMin.biome) >= 0 && static_cast<int>(sMin.biome) < BIOME_COUNT,
+		  "getTerrainSample(INT_MIN, INT_MIN) returns valid biome");
+	CHECK(static_cast<int>(sMax.biome) >= 0 && static_cast<int>(sMax.biome) < BIOME_COUNT,
+		  "getTerrainSample(INT_MAX, INT_MAX) returns valid biome");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && std::strcmp(argv[1], "--map-perf") == 0)
@@ -1488,6 +1544,7 @@ int main(int argc, char **argv)
 	test_slow_job_exceeding_refresh_interval();
 	test_ready_result_with_interval_elapsed();
 	test_semantic_supersession_still_cancels_slow_job();
+	test_worldgen_api_boundaries_483();
 
 	if (testmain::fails == 0)
 	{

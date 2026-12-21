@@ -96,8 +96,13 @@ class Drainage
     h ^= h >> 15;
     h *= 0x846ca68bu;
     h ^= h >> 16;
-    const int x = int(int64_t(cx) * drainageStep + junctionInset + int(h % 81));
-    const int z = int(int64_t(cz) * drainageStep + junctionInset + int((h >> 8) % 81));
+    constexpr int64_t kDrainageCoordLimit = std::numeric_limits<int>::max() - 1024;
+    const int x = static_cast<int>(std::clamp<int64_t>(
+        int64_t(cx) * drainageStep + junctionInset + int64_t(h % 81),
+        -kDrainageCoordLimit, kDrainageCoordLimit));
+    const int z = static_cast<int>(std::clamp<int64_t>(
+        int64_t(cz) * drainageStep + junctionInset + int64_t((h >> 8) % 81),
+        -kDrainageCoordLimit, kDrainageCoordLimit));
     const auto terrain = relief(x, z);
     const int elevation = int(std::round(terrain.height));
     const int runoff = std::clamp(int(3.f + 4.f * terrain.humidity), 1, 5);
@@ -122,7 +127,11 @@ class Drainage
       for (int i = 0; i < 8; ++i)
       {
         const auto [dx, dz] = offsets[i];
-        const int rank = ranks[i] = sample(cx + dx, cz + dz).node.rank;
+        const int nx = static_cast<int>(std::clamp<int64_t>(
+            int64_t(cx) + dx, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+        const int nz = static_cast<int>(std::clamp<int64_t>(
+            int64_t(cz) + dz, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+        const int rank = ranks[i] = sample(nx, nz).node.rank;
         if (rank >= n.rank) continue;
         // Opposite diagonals must never cross inside a square.
         if (dx && dz && rank >= std::min(ranks[dx < 0], ranks[2 + (dz < 0)])) continue;
@@ -135,7 +144,11 @@ class Drainage
     {
       const auto score = [&](int i) {
         const auto [dx, dz] = offsets[i];
-        const auto &d = sample(cx + dx, cz + dz).node;
+        const int nx = static_cast<int>(std::clamp<int64_t>(
+            int64_t(cx) + dx, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+        const int nz = static_cast<int>(std::clamp<int64_t>(
+            int64_t(cz) + dz, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+        const auto &d = sample(nx, nz).node;
         return passageCost(n.level, d.level, height(n.x + (d.x - n.x) / 2, n.z + (d.z - n.z) / 2));
       };
       int chosen = low;
