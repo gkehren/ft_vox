@@ -53,6 +53,8 @@ VoxelWorld::~VoxelWorld()
 	m_chunks.clear();
 	m_activeChunks.clear();
 	m_pendingEdits.clear();
+	m_pendingEditLookup.clear();
+	m_pendingEditsByChunk.clear();
 	m_events.clear();
 	// Records return their backing to the pools on destruction; the pools
 	// are declared before m_recordStorage so they outlive every record.
@@ -975,9 +977,15 @@ uint64_t VoxelWorld::captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CH
 		std::ranges::transform(storage->voxels, out.begin(), [](const Voxel &voxel) { return voxel.type; });
 	else
 		std::ranges::fill(out, static_cast<uint8_t>(AIR));
-	for (const auto &edit : m_pendingEdits)
-		if (edit.chunk == chunk && !edit.borderNeighbor && edit.generation == chunk->generation())
-			out[WorldChunk::index(edit.x, edit.y, edit.z)] = static_cast<uint8_t>(edit.type);
+	if (const auto byChunk = m_pendingEditsByChunk.find(chunk); byChunk != m_pendingEditsByChunk.end())
+	{
+		for (size_t idx : byChunk->second)
+		{
+			const auto &edit = m_pendingEdits[idx];
+			if (!edit.borderNeighbor && edit.generation == chunk->generation())
+				out[WorldChunk::index(edit.x, edit.y, edit.z)] = static_cast<uint8_t>(edit.type);
+		}
+	}
 	version = *current;
 	return nextEditId();
 }
@@ -998,12 +1006,9 @@ TextureType VoxelWorld::effectiveVoxelType(const WorldChunk *chunk, int x, int y
 															 static_cast<uint32_t>(y),
 															 static_cast<uint32_t>(z))
 												 .type);
-	for (const PendingVoxelEdit &edit : m_pendingEdits)
-	{
-		if (edit.chunk == chunk && edit.generation == chunk->generation() && !edit.borderNeighbor &&
-			edit.x == x && edit.y == y && edit.z == z)
-			effective = edit.type; // last pending write wins
-	}
+	TextureType pendingType = AIR;
+	if (findPendingCanonicalEdit(chunk, x, y, z, pendingType))
+		effective = pendingType;
 	return effective;
 }
 
@@ -1097,28 +1102,54 @@ void VoxelWorld::queuePendingEdit(WorldChunk *chunk, const glm::ivec3 &chunkPos,
 								  TextureType type, bool borderNeighbor, uint64_t editId)
 {
 	const uint64_t generation = chunk->generation();
+	const PendingEditKey key{chunk, x, y, z, borderNeighbor};
 	// Coalesce: the last logical write per (chunk, coordinate, kind) wins,
 	// so place->delete->place during one transit collapses into one entry.
-	for (PendingVoxelEdit &existing : m_pendingEdits)
+	if (const auto it = m_pendingEditLookup.find(key); it != m_pendingEditLookup.end())
 	{
-		if (existing.chunk == chunk && existing.borderNeighbor == borderNeighbor &&
-			existing.x == x && existing.y == y && existing.z == z)
-		{
-			existing.type = type;
-			existing.generation = generation;
-			existing.editId = editId;
-			return;
-		}
+		PendingVoxelEdit &existing = m_pendingEdits[it->second];
+		existing.type = type;
+		existing.generation = generation;
+		existing.editId = editId;
+		return;
 	}
+	const size_t idx = m_pendingEdits.size();
 	m_pendingEdits.push_back({chunk, generation, chunkPos, x, y, z, type, borderNeighbor, editId});
+	m_pendingEditLookup.emplace(key, idx);
+	m_pendingEditsByChunk[chunk].push_back(idx);
+}
+
+bool VoxelWorld::findPendingCanonicalEdit(const WorldChunk *chunk, int x, int y, int z,
+										  TextureType &outType) const
+{
+	if (m_pendingEditLookup.empty() || !chunk)
+		return false;
+	const auto it = m_pendingEditLookup.find(PendingEditKey{chunk, x, y, z, false});
+	if (it == m_pendingEditLookup.end())
+		return false;
+	const PendingVoxelEdit &edit = m_pendingEdits[it->second];
+	if (edit.generation != chunk->generation())
+		return false;
+	outType = edit.type;
+	return true;
+}
+
+void VoxelWorld::rebuildPendingEditIndex()
+{
+	m_pendingEditLookup.clear();
+	m_pendingEditsByChunk.clear();
+	m_pendingEditLookup.reserve(m_pendingEdits.size());
+	for (size_t i = 0; i < m_pendingEdits.size(); ++i)
+	{
+		const PendingVoxelEdit &edit = m_pendingEdits[i];
+		m_pendingEditLookup[PendingEditKey{edit.chunk, edit.x, edit.y, edit.z, edit.borderNeighbor}] = i;
+		m_pendingEditsByChunk[edit.chunk].push_back(i);
+	}
 }
 
 bool VoxelWorld::hasPendingEditsFor(const WorldChunk *chunk) const
 {
-	for (const PendingVoxelEdit &edit : m_pendingEdits)
-		if (edit.chunk == chunk)
-			return true;
-	return false;
+	return m_pendingEditsByChunk.find(chunk) != m_pendingEditsByChunk.end();
 }
 
 bool VoxelWorld::hasPendingLogicalEdits() const
@@ -1128,10 +1159,13 @@ bool VoxelWorld::hasPendingLogicalEdits() const
 
 void VoxelWorld::erasePendingEditsFor(const WorldChunk *chunk)
 {
+	if (m_pendingEditsByChunk.find(chunk) == m_pendingEditsByChunk.end())
+		return;
 	m_pendingEdits.erase(
 		std::remove_if(m_pendingEdits.begin(), m_pendingEdits.end(),
 					   [chunk](const PendingVoxelEdit &edit) { return edit.chunk == chunk; }),
 		m_pendingEdits.end());
+	rebuildPendingEditIndex();
 }
 
 void VoxelWorld::applyPendingEdits()
@@ -1184,6 +1218,7 @@ void VoxelWorld::applyPendingEdits()
 			}
 		}
 		m_pendingEdits.swap(remaining);
+		rebuildPendingEditIndex();
 		for (const PendingVoxelEdit &edit : appliedTargets)
 			enqueueOrApplyMirrorEdits(edit.chunkPos, edit.x, edit.y, edit.z, edit.type,
 									 /*forceDefer=*/false, edit.editId, nullptr);
@@ -1537,17 +1572,6 @@ bool VoxelWorld::forceCloseWorldForShutdown(const worldsave::CheckpointPayloads 
 	if (!m_persistence)
 		return true;
 
-	// Only the dedicated host can capture the complete online/offline roster.
-	// Wait for terrain readers before releasing persistence. The already
-	// published manifest remains the recovery point, including on save failure.
-	if (m_dedicatedPersistence)
-	{
-		while (m_pendingGenJobsCount.load() > 0)
-			std::this_thread::yield();
-		releasePersistence();
-		return true;
-	}
-
 	resolvePendingEditsForPersistenceShutdown();
 
 	const bool drained = drainAsyncJobsForPersistence();
@@ -1564,6 +1588,17 @@ bool VoxelWorld::forceCloseWorldForShutdown(const worldsave::CheckpointPayloads 
 	const bool flushed = m_persistence->flush();
 	if (!flushed)
 		std::cerr << "[world] final shutdown: chunk flush failed" << std::endl;
+
+	// Only the dedicated host can capture the complete online/offline roster.
+	// When no explicit roster payload is supplied, skip the implicit checkpoint
+	// commit so the previously committed roster checkpoint remains the recovery
+	// point, while still reporting any drain/flush failure (issue #477).
+	if (m_dedicatedPersistence && (!gameplay || gameplay->roster.empty()))
+	{
+		releasePersistence();
+		return drained && flushed;
+	}
+
 	// Stabilization PR5b (review correction): the checkpoint precondition is
 	// a COMPLETE durability barrier — commit ONLY when the async drain AND
 	// the chunk flush both succeeded, so a manifest can never reference an
@@ -1592,11 +1627,11 @@ bool VoxelWorld::forceCloseWorldForShutdown(const worldsave::CheckpointPayloads 
 	return drained && flushed && checkpointed;
 }
 
-bool VoxelWorld::closeWorld()
+bool VoxelWorld::closeWorld(const worldsave::CheckpointPayloads *gameplay)
 {
 	if (!m_persistence)
 		return true;
-	if (m_dedicatedPersistence)
+	if (m_dedicatedPersistence && (!gameplay || gameplay->roster.empty()))
 		return false; // the owner must use its explicit roster checkpoint
 
 	// Quiesce BEFORE the final capture (issue #180 review): the capture must
@@ -1624,11 +1659,14 @@ bool VoxelWorld::closeWorld()
 		return false;
 	}
 
-	// Stabilization PR5b: carry-forward checkpoint commit so chunk edits
-	// accepted after the last gameplay save are durable at close. A commit
+	// Commit the caller's live gameplay payload when supplied, or carry
+	// forward the previous recovery source for world-only closes. A commit
 	// failure keeps the persistence OPEN and retryable (same invariant);
 	// the previous committed checkpoint stays the recovery point.
-	if (!m_persistence->commitCarryForwardCheckpoint(nextEditId()))
+	const bool checkpointed =
+		gameplay ? m_persistence->commitCheckpoint(*gameplay)
+				 : m_persistence->commitCarryForwardCheckpoint(nextEditId());
+	if (!checkpointed)
 	{
 		std::cerr << "[world] close deferred: checkpoint commit failed" << std::endl;
 		return false;
@@ -1697,10 +1735,15 @@ void VoxelWorld::bakeDeferredEditsForUnload(WorldChunk *chunk)
 	// again.
 	if (!m_persistence || !m_persistence->enabled() || !chunk)
 		return;
+	const auto byChunk = m_pendingEditsByChunk.find(chunk);
+	if (byChunk == m_pendingEditsByChunk.end())
+		return;
 	std::vector<worldsave::ChunkEdit> values;
-	for (const PendingVoxelEdit &edit : m_pendingEdits)
+	values.reserve(byChunk->second.size());
+	for (size_t idx : byChunk->second)
 	{
-		if (edit.chunk != chunk || edit.borderNeighbor)
+		const PendingVoxelEdit &edit = m_pendingEdits[idx];
+		if (edit.borderNeighbor)
 			continue;
 		// Same staleness rule as applyPendingEdits: a recycled incarnation
 		// never receives (or persists) a queued edit.
@@ -1754,35 +1797,38 @@ void VoxelWorld::captureAllChunkEdits()
 	// their own unload or a later flush. Unloaded records were captured at
 	// unload.
 	std::vector<WorldChunk *> capture;
-	std::vector<WorldChunk *> deferred;
+	std::unordered_map<WorldChunk *, std::vector<worldsave::ChunkEdit>> deferredByChunk;
 	{
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
 		capture.reserve(m_chunks.size());
 		for (auto &[pos, chunk] : m_chunks)
 			if (chunk && !chunk->isInTransit() && chunk->hasPersistentEdits())
 				capture.push_back(chunk);
-		// Stabilization PR2: accepted edits still queued against in-transit /
-		// UNLOADED records are authoritative gameplay state (a break already
-		// spawned its drop at acceptance). A flush that skipped them would
-		// persist the PRE-edit chunk alongside the post-edit gameplay state —
-		// a crash before the next flush resurrected the block while its drop
-		// survived (duplication on re-break). Collect the distinct records
-		// holding canonical pending entries so they are baked below.
+		// Stabilization PR2 + issue #477: group canonical pending edits in one
+		// O(P) pass instead of O(D x P) rescans.
 		for (const PendingVoxelEdit &edit : m_pendingEdits)
-			if (edit.chunk && !edit.borderNeighbor &&
-				std::find(deferred.begin(), deferred.end(), edit.chunk) == deferred.end())
-				deferred.push_back(edit.chunk);
+		{
+			if (!edit.chunk || edit.borderNeighbor)
+				continue;
+			if (edit.chunk->generation() != edit.generation)
+				continue;
+			if (static_cast<uint32_t>(edit.x) >= static_cast<uint32_t>(CHUNK_SIZE) ||
+				static_cast<uint32_t>(edit.y) >= static_cast<uint32_t>(CHUNK_HEIGHT) ||
+				static_cast<uint32_t>(edit.z) >= static_cast<uint32_t>(CHUNK_SIZE))
+				continue;
+			const uint32_t localIndex =
+				static_cast<uint32_t>(edit.y) * (CHUNK_SIZE * CHUNK_SIZE) +
+				static_cast<uint32_t>(edit.z) * CHUNK_SIZE + static_cast<uint32_t>(edit.x);
+			deferredByChunk[edit.chunk].push_back({localIndex, static_cast<uint8_t>(edit.type)});
+		}
 	}
 	for (WorldChunk *chunk : capture)
 		captureChunkEditsForUnload(chunk);
-	// Bake the canonical pending entries into the desired/durable state
-	// WITHOUT touching the backing or the queue: the issue #114 publication
-	// ordering stays with the bridge/pump, and each edit still lands exactly
-	// once when its record becomes editable (the later edit-map capture
-	// delta-merges the same values — idempotent). Mirror entries carry no
-	// independent durable content (rebuilt from neighbors on reload), the
-	// exact bakeDeferredEditsForUnload contract. Main thread: the pending
-	// queue is stable without the world lock here.
-	for (WorldChunk *chunk : deferred)
-		bakeDeferredEditsForUnload(chunk);
+	for (auto &[chunk, values] : deferredByChunk)
+	{
+		if (values.empty())
+			continue;
+		const glm::ivec3 cc = chunk->coord();
+		m_persistence->captureChunkEdits(cc.x, cc.z, std::move(values));
+	}
 }

@@ -411,7 +411,8 @@ public:
 
 	/// Flush, then shut the service down. Idempotent; afterwards
 	/// captureChunkEdits() is a no-op that reports through the error log.
-	void shutdown();
+	/// Returns true when flush succeeded (or no service was running).
+	bool shutdown();
 
 	// --- Gameplay checkpoints (stabilization PR5b, Phase 3) ----------------
 	// The transactional multi-file commit layer (ADR:
@@ -513,10 +514,8 @@ private:
 		bool pending{false}; // a request for the current desired is queued/in flight
 		bool failed{false};  // the last attempt for the current desired failed
 
-		/// True when the durable copy does not yet reflect desired (pending
-		/// work, failed attempt, or revisions ahead with differing content).
-		/// Content-equal-but-revision-behind is NOT dirty: the file on disk
-		/// already carries exactly these overrides.
+		/// True when the durable copy is not yet confirmed at desiredRevision
+		/// (pending work, failed attempt, or desiredRevision > durableRevision).
 		bool dirty() const;
 	};
 

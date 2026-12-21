@@ -1757,6 +1757,17 @@ set_tests_properties(ServerRoles ServerAdministration PROPERTIES TIMEOUT 120 LAB
 # heavier gate in CI or explicitly with -DFT_VOX_CPU_ONLY_BUILD_CHECK=ON
 # (or run `ctest -L cpu-only` once enabled).
 option(FT_VOX_CPU_ONLY_BUILD_CHECK "Register the clean CPU-only configure/build gate as a CTest (heavier; recommended for CI)" OFF)
+# ---------------------------------------------------------------------------
+# Persistence durability regressions (issue #477): A->B->A blocked commit,
+# reload/reinitialize live gameplay commit, dedicated force-close, indexed
+# pending edits. CPU-only (links ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_persistence_durability
+    test_persistence_durability.cpp
+)
+target_link_libraries(test_persistence_durability PRIVATE ft_vox_core)
+add_test(NAME PersistenceDurability COMMAND test_persistence_durability)
+
 if(FT_VOX_CPU_ONLY_BUILD_CHECK)
     add_test(NAME CpuOnlyBuild
         COMMAND ${CMAKE_COMMAND}
@@ -1788,7 +1799,7 @@ foreach(_cpu_test IN ITEMS
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_server_host test_wire_protocol test_udp_transport
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components bench_gameplay_items)
     if(NOT TARGET ${_cpu_test})

@@ -198,7 +198,16 @@ Engine::~Engine()
 	// device creation; a constructor that threw earlier must not crash the
 	// destructor here.
 	if (sim && sim->isWorldOpen())
-		sim->savePlayerState(camera.getYaw(), camera.getPitch());
+	{
+		if (!sim->savePlayerState(camera.getYaw(), camera.getPitch()))
+		{
+			std::cerr << "[world] shutdown fallback: savePlayerState failed";
+			if (const WorldPersistence *p = sim->world() ? sim->world()->worldPersistence() : nullptr)
+				if (const std::string err = p->status().lastError; !err.empty())
+					std::cerr << ": " << err;
+			std::cerr << std::endl;
+		}
+	}
 
 	// Reset order matters (issue #109): chunk/world teardown returns arena
 	// ranges, which can retire whole arena pages into the retire queue.
