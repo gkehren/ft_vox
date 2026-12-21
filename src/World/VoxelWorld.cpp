@@ -886,6 +886,14 @@ WorldEditResult VoxelWorld::placeVoxel(const glm::vec3 &worldPos, TextureType ty
 {
 	if (m_replica)
 		return {};
+	// Issue #476: validate finiteness and envelope BEFORE any floor->int
+	// conversion. NaN/inf/out-of-envelope input would make the casts below UB.
+	if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.y) || !std::isfinite(worldPos.z))
+		return {};
+	if (worldPos.x < kWorldEnvelopeMinXZFloat || worldPos.x >= kWorldEnvelopeMaxXZFloat ||
+		worldPos.z < kWorldEnvelopeMinXZFloat || worldPos.z >= kWorldEnvelopeMaxXZFloat ||
+		worldPos.y < 0.0f || worldPos.y >= static_cast<float>(WORLD_HEIGHT))
+		return {};
 	const int chunkX = static_cast<int>(std::floor(worldPos.x / CHUNK_SIZE));
 	const int chunkZ = static_cast<int>(std::floor(worldPos.z / CHUNK_SIZE));
 	const glm::ivec3 chunkPos(chunkX, 0, chunkZ);
@@ -1217,6 +1225,17 @@ void VoxelWorld::ensureShellPopulatedLocked(WorldChunk *chunk)
 
 bool VoxelWorld::isVoxelActive(const glm::vec3 &worldPos) const
 {
+	// Issue #476 (review finding 4): the Y-only range check below is not
+	// sufficient. NaN Y passes both comparisons (NaN < 0 and NaN >= H are
+	// false), and non-finite / out-of-envelope X/Z would make the
+	// floor->int conversions further down UB (worldToChunkCoord itself is
+	// guarded, but the local-coordinate casts are not). Validate everything
+	// up front.
+	if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.y) || !std::isfinite(worldPos.z))
+		return false;
+	if (worldPos.x < kWorldEnvelopeMinXZFloat || worldPos.x >= kWorldEnvelopeMaxXZFloat ||
+		worldPos.z < kWorldEnvelopeMinXZFloat || worldPos.z >= kWorldEnvelopeMaxXZFloat)
+		return false;
 	if (worldPos.y < 0.f || worldPos.y >= static_cast<float>(CHUNK_HEIGHT))
 		return false;
 
@@ -1332,13 +1351,28 @@ std::vector<glm::ivec3> VoxelWorld::generateInitialAreaVoxels(const glm::vec3 &c
 	if (!m_terrainGenerator)
 		return created;
 
+	// Issue #476 (review finding 9): clamp radiusChunks before any
+	// arithmetic. 2 * radiusChunks + 1 overflows int (UB) for huge input,
+	// and the (2r+1)^2 loops would run billions of iterations. Normal
+	// callers pass kBootstrapRadiusChunks (2); 1024 is a generous cap.
+	constexpr int kMaxBootstrapRadiusChunks = 1024;
+	radiusChunks = std::clamp(radiusChunks, 0, kMaxBootstrapRadiusChunks);
+
+	// Issue #476: a non-finite or out-of-envelope center would make
+	// worldToChunkCoord's floor->int conversion UB. Clamp to a safe origin.
+	glm::vec3 safeCenter = center;
+	if (!std::isfinite(safeCenter.x) || !std::isfinite(safeCenter.z))
+		safeCenter = glm::vec3(0.0f);
+	safeCenter.x = std::clamp(safeCenter.x, kWorldEnvelopeMinXZFloat, kWorldEnvelopeMaxXZFloat - 1.0f);
+	safeCenter.z = std::clamp(safeCenter.z, kWorldEnvelopeMinXZFloat, kWorldEnvelopeMaxXZFloat - 1.0f);
+
 	// Square footprint (2r+1)^2 plus a little margin for safety. Bootstrap is
 	// a one-shot synchronous setup: grow in a single call (maxGrowPerCall = 0).
 	const size_t bootstrapNeed =
 		static_cast<size_t>(2 * radiusChunks + 1) * static_cast<size_t>(2 * radiusChunks + 1) + 16;
 	ensureRecordCapacity(bootstrapNeed, 0);
 
-	const glm::ivec3 camChunk = worldToChunkCoord(center);
+	const glm::ivec3 camChunk = worldToChunkCoord(safeCenter);
 
 	for (int z = -radiusChunks; z <= radiusChunks; ++z)
 	{
