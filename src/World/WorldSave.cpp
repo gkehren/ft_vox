@@ -21,6 +21,8 @@ namespace worldsave
 	static_assert(kInventoryStateBytes == 153, "inventory.state is exactly 153 bytes");
 	static_assert(kItemsStateHeaderBytes == 20, "items.state header is exactly 20 bytes");
 	static_assert(kItemEntityRecordBytes == 68, "items.state record is exactly 68 bytes");
+	static_assert(kMaxItemEntities == items::ItemEntitySettings::capacity,
+	              "items.state entity cap must match items::ItemEntitySettings::capacity");
 	namespace
 	{
 		bool parseI32Strict(std::string_view text, int32_t &out)
