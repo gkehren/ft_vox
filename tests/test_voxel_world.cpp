@@ -778,15 +778,22 @@ static void testSoloAsyncPublicationGate()
 	// Shell population on (0,0,0) must not sample the unpublished neighbor (1,0,0).
 	WorldChunk *center = world.getChunk({0, 0, 0});
 	CHECK(center != nullptr, "center (0,0,0) loaded");
+	center->releaseNeighborBorders();
 	world.ensureShellPopulated(center);
+	CHECK(center->sampleForMeshing(CHUNK_SIZE, 1, 0) == AIR,
+		  "border shell does not sample unpublished solo async neighbor");
 
-	// Now publish via pump(): (1,0,0) becomes readable.
+	// Now publish via pump(): (1,0,0) becomes readable and shell rebuild samples it.
 	world.pump();
 	{
 		WorldCollisionView view(world);
 		const auto cell = view.sample({16, 1, 0});
 		CHECK(cell.available, "solo async chunk becomes readable after pump()");
 	}
+	center->releaseNeighborBorders();
+	world.ensureShellPopulated(center);
+	CHECK(center->sampleForMeshing(CHUNK_SIZE, 1, 0) != AIR,
+		  "border shell samples solo async neighbor once published");
 
 	// Replica publication also sets the readability gate.
 	VoxelWorld replica;
