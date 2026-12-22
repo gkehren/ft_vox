@@ -177,9 +177,11 @@ independently of the renderer:
 
 ```
 src/World/WorldSave.cpp
+src/World/WorldCheckpoint.cpp
 src/World/WorldPersistence.cpp
 src/World/WorldChunk.cpp
 src/World/VoxelWorld.cpp
+src/World/VoxelWorldPlayerStreaming.cpp
 src/Chunk/TerrainGenerator.cpp
 src/Chunk/TerrainVegetation.cpp
 src/Chunk/VoxelPool.cpp           (authoritative backing pool)
@@ -187,6 +189,7 @@ src/Chunk/ChunkBorders.cpp        (authoritative backing pool)
 src/Entities/MobSystem.cpp
 src/Entities/MobModel.cpp
 src/Sim/GameSimulation.cpp        (authoritative simulation facade)
+src/Sim/Expedition.cpp            (High Trail expedition contracts; see docs/high-trail.md)
 src/Items/ItemRegistry.cpp        (item catalog + block mappings)
 src/Items/ItemStack.cpp           (pure stack math)
 src/Items/Inventory.cpp           (36-slot container)
@@ -224,7 +227,8 @@ enforces both):
   itself remains a render handle.)
 - **Render-derived — never (bridge-owned visual work):** `ChunkLightPool`,
   `ChunkLightHalo`, `ChunkPool`, `ChunkMeshResult`, `ChunkMeshScratch`. These
-  are **CPU-only** (std/glm/`utils.hpp` includes only) but owned by the
+  do not touch GPU/platform APIs (they include std/glm/`utils.hpp` plus core
+  contracts such as `Core/SimContracts.hpp` / `Chunk/LightSample.hpp`) but are owned by the
   render-side `RenderWorldBridge`: meshing, light caches and draw visibility
   are visual-only work a headless world never schedules. (`VoxelPool` is in
   the core because it is authoritative backing, not derived.)
@@ -354,12 +358,15 @@ fails on any forbidden edge:
 
 - **Forbidden directories:** `Renderer/`, `Vulkan/`, `Camera/`, `Engine/`,
   `ImGui/`, `ImGuiFileDialog/`, `Network/`.
-- **Chunk/ allowlist (fail-closed):** only the known CPU-only headers
+- **Chunk/ allowlist (fail-closed):** only the 12 known CPU-only headers
   `LightSample.hpp`, `ChunkBorders.hpp`, `VoxelPool.hpp`, `StreamHelpers.hpp`,
-  `BiomeRegionGrid.hpp`, `TerrainGenerator.hpp`, `TerrainProfiles.hpp` may be
+  `BiomeRegionGrid.hpp`, `TerrainGenerator.hpp`, `TerrainProfiles.hpp`,
+  `TerrainEcology.hpp`, `Drainage.hpp`, `DrainageSamples.hpp`, `Geology.hpp`,
+  and `Vegetation.hpp` may be
   reached. Every other Chunk/ header is a violation, in one of two categories:
   - **Render-coupled — never:** `Chunk.hpp` (pulls
-    Vulkan/VMA/Camera/Engine/Renderer transitively). `ChunkManager.hpp` /
+    Vulkan/VMA/Engine/Renderer headers transitively; decoupled from both
+    `Camera` and `SDL3`, enforced by `tests/check_core_includes.py`). `ChunkManager.hpp` /
     `ChunkCollisionView.hpp` / `ChunkMobWorld.hpp` are removed; the CPU mob
     seam is `World/WorldMobView.hpp`.
   - **Render-derived — never (bridge-owned visual work):** `ChunkLightPool.hpp`,
@@ -474,19 +481,21 @@ cannot desync); pool acquire/release only ever see unbound handles.
 ### The world event stream (CPU → render change channel)
 
 `VoxelWorld` emits main-thread `WorldEvent`s — `Loaded`, `Unloaded`,
-`GenQueued`, `Generated`, `EditApplied` — drained via `takeEvents()`. The
+`GenQueued`, `Generated`, `EditApplied`, `ReplicaChanged` — drained via `takeEvents()`. The
 bridge drains immediately after each world call and:
 
-- **Loaded** → acquire a render handle, bind it to the record, register it;
-- **Unloaded** → unbind, remove, park for frame-aware GPU retirement;
+- **Loaded** → acquire a render handle, bind it to the record, register it (coordinate-only handler);
+- **Unloaded** → unbind, remove, park for frame-aware GPU retirement (coordinate-only handler);
 - **Generated** → publish the render flags (`meshNeedsUpdate`, full dirty
   mask) + cross-chunk light-arrival invalidation;
 - **EditApplied** → section invalidation + GENERATED re-arm + light-aware
-  neighbor dirtying.
+  neighbor dirtying;
+- **ReplicaChanged** → invalidate projection state for replicated chunk updates.
 
 The stream is bounded (16384 events) so a headless consumer that never drains
-cannot grow it without limit; functional events are never dropped at frame
-cadence, and headless consumers may ignore it entirely. Because the world does
+cannot grow it without limit; at capacity, `emitEvent()` drops the oldest event
+and increments the drop counter (logged without automatic full projection
+resync). Headless consumers may ignore the stream entirely. Because the world does
 not re-emit `Loaded` for already-resident records, the bridge's constructor
 also projects the current residency (`attachToWorld`) — the seam the graphical
 host uses to attach to a running `GameSimulation`. `takeEvents()` also has a
@@ -501,7 +510,8 @@ drain points are ordering-critical and kept.
 holds: **(1)** world generation publication → **(2)** render mesh/light
 publication (the superseded-by-edit checks still see the pending queue) →
 **(3)** `applyPendingEdits()` → render edit invalidation. The persistence
-durability barrier quiesces render and world jobs together before the world
+durability barrier is provided by `drainAsyncJobsForPersistence()` /
+`closeWorld()`, which quiesce render and world jobs together before the world
 captures/flushes/shuts down; a failed flush or stranded edits keep persistence
 OPEN and retryable. Ownership of the close is split: the bridge destructor and
 `closeWorld()` only **quiesce derived work**; the **host** closes authoritative
