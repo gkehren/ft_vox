@@ -719,6 +719,7 @@ void ServerHost::suspendPlayerInput()
 	for (auto &[id, remote] : m_remotePlayers)
 		remote.inputs = {};
 	m_sim->advancePlayers(0, true);
+	invalidateSnapshotCache();
 }
 
 void ServerHost::advancePlayers()
@@ -958,6 +959,7 @@ bool ServerHost::stop(std::string &error)
 	// Dedicated teardown cannot publish an implicit solo checkpoint.
 	m_sim->shutdown();
 	m_remotePlayers.clear();
+	invalidateSnapshotCache();
 	m_savedPlayers.clear();
 	m_sim.reset();
 	m_workers.reset();
