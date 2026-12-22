@@ -239,7 +239,9 @@ void GameUiSample::setMultiplayerView(MultiplayerView view)
 	const bool editingEndpoint = !m_joinEndpoint.composition().empty() ||
 		(m_sdlEditor == &m_joinEndpoint &&
 			m_joinEndpoint.selectionStart() != m_joinEndpoint.selectionEnd());
-	if (m_joinEndpoint.value() == m_joinEndpointAuto && !editingEndpoint &&
+	if (m_joinEndpoint.value() != m_joinEndpointAuto)
+		m_joinEndpointExplicit = true;
+	if (!m_joinEndpointExplicit && m_joinEndpoint.value() == m_joinEndpointAuto && !editingEndpoint &&
 		m_joinEndpoint.value() != endpointAuto)
 	{
 		setText(m_joinEndpoint, endpointAuto);
@@ -249,6 +251,7 @@ void GameUiSample::setMultiplayerView(MultiplayerView view)
 	if (m_mpInitialized)
 		return;
 	m_mpInitialized = true;
+	m_joinEndpointExplicit = false;
 	setText(m_joinEndpoint, endpointAuto);
 	m_joinEndpointAuto = endpointAuto;
 	setText(m_hostPort, "7777");
@@ -841,8 +844,16 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 		// copy must not look like a silent no-op.
 		recordEndpointCopy(SDL_SetClipboardText(view.endpoint.c_str()));
 		return true;
-	case UseFavorite: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpList)); return true;
-	case UseRecent: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
+	case UseFavorite:
+		m_mpClipboard.reset();
+		setText(m_joinEndpoint, selected(m_mpList));
+		m_joinEndpointExplicit = true;
+		return true;
+	case UseRecent:
+		m_mpClipboard.reset();
+		setText(m_joinEndpoint, selected(m_mpSecondList));
+		m_joinEndpointExplicit = true;
+		return true;
 	case UseWorld: setText(m_hostWorld, selected(m_mpList)); return true;
 	case SelectProfile: chooseProfile(A::SelectProfile, std::string(selected(m_mpList))); return true;
 	case CreateProfile: chooseProfile(A::CreateProfile, m_profileName.value()); return true;

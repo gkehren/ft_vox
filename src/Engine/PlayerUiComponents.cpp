@@ -198,9 +198,16 @@ bool ToastQueue::dismiss(uint32_t id)
 			removed = true;
 			continue;
 		}
-		m_toasts[write++] = m_toasts[read];
+		if (write != read)
+			m_toasts[write] = std::move(m_toasts[read]);
+		++write;
 	}
-	m_count = removed ? write : m_count;
+	if (removed)
+	{
+		for (size_t index = write; index < m_count; ++index)
+			m_toasts[index] = {};
+		m_count = write;
+	}
 	return removed;
 }
 

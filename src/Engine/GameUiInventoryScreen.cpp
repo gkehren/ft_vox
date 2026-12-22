@@ -274,7 +274,7 @@ Action GameUiSample::handleInventoryEvent(const SDL_Event &event)
 			m_inventoryModality = InventoryModality::Keyboard;
 			return {Command::Select, {int(key - SDLK_1)}};
 		}
-		if (!event.key.repeat && key == SDLK_Q && m_inventoryView.canDrop && selected.valid())
+		if (!event.key.repeat && key == SDLK_Q && dropEnabled)
 		{
 			m_inventoryModality = InventoryModality::Keyboard;
 			return {Command::DropOne, selected};

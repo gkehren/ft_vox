@@ -4,6 +4,7 @@
 // Each CHECK names the acceptance criterion it protects: geometry inside the
 // viewport, tokens reaching the draw list, fallback behavior for missing
 // glyphs/icons, and the bounded draw budget.
+#include <Engine/DeveloperUiResourcePack.hpp>
 #include <Engine/PlayerHud.hpp>
 #include <Engine/PlayerInventory.hpp>
 #include <Engine/PlayerUiComponents.hpp>
@@ -1562,6 +1563,60 @@ void gallery()
 			}
 		}
 }
+void issue495Regressions()
+{
+	// 1. Narrow text pagination always advances forward when a single scalar > maxWidth.
+	std::array<WrappedLine, 1> lineBuf{};
+	const std::string_view narrowText = "W\xc3\xa9Z"; // ASCII + 2-byte UTF-8 + ASCII
+	const auto page1 = paginateText(kFont, narrowText, style::TextRole::Body, 1.f, 1.f, lineBuf, false);
+	CHECK(page1.count == 1 && page1.next == 1 && lineBuf[0].begin == 0 && lineBuf[0].end == 1,
+		"narrow paginateText advances past an oversized ASCII scalar on page 1");
+	const auto rest1 = narrowText.substr(page1.next);
+	const auto page2 = paginateText(kFont, rest1, style::TextRole::Body, 1.f, 1.f, lineBuf, false);
+	CHECK(page2.count == 1 && page2.next == 2 && lineBuf[0].begin == 0 && lineBuf[0].end == 2,
+		"narrow paginateText advances past an oversized multibyte UTF-8 scalar");
+	const auto rest2 = rest1.substr(page2.next);
+	const auto page3 = paginateText(kFont, rest2, style::TextRole::Body, 1.f, 1.f, lineBuf, false);
+	CHECK(page3.count == 1 && page3.next == rest2.size(),
+		"narrow paginateText finishes cleanly on the final scalar");
+
+	// 2. ToastQueue::dismiss move-compacts and handles middle/missing/only ids.
+	ToastQueue q;
+	Toast a, b, c;
+	a.id = 1; a.title = "First"; a.body = std::string(64, 'a');
+	b.id = 2; b.title = "Middle"; b.body = std::string(64, 'b');
+	c.id = 3; c.title = "Last"; c.body = std::string(64, 'c');
+	q.push(a); q.push(b); q.push(c);
+	CHECK(!q.dismiss(999) && q.size() == 3, "dismissing missing id leaves queue intact");
+	CHECK(q.dismiss(2) && q.size() == 2 && q.at(0)->id == 3 && q.at(1)->id == 1,
+		"dismissing middle toast compacts survivors in order");
+	CHECK(q.dismiss(3) && q.size() == 1 && q.at(0)->id == 1,
+		"dismissing newest toast leaves oldest");
+	CHECK(q.dismiss(1) && q.size() == 0,
+		"dismissing only remaining toast empties queue");
+
+	// 3. setResourcePackPath detects truncation and never splits a UTF-8 sequence.
+	ResourcePackUiState rpState;
+	const std::string okPath = "C:/packs/default.zip";
+	CHECK(setResourcePackPath(rpState, okPath) && !rpState.pathTruncated &&
+		std::string_view(rpState.pathBuf) == okPath && rpState.fullPath == okPath,
+		"short resource pack path fits without truncation");
+
+	const std::string longAscii(600, 'x');
+	CHECK(!setResourcePackPath(rpState, longAscii) && rpState.pathTruncated &&
+		rpState.statusError && rpState.fullPath == longAscii && std::strlen(rpState.pathBuf) == 511,
+		"overlong ASCII resource pack path is rejected visibly and preserves fullPath");
+
+	// Place a 2-byte UTF-8 char straddling byte 511 (510 = 0xC3, 511 = 0xA9).
+	std::string longUtf8(510, 'p');
+	longUtf8 += "\xc3\xa9.zip";
+	CHECK(!setResourcePackPath(rpState, longUtf8) && rpState.pathTruncated &&
+		std::strlen(rpState.pathBuf) == 510,
+		"overlong UTF-8 resource pack path never splits a multibyte sequence");
+	CHECK(setResourcePackPath(rpState, "") && !rpState.pathTruncated && rpState.pathBuf[0] == '\0',
+		"clearing resource pack path resets truncation flag");
+}
+
 } // namespace
 
 int main()
@@ -1588,6 +1643,7 @@ int main()
 	hudSessionRows();
 	recoveryInstructions();
 	gallery();
+	issue495Regressions();
 	if (testmain::fails == 0)
 		std::cout << "PASS: Game UI components (" << testmain::checks << " checks)" << std::endl;;
 	return testmain::exitCode();
