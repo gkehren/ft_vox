@@ -143,7 +143,7 @@ void Client::sendMessage(const Message &message)
 					  {
 		auto data = std::make_shared<std::vector<uint8_t>>(serializeMessage(message));
 		socket.async_send_to(boost::asio::buffer(*data), serverEndpoint,
-							 [this, data](const boost::system::error_code &error, std::size_t bytesTransferred)
+							 [this, data](const boost::system::error_code &error, std::size_t /*bytesTransferred*/)
 							 {
 								 if (error)
 								 {
@@ -299,11 +299,11 @@ void Client::handleMessage(const std::vector<uint8_t> &data)
 	}
 }
 
-void Client::sendAck(uint32_t playerId)
+void Client::sendAck(uint32_t assignedPlayerId)
 {
 	ByteBuffer buf;
 	buf.reserve(sizeof(uint32_t));
-	buf.writeUInt32(playerId);
+	buf.writeUInt32(assignedPlayerId);
 
 	Message message;
 	message.type = MessageType::ACK;
