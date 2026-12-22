@@ -590,7 +590,15 @@ struct ServerTransport::Impl
 		std::ranges::sort(ownerInbox, {}, [](const auto &work) { return work.admission->player.value; });
 		for (const auto &work : ownerInbox)
 		{
-			if (const auto result = owner.receiveRemote(work.admission->player, work.intents))
+			auto result = owner.receiveRemote(work.admission->player, work.intents);
+			const bool hasAction = work.intents.action.has_value();
+			if (!result && hasAction)
+			{
+				result = wire::ActionResult{work.intents.action->actionId, completedTick,
+					std::max<uint64_t>(work.admission->nextEditId, 1), 0,
+					work.intents.action->operation, wire::ActionCode::Unavailable};
+			}
+			if (result)
 			{
 				const auto inventory = owner.inventoryRemote(work.admission->player);
 				std::lock_guard lock(mutex);

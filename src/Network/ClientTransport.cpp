@@ -3,6 +3,7 @@
 
 #include <Chunk/TerrainGenerator.hpp>
 
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -144,6 +145,11 @@ struct ClientTransport::Impl
 		else if (chunks.size() == wire::kMaxReplicatedChunks)
 			return resync(wire::ResyncReason::Baseline, now);
 		if (baseline.nextEditId < welcome->nextEditId)
+			return resync(wire::ResyncReason::Baseline, now);
+		const bool identicalRetransmit = found != chunks.end() &&
+			baseline.version == found->second.version &&
+			baseline.nextEditId == found->second.nextEditId;
+		if (lastEditId > 0 && baseline.nextEditId <= lastEditId && !identicalRetransmit)
 			return resync(wire::ResyncReason::Baseline, now);
 		auto &chunk = chunks.try_emplace(baseline.coord).first->second;
 		chunk.version = baseline.version;
@@ -345,35 +351,53 @@ struct ClientTransport::Impl
 			finish(ClientStatus::TimedOut);
 		if (status == ClientStatus::Connected && assembler.expire(now))
 			resync(wire::ResyncReason::Timeout, now);
-		if (status == ClientStatus::Connecting && now >= nextHello &&
-		    sender().send(now, {{}, 0, wire::Hello{nonce, wire::kVersion, wire::kVersion,
-				wire::localCompatibility(), playerKey}}))
+		try
 		{
-			// Retries share the nonce. Neither attempt's send time can
-			// identify which datagram produced the matching Welcome.
-			helloRetransmitted = helloSentAt.has_value();
-			if (!helloRetransmitted)
-				helloSentAt = now;
-			nextHello = now + kHelloInterval;
+			if (status == ClientStatus::Connecting && now >= nextHello &&
+			    sender().send(now, {{}, 0, wire::Hello{nonce, wire::kVersion, wire::kVersion,
+					wire::localCompatibility(), playerKey}}))
+			{
+				// Retries share the nonce. Neither attempt's send time can
+				// identify which datagram produced the matching Welcome.
+				helloRetransmitted = helloSentAt.has_value();
+				if (!helloRetransmitted)
+					helloSentAt = now;
+				nextHello = now + kHelloInterval;
+			}
+			Received frame;
+			for (unsigned i = 0; i < kReadBatch && socket.receive(frame); ++i)
+				receive(frame, now);
+			if (link)
+			{
+				queueDeparture(now);
+				const bool action = link->pending && link->pending->kind == wire::Kind::Action;
+				const bool retransmit = action && link->pending->sent;
+				if (link->flush(sender(), now) && action)
+					actionSentAt = retransmit ? std::nullopt : std::optional{now};
+			}
 		}
-		Received frame;
-		for (unsigned i = 0; i < kReadBatch && socket.receive(frame); ++i)
-			receive(frame, now);
-		if (link)
+		catch (const std::exception &error)
 		{
-			queueDeparture(now);
-			const bool action = link->pending && link->pending->kind == wire::Kind::Action;
-			const bool retransmit = action && link->pending->sent;
-			if (link->flush(sender(), now) && action)
-				actionSentAt = retransmit ? std::nullopt : std::optional{now};
+			std::cerr << "[network] Socket error during poll; retiring session: " << error.what() << '\n';
+			finish(ClientStatus::Disconnected);
 		}
 	}
 
 	uint64_t sendInput(const wire::Input &input, Time now)
 	{
-		if (status != ClientStatus::Connected || !wire::validInput(input) ||
-		    !link->sendFresh(sender(), now, input))
+		if (status != ClientStatus::Connected || !wire::validInput(input))
 			return 0;
+		try
+		{
+			if (!link->sendFresh(sender(), now, input))
+				return 0;
+		}
+		catch (const std::exception &error)
+		{
+			std::cerr << "[network] Socket error sending input; retiring session: " << error.what() << '\n';
+			finish(ClientStatus::Disconnected);
+			return 0;
+		}
 		latestInputSequence = link->freshSent;
 		sentInputs[nextSentInput] = {latestInputSequence, input.intendedTick};
 		nextSentInput = (nextSentInput + 1) % sentInputs.size();

@@ -15,10 +15,12 @@
 #include <Network/Client.hpp>
 #include "TestMain.hpp"
 
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -213,6 +215,60 @@ int main()
 		CHECK(!server.isRunning(), "server stopped");
 		// port() stays valid after stop (cached bind, review §4.11).
 		CHECK(server.port() == test_port, "port() valid after stop");
+
+		// Issue #492: legacy v1 second full start/stop lifecycle.
+		server.start();
+		CHECK(server.isRunning(), "server running after second start");
+		CHECK(server.port() == test_port, "server rebound same port on restart");
+		CHECK(client1.connect("127.0.0.1", test_port, err), "client1 reconnect failed");
+		const bool rehandshook = waitFor([&] {
+			return client1.getPlayerId() != 0 && client1.getWorldSeed() == test_seed;
+		}, std::chrono::seconds(5));
+		CHECK(rehandshook, "second lifecycle handshake completes");
+		client1.disconnect();
+		const bool redropped = waitFor([&] { return server.getClientCount() == 0; },
+									   std::chrono::seconds(5));
+		CHECK(redropped, "second lifecycle DISCONNECT cleaned table");
+		server.stop();
+
+		// Issue #492: capped legacy server must refuse BEFORE sending SEND_SEED.
+		{
+			Server cappedServer(0, test_seed);
+			cappedServer.start();
+			const unsigned short cappedPort = cappedServer.port();
+			const boost::asio::ip::udp::endpoint cappedEP(
+				boost::asio::ip::make_address("127.0.0.1"), cappedPort);
+			boost::asio::io_context io;
+			std::vector<boost::asio::ip::udp::socket> fillers;
+			fillers.reserve(Server::kMaxPlayers);
+			for (size_t i = 0; i < Server::kMaxPlayers; ++i)
+			{
+				auto &s = fillers.emplace_back(io, boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v4(), 0));
+				s.non_blocking(true);
+				Message req;
+				req.type = MessageType::REQUEST_SEED;
+				const auto bytes = serializeMessage(req);
+				s.send_to(boost::asio::buffer(bytes), cappedEP);
+			}
+			const bool full = waitFor([&] { return cappedServer.getClientCount() == Server::kMaxPlayers; },
+									  std::chrono::seconds(5));
+			CHECK(full, "capped server filled to kMaxPlayers");
+
+			boost::asio::ip::udp::socket extra(io, boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v4(), 0));
+			extra.non_blocking(true);
+			Message req;
+			req.type = MessageType::REQUEST_SEED;
+			const auto bytes = serializeMessage(req);
+			extra.send_to(boost::asio::buffer(bytes), cappedEP);
+			std::this_thread::sleep_for(std::chrono::milliseconds(150));
+			std::array<uint8_t, 512> buf{};
+			boost::asio::ip::udp::endpoint from;
+			boost::system::error_code ec;
+			const size_t n = extra.receive_from(boost::asio::buffer(buf), from, 0, ec);
+			CHECK(n == 0 || ec == boost::asio::error::would_block,
+				  "capped server must not send SEND_SEED beyond kMaxPlayers");
+			cappedServer.stop();
+		}
 
 		std::cout << "[TEST] network integration: " << testmain::checks << " checks, "
 				  << testmain::fails << " failures\n";
