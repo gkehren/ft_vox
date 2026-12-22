@@ -953,6 +953,7 @@ void DeveloperUi::recordPendingBiomeMapUpload(VkCommandBuffer cmd, StagingRing &
 	}
 
 	std::memcpy(stagingPtr, m_mapPresentation.pending.rgba.data(), dataSize);
+	stagingRing.flush(stagingOffset, dataSize);
 
 	cmdTransitionImageLayout(cmd, m_mapImage.image, m_mapImageLayout,
 							 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT,

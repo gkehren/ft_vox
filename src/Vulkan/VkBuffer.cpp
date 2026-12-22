@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 AllocatedBuffer createBuffer(VmaAllocator allocator,
 							 VkDeviceSize size,
@@ -66,8 +67,11 @@ void writeBuffer(VmaAllocator allocator, AllocatedBuffer &buf, const void *data,
 		throw std::runtime_error("writeBuffer: range out of bounds");
 	void *mapped = mapBuffer(allocator, buf);
 	std::memcpy(static_cast<char *>(mapped) + offset, data, static_cast<size_t>(size));
-	vmaFlushAllocation(allocator, buf.allocation, offset, size);
+	const VkResult flushRes = vmaFlushAllocation(allocator, buf.allocation, offset, size);
 	unmapBuffer(allocator, buf);
+	if (flushRes != VK_SUCCESS)
+		throw std::runtime_error("writeBuffer: vmaFlushAllocation failed (VkResult " +
+								 std::to_string(flushRes) + ")");
 }
 
 void trackMeshBuffer(AllocatedBuffer& buffer, telemetry::Gauge kind)

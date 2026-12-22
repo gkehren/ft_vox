@@ -1,4 +1,5 @@
 #include "Vulkan/VkUpload.hpp"
+#include "Vulkan/VkBounds.hpp"
 
 #include <stdexcept>
 
@@ -11,7 +12,7 @@ void uploadBuffer(VmaAllocator allocator,
 {
 	if (!data || size == 0)
 		throw std::runtime_error("uploadBuffer: empty data");
-	if (dstOffset + size > dst.size)
+	if (!vkbounds::checkedRangeFits(dstOffset, size, dst.size))
 		throw std::runtime_error("uploadBuffer: range out of bounds");
 
 	AllocatedBuffer staging = createBuffer(

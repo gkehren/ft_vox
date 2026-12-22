@@ -1,6 +1,8 @@
 #include "Vulkan/MeshArena.hpp"
+#include "Vulkan/VkBounds.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <cassert>
 #include <iostream>
@@ -9,6 +11,12 @@ void MeshArena::init(VmaAllocator allocator, GpuResourceRetire &retire, VkDevice
 					 VkBufferUsageFlags usage, uint32_t alignment, telemetry::Gauge gauge,
 					 uint32_t framesInFlight)
 {
+	if (allocator == VK_NULL_HANDLE)
+		throw std::invalid_argument("MeshArena::init: allocator must be valid");
+	if (pageSize == 0 || pageSize > std::numeric_limits<uint32_t>::max())
+		throw std::invalid_argument("MeshArena::init: pageSize must be in [1, UINT32_MAX]");
+	if (alignment == 0)
+		throw std::invalid_argument("MeshArena::init: alignment must be nonzero");
 	m_allocator = allocator;
 	m_retire = &retire;
 	m_pageSize = pageSize;
@@ -49,9 +57,20 @@ bool MeshArena::createPage(uint32_t atLeastBytes)
 	}
 	// Dedicated oversize pages round up to whole m_pageSize units so the
 	// arena keeps a predictable page quantum.
+	if (m_pageSize == 0)
+		return false;
 	VkDeviceSize size = m_pageSize;
 	while (size < atLeastBytes)
+	{
+		if (size > std::numeric_limits<uint32_t>::max() / 2)
+		{
+			size = std::numeric_limits<uint32_t>::max();
+			if (size < atLeastBytes)
+				return false;
+			break;
+		}
 		size *= 2;
+	}
 
 	Page p;
 	try
@@ -87,8 +106,10 @@ bool MeshArena::allocate(uint32_t bytes, Range &out)
 		--m_failNextAllocs;
 		return false;
 	}
-	const uint32_t aligned =
-		(bytes + m_alignment - 1) / m_alignment * m_alignment;
+	const auto aligned64 = vkbounds::checkedAlignUp(bytes, m_alignment);
+	if (!aligned64 || *aligned64 > std::numeric_limits<uint32_t>::max())
+		return false;
+	const uint32_t aligned = static_cast<uint32_t>(*aligned64);
 
 	for (size_t pi = 0; pi < m_pages.size(); ++pi)
 	{
@@ -98,10 +119,12 @@ bool MeshArena::allocate(uint32_t bytes, Range &out)
 		for (size_t bi = 0; bi < p.freeList.size(); ++bi)
 		{
 			const auto [off, cap] = p.freeList[bi];
-			const uint32_t alignedOff =
-				(off + m_alignment - 1) / m_alignment * m_alignment;
+			const auto alignedOff64 = vkbounds::checkedAlignUp(off, m_alignment);
+			if (!alignedOff64 || *alignedOff64 > std::numeric_limits<uint32_t>::max())
+				continue;
+			const uint32_t alignedOff = static_cast<uint32_t>(*alignedOff64);
 			const uint32_t pad = alignedOff - off;
-			if (pad + aligned > cap)
+			if (pad > cap || aligned > cap - pad)
 				continue;
 			// First fit: shrink or remove the block, keeping the list
 			// sorted by offset for O(1) coalescing on free.
