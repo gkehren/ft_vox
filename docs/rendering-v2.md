@@ -258,8 +258,10 @@ and `waterQuality`); shaft steps in `PostStack`
 | 1 | Medium | 1024 | 8 | 0 — sky fallback | 4 × 3 | 0.6 / 0.40 | 3 | 4 | on |
 | 2 | High | 2048 | 12 | 14 / 40 blocks | 6 × 4 | 0.8 / 0.55 | 4 | 6 | on |
 | 3 | Cinematic | 2048 | 12 | 26 / 64 blocks | 8 × 4 | 1.0 / 0.62 | 5 | 8 | on |
+| 4 | Performance | 512 | 1 | 0 — sky fallback | off | off | 0 | off | off |
 
-Low also disables directional shadow sampling on water. These are work
+Performance (ID 4) also uses `renderScale = 0.67`, two shadow cascades, and
+disables auto-exposure (manual exposure only). Low also disables directional shadow sampling on water. These are work
 limits. Screen coverage, early exits and synchronization affect cost.
 Unconditional color/depth copies are visible in WaterPass source. Their
 removable fraction requires an A/B skip experiment (#352). Fixed tap counts,
@@ -357,7 +359,7 @@ information on builds without Git cannot establish a trusted control.
 | Provenance | Record campaign ID, revision, dirty flag, build time and CSV checksum. Revision changes alone never block a comparison. Dirty builds, unknown Git IDs or unavailable build identity require an explicit experimental reason. They are ineligible for official references. |
 
 Schema 0 describes the historical 15-scene matrix only. Its source map
-binds each scene and all four tiers to a run. Unknown build-time harness
+binds each scene and the original four tiers (Low–Cinematic) to a run. Unknown build-time harness
 metadata stays null. Validate historical files individually. Schema 1 retains the
 16-scene repeatability study and original targeted retakes. It cannot
 establish hardware or voxel parity with schema 2. Compare like versions
@@ -366,8 +368,8 @@ with `--partial`, all tiers and all required metrics must be present.
 
 Interval contract 1 requires GPU Frame, Uploads, Shadow, Opaque, Overlays,
 Water, Sky, Post, Exposure, Mobs, Mob shadow 0/1/2, Composite and CPU Record
-for every preset. SSAO and AA (FXAA) are required above Low and forbidden
-on Low. Empty intervals may be zero except for an entirely zero GPU Frame.
+for every preset. SSAO and AA (FXAA) are required on Medium–Cinematic and
+forbidden on Low and Performance (ID 4). Empty intervals may be zero except for an entirely zero GPU Frame.
 The checker derives 990 historical or 1,056 current rows from the schema.
 For future profiling changes add an explicit version and tests to both
 producer and reader. Never silently intersect the two metric sets.

@@ -55,13 +55,14 @@ full linear weight; both modes always publish `atmosphereRange`
 
 1. Terrain, mobs and drops write untransported surface radiance. The diffuse
    attachment stores vertex-occluded indirect light and vertex visibility.
-   Alpha in the scene image is `tag + round(255 * skyReach) / 512`. The two
-   intervals beginning at 1 and 2 have exact binary16 representations. Zero
-   identifies sky, clear, debug output and completed water. Read the integer
-   part at level zero without filtering. Overlay blending preserves alpha.
+   Alpha in the scene image is `tag + round(255 * skyReach) / 512`. Zero
+   identifies sky, clear, and debug output; completed water writes
+   `kSurfaceWater = 3` (carrying its stored haze for composite). Read the
+   integer part at level zero without filtering. Overlay blending preserves alpha.
 2. Water samples that pre-air history for refraction and SSR. It applies
    column transport, reflections and foam, then air to the interface once.
-   The zero tag excludes it from later opaque SSAO and air. #356 owns the
+   The `kSurfaceWater = 3` tag excludes it from later opaque SSAO and duplicate
+   air transport. #356 owns the
    secondary reflected path and improvements to the interface transition.
 3. Exposure and bloom sample scene HDR before opaque air. This means bright
    distant surfaces can still meter or bloom through haze. #357 should
