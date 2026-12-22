@@ -242,7 +242,10 @@ inline TextPage paginateText(FontView font, std::string_view text, style::TextRo
 		if (wrap && space > start)
 			end = space;
 		if (wrap && end == start)
-			break;
+			// Guarantee forward progress when a single scalar exceeds maxWidth
+			// (issue #495): emit that scalar on its own clipped line instead of
+			// stalling pagination at page.next == start.
+			end = nextUtf8(text, start);
 		size_t next = end;
 		if (newline)
 		{

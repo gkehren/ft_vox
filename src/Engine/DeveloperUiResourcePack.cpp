@@ -43,9 +43,9 @@ namespace
 			state.lastActiveRoot = *frame.resourcePackRoot;
 		// Keep the path the user typed when invalid so they can fix it; clear buffer only for bundled/default.
 		if (r.atlasOk && path && path[0] == '\0')
-			state.pathBuf[0] = '\0';
+			setResourcePackPath(state, "");
 		if (r.atlasOk && frame.resourcePackRoot && !r.isError)
-			std::snprintf(state.pathBuf, sizeof(state.pathBuf), "%s", frame.resourcePackRoot->c_str());
+			setResourcePackPath(state, *frame.resourcePackRoot);
 	}
 } // namespace
 
@@ -60,7 +60,7 @@ void drawResourcePackSection(DeveloperUiFrame &frame, ResourcePackUiState &state
 		(frame.resourcePackRoot && !frame.resourcePackRoot->empty()) ? *frame.resourcePackRoot : std::string{};
 	if (activeRoot != state.lastActiveRoot && !state.statusError)
 	{
-		std::snprintf(state.pathBuf, sizeof(state.pathBuf), "%s", activeRoot.c_str());
+		setResourcePackPath(state, activeRoot);
 		state.lastActiveRoot = activeRoot;
 	}
 	else if (activeRoot != state.lastActiveRoot)
@@ -74,7 +74,11 @@ void drawResourcePackSection(DeveloperUiFrame &frame, ResourcePackUiState &state
 		ImGui::Text("Atlas layer: %u×%u", frame.worldRenderer->textureLayerSize(),
 					frame.worldRenderer->textureLayerSize());
 
-	ImGui::InputText("Pack path (.zip)", state.pathBuf, sizeof(state.pathBuf));
+	if (ImGui::InputText("Pack path (.zip)", state.pathBuf, sizeof(state.pathBuf)))
+	{
+		state.pathTruncated = false;
+		state.fullPath = state.pathBuf;
+	}
 	ImGui::TextDisabled("Select a .zip Minecraft resource pack file.");
 
 	if (ImGui::Button("Browse"))
@@ -87,12 +91,14 @@ void drawResourcePackSection(DeveloperUiFrame &frame, ResourcePackUiState &state
 												config);
 	}
 	ImGui::SameLine();
+	ImGui::BeginDisabled(state.pathTruncated);
 	if (ImGui::Button("Apply pack"))
 		tryApply(frame, state, state.pathBuf);
+	ImGui::EndDisabled();
 	ImGui::SameLine();
 	if (ImGui::Button("Reset to default"))
 	{
-		state.pathBuf[0] = '\0';
+		setResourcePackPath(state, "");
 		tryApply(frame, state, "");
 	}
 
@@ -121,10 +127,12 @@ void displayResourcePackFileDialog(ResourcePackUiState &state, bool &showGraphic
 		const std::string filePath = ImGuiFileDialog::Instance()->GetFilePathName();
 		if (!filePath.empty())
 		{
-			std::snprintf(state.pathBuf, sizeof(state.pathBuf), "%s", filePath.c_str());
-			state.status = "Path selected — click Apply pack to load.";
-			state.statusError = false;
-			state.statusWarning = false;
+			if (setResourcePackPath(state, filePath))
+			{
+				state.status = "Path selected — click Apply pack to load.";
+				state.statusError = false;
+				state.statusWarning = false;
+			}
 			showGraphics = true;
 		}
 	}
