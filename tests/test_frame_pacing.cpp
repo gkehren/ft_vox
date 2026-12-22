@@ -2,6 +2,7 @@
 // No Vulkan, no engine - header-only.
 
 #include <Engine/FramePacing.hpp>
+#include <Engine/RemoteAnimation.hpp>
 
 #include <cmath>
 #include <iostream>
@@ -77,6 +78,34 @@ int main()
 		  "60 Hz nominal snaps to 1/60");
 	CHECK(approx(frame_pacing::computePacedDeltaTime(33.6 / 1000.0, true, 60.0), 2.0 * r60),
 		  "60 Hz x2 snaps to 2/60");
+
+	// Issue #490: slow successful WSI acquire stalls must not feed gameplay dt.
+	CHECK(approx(frame_pacing::computeFrameRawDelta(0.0167, 0.008), 0.0167),
+		  "normal acquire keeps elapsed frame delta");
+	CHECK(approx(frame_pacing::computeFrameRawDelta(1.500, 1.490), 0.010),
+		  "slow successful acquire excludes stall duration from raw dt");
+	CHECK(approx(frame_pacing::computeFrameRawDelta(0.500, 0.500), 1.0 / 60.0),
+		  "acquire consuming whole frame falls back to 1/60");
+	CHECK(approx(frame_pacing::computeFrameRawDelta(0.300, 0.002), 0.300),
+		  "slow CPU frame with fast acquire keeps elapsed for pacing clamp");
+	CHECK(approx(frame_pacing::computeFrameRawDelta(std::nan(""), 0.01), 1.0 / 60.0),
+		  "NaN frame elapsed falls back to 1/60");
+
+	// Issue #490: remote entity animation phase must be continuous across tick 3600.
+	constexpr double kTwoPi = 6.283185307179586476925286766559;
+	for (double rate : {0.05, 0.1})
+	{
+		const float before = remote_anim::phaseRadians(3599, 1.0, rate);
+		const float atWrap = remote_anim::phaseRadians(3600, 0.0, rate);
+		const float after = remote_anim::phaseRadians(3600, 1.0, rate);
+		const float next = remote_anim::phaseRadians(3601, 0.0, rate);
+		CHECK(before >= 0.f && before < float(kTwoPi), "phaseRadians stays in [0, 2pi)");
+		CHECK(std::abs(before - atWrap) < 1e-5f, "phaseRadians continuous at 3599->3600");
+		CHECK(std::abs(after - next) < 1e-5f, "phaseRadians continuous at 3600->3601");
+		CHECK(std::abs(std::sin(before) - std::sin(atWrap)) < 1e-5f, "sin(phase) continuous across 3600");
+	}
+	CHECK(remote_anim::phaseRadians(42, std::nan(""), 0.1) == 0.f,
+		  "non-finite alpha returns 0 phase");
 
 	if (testmain::fails != 0)
 	{

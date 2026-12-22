@@ -8,6 +8,7 @@
 #include "utils.hpp"
 
 #include <glm/glm.hpp>
+#include <span>
 #include <vector>
 #include <volk.h>
 
@@ -42,9 +43,9 @@ public:
 	bool showChunkBorders() const { return m_showChunkBorders; }
 
 	void setHighlight(const OverlayHighlight &h) { m_highlight = h; }
-	void setPlayers(std::vector<OverlayPlayer> players, bool opaque = false)
+	void setPlayers(std::span<const OverlayPlayer> players, bool opaque = false)
 	{
-		m_players = std::move(players);
+		m_players.assign(players.begin(), players.end());
 		m_opaquePlayers = opaque;
 	}
 

@@ -78,11 +78,11 @@ void Profiler::endFrame()
 	m_inFrame = false;
 }
 
-void Profiler::push(const char *name)
+bool Profiler::push(const char *name)
 {
 	if (!m_inFrame || !enabled())
-		return;
-	openScope(name);
+		return false;
+	return openScope(name);
 }
 
 void Profiler::pop()
@@ -92,10 +92,10 @@ void Profiler::pop()
 	closeScope();
 }
 
-void Profiler::openScope(const char *name)
+bool Profiler::openScope(const char *name)
 {
 	if (m_entryCount >= kMaxEntries || m_stackDepth >= kMaxDepth)
-		return;
+		return false;
 
 	const int16_t parent = m_stackDepth > 0 ? m_stack[static_cast<size_t>(m_stackDepth - 1)] : int16_t{-1};
 	const int idx = m_entryCount++;
@@ -106,6 +106,7 @@ void Profiler::openScope(const char *name)
 	e.depth = static_cast<uint8_t>(m_stackDepth);
 	e.parent = parent;
 	m_stack[static_cast<size_t>(m_stackDepth++)] = static_cast<int16_t>(idx);
+	return true;
 }
 
 void Profiler::closeScope()
