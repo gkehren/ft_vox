@@ -84,6 +84,7 @@ void VkSwapchain::cleanupSwapchain()
 		vkDestroySwapchainKHR(m_context->getDevice(), m_swapchain, nullptr);
 		m_swapchain = VK_NULL_HANDLE;
 	}
+	m_swapchainRetired = false;
 }
 
 VkSurfaceFormatKHR VkSwapchain::chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats) const
@@ -229,7 +230,7 @@ void VkSwapchain::createSwapchain(uint32_t width, uint32_t height, bool vsync, b
 	createInfo.compositeAlpha = selectCompositeAlpha(support.capabilities.supportedCompositeAlpha);
 	createInfo.presentMode = presentMode;
 	createInfo.clipped = VK_TRUE;
-	createInfo.oldSwapchain = m_swapchain;
+	createInfo.oldSwapchain = m_swapchainRetired ? VK_NULL_HANDLE : m_swapchain;
 	if (const char *trace = std::getenv("FT_VOX_TRACE_VALIDATION"); trace && std::strcmp(trace, "1") == 0)
 		std::cerr << "[Vulkan] Swapchain request before dispatch: format=" << createInfo.imageFormat
 			<< " imageUsage=" << createInfo.imageUsage << " (COLOR_ATTACHMENT | TRANSFER_DST)\n";
@@ -245,6 +246,11 @@ void VkSwapchain::createSwapchain(uint32_t width, uint32_t height, bool vsync, b
 	}
 	VkSwapchainKHR replacement = VK_NULL_HANDLE;
 	const VkResult created = vkCreateSwapchainKHR(device, &createInfo, nullptr, &replacement);
+	// Per VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933, passing a non-null
+	// oldSwapchain retires it even when vkCreateSwapchainKHR fails. Mark it so
+	// a subsequent retry passes VK_NULL_HANDLE while still destroying it later.
+	if (createInfo.oldSwapchain != VK_NULL_HANDLE)
+		m_swapchainRetired = true;
 	if (created == VK_ERROR_INITIALIZATION_FAILED || created == VK_ERROR_OUT_OF_DATE_KHR)
 		throw SwapchainConfigurationError("The Vulkan surface rejected swapchain creation (VkResult " +
 			std::to_string(created) + ')');
@@ -307,29 +313,4 @@ void VkSwapchain::createSwapchain(uint32_t width, uint32_t height, bool vsync, b
 	std::cout << "Swapchain present mode: " << presentModeName(m_presentMode)
 			  << " (VSync " << (m_vsync ? "on" : "off")
 			  << (m_vsync ? ")" : ", uncapped)") << '\n';
-}
-
-void VkSwapchain::createImageViews()
-{
-	m_imageViews.resize(m_images.size());
-	for (size_t i = 0; i < m_images.size(); ++i)
-	{
-		VkImageViewCreateInfo viewInfo{};
-		viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-		viewInfo.image = m_images[i];
-		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		viewInfo.format = m_imageFormat;
-		viewInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
-		viewInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
-		viewInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
-		viewInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
-		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		viewInfo.subresourceRange.baseMipLevel = 0;
-		viewInfo.subresourceRange.levelCount = 1;
-		viewInfo.subresourceRange.baseArrayLayer = 0;
-		viewInfo.subresourceRange.layerCount = 1;
-
-		if (vkCreateImageView(m_context->getDevice(), &viewInfo, nullptr, &m_imageViews[i]) != VK_SUCCESS)
-			throw std::runtime_error("Failed to create swapchain image view");
-	}
 }

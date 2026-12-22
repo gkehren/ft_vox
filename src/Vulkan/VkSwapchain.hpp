@@ -61,7 +61,6 @@ public:
 
 private:
 	void createSwapchain(uint32_t width, uint32_t height, bool vsync, bool requireExactExtent);
-	void createImageViews();
 	void cleanupSwapchain();
 
 	VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats) const;
@@ -69,6 +68,11 @@ private:
 
 	VkContext *m_context{nullptr};
 	VkSwapchainKHR m_swapchain{VK_NULL_HANDLE};
+	// Tracks whether m_swapchain was already passed as oldSwapchain to
+	// vkCreateSwapchainKHR (which retires it per VUID-...-oldSwapchain-01933
+	// even if creation fails) so a retry passes VK_NULL_HANDLE while still
+	// destroying the old handle on next success or shutdown().
+	bool m_swapchainRetired{false};
 	std::vector<VkImage> m_images;
 	std::vector<VkImageView> m_imageViews;
 	VkFormat m_imageFormat{VK_FORMAT_UNDEFINED};
