@@ -18,6 +18,31 @@ import sys
 from pathlib import Path
 
 MANIFEST_MATCH_KEYS = (
+    "schema",
+    "intervals",
+    "matrix",
+    "build",
+    "gpu",
+    "driver",
+    "vendor",
+    "device",
+    "format",
+    "extent",
+    "validation",
+    "generator",
+    "pack_crc32",
+    "submission",
+    "present",
+    "percentile",
+    "warmup",
+    "samples",
+    "compiler",
+    "compiler_version",
+    "flags",
+)
+# Keys that historical Phase E manifests may omit; when present on either side
+# they must match identically.
+MANIFEST_REQUIRED_KEYS = (
     "gpu",
     "driver",
     "extent",
@@ -34,6 +59,31 @@ VIEW_MATCH_KEYS = (
     "eye",
     "yaw",
     "pitch",
+    "fov",
+    "seed",
+    "radius",
+    "time",
+    "day",
+    "exposure",
+    "fog",
+    "underwater",
+    "graphics",
+    "distance",
+    "resident_chunks",
+    "shadow_chunks",
+    "opaque_chunks",
+    "opaque_draws",
+    "water_draws",
+    "opaque_indices",
+    "water_indices",
+)
+VIEW_REQUIRED_KEYS = (
+    "scene",
+    "tier",
+    "fixture",
+    "eye",
+    "yaw",
+    "pitch",
     "seed",
     "time",
     "day",
@@ -43,6 +93,7 @@ VIEW_MATCH_KEYS = (
     "water_draws",
     "opaque_indices",
 )
+_MISSING = object()
 ROW_MATCH_KEYS = ("width", "height", "scene", "tier", "metric", "n")
 CSV_HEADER = (
     "width,height,scene,tier,pair,metric,samples,"
@@ -53,8 +104,14 @@ CSV_HEADER = (
 
 
 def load_side(directory: Path) -> tuple[dict, list[dict]]:
-    manifest = json.loads((directory / "baseline_manifest.json").read_text(encoding="utf-8"))
-    with (directory / "baseline.csv").open(encoding="utf-8", newline="") as handle:
+    manifest_path = directory / "baseline_manifest.json"
+    csv_path = directory / "baseline.csv"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"missing manifest: {manifest_path}")
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"missing CSV: {csv_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    with csv_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     return manifest, rows
 
@@ -63,12 +120,20 @@ def collect_pair(root: Path, prefix: str, suffix: str, pair_index: int) -> list[
     before_meta, before_rows = load_side(root / f"{prefix}-before-{suffix}")
     after_meta, after_rows = load_side(root / f"{prefix}-after-{suffix}")
     for key in MANIFEST_MATCH_KEYS:
-        if before_meta[key] != after_meta[key]:
-            raise ValueError(f"{suffix}: manifest mismatch on {key}: {before_meta[key]} != {after_meta[key]}")
-    for left, right in zip(before_meta["views"], after_meta["views"], strict=True):
+        left = before_meta.get(key, _MISSING)
+        right = after_meta.get(key, _MISSING)
+        if key in MANIFEST_REQUIRED_KEYS and (left is _MISSING or right is _MISSING):
+            raise ValueError(f"{suffix}: missing required manifest key {key}")
+        if left != right:
+            raise ValueError(f"{suffix}: manifest mismatch on {key}: {left!r} != {right!r}")
+    for left_view, right_view in zip(before_meta["views"], after_meta["views"], strict=True):
         for key in VIEW_MATCH_KEYS:
-            if left[key] != right[key]:
-                raise ValueError(f"{suffix}: view mismatch on {key}: {left[key]} != {right[key]}")
+            left = left_view.get(key, _MISSING)
+            right = right_view.get(key, _MISSING)
+            if key in VIEW_REQUIRED_KEYS and (left is _MISSING or right is _MISSING):
+                raise ValueError(f"{suffix}: missing required view key {key}")
+            if left != right:
+                raise ValueError(f"{suffix}: view mismatch on {key}: {left!r} != {right!r}")
     out = []
     for left, right in zip(before_rows, after_rows, strict=True):
         if any(left[k] != right[k] for k in ROW_MATCH_KEYS):
@@ -117,16 +182,28 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", type=Path, default=Path("benchmarks/results/rendering-phase-e.csv"))
     args = parser.parse_args(argv)
 
+    if args.repeats < 0:
+        print("ERROR: --repeats must be >= 0", file=sys.stderr)
+        return 1
+
+    requested: list[tuple[str, int]] = [(s, 0) for s in args.pair0] + [
+        (f"r{i}", i) for i in range(1, args.repeats + 1)
+    ]
+    if not requested:
+        print("ERROR: no capture pairs requested", file=sys.stderr)
+        return 1
+
     rows: list[list] = []
-    for suffix in args.pair0:
-        if (args.root / f"{args.prefix}-before-{suffix}" / "baseline_manifest.json").exists():
-            rows.extend(collect_pair(args.root, args.prefix, suffix, 0))
-    for i in range(1, args.repeats + 1):
-        suffix = f"r{i}"
-        if (args.root / f"{args.prefix}-before-{suffix}" / "baseline_manifest.json").exists() and (
-            args.root / f"{args.prefix}-after-{suffix}" / "baseline_manifest.json"
-        ).exists():
-            rows.extend(collect_pair(args.root, args.prefix, suffix, i))
+    try:
+        for suffix, pair_index in requested:
+            rows.extend(collect_pair(args.root, args.prefix, suffix, pair_index))
+    except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if not rows:
+        print("ERROR: capture set produced zero rows; refusing to write header-only CSV", file=sys.stderr)
+        return 1
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w", encoding="utf-8", newline="") as handle:
