@@ -65,8 +65,8 @@ only map input to commands and present snapshots.
     and **WATER/LAVA** (fluids, not breakable by hand).
 - **Adding a block** requires updating all three pinned mappings together:
   `canonicalBlock` (registry), the render face remap
-  (`blockTopFace`/`blockBottomFace`), and the `kFaceVariants` pin table in
-  `tests/test_items.cpp` (see `AGENTS.md`).
+  (`blockTopFace`/`blockBottomFace` in `Renderer/MinecraftTextures.hpp`), and
+  the `kFaceVariants` pin table in `tests/test_items.cpp` (see `AGENTS.md`).
 - **Token parsing** (`parseItemId`): case-insensitive, spaces/hyphens
   normalize to underscores (`Grass Block` / `grass-block` / `GRASS_BLOCK`
   all match), or a numeric ordinal in `[1, kItemCount]`. `None` (`0`/`none`)
@@ -99,7 +99,7 @@ player, so solo behavior is bit-identical. An unknown / retired actor answers
 | `swapStacks(a, b)` | unconditional exchange (empty included) | `Ok` / `InvalidSlot` |
 | `splitStack(from, to)` | move the **larger half** (ceil; odd counts defined) with transfer semantics | `Ok` / `Partial` / `Full` / `InvalidSlot` / `EmptyStack` / `ItemMismatch` |
 | `grantItems(item, count)` | **test/admin seam**, explicitly logged (`[items] grant …`); hotbar-first merge then empty slots; counts above maxStack distribute | `AddResult{result, remainder}` |
-| `dropFromSlot(slot, count, dir)` | remove up to `count` (clamped) + spawn one entity at the player eye along the host-supplied plain direction; degenerate/non-finite dir falls back to +Y; manual drops carry the longer pickup delay | `Ok` / `InvalidSlot` / `EmptyStack` / `IdExhausted` |
+| `dropFromSlot(slot, count, dir)` | remove up to `count` (clamped) + spawn one entity at `eye + dir * 0.3` with velocity `dir * dropSpeed + (0, 1, 0)`; degenerate/non-finite dir falls back to +Y; manual drops carry the longer pickup delay | `Ok` / `InvalidSlot` / `EmptyStack` / `IdExhausted` |
 | `breakBlock(cell)` | registry validation + world delete + registry drop spawn (§5) | `BreakResult` (§4) |
 | `placeSelectedBlock(cell)` | hotbar availability + `canPlaceVoxel` gate + world edit + **consume exactly 1 on success only** | `PlaceResult` (§4) |
 
@@ -225,8 +225,9 @@ structs + owning system, **no ECS** (#132 stays deferred).
   - break drops: cell center, upward pop 2.0 + horizontal scatter 0.8,
     pickup delay **10 ticks**; jitter derives only from the entity id / edit
     revision (never wall clock, never time-seeded RNG).
-  - manual drops (`dropFromSlot`): player eye, host direction × speed 3.0,
-    pickup delay **40 ticks** (no instant re-pickup).
+  - manual drops (`dropFromSlot`): `eye + direction * 0.3`, velocity
+    `direction * dropSpeed + (0, 1, 0)` (`GameSimulation.cpp`), pickup delay
+    **40 ticks** (no instant re-pickup).
 - **Auto-pickup is a deterministic tick rule**: after the delay countdown,
   any entity within **1.5 blocks** (3D distance to a player feet) merges
   into the inventory **hotbar-first** (existing same-item stacks, then empty

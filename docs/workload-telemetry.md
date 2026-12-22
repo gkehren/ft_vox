@@ -111,7 +111,11 @@ and the first measured frame publishes the real sampled values. Classification
 lives in `isCaptureLocalGauge()`; a new gauge defaults to persistent ownership.
 Warmup-zero starts use the same boundary.
 Worker batches carry an epoch obtained at mesh entry; a batch from an earlier
-epoch is discarded in full even if it finishes during measurement. Memory
+epoch is discarded in full even if it finishes during measurement. Atomic event
+counters do **not** carry worker-batch epoch gating, so a clean event reset is
+not guaranteed under concurrent producers during `beginCapture()`. Derived
+`gpu.live.bytes` maintenance runs inside `replace()` only — calling `set()` or
+`setBatch()` directly on member gauges can leave it stale. Memory
 ownership remains valid across epochs. Work still running when the final report
 is snapshotted is not included in completed-job timings.
 
