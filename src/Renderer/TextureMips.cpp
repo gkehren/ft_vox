@@ -132,12 +132,13 @@ constexpr float kDemotedCutoutAlpha = 127.0f / 255.0f;  // <  kAlphaCutoutThresh
 void applyCoverageRescale(uint8_t *level, uint32_t w, uint32_t h, float scale, float targetCoverage)
 {
 	const uint64_t texels = static_cast<uint64_t>(w) * h;
-	std::vector<float> scaled(texels);
+	thread_local std::vector<float> scaled;
+	scaled.resize(static_cast<size_t>(texels));
 	uint64_t covered = 0;
 	for (uint64_t i = 0; i < texels; ++i)
 	{
-		scaled[i] = std::min(1.0f, static_cast<float>(level[i * kBytesPerTexel + 3]) / 255.0f * scale);
-		if (scaled[i] >= kAlphaCutoutThreshold)
+		scaled[static_cast<size_t>(i)] = std::min(1.0f, static_cast<float>(level[i * kBytesPerTexel + 3]) / 255.0f * scale);
+		if (scaled[static_cast<size_t>(i)] >= kAlphaCutoutThreshold)
 			++covered;
 	}
 	const uint64_t targetCount =
@@ -145,8 +146,9 @@ void applyCoverageRescale(uint8_t *level, uint32_t w, uint32_t h, float scale, f
 	if (covered != targetCount)
 	{
 		const bool promote = covered < targetCount;
-		std::vector<uint64_t> candidates;
-		candidates.reserve(texels);
+		thread_local std::vector<uint64_t> candidates;
+		candidates.clear();
+		candidates.reserve(static_cast<size_t>(texels));
 		for (uint64_t i = 0; i < texels; ++i)
 		{
 			const bool isCovered = scaled[i] >= kAlphaCutoutThreshold;
@@ -213,9 +215,9 @@ void dilateBorderColors(uint8_t *level, uint32_t w, uint32_t h)
 						snapshot.data() + (static_cast<size_t>(ny) * w + nx) * kBytesPerTexel;
 					if (!isCutoutAlpha(neighbor[3]))
 						continue;
-					r += colorspace::srgbToLinear(static_cast<float>(neighbor[0]) / 255.0f);
-					g += colorspace::srgbToLinear(static_cast<float>(neighbor[1]) / 255.0f);
-					b += colorspace::srgbToLinear(static_cast<float>(neighbor[2]) / 255.0f);
+					r += colorspace::srgbByteToLinear(neighbor[0]);
+					g += colorspace::srgbByteToLinear(neighbor[1]);
+					b += colorspace::srgbByteToLinear(neighbor[2]);
 					++contributors;
 				}
 			}
@@ -354,9 +356,9 @@ void dilateLevelBorders(uint8_t *level, uint32_t w, uint32_t h, const std::vecto
 					// texels take from any covered texel.
 					if (!dontCare && owner[neighborIndex] != own)
 						continue;
-					r += colorspace::srgbToLinear(static_cast<float>(neighbor[0]) / 255.0f);
-					g += colorspace::srgbToLinear(static_cast<float>(neighbor[1]) / 255.0f);
-					b += colorspace::srgbToLinear(static_cast<float>(neighbor[2]) / 255.0f);
+					r += colorspace::srgbByteToLinear(neighbor[0]);
+					g += colorspace::srgbByteToLinear(neighbor[1]);
+					b += colorspace::srgbByteToLinear(neighbor[2]);
 					++contributors;
 				}
 			}
@@ -525,11 +527,15 @@ void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *
 					for (uint32_t sx = sx0; sx < sx1; ++sx)
 					{
 						const uint8_t *tap = src + (static_cast<size_t>(sy) * srcW + sx) * kBytesPerTexel;
-						const float a = static_cast<float>(tap[3]) / 255.0f;
-						premultR += colorspace::srgbToLinear(static_cast<float>(tap[0]) / 255.0f) * a;
-						premultG += colorspace::srgbToLinear(static_cast<float>(tap[1]) / 255.0f) * a;
-						premultB += colorspace::srgbToLinear(static_cast<float>(tap[2]) / 255.0f) * a;
-						alpha += a;
+						const uint8_t alphaByte = tap[3];
+						if (alphaByte != 0)
+						{
+							const float a = static_cast<float>(alphaByte) / 255.0f;
+							premultR += colorspace::srgbByteToLinear(tap[0]) * a;
+							premultG += colorspace::srgbByteToLinear(tap[1]) * a;
+							premultB += colorspace::srgbByteToLinear(tap[2]) * a;
+							alpha += a;
+						}
 						++taps;
 					}
 				}
@@ -693,11 +699,15 @@ void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint
 						if (ownerPrev[static_cast<size_t>(sy) * srcW + sx] != static_cast<uint8_t>(r))
 							continue; // a neighboring face's texel: never blended
 						const uint8_t *tap = src + (static_cast<size_t>(sy) * srcW + sx) * kBytesPerTexel;
-						const float a = static_cast<float>(tap[3]) / 255.0f;
-						premultR += colorspace::srgbToLinear(static_cast<float>(tap[0]) / 255.0f) * a;
-						premultG += colorspace::srgbToLinear(static_cast<float>(tap[1]) / 255.0f) * a;
-						premultB += colorspace::srgbToLinear(static_cast<float>(tap[2]) / 255.0f) * a;
-						alpha += a;
+						const uint8_t alphaByte = tap[3];
+						if (alphaByte != 0)
+						{
+							const float a = static_cast<float>(alphaByte) / 255.0f;
+							premultR += colorspace::srgbByteToLinear(tap[0]) * a;
+							premultG += colorspace::srgbByteToLinear(tap[1]) * a;
+							premultB += colorspace::srgbByteToLinear(tap[2]) * a;
+							alpha += a;
+						}
 						++taps;
 					}
 				}

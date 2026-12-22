@@ -3177,6 +3177,17 @@ int main()
 			ok = fail("checkedRangeFits must reject UINT64_MAX size");
 	}
 
+	// Issue #505: cached 256-entry sRGB byte-to-linear LUT must be bit-exact.
+	{
+		for (int v = 0; v < 256; ++v)
+		{
+			const float lut = colorspace::srgbByteToLinear(static_cast<uint8_t>(v));
+			const float ref = colorspace::srgbToLinear(static_cast<float>(v) / 255.0f);
+			if (lut != ref)
+				ok = fail("srgbByteToLinear mismatch at byte " + std::to_string(v));
+		}
+	}
+
 	if (!ok)
 	{
 		std::cerr << "test_render_helpers: FAILED\n";

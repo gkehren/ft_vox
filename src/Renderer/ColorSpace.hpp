@@ -4,7 +4,9 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace colorspace
 {
@@ -21,6 +23,18 @@ inline float srgbToLinear(float c)
 inline glm::vec3 srgbToLinear(const glm::vec3 &rgb)
 {
 	return glm::vec3(srgbToLinear(rgb.r), srgbToLinear(rgb.g), srgbToLinear(rgb.b));
+}
+
+/// Cached exact 256-entry IEC 61966-2-1 sRGB-byte to linear decode LUT (issue #505).
+inline float srgbByteToLinear(uint8_t value)
+{
+	static const std::array<float, 256> kTable = [] {
+		std::array<float, 256> lut{};
+		for (int i = 0; i < 256; ++i)
+			lut[static_cast<size_t>(i)] = srgbToLinear(static_cast<float>(i) / 255.0f);
+		return lut;
+	}();
+	return kTable[value];
 }
 
 /// Standard IEC 61966-2-1 sRGB encode: linear light [0, 1] to non-linear sRGB [0, 1].
