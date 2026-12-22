@@ -92,6 +92,17 @@ is recreated after the device-idle of a swapchain recreate. Per-slot target
 duplication remains the future optimization if overlapping GPU execution
 matters; the chain is the correctness floor.
 
+*Cross-frame overlap evaluation (issue #506).* Keeping the conservative
+`m_prevFrameDone` chain is the intentional decision for the current engine:
+overlapping two frames on the GPU would require duplicating every shared
+render-graph target (HDR color, scene depth, shadow cascades, water history,
+bloom chain, AO/indirect diffuse, and exposure history) plus their
+per-frame descriptors, multiplying transient VRAM footprint and resize
+complexity while offering limited gain on single-queue desktop GPUs where
+CPU recording already overlaps across both frame slots. Revisit only with
+measured GPU-bubble profiles showing CPU/GPU stalls that outweigh the VRAM
+cost of per-slot targets.
+
 Resize, VSync, and out-of-date requests are deferred to the next pre-acquire
 frame boundary. `Engine` recreates the swapchain there, resets
 `VkFrameContext`'s per-image associations, refreshes `WorldRenderer` targets,
