@@ -247,6 +247,34 @@ add_test(NAME CoreIncludeGuard
 add_test(NAME GpuWorkflowTrustGuard
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_gpu_workflow.py
         --repo-root ${CMAKE_SOURCE_DIR})
+add_test(NAME GpuWorkflowTrustGuardTests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_check_gpu_workflow.py)
+add_test(NAME TestSuiteRegistration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_suite_registration.py)
+
+# Unregistered Python unit test suites (issue #499).
+add_test(NAME RenderingCheckTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_check_rendering)
+set_tests_properties(RenderingCheckTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME RenderingSummaryTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_rendering_summary)
+set_tests_properties(RenderingSummaryTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME WorldgenConsensusProbeTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_worldgen_consensus_probe)
+set_tests_properties(WorldgenConsensusProbeTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
+add_test(NAME WorldgenSurfaceProbeTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_worldgen_surface_probe)
+set_tests_properties(WorldgenSurfaceProbeTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
+add_test(NAME PostMotionTests
+    COMMAND ${Python3_EXECUTABLE} -c
+        "import importlib.util, sys, unittest; sys.exit(77) if not (importlib.util.find_spec('PIL') and importlib.util.find_spec('numpy')) else None; res = unittest.main(module='test_post_motion', argv=['test_post_motion'], exit=False); sys.exit(0 if res.result.wasSuccessful() else 1)")
+set_tests_properties(PostMotionTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks
+    SKIP_RETURN_CODE 77)
 add_test(NAME PhaseEReportTests
     COMMAND ${Python3_EXECUTABLE} -m unittest test_phase_e_report)
 set_tests_properties(PhaseEReportTests PROPERTIES
@@ -1409,6 +1437,9 @@ set_tests_properties(VisualRegression PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     ENVIRONMENT "FT_VOX_VALIDATION=1;FT_VOX_VISUAL_SMOKE=1"
     SKIP_RETURN_CODE 77)
+add_test(NAME RenderingCliTests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/benchmarks/test_rendering_cli.py
+        $<TARGET_FILE:ft_vox_visual_tests>)
 
 # ---------------------------------------------------------------------------
 # Issue #156 regression: PostStack::resize() across a swapchain

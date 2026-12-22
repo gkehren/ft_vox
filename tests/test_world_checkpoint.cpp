@@ -207,7 +207,7 @@ void testManifestCodec()
 		  "manifest short header rejected");
 	// committedGeneration == 0 is invalid.
 	auto zeroGen = bytes;
-	std::fill(zeroGen.begin() + 8, zeroGen.begin() + 16, 0);
+	std::fill(zeroGen.begin() + 8, zeroGen.begin() + 16, uint8_t{0});
 	CHECK(worldsave::decodeCheckpointManifest(zeroGen.data(), zeroGen.size(), back) ==
 			  SaveStatus::Corrupt,
 		  "manifest generation 0 rejected");

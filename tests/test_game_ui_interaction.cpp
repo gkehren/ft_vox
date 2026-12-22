@@ -612,10 +612,10 @@ void textInput()
 	std::string trees;
 	for (int i = 0; i < 2; ++i)
 	{
-		trees.push_back(char(0xf0));
-		trees.push_back(char(0x9f));
-		trees.push_back(char(0x8c));
-		trees.push_back(char(0xb2));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0xf0)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0x9f)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0x8c)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0xb2)));
 	}
 	const auto utf16Range = compositionRange(trees, 1, 2, CompositionUnit::Utf16);
 	const auto scalarRange = compositionRange(trees, 1, 2, CompositionUnit::Scalar);

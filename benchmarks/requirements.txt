@@ -1,0 +1,4 @@
+# Optional Python dependencies for rendering benchmarks and post-motion QA.
+# Installed in CI (cpu-linux) so benchmarks/test_post_motion.py runs instead of skipping.
+numpy>=1.24
+Pillow>=10.0

@@ -1836,6 +1836,8 @@ void TerrainGenerator::prepareCaveLakes(int chunkX, int chunkZ, int yMin, int yS
           // Exclude coordinates beyond exact integer float range, including
           // those which cross that boundary after adding the noise offset.
           const auto probe = [&](float scalar, const float *grid, bool cave) {
+            (void)grid;
+            (void)cave;
             if constexpr (Audit)
             {
               constexpr int exact = 1 << 24;
