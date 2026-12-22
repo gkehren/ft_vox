@@ -21,7 +21,7 @@ struct Weight
 
 constexpr Weight kRegular{"SourceSans3-Regular.ttf", 431196, 0x92ac772d};
 constexpr Weight kSemibold{"SourceSans3-Semibold.ttf", 425904, 0x0caeb423};
-constexpr int kMaxWidth = 512, kMaxHeight = 1024;
+constexpr int kMaxWidth = 1024, kMaxHeight = 1024;
 constexpr float kMaxRasterPixels = 72.f;
 
 ImFont *requestWeight(ImFontAtlas &atlas, const std::filesystem::path &directory,
@@ -52,7 +52,9 @@ ImFont *requestWeight(ImFontAtlas &atlas, const std::filesystem::path &directory
 	if (mz_crc32(0, data.data(), data.size()) != weight.crc)
 		return fail("invalid font data for the bundled Source Sans 3 release");
 
-	static constexpr ImWchar ranges[] = {32, 126, 0};
+	// Printable ASCII (0x20..0x7E) plus Latin-1 Supplement (0xA0..0xFF) for
+	// Western European localization coverage (issue #512).
+	static constexpr ImWchar ranges[] = {32, 126, 0x00A0, 0x00FF, 0};
 	ImFontConfig config;
 	config.FontDataOwnedByAtlas = false;
 	config.OversampleH = config.OversampleV = 1;
@@ -83,7 +85,7 @@ bool finishBake(ImFontAtlas &atlas, ImFont &regular, ImFont &semibold, float pix
 	if (!pixels || width <= 0 || height <= 0 || width > kMaxWidth || height > kMaxHeight)
 	{
 		error = "font atlas extent " + std::to_string(width) + "x" + std::to_string(height) +
-			" is empty or exceeds 512x1024";
+			" is empty or exceeds 1024x1024";
 		return false;
 	}
 	BakedFace next;

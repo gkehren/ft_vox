@@ -3359,7 +3359,7 @@ struct GameUiBackendProbe
 			error.find("invalid font data") != std::string::npos, "same-size corruption stays out of the rasterizer");
 		CHECK(bakeEmergencyFace(1.f, recovered, error) && recovered.glyphs['?'].visible &&
 			recovered.glyphs['A'].uv == recovered.semibold['A'].uv, "the embedded startup fallback fills both role tables");
-		CHECK(bakeFace(4.f, recovered, error) && recovered.width <= 512 && recovered.height <= 1024,
+		CHECK(bakeFace(4.f, recovered, error) && recovered.width <= 1024 && recovered.height <= 1024,
 			"the dense fixed raster remains within the existing atlas bounds");
 	}
 

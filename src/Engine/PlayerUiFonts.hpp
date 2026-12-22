@@ -28,8 +28,9 @@ inline constexpr FontAsset kPlayerUiFace{
 	.source = "ressources/fonts/source-sans-3/OFL.txt",
 };
 
-/// Printable ASCII plus the indexed fallback path used by PlayerUiText.hpp.
-inline constexpr size_t kGlyphCount = 128;
+/// Printable ASCII (32..126) + Latin-1 Supplement (0x00A0..0x00FF) for
+/// localization readiness (issue #512).
+inline constexpr size_t kGlyphCount = 256;
 
 using GlyphTable = std::array<Glyph, kGlyphCount>;
 

@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/GameUiSample.hpp>
 #include <Engine/UiShortcuts.hpp>
 
@@ -111,8 +112,8 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	m_settingsLabels.clear();
 	if (screen == Screen::Controls)
 	{
-		text("Controls", {PageTitle});
-		button(Back, m_screens.contains(Screen::Settings) ? "Back to settings" : "Back to game menu", true, Quiet);
+		text(copy(CopyId::SettingsControlsTitle), {PageTitle});
+		button(Back, m_screens.contains(Screen::Settings) ? copy(CopyId::SettingsBackToSettings) : copy(CopyId::SettingsBackToMenu), true, Quiet);
 		m_controlsRows = {"WASD  Move", "Mouse  Look", "Space  Jump or swim up",
 			"Shift  Sprint or swim down", "Left / right click  Break / place block",
 			"Mouse wheel  Cycle hotbar"};
@@ -130,7 +131,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 		m_controlsList.items = m_controlsRows;
 		m_controlsList.selection.reconcile(static_cast<int>(m_controlsRows.size()), m_controlsList.visibleRows);
 		m_widgets.add({Bindings, column.next(scale * (listHeader + theme.size.rowHeight * m_controlsList.visibleRows)),
-			"Keyboard and mouse", "Use Up and Down to browse controls.", &m_controlsList});
+			copy(CopyId::SettingsKeyboardMouse), copy(CopyId::SettingsControlsHint), &m_controlsList});
 		return;
 	}
 
@@ -139,7 +140,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	if (view.display)
 	{
 		const auto &preview = *view.display;
-		text("Display preview", {PageTitle});
+		text(copy(CopyId::SettingsDisplayPreview), {PageTitle});
 		if (preview.phase == DisplayPhase::Confirming)
 		{
 			m_settingsLabels.push_back(std::string(preview.canKeep ? "Keep these changes? Reverting in " :

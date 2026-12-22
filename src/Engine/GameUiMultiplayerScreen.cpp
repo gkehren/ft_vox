@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/GameUiSample.hpp>
 
 #include <algorithm>
@@ -412,42 +413,42 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			detail(m_mpClipboard->message, m_mpClipboard->status);
 		else
 			detail(view.joinError);
-		button(Play, "Play", view.playable && available, view.playable ? Primary : Secondary);
+		button(Play, copy(CopyId::MultiplayerPlay), view.playable && available, view.playable ? Primary : Secondary);
 		if (view.disconnect)
-			button(Disconnect, view.playable ? "Disconnect" : "Cancel connection", available);
+			button(Disconnect, view.playable ? copy(CopyId::MultiplayerDisconnect) : copy(CopyId::MultiplayerCancelConnection), available);
 		if (view.reconnect && view.returnToSolo)
-			pair(Reconnect, "Reconnect", available, Solo, "Return to solo / menu", available, Quiet);
+			pair(Reconnect, copy(CopyId::MultiplayerReconnect), available, Solo, copy(CopyId::MultiplayerReturnToSolo), available, Quiet);
 		else if (view.reconnect)
-			button(Reconnect, "Reconnect", available);
+			button(Reconnect, copy(CopyId::MultiplayerReconnect), available);
 		else if (view.returnToSolo)
-			button(Solo, "Return to solo / menu", available);
-		text("Connection setup", {Section});
-		text("Connect to an IPv4 server over a trusted private LAN or VPN.");
-		field(Endpoint, "Private IPv4 address and port", m_joinEndpoint);
-		field(Seed, "Expected world seed (optional)", m_joinSeed);
+			button(Solo, copy(CopyId::MultiplayerReturnToSolo), available);
+		text(std::string(copy(CopyId::MultiplayerConnectionSetup)), {Section});
+		text(std::string(copy(CopyId::MultiplayerLanHint)));
+		field(Endpoint, copy(CopyId::MultiplayerEndpointLabel), m_joinEndpoint);
+		field(Seed, copy(CopyId::MultiplayerSeedLabel), m_joinSeed);
 		profile();
-		button(Connect, view.disconnect ? "Switch server or profile" : "Connect",
+		button(Connect, view.disconnect ? copy(CopyId::MultiplayerSwitchServer) : copy(CopyId::MultiplayerConnect),
 			canJoin, style::ButtonVariant::Primary);
-		button(Favorite, "Toggle favorite", available);
-		button(CopyEndpoint, "Copy connected endpoint", !view.endpoint.empty());
+		button(Favorite, copy(CopyId::MultiplayerToggleFavorite), available);
+		button(CopyEndpoint, copy(CopyId::MultiplayerCopyEndpoint), !view.endpoint.empty());
 		endpoints(m_mpRows, view.preferences.favorites);
 		endpoints(m_mpSecondRows, view.preferences.recent);
 		refs(m_mpLabels, m_mpRows);
 		refs(m_mpSecondLabels, m_mpSecondRows);
 		if (!m_mpRows.empty())
 		{
-			list(Favorites, "Favorites", m_mpList, m_mpLabels, 2);
-			button(UseFavorite, "Use favorite");
+			list(Favorites, copy(CopyId::MultiplayerFavorites), m_mpList, m_mpLabels, 2);
+			button(UseFavorite, copy(CopyId::MultiplayerUseFavorite));
 		}
 		if (!m_mpSecondRows.empty())
 		{
-			list(Recent, "Recent endpoints", m_mpSecondList, m_mpSecondLabels, 2);
-			button(UseRecent, "Use recent endpoint");
+			list(Recent, copy(CopyId::MultiplayerRecentEndpoints), m_mpSecondList, m_mpSecondLabels, 2);
+			button(UseRecent, copy(CopyId::MultiplayerUseRecent));
 		}
 		break;
 	}
 	case Screen::MultiplayerProfiles:
-		text("Local profiles", {PageTitle});
+		text(std::string(copy(CopyId::MultiplayerLocalProfiles)), {PageTitle});
 		status(view.preferencesError, style::Status::Warning);
 		detail(!noticeText(view, FeedbackGroup::Profiles).empty() ? std::string(noticeText(view, FeedbackGroup::Profiles)) :
 			view.joinError);

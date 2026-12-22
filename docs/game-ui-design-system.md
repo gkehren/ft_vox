@@ -89,9 +89,10 @@ and [the distributed license](../ressources/fonts/source-sans-3/OFL.txt).
 
 `PlayerUiFonts.cpp` uses the existing vendored ImGui rasterizer in an
 independent bake. A single R8 coverage image contains both weights and
-their printable ASCII tables. The fixed bake uses 36 pixels per em at 1×
+their printable ASCII + Latin-1 Supplement (`0x0020..0x007E`, `0x00A0..0x00FF`)
+tables (`kGlyphCount = 256`, issue #512). The fixed bake uses 36 pixels per em at 1×
 framebuffer density. Density adjustment caps the raster at 72 pixels per em
-and the image at 512×1024. UI zoom reuses the image. Measure,
+and the image at 1024×1024. UI zoom reuses the image. Measure,
 fit, paint and wrap use the same weight and metrics for each role. The
 editor retains the Regular metrics for glyphs, caret, selection, hit-testing
 and IME. Density replacement publishes both tables after the new GPU
@@ -100,9 +101,16 @@ a missing, unreadable or damaged Source Sans asset identifies the file
 and failure before selecting the embedded MIT ProggyClean emergency
 face. Both weight tables then refer to that single working face.
 
-Missing-glyph policy: the baked table covers printable ASCII. Any scalar without
-a glyph renders as the documented `?` fallback, **once per Unicode scalar** (a
-2-byte `é` is one `?`, not two), and nothing is ever silently dropped. Labels
+Missing-glyph policy and localization readiness (issue #512): the baked table
+covers printable ASCII and Latin-1 Supplement (`0x00A0..0x00FF`). `getGlyph`
+decodes UTF-8 scalars directly so 2-byte Latin-1 characters (e.g. `é`, `ï`,
+`ç`, `ñ`, `°`) resolve to their own glyphs instead of `?`. Any scalar outside
+those ranges renders as the documented `?` fallback, **once per Unicode scalar**,
+and nothing is ever silently dropped. Player-facing HUD, Controls, Display
+preview, and Multiplayer strings route through `Engine/GameUiCopy.hpp`
+(`gameui::CopyId`, `gameui::copy()`, and `gameui::pseudoLocalize()` for
+expanded-string layout verification). Full complex-script shaping (HarfBuzz),
+grapheme clustering, and bidi layout remain planned future stages. Labels
 are fitted through `fitText`, which returns the prefix that fits plus an
 ellipsis request, so an over-long label elides instead of colliding with the
 next control (`Caption - clipped: an intention...` in the gallery).

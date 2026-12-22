@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/PlayerHud.hpp>
 #include <Engine/PlayerInventory.hpp>
 #include <Items/ItemRegistry.hpp>
@@ -25,7 +26,7 @@ HudHotbar makeHudHotbar(std::span<const items::ItemStack> stacks, int selected,
 			slot.state |= style::State::Selected;
 			if (pending)
 				slot.state |= style::State::Pending;
-			view.selectedName = slot.empty() ? "Empty slot" : slot.label;
+			view.selectedName = slot.empty() ? std::string(copy(CopyId::HudEmptySlot)) : slot.label;
 			view.canPlace = slot.icon.has_value();
 		}
 	}
@@ -40,10 +41,10 @@ HudSession hudSession(HudSessionState state, bool ready, std::string_view label,
 	// Blocked gameplay always gets the same synchronization copy, whichever
 	// transport row caused it (F07): no bar, no reticle, no stale inventory.
 	const auto synchronizing = [&] {
-		out.status = "Synchronizing session";
+		out.status = copy(CopyId::HudSyncStatus);
 		out.kind = style::Status::Pending;
-		out.activity = "Waiting for the authoritative player, inventory and terrain.";
-		out.recovery = "The hotbar returns when the session is ready.";
+		out.activity = copy(CopyId::HudSyncActivity);
+		out.recovery = copy(CopyId::HudSyncRecovery);
 	};
 	switch (state)
 	{
@@ -76,7 +77,7 @@ HudSession hudSession(HudSessionState state, bool ready, std::string_view label,
 	case Blocked:
 		out.status = label;
 		out.kind = style::Status::Error;
-		out.activity = detail.empty() ? std::string_view{"The session ended."} : detail;
+		out.activity = detail.empty() ? copy(CopyId::HudSessionEnded) : detail;
 		// The recovery line depends on how the player can reach the menu bar, so
 		// the host fills it (recoveryInstruction) instead of a fixed literal.
 		out.blocked = true;
