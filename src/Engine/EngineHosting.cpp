@@ -6,6 +6,8 @@ void Engine::loadHosting()
 {
 	try
 	{
+		// In SDL3, SDL_GetBasePath() returns an SDL-owned cached const char*
+		// that must NOT be passed to SDL_free() (issue #508).
 		if (const char *base = SDL_GetBasePath())
 		{
 			m_hostExecutable = std::filesystem::path(reinterpret_cast<const char8_t *>(base)) /

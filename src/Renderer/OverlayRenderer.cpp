@@ -82,7 +82,7 @@ void OverlayRenderer::createGeometry(ImmediateCommands &imm)
 
 void OverlayRenderer::createPipelines(VkFormat colorFormat, VkFormat depthFormat)
 {
-	destroyPipelines();
+	VkDevice device = m_context->getDevice();
 
 	VkPushConstantRange pcr{};
 	pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -94,98 +94,116 @@ void OverlayRenderer::createPipelines(VkFormat colorFormat, VkFormat depthFormat
 	pl.pSetLayouts = &m_frameSetLayout;
 	pl.pushConstantRangeCount = 1;
 	pl.pPushConstantRanges = &pcr;
-	if (vkCreatePipelineLayout(m_context->getDevice(), &pl, nullptr, &m_layout) != VK_SUCCESS)
+	VkPipelineLayout newLayout = VK_NULL_HANDLE;
+	if (vkCreatePipelineLayout(device, &pl, nullptr, &newLayout) != VK_SUCCESS)
 		throw std::runtime_error("overlay pipeline layout failed");
 
-	VkShaderModule vert = loadShaderModule(m_context->getDevice(), spvPath("overlay.vert.spv"));
-	VkShaderModule frag = loadShaderModule(m_context->getDevice(), spvPath("overlay.frag.spv"));
+	VkPipeline newLine = VK_NULL_HANDLE;
+	VkPipeline newSolid = VK_NULL_HANDLE;
+	VkPipeline newOpaque = VK_NULL_HANDLE;
+	try
+	{
+		ScopedShaderModule vert = loadScopedShaderModule(device, spvPath("overlay.vert.spv"));
+		ScopedShaderModule frag = loadScopedShaderModule(device, spvPath("overlay.frag.spv"));
 
-	VkPipelineShaderStageCreateInfo stages[2] = {
-		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
-		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
-	};
+		VkPipelineShaderStageCreateInfo stages[2] = {
+			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
+			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
+		};
 
-	VkVertexInputBindingDescription bind{0, sizeof(float) * 3, VK_VERTEX_INPUT_RATE_VERTEX};
-	VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
-	VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-	vi.vertexBindingDescriptionCount = 1;
-	vi.pVertexBindingDescriptions = &bind;
-	vi.vertexAttributeDescriptionCount = 1;
-	vi.pVertexAttributeDescriptions = &attr;
+		VkVertexInputBindingDescription bind{0, sizeof(float) * 3, VK_VERTEX_INPUT_RATE_VERTEX};
+		VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+		VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+		vi.vertexBindingDescriptionCount = 1;
+		vi.pVertexBindingDescriptions = &bind;
+		vi.vertexAttributeDescriptionCount = 1;
+		vi.pVertexAttributeDescriptions = &attr;
 
-	VkPipelineInputAssemblyStateCreateInfo iaLines{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-	iaLines.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
-	VkPipelineInputAssemblyStateCreateInfo iaTris = iaLines;
-	iaTris.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+		VkPipelineInputAssemblyStateCreateInfo iaLines{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+		iaLines.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+		VkPipelineInputAssemblyStateCreateInfo iaTris = iaLines;
+		iaTris.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-	VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-	vp.viewportCount = vp.scissorCount = 1;
+		VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+		vp.viewportCount = vp.scissorCount = 1;
 
-	VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-	rs.polygonMode = VK_POLYGON_MODE_FILL;
-	rs.cullMode = VK_CULL_MODE_NONE;
-	rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-	rs.lineWidth = 1.0f;
+		VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+		rs.polygonMode = VK_POLYGON_MODE_FILL;
+		rs.cullMode = VK_CULL_MODE_NONE;
+		rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+		rs.lineWidth = 1.0f;
 
-	VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-	ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+		VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+		ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
-	VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-	ds.depthTestEnable = VK_TRUE;
-	ds.depthWriteEnable = VK_FALSE;
-	ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+		VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+		ds.depthTestEnable = VK_TRUE;
+		ds.depthWriteEnable = VK_FALSE;
+		ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
-	VkPipelineColorBlendAttachmentState ba{};
-	ba.colorWriteMask = 0xF;
-	ba.blendEnable = VK_TRUE;
-	ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-	ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-	ba.colorBlendOp = VK_BLEND_OP_ADD;
-	ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-	ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-	ba.alphaBlendOp = VK_BLEND_OP_ADD;
-	VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-	cb.attachmentCount = 1;
-	cb.pAttachments = &ba;
+		VkPipelineColorBlendAttachmentState ba{};
+		ba.colorWriteMask = 0xF;
+		ba.blendEnable = VK_TRUE;
+		ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+		ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		ba.colorBlendOp = VK_BLEND_OP_ADD;
+		ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+		ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		ba.alphaBlendOp = VK_BLEND_OP_ADD;
+		VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+		cb.attachmentCount = 1;
+		cb.pAttachments = &ba;
 
-	std::array<VkDynamicState, 2> dynS = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-	VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-	dyn.dynamicStateCount = 2;
-	dyn.pDynamicStates = dynS.data();
+		std::array<VkDynamicState, 2> dynS = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+		VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+		dyn.dynamicStateCount = 2;
+		dyn.pDynamicStates = dynS.data();
 
-	VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-	ri.colorAttachmentCount = 1;
-	ri.pColorAttachmentFormats = &colorFormat;
-	ri.depthAttachmentFormat = depthFormat;
+		VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+		ri.colorAttachmentCount = 1;
+		ri.pColorAttachmentFormats = &colorFormat;
+		ri.depthAttachmentFormat = depthFormat;
 
-	auto make = [&](VkPipelineInputAssemblyStateCreateInfo &ia, VkPipeline &out) {
-		VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-		gi.pNext = &ri;
-		gi.stageCount = 2;
-		gi.pStages = stages;
-		gi.pVertexInputState = &vi;
-		gi.pInputAssemblyState = &ia;
-		gi.pViewportState = &vp;
-		gi.pRasterizationState = &rs;
-		gi.pMultisampleState = &ms;
-		gi.pDepthStencilState = &ds;
-		gi.pColorBlendState = &cb;
-		gi.pDynamicState = &dyn;
-		gi.layout = m_layout;
-		if (vkCreateGraphicsPipelines(m_context->getDevice(), VK_NULL_HANDLE, 1, &gi, nullptr, &out) != VK_SUCCESS)
-			throw std::runtime_error("overlay pipeline failed");
-	};
+		auto make = [&](VkPipelineInputAssemblyStateCreateInfo &ia, VkPipeline &out) {
+			VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+			gi.pNext = &ri;
+			gi.stageCount = 2;
+			gi.pStages = stages;
+			gi.pVertexInputState = &vi;
+			gi.pInputAssemblyState = &ia;
+			gi.pViewportState = &vp;
+			gi.pRasterizationState = &rs;
+			gi.pMultisampleState = &ms;
+			gi.pDepthStencilState = &ds;
+			gi.pColorBlendState = &cb;
+			gi.pDynamicState = &dyn;
+			gi.layout = newLayout;
+			if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &out) != VK_SUCCESS)
+				throw std::runtime_error("overlay pipeline failed");
+		};
 
-	make(iaLines, m_linePipeline);
-	make(iaTris, m_solidPipeline);
-	// Remote players participate in scene depth so water and sky composite
-	// against their whole silhouette, including pixels above the terrain.
-	ds.depthWriteEnable = VK_TRUE;
-	ba.blendEnable = VK_FALSE;
-	make(iaTris, m_opaquePlayerPipeline);
+		make(iaLines, newLine);
+		make(iaTris, newSolid);
+		// Remote players participate in scene depth so water and sky composite
+		// against their whole silhouette, including pixels above the terrain.
+		ds.depthWriteEnable = VK_TRUE;
+		ba.blendEnable = VK_FALSE;
+		make(iaTris, newOpaque);
+	}
+	catch (...)
+	{
+		if (newLine) vkDestroyPipeline(device, newLine, nullptr);
+		if (newSolid) vkDestroyPipeline(device, newSolid, nullptr);
+		if (newOpaque) vkDestroyPipeline(device, newOpaque, nullptr);
+		vkDestroyPipelineLayout(device, newLayout, nullptr);
+		throw;
+	}
 
-	destroyShaderModule(m_context->getDevice(), vert);
-	destroyShaderModule(m_context->getDevice(), frag);
+	destroyPipelines();
+	m_layout = newLayout;
+	m_linePipeline = newLine;
+	m_solidPipeline = newSolid;
+	m_opaquePlayerPipeline = newOpaque;
 }
 
 void OverlayRenderer::destroyPipelines()

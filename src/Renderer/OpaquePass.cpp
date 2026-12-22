@@ -73,9 +73,10 @@ void OpaquePass::shutdown()
 void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo &vertexInput,
 								VkFormat colorFmt, VkFormat depthFmt)
 {
-	VkShaderModule vert = loadShaderModule(m_context->getDevice(), resolveSpvPath("terrain.vert.spv"));
-	VkShaderModule frag = loadShaderModule(m_context->getDevice(), resolveSpvPath("terrain.frag.spv"));
-	VkShaderModule indirectFrag = loadShaderModule(m_context->getDevice(), resolveSpvPath("terrain_indirect.frag.spv"));
+	VkDevice device = m_context->getDevice();
+	ScopedShaderModule vert = loadScopedShaderModule(device, resolveSpvPath("terrain.vert.spv"));
+	ScopedShaderModule frag = loadScopedShaderModule(device, resolveSpvPath("terrain.frag.spv"));
+	ScopedShaderModule indirectFrag = loadScopedShaderModule(device, resolveSpvPath("terrain_indirect.frag.spv"));
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
@@ -98,29 +99,38 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 	VkPipelineColorBlendAttachmentState blendAtt{};
 	blendAtt.colorWriteMask = 0xF;
 
-	m_pipeline = GraphicsPipelineBuilder()
-					 .setLayout(layout)
-					 .setShaderStages(stages, 2)
-					 .setVertexInput(&vertexInput)
-					 .setRaster(raster)
-					 .setDepth(depth)
-					 .setColorBlendAttachments(&blendAtt, 1)
-					 .setRenderingFormats(&colorFmt, 1, depthFmt)
-					 .build(m_context->getDevice());
-
-	m_indirectPipeline = GraphicsPipelineBuilder()
+	VkPipeline newPipe = GraphicsPipelineBuilder()
 							 .setLayout(layout)
-							 .setShaderStages(indirectStages, 2)
+							 .setShaderStages(stages, 2)
 							 .setVertexInput(&vertexInput)
 							 .setRaster(raster)
 							 .setDepth(depth)
 							 .setColorBlendAttachments(&blendAtt, 1)
 							 .setRenderingFormats(&colorFmt, 1, depthFmt)
-							 .build(m_context->getDevice());
+							 .build(device);
 
-	destroyShaderModule(m_context->getDevice(), vert);
-	destroyShaderModule(m_context->getDevice(), frag);
-	destroyShaderModule(m_context->getDevice(), indirectFrag);
+	VkPipeline newIndirect = VK_NULL_HANDLE;
+	try
+	{
+		newIndirect = GraphicsPipelineBuilder()
+						  .setLayout(layout)
+						  .setShaderStages(indirectStages, 2)
+						  .setVertexInput(&vertexInput)
+						  .setRaster(raster)
+						  .setDepth(depth)
+						  .setColorBlendAttachments(&blendAtt, 1)
+						  .setRenderingFormats(&colorFmt, 1, depthFmt)
+						  .build(device);
+	}
+	catch (...)
+	{
+		vkDestroyPipeline(device, newPipe, nullptr);
+		throw;
+	}
+
+	destroyPipeline();
+	m_pipeline = newPipe;
+	m_indirectPipeline = newIndirect;
 }
 
 void OpaquePass::destroyPipeline()

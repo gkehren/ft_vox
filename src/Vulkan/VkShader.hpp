@@ -20,3 +20,55 @@ VkShaderModule createShaderModule(VkDevice device, const std::vector<uint32_t> &
 VkShaderModule loadShaderModule(VkDevice device, const std::string &path);
 
 void destroyShaderModule(VkDevice device, VkShaderModule module);
+
+/// RAII owner for a VkShaderModule (non-copyable, movable; issue #508).
+class ScopedShaderModule
+{
+public:
+	ScopedShaderModule() = default;
+	ScopedShaderModule(VkDevice device, VkShaderModule module) noexcept
+		: m_device(device), m_module(module) {}
+	~ScopedShaderModule() noexcept { reset(); }
+
+	ScopedShaderModule(const ScopedShaderModule &) = delete;
+	ScopedShaderModule &operator=(const ScopedShaderModule &) = delete;
+	ScopedShaderModule(ScopedShaderModule &&other) noexcept
+		: m_device(other.m_device), m_module(other.m_module)
+	{
+		other.m_device = VK_NULL_HANDLE;
+		other.m_module = VK_NULL_HANDLE;
+	}
+	ScopedShaderModule &operator=(ScopedShaderModule &&other) noexcept
+	{
+		if (this != &other)
+		{
+			reset();
+			m_device = other.m_device;
+			m_module = other.m_module;
+			other.m_device = VK_NULL_HANDLE;
+			other.m_module = VK_NULL_HANDLE;
+		}
+		return *this;
+	}
+
+	void reset() noexcept
+	{
+		if (m_device != VK_NULL_HANDLE && m_module != VK_NULL_HANDLE)
+			destroyShaderModule(m_device, m_module);
+		m_device = VK_NULL_HANDLE;
+		m_module = VK_NULL_HANDLE;
+	}
+
+	VkShaderModule get() const noexcept { return m_module; }
+	operator VkShaderModule() const noexcept { return m_module; }
+	explicit operator bool() const noexcept { return m_module != VK_NULL_HANDLE; }
+
+private:
+	VkDevice m_device{VK_NULL_HANDLE};
+	VkShaderModule m_module{VK_NULL_HANDLE};
+};
+
+inline ScopedShaderModule loadScopedShaderModule(VkDevice device, const std::string &path)
+{
+	return ScopedShaderModule(device, loadShaderModule(device, path));
+}

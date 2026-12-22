@@ -85,7 +85,14 @@ int main(int argc, char **argv)
             GpuResourceRetire retire;
             retire.init(context.getAllocator(), 2);
             retire.retireBuffer(std::move(buffer));
-            buffer = {};
+            if (buffer.buffer != VK_NULL_HANDLE || buffer.allocation != nullptr)
+                throw std::runtime_error("retireBuffer must clear source handles on transfer");
+            // Reinitialization while pending buffers exist must throw instead of leaking.
+            bool rejectedReinit = false;
+            try { retire.init(context.getAllocator(), 2); }
+            catch (const std::logic_error &) { rejectedReinit = true; }
+            if (!rejectedReinit)
+                throw std::runtime_error("GpuResourceRetire::init must reject reinit with pending buffers");
             auto pending = t.snapshot();
             retire.beginFrame(1);
             const auto early = t.snapshot();
