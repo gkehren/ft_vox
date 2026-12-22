@@ -16,6 +16,25 @@ namespace frame_pacing
 /// Long stalls (> 0.25 s) clamp to 0.25 s so a skipped stretch never
 /// becomes a huge gameplay timestep; non-finite or non-positive deltas
 /// fall back to 1/60.
+/// Threshold above which a successful WSI swapchain acquire is treated as a
+/// stall (e.g. compositor pause, alt-tab, resize) and excluded from gameplay dt.
+inline constexpr double kAcquireStallThresholdSec = 0.1;
+
+/// Exclude slow successful WSI acquire stalls from the frame delta fed to
+/// gameplay simulation while keeping normal frame pacing untouched.
+inline double computeFrameRawDelta(double frameElapsedSec, double acquireDurationSec,
+                                   double stallThresholdSec = kAcquireStallThresholdSec)
+{
+	if (!std::isfinite(frameElapsedSec) || frameElapsedSec <= 0.0)
+		return 1.0 / 60.0;
+	if (std::isfinite(acquireDurationSec) && acquireDurationSec > stallThresholdSec)
+	{
+		const double active = frameElapsedSec - acquireDurationSec;
+		return (std::isfinite(active) && active > 0.0) ? active : (1.0 / 60.0);
+	}
+	return frameElapsedSec;
+}
+
 inline double computePacedDeltaTime(double rawDt, bool vsyncActive, double refreshRate)
 {
 	if (!std::isfinite(rawDt) || rawDt <= 0.0)

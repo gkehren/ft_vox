@@ -590,6 +590,7 @@ private:
 
 	OverlayHighlight highlight{};
 	std::vector<OverlayPlayer> demoPlayers;
+	std::vector<OverlayPlayer> m_remoteAvatars;
 	std::optional<items::ItemResult> m_inventoryResult;
 	std::chrono::steady_clock::time_point m_inventoryResultUntil{};
 
