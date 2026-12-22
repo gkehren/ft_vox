@@ -53,6 +53,8 @@ public:
 	/// mode can pace presentation to the display refresh.
 	static VkPresentModeKHR selectPresentMode(
 		const std::vector<VkPresentModeKHR> &modes, bool vsync);
+	static VkCompositeAlphaFlagBitsKHR selectCompositeAlpha(
+		VkCompositeAlphaFlagsKHR supported);
 	static const char *presentModeName(VkPresentModeKHR mode);
 
 	static SwapchainSupportDetails querySupport(VkPhysicalDevice device, VkSurfaceKHR surface);
