@@ -144,6 +144,7 @@ static void sampleScopeHistories(UiState &state)
 static void sampleStreamingDomain(UiState &state, const DeveloperUiFrame &frame, double nowSeconds)
 {
 	auto &s = state.streaming;
+	state.streamingAvailable = frame.chunks != nullptr;
 	if (frame.chunks)
 	{
 		const RenderWorldBridge &cm = *frame.chunks;
@@ -160,6 +161,15 @@ static void sampleStreamingDomain(UiState &state, const DeveloperUiFrame &frame,
 			if (chunk && chunk->needsGPUUpload())
 				++s.uploadBacklog;
 	}
+	else
+	{
+		s.loadedChunks = s.pendingLoad = s.pendingGen = s.pendingMesh = 0;
+		s.pendingLight = s.deferredReleases = s.uploadBacklog = 0;
+		s.meshJobsDispatched = s.lightJobsDispatched = 0;
+		state.health.meshBacklog.reset();
+		state.health.lightBacklog.reset();
+		state.health.uploadBacklog.reset();
+	}
 	s.drawCount = frame.drawCount;
 	s.viewDistance = frame.render ? frame.render->maxRenderDistance : 0;
 	s.nearRange = frame.render ? frame.render->minRenderDistance : 0;
@@ -175,13 +185,22 @@ static void sampleStreamingDomain(UiState &state, const DeveloperUiFrame &frame,
 			state.lastPoolRejectIncrease = nowSeconds;
 		state.prevPoolRejects = s.poolRejects;
 	}
+	else
+	{
+		s.poolCapacity = s.poolFree = s.poolAcquired = s.poolRejects = s.poolGrows = 0;
+		state.prevPoolRejects.reset();
+		state.health.poolRejects.reset();
+	}
 
-	state.pendingMesh.push(float(s.pendingMesh));
-	state.pendingLoad.push(float(s.pendingLoad));
-	state.pendingGen.push(float(s.pendingGen));
-	state.pendingLight.push(float(s.pendingLight));
-	state.uploadBacklog.push(float(s.uploadBacklog));
-	state.activeChunks.push(float(s.loadedChunks));
+	if (state.streamingAvailable)
+	{
+		state.pendingMesh.push(float(s.pendingMesh));
+		state.pendingLoad.push(float(s.pendingLoad));
+		state.pendingGen.push(float(s.pendingGen));
+		state.pendingLight.push(float(s.pendingLight));
+		state.uploadBacklog.push(float(s.uploadBacklog));
+		state.activeChunks.push(float(s.loadedChunks));
+	}
 }
 
 static void sampleMemoryDomain(UiState &state, const DeveloperUiFrame &frame, double nowSeconds)
@@ -190,11 +209,18 @@ static void sampleMemoryDomain(UiState &state, const DeveloperUiFrame &frame, do
 	m.sampledAt = nowSeconds;
 	m.live = telemetry::registry().sampleLive();
 	m.telemetryEnabled = m.live.enabled;
+	state.memoryAvailable = m.telemetryEnabled && frame.worldRenderer != nullptr;
+	state.stagingAvailable = frame.staging != nullptr;
 	if (frame.worldRenderer)
 	{
 		const MeshArenas &arenas = frame.worldRenderer->arenas();
 		m.arenaLiveBytes = arenas.opaqueVertex.liveBytes() + arenas.opaqueIndex.liveBytes() +
 						   arenas.waterVertex.liveBytes() + arenas.waterIndex.liveBytes();
+	}
+	else
+	{
+		m.arenaLiveBytes = 0;
+		state.health.gpuMemoryGrowth.reset();
 	}
 	m.arenaPages = m.live.current[telemetry::ArenaPages];
 	m.arenaFreeBytes = m.live.current[telemetry::ArenaFreeBytes];
@@ -209,6 +235,15 @@ static void sampleMemoryDomain(UiState &state, const DeveloperUiFrame &frame, do
 	else
 	{
 		m.stagingUsedBytes = m.live.current[telemetry::StagingUsed];
+		m.stagingCapacityBytes = 0;
+		state.health.stagingFailures.reset();
+	}
+
+	if (!m.telemetryEnabled)
+	{
+		state.health.retiredBacklog.reset();
+		state.health.gpuMemoryGrowth.reset();
+		return;
 	}
 
 	// Event deltas since the previous sample ("recent rate" data).
@@ -446,7 +481,7 @@ void updateDebugUiState(UiState &state, const DeveloperUiFrame &frame, double no
 
 // --- Chunk inspector snapshot ---
 
-ChunkDebugSnapshot makeChunkDebugSnapshot(const RenderWorldBridge &chunks,
+ChunkDebugSnapshot makeChunkDebugSnapshot(const Chunk &chunk,
 										  const glm::ivec3 &coord,
 										  const glm::vec3 &cameraPos)
 {
@@ -455,31 +490,44 @@ ChunkDebugSnapshot makeChunkDebugSnapshot(const RenderWorldBridge &chunks,
 	const glm::vec3 center(float(coord.x * CHUNK_SIZE + CHUNK_SIZE / 2), 0.f,
 						   float(coord.z * CHUNK_SIZE + CHUNK_SIZE / 2));
 	s.distance = glm::length(glm::vec2(cameraPos.x - center.x, cameraPos.z - center.z));
+	s.loaded = true;
 
-	const Chunk *chunk = chunks.getChunk(coord);
-	s.loaded = chunk != nullptr;
-	if (!chunk)
-		return s;
-
-	s.state = int(chunk->getState());
-	s.meshGeneration = chunk->meshGeneration();
-	s.meshRevision = chunk->meshRevision();
-	s.lodMesh = chunk->isLODMesh();
-	s.inTransit = chunk->isInTransit();
-	s.uploadPending = chunk->needsGPUUpload();
-	s.hasPendingMeshResult = chunk->hasPendingMeshResult();
-	s.unuploadedFullMesh = chunk->hasUnuploadedFullMesh();
-	s.dirtySections = chunk->dirtySections();
-	s.lightCacheWanted = chunk->localLightCacheWanted();
-	s.lightCachePresent = chunk->hasLightStorage();
-	s.visible = chunk->isVisible();
-	s.opaqueDrawCount = chunk->getCachedOpaqueDrawCount();
-	s.waterDrawCount = chunk->getCachedWaterDrawCount();
-	s.opaqueIndexCount = chunk->getOpaqueIndexCount();
-	s.waterIndexCount = chunk->getWaterIndexCount();
-	s.liveGpuSections = chunk->liveGpuSections();
-	s.activeIndex = uint32_t(chunk->getActiveIndex());
+	s.state = int(chunk.getState());
+	s.meshGeneration = chunk.meshGeneration();
+	s.meshRevision = chunk.meshRevision();
+	s.lodMesh = chunk.isLODMesh();
+	s.inTransit = chunk.isInTransit();
+	s.uploadPending = chunk.needsGPUUpload();
+	s.hasPendingMeshResult = chunk.hasPendingMeshResult();
+	s.unuploadedFullMesh = chunk.hasUnuploadedFullMesh();
+	s.dirtySections = chunk.dirtySections();
+	s.lightCacheWanted = chunk.localLightCacheWanted();
+	s.lightCachePresent = chunk.hasLightStorage();
+	s.visible = chunk.isVisible();
+	s.opaqueDrawCount = chunk.getCachedOpaqueDrawCount();
+	s.waterDrawCount = chunk.getCachedWaterDrawCount();
+	s.opaqueIndexCount = chunk.getOpaqueIndexCount();
+	s.waterIndexCount = chunk.getWaterIndexCount();
+	s.liveGpuSections = chunk.liveGpuSections();
+	s.activeIndex = uint32_t(chunk.getActiveIndex());
 	s.valid = true;
+	return s;
+}
+
+ChunkDebugSnapshot makeChunkDebugSnapshot(const RenderWorldBridge &chunks,
+										  const glm::ivec3 &coord,
+										  const glm::vec3 &cameraPos)
+{
+	const Chunk *chunk = chunks.getChunk(coord);
+	if (chunk)
+		return makeChunkDebugSnapshot(*chunk, coord, cameraPos);
+
+	ChunkDebugSnapshot s;
+	s.coord = coord;
+	const glm::vec3 center(float(coord.x * CHUNK_SIZE + CHUNK_SIZE / 2), 0.f,
+						   float(coord.z * CHUNK_SIZE + CHUNK_SIZE / 2));
+	s.distance = glm::length(glm::vec2(cameraPos.x - center.x, cameraPos.z - center.z));
+	s.loaded = false;
 	return s;
 }
 

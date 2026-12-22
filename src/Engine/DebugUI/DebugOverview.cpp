@@ -52,11 +52,19 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 		{s.health.slowFrames.active(), "Sustained slow frames",
 		 "1% low frame time above 33 ms (240-frame window)."},
 	};
+	const bool allSourcesAvailable =
+		s.frame.cpuCaptureEnabled && s.cpuFrameTimes.count() > 0 &&
+		s.memory.telemetryEnabled && s.streamingAvailable;
 	bool anyBad = false;
 	for (const HealthRow &r : rows)
 		anyBad = anyBad || r.active;
 	if (!anyBad)
-		ImGui::TextUnformatted("No sustained warnings reported.");
+	{
+		if (allSourcesAvailable)
+			ImGui::TextUnformatted("No sustained warnings reported.");
+		else
+			ImGui::TextDisabled("Health checks incomplete (some telemetry sources are unavailable).");
+	}
 	for (const HealthRow &r : rows)
 	{
 		if (!r.active)
@@ -68,6 +76,8 @@ void drawOverview(UiState &s, DeveloperUiFrame &frame)
 		ImGui::TextDisabled("CPU timing: not sampled.");
 	if (!s.memory.telemetryEnabled)
 		ImGui::TextDisabled("Memory telemetry: off.");
+	if (!s.streamingAvailable)
+		ImGui::TextDisabled("Streaming source: unavailable.");
 
 	// Follow an alert without toggling a tile closed, changing capture or resetting the layout.
 	if (ImGui::SmallButton("Performance"))

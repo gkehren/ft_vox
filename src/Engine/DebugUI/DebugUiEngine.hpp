@@ -31,6 +31,10 @@ void syncDebugGpuCapture(UiState &state, const VkGpuProfiler *profiler, uint64_t
 void observeGpuCapture(UiState &state, std::optional<uint64_t> generation,
 					   const GpuFrameSample *sample, bool recordObservation);
 
+/// Extract the inspector view of one already-resolved chunk pointer.
+ChunkDebugSnapshot makeChunkDebugSnapshot(const class Chunk &chunk,
+										  const glm::ivec3 &coord,
+										  const glm::vec3 &cameraPos);
 /// Extract the inspector view of one chunk (main-thread read of atomics and
 /// main-thread-only chunk state; `loaded` is false for unknown coordinates).
 ChunkDebugSnapshot makeChunkDebugSnapshot(const class RenderWorldBridge &chunks,

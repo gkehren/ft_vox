@@ -400,7 +400,7 @@ private:
 	}
 
 	void tickBiomeMap(DeveloperUiFrame &frame);
-	void ensureBiomeTexture(int size);
+	bool ensureBiomeTexture(int size);
 
 	/// Developer-console state: panel visibility + debug snapshots + bounded
 	/// histories (issue #179). Refreshed once per draw by updateDebugUiState.
@@ -438,6 +438,9 @@ private:
 	float m_mapScreenPxPerMapPx{0.f};
 	bool m_mapNeedsUpdate{true};
 	double m_mapLastPublishedAt{0.0};
+	int m_mapConsecutiveFailures{0};
+	double m_mapNextRetryAt{0.0};
+	std::string m_mapError;
 	glm::vec2 m_mapLastPlayer{0.f, 0.f};
 	uint64_t m_currentWorldGenId{0};
 	int m_currentSeed{0};

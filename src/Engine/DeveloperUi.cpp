@@ -101,6 +101,9 @@ void DeveloperUi::invalidateBiomeMap()
 	supersedeBiomeMapRequest();
 
 	m_mapLastPublishedAt = 0.0;
+	m_mapConsecutiveFailures = 0;
+	m_mapNextRetryAt = 0.0;
+	m_mapError.clear();
 	// The backing Vulkan texture remains allocated on the GPU for reuse,
 	// but is marked inactive so the UI will not display stale world terrain.
 	// It will be updated in-place when the next valid map completes.
@@ -695,9 +698,22 @@ void DeveloperUi::drawWorld(DeveloperUiFrame &frame)
 	// Covers the supersede -> next-dispatch window too: while a zoom/follow
 	// change already demands a new refresh, the indicator must not blink off
 	// for a frame (issue #191 review round 3).
-	if (biomeMapUpdatePending(m_mapJob.isRunning(), hasPendingBiomeMapUpload(),
-							  m_mapNeedsUpdate))
+	if (!m_mapError.empty())
+	{
+		ImGui::TextColored(ImVec4(1.f, 0.4f, 0.35f, 1.f), "Map error: %s", m_mapError.c_str());
+		if (ImGui::SmallButton("Retry map"))
+		{
+			m_mapConsecutiveFailures = 0;
+			m_mapNextRetryAt = 0.0;
+			m_mapError.clear();
+			m_mapNeedsUpdate = true;
+		}
+	}
+	else if (biomeMapUpdatePending(m_mapJob.isRunning(), hasPendingBiomeMapUpload(),
+	                               m_mapNeedsUpdate))
+	{
 		ImGui::TextDisabled("Updating map…");
+	}
 
 	float prevZoom = m_mapZoom;
 	if (ImGui::SliderFloat("Zoom", &m_mapZoom, 0.1f, 8.f, "%.2f×"))
@@ -875,29 +891,23 @@ void DeveloperUi::drawHelp(DeveloperUiFrame &frame)
 	ImGui::End();
 }
 
-void DeveloperUi::ensureBiomeTexture(int size)
+bool DeveloperUi::ensureBiomeTexture(int size)
 {
-	if (!m_vk)
-		return;
+	if (!m_vk || size <= 0)
+		return false;
 	if (canReuseBiomeTexture(m_mapImage.image != VK_NULL_HANDLE,
 							 m_mapDesc != VK_NULL_HANDLE,
 							 m_mapImageSize,
 							 size))
 	{
-		return;
+		return true;
 	}
 
-	if (m_mapImage.image != VK_NULL_HANDLE)
-		m_vk->waitIdle();
-
-	if (m_mapDesc != VK_NULL_HANDLE)
-	{
-		ImGui_ImplVulkan_RemoveTexture(m_mapDesc);
-		m_mapDesc = VK_NULL_HANDLE;
-	}
-	if (m_mapImage.image)
-		destroyImage(m_vk->getAllocator(), m_vk->getDevice(), m_mapImage);
-	if (m_mapSampler == VK_NULL_HANDLE)
+	// Transactional replacement (issue #494): create and validate new sampler,
+	// image, and descriptor BEFORE destroying the currently displayed texture.
+	VkSampler newSampler = m_mapSampler;
+	bool createdSampler = false;
+	if (newSampler == VK_NULL_HANDLE)
 	{
 		VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
 		si.magFilter = VK_FILTER_NEAREST;
@@ -905,24 +915,73 @@ void DeveloperUi::ensureBiomeTexture(int size)
 		si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 		si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 		si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-		if (vkCreateSampler(m_vk->getDevice(), &si, nullptr, &m_mapSampler) != VK_SUCCESS)
-			return;
+		if (vkCreateSampler(m_vk->getDevice(), &si, nullptr, &newSampler) != VK_SUCCESS ||
+		    newSampler == VK_NULL_HANDLE)
+		{
+			m_mapError = "Failed to create biome map sampler.";
+			return false;
+		}
+		createdSampler = true;
 	}
 
-	m_mapImage = createImage2D(m_vk->getAllocator(), m_vk->getDevice(),
-							   static_cast<uint32_t>(size), static_cast<uint32_t>(size),
-							   VK_FORMAT_R8G8B8A8_UNORM,
-							   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-	m_mapDesc = ImGui_ImplVulkan_AddTexture(m_mapSampler, m_mapImage.view,
-											VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	AllocatedImage newImage{};
+	try
+	{
+		newImage = createImage2D(m_vk->getAllocator(), m_vk->getDevice(),
+								 static_cast<uint32_t>(size), static_cast<uint32_t>(size),
+								 VK_FORMAT_R8G8B8A8_UNORM,
+								 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+	}
+	catch (const std::exception &e)
+	{
+		if (createdSampler)
+			vkDestroySampler(m_vk->getDevice(), newSampler, nullptr);
+		m_mapError = std::string("Failed to create biome map texture: ") + e.what();
+		return false;
+	}
+	if (newImage.image == VK_NULL_HANDLE || newImage.view == VK_NULL_HANDLE)
+	{
+		if (newImage.image != VK_NULL_HANDLE)
+			destroyImage(m_vk->getAllocator(), m_vk->getDevice(), newImage);
+		if (createdSampler)
+			vkDestroySampler(m_vk->getDevice(), newSampler, nullptr);
+		m_mapError = "Biome map texture creation returned an invalid image.";
+		return false;
+	}
+
+	VkDescriptorSet newDesc = ImGui_ImplVulkan_AddTexture(
+		newSampler, newImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	if (newDesc == VK_NULL_HANDLE)
+	{
+		destroyImage(m_vk->getAllocator(), m_vk->getDevice(), newImage);
+		if (createdSampler)
+			vkDestroySampler(m_vk->getDevice(), newSampler, nullptr);
+		m_mapError = "Failed to allocate biome map ImGui descriptor.";
+		return false;
+	}
+
+	if (m_mapImage.image != VK_NULL_HANDLE)
+		m_vk->waitIdle();
+	if (m_mapDesc != VK_NULL_HANDLE)
+		ImGui_ImplVulkan_RemoveTexture(m_mapDesc);
+	if (m_mapImage.image != VK_NULL_HANDLE)
+		destroyImage(m_vk->getAllocator(), m_vk->getDevice(), m_mapImage);
+
+	m_mapSampler = newSampler;
+	m_mapImage = newImage;
+	m_mapDesc = newDesc;
 	m_mapImageSize = size;
 	m_mapImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	return true;
 }
 
 void DeveloperUi::recordPendingBiomeMapUpload(VkCommandBuffer cmd, StagingRing &stagingRing)
 {
 	if (m_mapImage.image == VK_NULL_HANDLE)
+	{
+		m_mapPresentation.dropPending();
 		return;
+	}
 
 	// Full validation before anything reaches Vulkan (issue #191 review
 	// round 3): an invalid upload can never reach vkCmdCopyBufferToImage()
@@ -1021,19 +1080,49 @@ void DeveloperUi::tickBiomeMap(DeveloperUiFrame &frame)
 	// Check and consume completed async map BEFORE checking periodic refresh
 	if (m_mapJob.isReady())
 	{
-		BiomeMapResult res = m_mapJob.future.get();
+		const uint64_t jobRequestId = m_mapJob.requestId;
+		BiomeMapResult res;
+		bool threw = false;
+		std::string exceptionMsg;
+		try
+		{
+			res = m_mapJob.future.get();
+		}
+		catch (const std::exception &e)
+		{
+			threw = true;
+			exceptionMsg = e.what();
+		}
+		catch (...)
+		{
+			threw = true;
+			exceptionMsg = "unknown biome map worker exception";
+		}
 		m_mapJob.future = {};
 		m_mapJob.cancel.reset();
+		m_mapJob.requestId = 0;
 
-		if (isBiomeMapResultAcceptable(res, frame.worldGenerationId, frame.seed, m_mapRequestId))
+		auto recordFailure = [&](std::string msg) {
+			m_mapPresentation.dropPending();
+			++m_mapConsecutiveFailures;
+			m_mapError = std::move(msg);
+			const double backoff = std::min(16.0, 0.5 * static_cast<double>(1 << std::min(m_mapConsecutiveFailures - 1, 5)));
+			m_mapNextRetryAt = now + backoff;
+			m_mapNeedsUpdate = true;
+		};
+
+		if (threw)
+		{
+			if (jobRequestId == m_mapRequestId)
+				recordFailure(std::move(exceptionMsg));
+			else
+				m_mapNeedsUpdate = true;
+		}
+		else if (isBiomeMapResultAcceptable(res, frame.worldGenerationId, frame.seed, m_mapRequestId))
 		{
 			GetProfiler().addWorkerSample("BiomeMap", static_cast<float>(res.elapsedMs), m_mapCaptureEpoch);
 			paintBiomeMapPlayerDot(res.rgba, res.grid, playerXZ);
 			m_mapCenter = res.center;
-			// Stage the pixels AND their grid together (issue #191 review):
-			// the published grid only switches when the GPU recording of
-			// THIS upload commits (after this frame's ImGui pass), never at
-			// CPU-accept time.
 			m_mapPresentation.stage(BiomeMapUpload{
 				.rgba = std::move(res.rgba),
 				.width = static_cast<uint32_t>(res.size),
@@ -1041,26 +1130,40 @@ void DeveloperUi::tickBiomeMap(DeveloperUiFrame &frame)
 				.requestId = res.requestId,
 				.grid = res.grid
 			});
-			ensureBiomeTexture(res.size);
+			if (ensureBiomeTexture(res.size))
+			{
+				m_mapConsecutiveFailures = 0;
+				m_mapNextRetryAt = 0.0;
+				m_mapError.clear();
+			}
+			else
+			{
+				recordFailure(m_mapError.empty() ? "Failed to allocate biome map GPU texture." : m_mapError);
+			}
 		}
 		else
 		{
-			// Late completion from older generation, seed, or superseded request:
-			// drop cleanly and request fresh update for the active view
-			m_mapNeedsUpdate = true;
+			const bool isCurrentFailure = !res.valid && jobRequestId == m_mapRequestId &&
+				(res.requestId == 0 || res.requestId == m_mapRequestId);
+			if (isCurrentFailure)
+				recordFailure("Biome map generation failed; retrying with backoff.");
+			else
+				// Late completion from older generation, seed, or superseded request:
+				// drop cleanly and request fresh update for the active view.
+				m_mapNeedsUpdate = true;
 		}
 	}
 
 	const bool running = m_mapJob.isRunning() || hasPendingBiomeMapUpload();
 
-	// Periodic refresh triggered ONLY when no job is currently running
+	// Periodic refresh triggered ONLY when no job is currently running and not backing off.
 	const bool timeElapsed = (now - m_mapLastPublishedAt) >= 1.0;
-	if (!running && timeElapsed)
+	if (!running && timeElapsed && now >= m_mapNextRetryAt)
 	{
 		requestBiomeMapRefresh();
 	}
 
-	if (!running && m_mapNeedsUpdate)
+	if (!running && m_mapNeedsUpdate && now >= m_mapNextRetryAt)
 	{
 		if (m_mapFollow)
 			m_mapCenter = playerXZ;
