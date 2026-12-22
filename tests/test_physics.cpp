@@ -405,10 +405,25 @@ static void moveRecoveredSavings()
     CHECK_EXPR(a.position == b.position && a.velocity == b.velocity && a.grounded == b.grounded);
     CHECK_EXPR(afterRecoverCells > 0 && qb.cells < qa.cells);
 }
+static void zeroAndHugeDtBoundaries()
+{
+    World w;
+    PlayerController p;
+    p.body.position = {0.5, skin, 0.5};
+    p.body.velocity = {0.0, 0.0, 0.0};
+    p.advance(0.0, {}, w);
+    CHECK_EXPR(std::isfinite(p.body.position.x) && std::isfinite(p.body.position.y) &&
+               std::isfinite(p.body.position.z));
+    p.advance(1e9, {}, w);
+    CHECK_EXPR(std::isfinite(p.body.position.x) && std::isfinite(p.body.position.y) &&
+               std::isfinite(p.body.position.z));
+    CHECK_EXPR(p.metrics.steps <= PlayerController::maxSteps);
+}
 int main(int argc, char **argv)
 {
     detailCollisionPolicy();
     collisions(); movement(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
+    zeroAndHugeDtBoundaries();
     if (argc > 1 && std::string_view(argv[1]) == "--profile") profile();
     if (!testmain::fails) std::cout << "PASS: voxel physics and player controller\n";
     return testmain::exitCode();

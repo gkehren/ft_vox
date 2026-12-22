@@ -183,17 +183,39 @@ void Chunk::buildMesh(MeshBuildResult &out, uint64_t generation, uint64_t revisi
 void Chunk::buildMeshRanged(MeshBuildResult &out, uint64_t generation, uint64_t revision,
                             int minY, int maxY)
 {
-  // Probe/test entry (issues #105/#115/#106): full-quality build of the
-  // sections the [minY, maxY] range touches. Layers outside the occupied
-  // span hold no voxels and classify to no faces, so clipping the section
-  // owner ranges to the occupied span (inside buildMesh) keeps this
-  // byte-identical to the historical span-clipped behavior.
+  // Probe/test entry (issues #105/#115/#106/#511): explicit owner-range build
+  // that deliberately BYPASSES occupiedSpanY() / refineOccupiedSpanY() and
+  // sectionNonAir() skipping so equivalence tests can genuinely catch
+  // occupancy-clipping regressions in buildMesh().
   minY = std::clamp(minY, 0, CHUNK_HEIGHT - 1);
-  maxY = std::clamp(maxY, 0, CHUNK_HEIGHT - 1);
+  maxY = std::clamp(maxY, minY, CHUNK_HEIGHT - 1);
   uint16_t mask = 0;
   for (int s = minY / kOccupancySectionSize; s <= maxY / kOccupancySectionSize; ++s)
     mask |= static_cast<uint16_t>(1u << s);
-  buildMesh(out, generation, revision, mask);
+
+  sim::ChunkIdentity buildId = chunkIdentity();
+  buildId.generation = generation;
+  buildId.revision = revision;
+  out.beginBuild(this, buildId, mask);
+  out.isLOD = false;
+  out.lightCacheWantedAtBuild = localLightCacheWanted();
+
+  telemetry::MeshSample meshSample(telemetry::Skylight);
+  computeLightField(meshSample);
+  if (out.lightCacheWantedAtBuild)
+    populateLightStorage(out);
+  else
+    out.lightCacheAction = LightCacheAction::Clear;
+
+  meshSample.next(telemetry::FacesGreedyAO);
+  for (int section = 0; section < kOccupancySections; ++section)
+  {
+    if (((out.sectionsBuilt >> section) & 1u) == 0)
+      continue;
+    const int ownerMinY = std::max(section * kOccupancySectionSize, minY);
+    const int ownerMaxY = std::min(section * kOccupancySectionSize + kOccupancySectionSize - 1, maxY);
+    buildSectionGreedy(out, section, ownerMinY, ownerMaxY, meshSample);
+  }
 }
 
 // Greedy meshing of ONE vertical section (issue #107): every greedy face

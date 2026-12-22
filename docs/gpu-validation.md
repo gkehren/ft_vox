@@ -124,7 +124,10 @@ items visible) recorded in the run log.
 ## 5. Vulkan validation checklist
 
 Every device run above executes with validation enabled (except the
-device-init overlay baseline). The suites specifically exercise:
+device-init overlay baseline and standalone `MeshArena`, which uses a
+headless Vulkan device without creating a validation messenger and reports
+CTest skip code `77` when no Vulkan device is available — see issue #511).
+The suites specifically exercise:
 
 - buffer allocation/ownership (VMA) — resource smoke, mesh upload/arena;
 - instance-buffer updates — mob/item renderers' per-frame instance slices;

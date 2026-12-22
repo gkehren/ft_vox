@@ -268,6 +268,37 @@ int main() {
                     "benchmark capture intact after concurrent live reads");
         }
 
+        // Issue #511: concurrent beginCapture() resets during active worker
+        // publication must not crash, tear epochs, or corrupt ownership gauges.
+        {
+            Registry race;
+            race.beginCapture();
+            std::vector<std::thread> workers;
+            for (int t = 0; t < 4; ++t)
+            {
+                workers.emplace_back([&] {
+                    Snapshot w;
+                    w.stageCalls[MeshFamily][Skylight] = 1;
+                    w.stageNs[MeshFamily][Skylight] = 10;
+                    for (int i = 0; i < 500; ++i)
+                    {
+                        const auto ep = race.captureEpoch();
+                        race.replace(ShellCapacity, 0, 8);
+                        race.worker(ep, w);
+                        race.add(AllocCreated);
+                        race.replace(ShellCapacity, 8, 0);
+                    }
+                });
+            }
+            for (int i = 0; i < 50; ++i)
+                race.beginCapture();
+            for (auto &t : workers)
+                t.join();
+            const auto after = race.snapshot();
+            require(after.current[ShellCapacity] == 0,
+                    "concurrent beginCapture() preserves ownership balance");
+        }
+
         std::cout << "PASS: telemetry concurrency, ownership, capture epochs, reset, "
                      "capture-local gauges, live reads\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

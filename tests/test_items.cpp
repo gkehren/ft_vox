@@ -1040,6 +1040,19 @@ void testFullInventoryCacheInvalidation()
           "clear invalidates full cache");
 }
 
+void testInvalidItemReservationBounds()
+{
+    items::Inventory inv;
+    // Invalid item id and zero-count stacks must never mutate inventory state.
+    const ItemStack invalidId{static_cast<ItemId>(0xFFFFu), 1};
+    check(inv.addStack(invalidId).result == ItemResult::InvalidItem,
+          "out-of-range ItemId rejected");
+    check(inv.addStack(S(ItemId::Stone, 0)).result == ItemResult::Ok ||
+              inv.addStack(S(ItemId::Stone, 0)).remainder.isEmpty(),
+          "zero-count add is a harmless no-op");
+    check(inv.slots()[0].isEmpty(), "rejected/empty adds leave inventory empty");
+}
+
 } // namespace
 
 int main()
@@ -1065,6 +1078,7 @@ int main()
     testValueSemanticsAndTotals();
     testDeterministicSequences();
     testFullInventoryCacheInvalidation();
+    testInvalidItemReservationBounds();
     std::printf("%ld checks, %ld failures\n", testmain::checks, testmain::fails);
     if (testmain::fails == 0)
         std::printf("PASS\n");
