@@ -81,6 +81,7 @@ int main(int argc, char **argv)
 	std::string worldName;
 	std::string resourcePackCli;
 	std::optional<bool> vsyncOverride;
+	bool benchmarkRequested = false;
 	float benchmarkDuration = 0.0f;
 	bool uiSpike = false;
 	bool gameUiPreview = false;
@@ -132,13 +133,19 @@ int main(int argc, char **argv)
 				std::cerr << "Error: --shadow-size requires a resolution (512, 1024, 2048 or 4096).\n";
 				return kExitUsage;
 			}
-			shadowMapSizeOverride = std::atoi(argv[++i]);
-			if (shadowMapSizeOverride != 512 && shadowMapSizeOverride != 1024 &&
-				shadowMapSizeOverride != 2048 && shadowMapSizeOverride != 4096)
+			const std::string_view sizeArg = argv[++i];
+			int parsedSize = 0;
+			const auto [ptr, ec] = std::from_chars(
+				sizeArg.data(), sizeArg.data() + sizeArg.size(), parsedSize);
+			if (ec != std::errc{} || ptr != sizeArg.data() + sizeArg.size() ||
+				(parsedSize != 512 && parsedSize != 1024 &&
+				 parsedSize != 2048 && parsedSize != 4096))
 			{
-				std::cerr << "Error: --shadow-size must be 512, 1024, 2048 or 4096.\n";
+				std::cerr << "Error: --shadow-size must be 512, 1024, 2048 or 4096 (got '"
+						  << sizeArg << "').\n";
 				return kExitUsage;
 			}
+			shadowMapSizeOverride = parsedSize;
 			continue;
 		}
         if (arg == "--view")
@@ -173,15 +180,14 @@ int main(int argc, char **argv)
 				return kExitUsage;
 			}
 			const std::string_view endpoint = argv[++i];
-			const auto split = endpoint.find(':');
-			server = client::parseEndpoint(endpoint);
+			server = endpoint.size() <= 21 ? client::parseEndpoint(endpoint) : std::nullopt;
 			if (!server)
 			{
 				std::cerr << "Error: --connect expects a numeric IPv4 address and port 1–65535.\n";
 				return kExitUsage;
 			}
-			serverEndpoint = endpoint;
-			serverEndpoint[split] = '-';
+			serverEndpoint = client::formatEndpoint(*server);
+			std::replace(serverEndpoint.begin(), serverEndpoint.end(), ':', '-');
 			continue;
 		}
 		if (arg == "--player-profile")
@@ -303,12 +309,13 @@ int main(int argc, char **argv)
 			}
 			char *endptr = nullptr;
 			benchmarkDuration = std::strtof(argv[++i], &endptr);
-			if (*endptr != '\0' || endptr == argv[i] ||
+			if (*endptr != '\0' || endptr == argv[i] || !std::isfinite(benchmarkDuration) ||
 				benchmarkDuration < 5.0f || benchmarkDuration > 300.0f)
 			{
 				std::cerr << "Error: benchmark duration must be between 5 and 300 seconds.\n";
 				return kExitUsage;
 			}
+			benchmarkRequested = true;
 			continue;
 		}
 		if (arg == "--benchmark-view-switch" || arg == "--benchmark-view-distance")
@@ -446,7 +453,7 @@ int main(int argc, char **argv)
 		std::cerr << "Error: --ui-spike uses a transient solo scene and cannot be combined with --connect, --world, --benchmark or --view.\n";
 		return kExitUsage;
 	}
-	if (server && (!worldName.empty() || benchmarkDuration > 0.f || inspection))
+	if (server && (!worldName.empty() || benchmarkRequested || inspection))
 	{
 		std::cerr << "Error: --connect cannot be combined with --world, --benchmark or --view.\n";
 		return kExitUsage;
@@ -456,7 +463,7 @@ int main(int argc, char **argv)
 		std::cerr << "Error: --player-profile requires --connect.\n";
 		return kExitUsage;
 	}
-	if (!worldName.empty() && benchmarkDuration > 0.0f)
+	if (!worldName.empty() && benchmarkRequested)
 	{
 		// Benchmark worlds are transient by contract (issue #180): they must
 		// never open a persistent save. Fail fast instead of silently
@@ -474,7 +481,7 @@ int main(int argc, char **argv)
 				playerProfile = std::filesystem::path("saves") / ".client-profiles" / serverEndpoint;
 			playerKey = client::playerKey(playerProfile, client::ProfileAccess::LoadOrCreate);
 		}
-		const bool directSolo = expedition || !worldName.empty() || directSeed || benchmarkDuration > 0.f ||
+		const bool directSolo = expedition || !worldName.empty() || directSeed || benchmarkRequested ||
 			inspection || uiSpike || gameUiPreview;
 		Engine engine(resourcePack);
 		if (benchmarkViewDistance > 0)
@@ -505,7 +512,7 @@ int main(int argc, char **argv)
 			engine.setShadowMapSize(shadowMapSizeOverride);
 		if (renderScaleOverride)
 			engine.setRenderScale(*renderScaleOverride);
-		if (benchmarkDuration > 0.0f)
+		if (benchmarkRequested)
 		{
 			BenchmarkConfig &config = engine.benchmark().config();
 			config.seed = seed_to_use > 0 ? static_cast<int>(seed_to_use) : 42;
@@ -522,9 +529,15 @@ int main(int argc, char **argv)
 			engine.benchmark().requestStart();
 			engine.setExitAfterBenchmark(true);
 		}
-		if (uiSpike || (gameUiPreview && !inspection && benchmarkDuration == 0.f))
+		if (uiSpike || (gameUiPreview && !inspection && !benchmarkRequested))
 			engine.enableGameUi(uiSpike);
 		engine.run();
+		if (engine.benchmarkSaveFailed())
+		{
+			std::cerr << "Error: benchmark report save failed: "
+					  << engine.benchmark().lastSaveError() << "\n";
+			return kExitRuntime;
+		}
 	}
 	catch (const std::exception &e)
 	{

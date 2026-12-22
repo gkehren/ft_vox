@@ -2526,7 +2526,16 @@ void Engine::run()
 			const std::string path =
 				m_benchmark.saveReportToFile("benchmark-results");
 			if (!path.empty())
+			{
+				m_benchmarkSaveFailed = false;
 				std::cout << "Benchmark saved: " << path << '\n';
+			}
+			else
+			{
+				m_benchmarkSaveFailed = true;
+				std::cerr << "[benchmark] Failed to save report: "
+						  << m_benchmark.lastSaveError() << '\n';
+			}
 			running = false;
 		}
 	}

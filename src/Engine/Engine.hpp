@@ -123,6 +123,7 @@ public:
 	/// mobStates clear is independent of how the snapshot was produced.
 	void stepDerivedProjectionForTests(double dt);
 	void setExitAfterBenchmark(bool enabled) { m_exitAfterBenchmark = enabled; }
+	bool benchmarkSaveFailed() const { return m_benchmarkSaveFailed; }
 
 	/// Override the streaming front load bias (clamped to the unload-safe
 	/// maximum in StreamHelpers.hpp). Call after construction, before run();
@@ -596,4 +597,5 @@ private:
 
 	Benchmark m_benchmark{};
 	bool m_exitAfterBenchmark{false};
+	bool m_benchmarkSaveFailed{false};
 };
