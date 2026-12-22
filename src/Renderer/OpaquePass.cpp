@@ -30,7 +30,6 @@ void OpaquePass::init(VkContext &context)
 	m_context = &context;
 	// Debug env switches resolved once (review §4.6), not per frame.
 	m_drawDirect = std::getenv("FT_VOX_DRAW_DIRECT") != nullptr;
-	m_validateIndirect = std::getenv("FT_VOX_VALIDATE_INDIRECT") != nullptr;
 	const char *cull = std::getenv("FT_VOX_CULL_OPAQUE_SECTIONS");
 	m_cullSections = !(cull && std::strcmp(cull, "0") == 0);
 	createIndirectBuffers();
@@ -454,8 +453,6 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
 	issueTerrainDraws(true);
-	if (m_validateIndirect)
-		++m_debugFrames;
 	if (gpu) gpu->endPass(cmd, GpuPass::Opaque);
 	if (gpu) gpu->beginPass(cmd, GpuPass::Mobs);
 	if (mobs) mobs->record(cmd, frameIndex, set0);

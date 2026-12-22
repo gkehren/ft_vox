@@ -6,6 +6,7 @@
 #include "Vulkan/VkFrame.hpp"
 #include "Chunk/Chunk.hpp"
 #include "Vulkan/MeshArena.hpp"
+#include "Renderer/VoxelDrawDataLayout.hpp"
 
 #include <glm/glm.hpp>
 #include <vector>
@@ -61,7 +62,9 @@ private:
 	VkSampler m_sceneSampler{VK_NULL_HANDLE};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
 
-	static constexpr uint32_t kMaxIndirectCommands = 65536;
+	static constexpr uint32_t kMaxIndirectCommands = voxel_draw::kCommandsPerPass;
+	static_assert(kMaxIndirectCommands == voxel_draw::kCommandsPerPass,
+				  "WaterPass command budget must match VoxelDrawDataLayout");
 	struct IndirectBatch
 	{
 		AllocatedBuffer buf{};
