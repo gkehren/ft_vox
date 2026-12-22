@@ -577,7 +577,7 @@ add_test(NAME TerrainGeneration COMMAND test_terrain)
 add_test(NAME WorldgenRasterConnectivity
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_raster.py
             $<TARGET_FILE:test_terrain>)
-set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE)
+set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
 
 # ---------------------------------------------------------------------------
 # Worldgen Analyzer unit tests (issue #339, Epic #338 Phase A). CPU-only and
@@ -609,6 +609,7 @@ add_test(NAME WorldgenAnalyzer COMMAND test_worldgen_analyzer)
 add_test(NAME WorldgenLowlandSlope
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_lowland.py
             $<TARGET_FILE:test_terrain>)
+set_tests_properties(WorldgenLowlandSlope PROPERTIES TIMEOUT 900)
 add_test(NAME WorldgenComparator
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_comparator.py)
 add_test(NAME WorldgenPatchBounds
@@ -1281,6 +1282,7 @@ target_link_libraries(test_mesh_arena PRIVATE
     Threads::Threads
 )
 add_test(NAME MeshArena COMMAND test_mesh_arena)
+set_tests_properties(MeshArena PROPERTIES SKIP_RETURN_CODE 77)
 endif() # FT_VOX_GRAPHICS (debug UI + mesh arena)
 
 # Passive entities: CPU simulation/model contracts, no graphics device.

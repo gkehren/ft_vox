@@ -113,7 +113,7 @@ int main()
 	if (!vk.init())
 	{
 		std::cout << "SKIP: mesh arena tests (no Vulkan device available)\n";
-		return 0;
+		return 77;
 	}
 
 	GpuResourceRetire retire;
