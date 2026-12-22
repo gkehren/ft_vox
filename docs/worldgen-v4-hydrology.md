@@ -17,7 +17,9 @@ must beat both bordering cardinal ranks to avoid crossing the opposite
 diagonal. Fixed offset order breaks rank ties. For distinct candidates,
 sample each midpoint once. Charge 3 per block above source stage + 3,
 4 per block below receiving stage, 0.35 per block away from linear grade
-and 0.24 per block of fall. Equal scores favor the lower rank. This allows
+and 0.24 per block of fall. When `validCount > 2 && bestCost > 35`, routing
+probes remaining valid neighbors (up to all eight midpoints). Every cost
+comparison uses strict `<`, so exact ties retain the incumbent candidate. This allows
 steep torrents in descending valleys without widening the stencil. Local minima and nodes at or
 below sea level terminate it. Equal ranks cannot cycle. A source at Y=192
 can start at Y=189. Stage is structural elevation minus three with a sea
@@ -30,7 +32,9 @@ floor of 64. The existing relief shoulder stays below 216.
   not cubic meters per second. Both sums saturate exactly at 24 because
   each visited cell supplies at least one unit. The upstream walk visits
   at most 24 contributors with eight neighbor checks apiece. Routing
-  uses eight neighboring ranks and at most two additional heights. A 32 × 32 thread-local
+  uses eight neighboring ranks and two initial midpoint heights, probing
+  remaining valid neighbors when `validCount > 2 && bestCost > 35` (up to
+  eight midpoints). A 32 × 32 thread-local
   cache stores results by seed and cell. Eviction only changes work.
 * **Visibility** starts at three units. Half of two-unit nodes also
   materialize by hash. A single dry cell supplies subsurface runoff.

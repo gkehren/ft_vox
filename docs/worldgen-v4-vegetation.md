@@ -45,8 +45,8 @@ render-free feature placement contract shared with Phase H (#346):
   descriptor decoupled from `FeatureSpec::minY`. Stores true unclamped signed
   `deltaY = supportY - anchorY` (including positive rises), an explicit
   `kNoSupport` sentinel for cavities/missing columns, material compatibility
-  flags per `SupportPolicy` (`DrySoil`, `WetlandSoil`, `ShallowWater`,
-  `SubmergedBed`, `GlacialIce`, `RockyGround`), submersion state, and
+  flags per `SupportPolicy` (`DrySoil`, `OasisSand`, `ShallowWater`,
+  `SubmergedBed`, `AridSand`, `GlacialIce`, `RockyGround`), submersion state, and
   active-river flags. Full trunk footprints (all 4 columns of 2×2 trunks or
   exact 1×1 footprint for 1×1 `DarkOak` variants, optional buttresses/prop roots
   checked for `compatibleWith(spec.support)`, center + ≥2 reachable cardinal
@@ -289,7 +289,8 @@ zero additional heap allocations on the normal placement path. Diagnostic
 anchor vectors remain opt-in.
 
 The 46-column interval intersects exactly 12 aligned 4-block cells per axis
-for a chunk origin divisible by 16. Each cell proposes at most one anchor.
+for a **16-aligned** chunk origin (origin coordinates divisible by 16; this
+144-slot bound is conditional on 16-alignment). Each cell proposes at most one anchor.
 The 144 slots therefore suffice even with no thinning, including all mature
 families, bamboo and giant mushrooms. No number of voxels or local placements
 consumes another slot. A 145th insertion is unreachable by construction.

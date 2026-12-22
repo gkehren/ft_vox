@@ -22,6 +22,13 @@ Phase J table and the 7.2.4 provenance notes live in
 [worldgen-v4-final.md §7](worldgen-v4-final.md#7-performance-and-resources-against-the-phase-a-budgets).
 Section numbering below mirrors that §7.
 
+> **Historical regime note (pre-`a087248` sparse-diamond optimization):** the
+> generated tables below preserve the Phase A/J baseline captures as evidence.
+> In particular, the tiled `zoom = 0.10` cap-exceeded verdicts (~1,019–1,275.8 ms)
+> reflect the pre-sparse dense-tile regime; post-`a087248` Halo=2 sparse-diamond
+> results (~126–130 ms) are documented in
+> [worldgen-v4-final.md](worldgen-v4-final.md).
+
 ## 7.1 CPU
 
 Raw reports: [docs/benchmarks/worldgen-v4-cpu/](benchmarks/worldgen-v4-cpu/). Budgets: Phase A, unchanged.

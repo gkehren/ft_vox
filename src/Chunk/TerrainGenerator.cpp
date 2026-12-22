@@ -660,7 +660,7 @@ struct GenBuffers
   // Bits are world Y. The two underground lake bands fit below Y=36.
   std::array<uint64_t, EXT_SIZE * EXT_SIZE> lake;
 
-  // Extended heightmap for erosion (28x28)
+  // Extended heightmap for erosion (EXT_SIZE x EXT_SIZE = 56x56)
   std::array<float, EXT_SIZE * EXT_SIZE> extendedHeightMap;
 
   // Per-column derived data over the extended window (heights are post-erosion,
@@ -1908,7 +1908,7 @@ void TerrainGenerator::generateChunkBatch(const ChunkGenerationTarget &chunkData
   float worldXf = static_cast<float>(chunkX) + NOISE_OFFSET;
   float worldZf = static_cast<float>(chunkZ) + NOISE_OFFSET;
 
-  // Generate terrain noise for the 28x28 extended area.
+  // Generate terrain noise for the EXT_SIZE x EXT_SIZE (56x56) extended area.
   float extendedWorldXf = worldXf - static_cast<float>(EXT_CORE_OFFSET);
   float extendedWorldZf = worldZf - static_cast<float>(EXT_CORE_OFFSET);
   const int EXTENDED_SIZE = EXT_SIZE;
@@ -4788,9 +4788,9 @@ TextureType underwaterSurfaceBlockForBiome(BiomeType biome,
       return TextureType::SAND;
     return TextureType::GRAVEL;
   case BIOME_CORAL_REEF:
-    // Preserve v7's gravel-dominant reef bed (~67% gravel, ~22% sand, ~11% clay)
-    // using continuous meso/fine sediment lenses on opposing tails so every reef
-    // exhibits gravel dominance with natural sand and clay pockets.
+    // Preserve v7's gravel-dominant reef bed using continuous meso/fine
+    // sediment lenses on opposing tails (lens < -0.46 clay, lens > 0.32 sand,
+    // gravel otherwise; exact shares vary by window).
     if (lens < -0.46f)
       return TextureType::CLAY;
     if (lens > 0.32f)

@@ -36,8 +36,9 @@ wire layout, HUD or map identity changes.
    at (−392, 312) falls from above 120 to 99 and now maps to plains.
 
 The generator reuses the river and erosion scratch grids before channel
-rasterization and the spent ridge grid for the floristic field. All query
-paths share the same dense pipeline, including tiled halos. No new retained
+rasterization and the spent ridge grid for the floristic field. Query paths
+share the same canonical erosion pipeline (dense tiled halos or the Halo=2
+13-cell sparse Manhattan diamond / sparse tiling). No new retained
 grid, feature radius, cache, loaded neighbor or map scheduling dependency.
 
 ## Surface and vegetation contract
