@@ -240,12 +240,12 @@ CanonicalHash computeStateDigest(const sim::GameSimulation &sim, const DigestAre
 		hashInventory(hash, inventory);
 	}
 
-	// Authoritative dropped-item population, canonically sorted by entity id
-	// (the mob discipline). Quantized motion + age; the derived interpolation
-	// snapshots / render states are NEVER hashed.
-	std::vector<items::ItemEntity> itemEntities = sim.itemEntities().entities();
-	std::sort(itemEntities.begin(), itemEntities.end(),
-			  [](const items::ItemEntity &a, const items::ItemEntity &b) { return a.id < b.id; });
+	// Authoritative dropped-item population is already canonically ID-sorted by
+	// construction in ItemEntitySystem (issue #482): iterate directly without
+	// copying or re-sorting, retaining a debug ordering assertion.
+	const std::vector<items::ItemEntity> &itemEntities = sim.itemEntities().entities();
+	assert(std::is_sorted(itemEntities.begin(), itemEntities.end(),
+						  [](const items::ItemEntity &a, const items::ItemEntity &b) { return a.id < b.id; }));
 	hash.u64(static_cast<uint64_t>(itemEntities.size()));
 	for (const items::ItemEntity &entity : itemEntities)
 	{

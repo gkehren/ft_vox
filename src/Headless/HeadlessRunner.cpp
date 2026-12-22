@@ -104,10 +104,13 @@ uint64_t inventoryTotal(const items::Inventory &inventory)
 
 std::vector<uint64_t> itemIds(const sim::GameSimulation &sim)
 {
+	const auto &entities = sim.itemEntities().entities();
+	assert(std::is_sorted(entities.begin(), entities.end(),
+						  [](const items::ItemEntity &a, const items::ItemEntity &b) { return a.id < b.id; }));
 	std::vector<uint64_t> ids;
-	for (const auto &entity : sim.itemEntities().entities())
+	ids.reserve(entities.size());
+	for (const auto &entity : entities)
 		ids.push_back(entity.id);
-	std::sort(ids.begin(), ids.end());
 	return ids;
 }
 
@@ -223,17 +226,26 @@ RunOutcome runHeadless(const RunnerOptions &options)
 	// Bounded quiesce: publish every dispatched generation job before the next
 	// simulation step (deterministic frame boundary). Never spins forever —
 	// the run timeout bounds it, and a stuck worker surfaces as exit 6.
-	const auto quiesce = [&]() {
-		if (!pool)
-			return true;
-		while (world->asyncBusy())
+	// When `requireEditsDrained` is true (final digest boundary), also verify
+	// that no logical edits remain pending outside authoritative voxel state.
+	const auto quiesce = [&](bool requireEditsDrained = false) {
+		if (pool)
 		{
-			world->pump();
-			if (timedOut())
-				return false;
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			while (world->asyncBusy())
+			{
+				world->pump();
+				if (timedOut())
+					return false;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
 		}
 		world->pump();
+		if (requireEditsDrained && world->hasPendingLogicalEdits())
+		{
+			fail(ExitCode::Assertion,
+				 "simulation not quiescent at digest boundary: logical edits remain pending");
+			return false;
+		}
 		return true;
 	};
 
@@ -655,11 +667,11 @@ RunOutcome runHeadless(const RunnerOptions &options)
 			else
 				std::cerr << '-';
 			std::cerr << " item_ids=";
-			const auto ids = itemIds(sim);
-			if (ids.empty())
+			const auto &entities = sim.itemEntities().entities();
+			if (entities.empty())
 				std::cerr << '-';
-			for (size_t i = 0; i < ids.size(); ++i)
-				std::cerr << (i == 0 ? "" : ",") << ids[i];
+			for (size_t i = 0; i < entities.size(); ++i)
+				std::cerr << (i == 0 ? "" : ",") << entities[i].id;
 			std::cerr << '\n';
 		}
 	}
@@ -670,28 +682,31 @@ RunOutcome runHeadless(const RunnerOptions &options)
 		runFrames(framesRemaining);
 
 	// --- Final quiesce + digest ------------------------------------------------
-	if (!failed && !quiesce())
+	// Never compute an authoritative digest for failed or non-quiescent runs
+	// (issue #482): require both async jobs AND pending logical edits drained.
+	if (!failed && !quiesce(/*requireEditsDrained=*/true))
 		failed = true;
 	if (!failed)
-		sim.pumpWorld();
-
-	const sim::WorldSnapshot worldSnapshot = sim.worldSnapshot();
-	out.chunkCount = worldSnapshot.chunkCount;
-	out.editRevision = worldSnapshot.editRevision;
-	out.mobCount = sim.mobs().mobs().size();
-	out.itemCount = sim.itemEntities().entities().size();
-	out.inventoryTotal = inventoryTotal(sim.inventory());
-	out.itemIdHighWater = sim.itemIdHighWater();
-	out.playerPos = sim.playerFeet();
-	if (sim.isInitialized())
-		out.digest = computeStateDigest(sim, out.area, out.ticksRun, out.committedEdits, out.multiplayer).hex();
-	if (out.multiplayer)
 	{
-		std::vector<sim::PlayerId> players;
-		sim.playerIds(players);
-		for (const sim::PlayerId id : players)
-			out.players.push_back({id.value, inventoryTotal(*sim.inventory(id)), sim.playerFeet(id)});
-		out.itemIds = itemIds(sim);
+		sim.pumpWorld();
+		const sim::WorldSnapshot worldSnapshot = sim.worldSnapshot();
+		out.chunkCount = worldSnapshot.chunkCount;
+		out.editRevision = worldSnapshot.editRevision;
+		out.mobCount = sim.mobs().mobs().size();
+		out.itemCount = sim.itemEntities().entities().size();
+		out.inventoryTotal = inventoryTotal(sim.inventory());
+		out.itemIdHighWater = sim.itemIdHighWater();
+		out.playerPos = sim.playerFeet();
+		if (sim.isInitialized())
+			out.digest = computeStateDigest(sim, out.area, out.ticksRun, out.committedEdits, out.multiplayer).hex();
+		if (out.multiplayer)
+		{
+			std::vector<sim::PlayerId> players;
+			sim.playerIds(players);
+			for (const sim::PlayerId id : players)
+				out.players.push_back({id.value, inventoryTotal(*sim.inventory(id)), sim.playerFeet(id)});
+			out.itemIds = itemIds(sim);
+		}
 	}
 
 	if (!failed)
