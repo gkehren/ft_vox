@@ -57,7 +57,11 @@ struct CpuAtlasBuild
 	TextureAtlasLoadReport report{};
 };
 
-/// Decode all block layers into a CPU atlas. Does not touch GPU resources.
+/// Decode all block layers into a CPU atlas using a streaming two-pass build
+/// (issue #487): pass 1 validates metadata and bounds without retaining decoded
+/// pixels; pass 2 decodes one layer at a time straight into the normalized atlas
+/// and falls back to the bundled pack on any custom decode error (failing hard
+/// if a required bundled layer cannot decode).
 CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, const VkImageFormatProperties &imageLimits,
                           std::vector<uint8_t> &atlasOut)
 {
@@ -76,7 +80,44 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, c
 		customPack.open(packRoot);
 	}
 
-	std::vector<DecodedLayer> decoded(layers);
+	enum class LayerSource : uint8_t { None, Custom, DefaultPrimary, DefaultFallback };
+	struct LayerPlan
+	{
+		LayerSource source{LayerSource::None};
+		int frameW{0};
+		int frameH{0};
+	};
+
+	auto probeRaw = [&](const std::vector<uint8_t> &raw, size_t &decodedBudgetUsed,
+	                    int &outFrameW, int &outFrameH, bool throwOnLimit) -> bool {
+		if (raw.empty() || raw.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+			return false;
+		int w = 0, h = 0, ch = 0;
+		if (!stbi_info_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &ch) ||
+		    w <= 0 || h <= 0)
+			return false;
+		int fw = 0, fh = 0;
+		blockTextureFrameSize(w, h, fw, fh);
+		try
+		{
+			texture_atlas::checkedLayerSize(static_cast<uint32_t>(std::max(fw, fh)), deviceLimit);
+			const size_t bytes = texture_atlas::checkedDecodedBytes(
+				static_cast<uint32_t>(w), static_cast<uint32_t>(h), decodedBudgetUsed);
+			decodedBudgetUsed += bytes;
+		}
+		catch (const std::runtime_error &)
+		{
+			if (throwOnLimit)
+				throw;
+			return false;
+		}
+		outFrameW = fw;
+		outFrameH = fh;
+		return true;
+	};
+
+	// Pass 1: resolve source & metadata per layer without holding decoded RGBA buffers.
+	std::vector<LayerPlan> plans(layers);
 	std::vector<uint8_t> rawPng;
 	uint32_t layerSize = 0;
 	size_t decodedBytes = 0;
@@ -89,62 +130,112 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, c
 		if (!name)
 			continue;
 
-		rawPng.clear();
+		LayerPlan &plan = plans[i];
+		if (customPack.isValid() &&
+		    customPack.readBlockTexture(name, rawPng, texture_atlas::kMaxRawBlockBytes))
+		{
+			if (probeRaw(rawPng, decodedBytes, plan.frameW, plan.frameH, /*throwOnLimit=*/true))
+			{
+				plan.source = LayerSource::Custom;
+				layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(plan.frameW, plan.frameH)));
+				continue;
+			}
+			std::cerr << "Custom resource pack texture metadata invalid for '" << name
+			          << "', falling back to default pack.\n";
+		}
 
-		if (customPack.isValid() && customPack.readBlockTexture(name, rawPng))
+		if (defaultPack.isValid())
+		{
+			if (defaultPack.readBlockTexture(name, rawPng, texture_atlas::kMaxRawBlockBytes) &&
+			    probeRaw(rawPng, decodedBytes, plan.frameW, plan.frameH, /*throwOnLimit=*/true))
+			{
+				plan.source = LayerSource::DefaultPrimary;
+				layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(plan.frameW, plan.frameH)));
+				continue;
+			}
+			if (fallback &&
+			    defaultPack.readBlockTexture(fallback, rawPng, texture_atlas::kMaxRawBlockBytes) &&
+			    probeRaw(rawPng, decodedBytes, plan.frameW, plan.frameH, /*throwOnLimit=*/true))
+			{
+				plan.source = LayerSource::DefaultFallback;
+				layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(plan.frameW, plan.frameH)));
+				continue;
+			}
+		}
+
+		throw std::runtime_error(std::string("Missing or unreadable required bundled block texture: ") + name);
+	}
+
+	layerSize = texture_atlas::checkedLayerSize(layerSize, deviceLimit);
+	const size_t totalAtlasBytes = texture_atlas::checkedAtlasBytes(layerSize, layers);
+	if (texture_mips::mipLevelCount(layerSize) > imageLimits.maxMipLevels ||
+	    VkDeviceSize(texture_mips::chainBytes(layerSize)) * layers > imageLimits.maxResourceSize)
+		throw std::runtime_error("Terrain atlas exceeds device image limits");
+	built.layerSize = layerSize;
+
+	const size_t layerBytes = static_cast<size_t>(layerSize) * layerSize * 4;
+	atlasOut.assign(totalAtlasBytes, 255);
+
+	// Pass 2: stream-decode one layer at a time directly into atlasOut.
+	// Count packHits ONLY after custom decode succeeds; on custom decode failure
+	// fall back to the bundled layer, and fail hard if a required bundled layer
+	// cannot decode.
+	auto decodeIntoLayer = [&](const std::vector<uint8_t> &raw, uint32_t layerIdx) -> bool {
+		if (raw.empty() || raw.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+			return false;
+		int w = 0, h = 0, ch = 0;
+		DecodedLayer dl;
+		dl.pixels.reset(stbi_load_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &ch, STBI_rgb_alpha));
+		if (!dl.pixels || w <= 0 || h <= 0)
+			return false;
+		int fw = 0, fh = 0;
+		blockTextureFrameSize(w, h, fw, fh);
+		nnScale(dl.pixels.get(), fw, fh, atlasOut.data() + static_cast<size_t>(layerIdx) * layerBytes,
+		        layerSize, layerSize);
+		return true;
+	};
+
+	for (uint32_t i = 0; i < layers; ++i)
+	{
+		const auto type = static_cast<TextureType>(i);
+		const char *name = blockLayerFile(type);
+		const char *fallback = blockLayerFallbackFile(type);
+		if (!name)
+			continue;
+
+		const LayerPlan &plan = plans[i];
+		if (plan.source == LayerSource::Custom &&
+		    customPack.readBlockTexture(name, rawPng, texture_atlas::kMaxRawBlockBytes) &&
+		    decodeIntoLayer(rawPng, i))
 		{
 			++built.report.packHits;
-		}
-		else
-		{
-			if (built.report.packRequested)
-			{
-				++built.report.packMisses;
-			}
-			// Fallback to default pack
-			if (defaultPack.isValid())
-			{
-				if (!defaultPack.readBlockTexture(name, rawPng))
-				{
-					if (fallback)
-						defaultPack.readBlockTexture(fallback, rawPng);
-				}
-			}
-		}
-
-		if (rawPng.empty())
-		{
-			std::cerr << "Failed to read texture data for: " << name << "\n";
 			continue;
 		}
 
-		int w = 0, h = 0, ch = 0;
-        if (rawPng.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
-            throw std::runtime_error("Terrain atlas texture is too large to decode");
-        const int length = static_cast<int>(rawPng.size());
-        if (!stbi_info_from_memory(rawPng.data(), length, &w, &h, &ch) || w <= 0 || h <= 0)
-        {
-            std::cerr << "Failed to decode texture metadata for: " << name << "\n";
-            continue;
-        }
+		if (built.report.packRequested)
+			++built.report.packMisses;
 
-        int frameW = 0, frameH = 0;
-        blockTextureFrameSize(w, h, frameW, frameH);
-        texture_atlas::checkedLayerSize(static_cast<uint32_t>(std::max(frameW, frameH)), deviceLimit);
-        const size_t bytes = texture_atlas::checkedDecodedBytes(w, h, decodedBytes);
-
-        DecodedLayer &dl = decoded[i];
-        dl.pixels.reset(stbi_load_from_memory(rawPng.data(), length, &w, &h, &ch, STBI_rgb_alpha));
-        if (!dl.pixels)
-        {
-            std::cerr << "Failed to decode texture memory for: " << name << "\n";
-            continue;
-        }
-        dl.frameW = frameW;
-        dl.frameH = frameH;
-        decodedBytes += bytes;
-        layerSize = std::max(layerSize, static_cast<uint32_t>(std::max(frameW, frameH)));
+		bool decodedDefault = false;
+		if (defaultPack.isValid())
+		{
+			if (defaultPack.readBlockTexture(name, rawPng, texture_atlas::kMaxRawBlockBytes) &&
+			    decodeIntoLayer(rawPng, i))
+			{
+				decodedDefault = true;
+			}
+			else if (fallback &&
+			         defaultPack.readBlockTexture(fallback, rawPng, texture_atlas::kMaxRawBlockBytes) &&
+			         decodeIntoLayer(rawPng, i))
+			{
+				decodedDefault = true;
+			}
+		}
+		if (!decodedDefault)
+			throw std::runtime_error(std::string("Failed to decode required bundled block texture: ") + name);
 	}
+
+	// Release raw scratch capacity eagerly before companion/mip stages.
+	std::vector<uint8_t>().swap(rawPng);
 
 	if (built.report.packInvalid())
 	{
@@ -156,24 +247,6 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, c
 		std::cerr << "Resource pack incomplete: " << built.report.packMisses << " of " << layers
 				  << " block textures missing (default resource pack used for those).\n";
 	}
-
-    layerSize = texture_atlas::checkedLayerSize(layerSize, deviceLimit);
-    if (texture_mips::mipLevelCount(layerSize) > imageLimits.maxMipLevels ||
-        VkDeviceSize(texture_mips::chainBytes(layerSize)) * layers > imageLimits.maxResourceSize)
-        throw std::runtime_error("Terrain atlas exceeds device image limits");
-    built.layerSize = layerSize;
-
-    const size_t layerBytes = static_cast<size_t>(layerSize) * layerSize * 4;
-    atlasOut.assign(layerBytes * layers, 255);
-    for (uint32_t i = 0; i < layers; ++i)
-    {
-        DecodedLayer &dl = decoded[i];
-        if (!dl.pixels)
-            continue;
-        nnScale(dl.pixels.get(), dl.frameW, dl.frameH, atlasOut.data() + static_cast<size_t>(i) * layerBytes,
-                layerSize, layerSize);
-        dl.pixels.reset();
-    }
 
 	return built;
 }
@@ -196,14 +269,15 @@ std::vector<uint32_t> buildSurfaceAtlas(const std::string &packRoot, uint32_t al
         std::string name = blockLayerFile(type);
         name.replace(name.size() - 4, 4, "_surface.png");
         bool hasAuthored = false;
-        constexpr size_t maxCompanionBytes = 72 * 1024 * 1024; // one 4096x4096 RGBA PNG
-        if (customPack.isValid() && customPack.readBlockTexture(name, raw, maxCompanionBytes))
+        if (customPack.isValid() &&
+            customPack.readBlockTexture(name, raw, texture_atlas::kMaxCompanionRawBytes))
         {
             int w = 0, h = 0, channels = 0;
-            // Accept a single square tile. Malformed companions use the same
-            // deterministic fallback as a missing companion.
+            // Accept a single square tile within companion decode budget.
+            // Malformed or oversized companions fall back deterministically.
             if (stbi_info_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &channels) &&
-                w > 0 && w == h && w <= 4096)
+                w > 0 && w == h && static_cast<uint32_t>(w) <= texture_atlas::kMaxCompanionDim &&
+                size_t(w) * size_t(h) * 4 <= texture_atlas::kMaxCompanionDecodedBytes)
             {
                 std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> map(
                     stbi_load_from_memory(raw.data(), static_cast<int>(raw.size()), &w, &h, &channels,

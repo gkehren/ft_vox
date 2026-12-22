@@ -8,6 +8,7 @@
 #pragma warning(pop)
 #endif
 #include <Renderer/MobTextures.hpp>
+#include <Renderer/TextureAtlasBudget.hpp>
 #include <miniz.h>
 #include <filesystem>
 #include <fstream>
@@ -132,6 +133,80 @@ int main(int argc, char **argv)
             threw = true;
         }
         CHECK_EXPR(threw);
+
+        // --- Issue #487 regressions ----------------------------------------
+        // 1. Wrapped directory packs resolve block and _surface companion textures.
+        const auto wrappedBlocks = fixture / "wrapped-blocks";
+        const std::vector<uint8_t> blockBytes = png(16, 16);
+        write(wrappedBlocks / "pack/assets/minecraft/textures/block/stone.png", blockBytes);
+        write(wrappedBlocks / "pack/assets/minecraft/textures/block/stone_surface.png", blockBytes);
+        {
+            ResourcePackReader wr(wrappedBlocks.string());
+            CHECK_EXPR(wr.isValid());
+            std::vector<uint8_t> buf;
+            CHECK_EXPR(wr.readBlockTexture("stone.png", buf) && buf == blockBytes);
+            CHECK_EXPR(wr.readBlockTexture("stone_surface.png", buf) && buf == blockBytes);
+            // Byte limit enforced strictly before allocation.
+            std::vector<uint8_t> capped;
+            CHECK_EXPR(!wr.readBlockTexture("stone.png", capped, 4));
+            CHECK_EXPR(capped.empty() && capped.capacity() == 0);
+            // Path traversal rejected.
+            CHECK_EXPR(!wr.readBlockTexture("../entity/cow/cow_temperate.png", buf));
+        }
+
+        // 2. ZIP namespace boundary & exact-path index: foreign namespace rejected,
+        //    non-component prefix rejected, oversized entry rejected before alloc.
+        const auto nsZip = fixture / "namespace-boundary.zip";
+        {
+            mz_zip_archive archive{};
+            CHECK_EXPR(mz_zip_writer_init_file(&archive, nsZip.string().c_str(), 0));
+            CHECK_EXPR(mz_zip_writer_add_mem(&archive,
+                                        "assets/other/textures/block/stone.png",
+                                        blockBytes.data(), blockBytes.size(), MZ_BEST_SPEED));
+            CHECK_EXPR(mz_zip_writer_add_mem(&archive,
+                                        "myassets/minecraft/textures/block/dirt.png",
+                                        blockBytes.data(), blockBytes.size(), MZ_BEST_SPEED));
+            CHECK_EXPR(mz_zip_writer_add_mem(&archive,
+                                        "wrap/assets/minecraft/textures/block/sand.png",
+                                        blockBytes.data(), blockBytes.size(), MZ_BEST_SPEED));
+            CHECK_EXPR(mz_zip_writer_finalize_archive(&archive));
+            mz_zip_writer_end(&archive);
+
+            ResourcePackReader nr(nsZip.string());
+            CHECK_EXPR(nr.isValid());
+            std::vector<uint8_t> buf;
+            CHECK_EXPR(!nr.readBlockTexture("stone.png", buf));
+            CHECK_EXPR(!nr.readBlockTexture("dirt.png", buf));
+            CHECK_EXPR(nr.readBlockTexture("sand.png", buf) && buf == blockBytes);
+            std::vector<uint8_t> capped;
+            CHECK_EXPR(!nr.readBlockTexture("sand.png", capped, 4));
+            CHECK_EXPR(capped.empty() && capped.capacity() == 0);
+        }
+
+        // 3. Streaming single-image mob decoder works without vector copy.
+        {
+            ResourcePackReader emptyCustom;
+            ResourcePackReader defReader(defaultPack);
+            MobTextureReport streamReport{};
+            DecodedMobImage img = loadSingleMobTexture(0, emptyCustom, defReader, false, streamReport);
+            CHECK_EXPR(img.pixels != nullptr && img.width == 64 && img.height == 64);
+            CHECK_EXPR(streamReport.hits == 0 && streamReport.misses == 0);
+        }
+
+        // 4. TextureAtlasBudget checkedAtlasBytes enforces 128 MiB limit.
+        {
+            CHECK_EXPR(texture_atlas::checkedAtlasBytes(16, 16) == size_t(16) * 16 * 16 * 4);
+            bool overflowed = false;
+            try
+            {
+                (void)texture_atlas::checkedAtlasBytes(512, 200);
+            }
+            catch (const std::runtime_error &)
+            {
+                overflowed = true;
+            }
+            CHECK_EXPR(overflowed);
+        }
     }
     catch (const std::exception &e)
     {
