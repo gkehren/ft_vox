@@ -14,8 +14,11 @@
 /// far outside any reachable world.
 inline int worldToVoxelColumn(float world)
 {
-	if (!std::isfinite(world))
+	if (std::isnan(world))
 		return std::numeric_limits<int>::min();
+	if (!std::isfinite(world))
+		return world > 0.0f ? std::numeric_limits<int>::max()
+							: std::numeric_limits<int>::min();
 	// Floor in double, then range-check: float cannot represent the int
 	// endpoints exactly, and static_cast<int>(floor(huge)) would be UB.
 	const double w = std::floor(static_cast<double>(world));

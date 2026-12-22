@@ -680,6 +680,16 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 
 		if (distSq > lodThreshSq)
 		{
+			// Issue #485: if this LOD chunk wants an entity light cache, attach
+			// a cross-chunk light halo so the cache includes neighbor emitters.
+			// If halo allocation fails, halo stays null and buildLODMesh leaves
+			// the cache absent for updateEntityLightCaches() to fill later.
+			ChunkLightHalo *halo = nullptr;
+			if (chunk->localLightCacheWanted())
+			{
+				ensureLightHalo(chunk, ci);
+				halo = chunk->lightHalo();
+			}
 			m_pendingMeshJobsCount.fetch_add(1, std::memory_order_relaxed);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
@@ -698,7 +708,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					m_failNextSubmitForTest = false;
 					throw std::runtime_error("injected LOD submit failure");
 				}
-				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, this, queuedAt, captureEpoch]() noexcept {
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, halo, this, queuedAt, captureEpoch]() noexcept {
 					// Outermost RAII guard: decrement is strictly the final action
 					// touching `this`, guaranteeing teardown quiescence (issue #486).
 					struct PendingGuard
@@ -706,6 +716,21 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						std::atomic<size_t> &counter;
 						~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
 					} pendingGuard{m_pendingMeshJobsCount};
+
+					struct HaloGuard
+					{
+						Chunk *c;
+						ChunkLightHalo *h;
+						LightHaloPool &pool;
+						~HaloGuard()
+						{
+							if (h)
+							{
+								c->setLightHalo(nullptr);
+								pool.release(h);
+							}
+						}
+					} haloGuard{chunk, halo, m_lightHaloPool};
 
 					MeshBuildResult *result = nullptr;
 					try
@@ -751,9 +776,15 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			}
 			catch (...)
 			{
-				// Submission rollback (issue #486): restore lease and counter so
-				// a stopped/throwing pool never strands the chunk.
+				// Submission rollback (issue #486): restore lease, optional LOD
+				// halo, and pending counter so a stopped/throwing pool never
+				// strands the chunk.
 				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
+				if (halo)
+				{
+					chunk->setLightHalo(nullptr);
+					m_lightHaloPool.release(halo);
+				}
 				chunk->setInTransit(false);
 				break;
 			}

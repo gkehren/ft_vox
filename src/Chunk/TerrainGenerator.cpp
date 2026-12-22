@@ -1046,7 +1046,7 @@ inline TextureType resolveColumnVoxel(
     density += surfaceNoise() * perturbAmp * blend;
   }
 
-  if (density < 0.0f && density != -1.0f)
+  if (density < 0.0f)
   {
     if (y <= waterLevel)
     {
@@ -1192,6 +1192,13 @@ void TerrainGenerator::generateChunkInto(int chunkX, int chunkZ,
   using Clock = std::chrono::steady_clock;
   const auto totalStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
+
+  // Issue #483: clamp extreme public chunk origins to the supported coordinate
+  // domain so downstream + NOISE_OFFSET, +/- evalRadius, and cx * cell math
+  // never overflows signed 32-bit integers.
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  chunkX = std::clamp(chunkX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  chunkZ = std::clamp(chunkZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
 
   // Reset semantics: the destination storage is reused across pooled
   // chunks, so fully re-initialize every field before generating. Nothing
@@ -2477,6 +2484,10 @@ TerrainGenerator::SurfaceContext TerrainGenerator::sampleSurfaceContext(int worl
       .heightMap = heightMap.data(),
       .erosionTemp = erosionTemp.data()};
 
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  worldX = std::clamp(worldX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  worldZ = std::clamp(worldZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+
   const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
   const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
 
@@ -2518,6 +2529,10 @@ TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, i
       .river = river.data(),
       .heightMap = heightMap.data(),
       .erosionTemp = erosionTemp.data()};
+
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  worldX = std::clamp(worldX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  worldZ = std::clamp(worldZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
 
   const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
   const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
@@ -2630,18 +2645,16 @@ size_t TerrainGenerator::sampleSparseDiamondTile(const int *colX, int tw,
   assert(pixelCount > 0 && pixelCount <= kMaxSparseTilePixels);
   assert(paddedPoints <= kMaxTileDensePoints);
 
-  if (bufs.temperature.size() < paddedPoints)
+  // Grow every scratch vector independently (issue #483): if a mid-resize
+  // bad_alloc throws after resizing temperature, the next call must still
+  // bring all remaining fields up to paddedPoints.
+  for (std::vector<float> *field : {&bufs.temperature, &bufs.humidity, &bufs.weirdness,
+                                    &bufs.river, &bufs.continental, &bufs.erosion,
+                                    &bufs.peaksValleys, &bufs.ridge, &bufs.height,
+                                    &bufs.erosionTemp})
   {
-    bufs.temperature.resize(paddedPoints);
-    bufs.humidity.resize(paddedPoints);
-    bufs.weirdness.resize(paddedPoints);
-    bufs.river.resize(paddedPoints);
-    bufs.continental.resize(paddedPoints);
-    bufs.erosion.resize(paddedPoints);
-    bufs.peaksValleys.resize(paddedPoints);
-    bufs.ridge.resize(paddedPoints);
-    bufs.height.resize(paddedPoints);
-    bufs.erosionTemp.resize(paddedPoints);
+    if (field->size() < paddedPoints)
+      field->resize(paddedPoints);
   }
 
   // Stage 1: build coordinate arrays for the 13-cell Manhattan diamonds in the
@@ -3085,39 +3098,68 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     }
   };
 
-  // Grow all scratch fields to hold `points` floats.
+  // Grow every scratch field independently (issue #483): an exception during a
+  // partial resize can never leave shorter fields unresized on a subsequent call.
   const auto ensureScratch = [&](int64_t points) {
     const size_t n = static_cast<size_t>(points);
-    if (bufs.temperature.size() < n)
+    for (std::vector<float> *field : {&bufs.temperature, &bufs.humidity, &bufs.weirdness,
+                                      &bufs.river, &bufs.continental, &bufs.erosion,
+                                      &bufs.peaksValleys, &bufs.ridge, &bufs.height,
+                                      &bufs.erosionTemp})
     {
-      bufs.temperature.resize(n);
-      bufs.humidity.resize(n);
-      bufs.weirdness.resize(n);
-      bufs.river.resize(n);
-      bufs.continental.resize(n);
-      bufs.erosion.resize(n);
-      bufs.peaksValleys.resize(n);
-      bufs.ridge.resize(n);
-      bufs.height.resize(n);
-      bufs.erosionTemp.resize(n);
+      if (field->size() < n)
+        field->resize(n);
+    }
+  };
+
+  // Compute true min/max canonical column bounds across all pixels in
+  // [x0..x1] x [z0..z1] (issue #483): float overflow at extreme step can make
+  // endpoints collapse while intermediate columns span the full domain.
+  const auto computeColumnBounds = [&](int x0, int x1, int z0, int z1,
+                                       int64_t &minX, int64_t &maxX,
+                                       int64_t &minZ, int64_t &maxZ) {
+    const glm::ivec2 first = canonicalColumn(x0, z0);
+    minX = maxX = first.x;
+    minZ = maxZ = first.y;
+    for (int xi = x0 + 1; xi <= x1; ++xi)
+    {
+      const int cx = canonicalColumn(xi, z0).x;
+      minX = std::min<int64_t>(minX, cx);
+      maxX = std::max<int64_t>(maxX, cx);
+    }
+    for (int zi = z0 + 1; zi <= z1; ++zi)
+    {
+      const int cz = canonicalColumn(x0, zi).y;
+      minZ = std::min<int64_t>(minZ, cz);
+      maxZ = std::max<int64_t>(maxZ, cz);
     }
   };
 
   // Fill output pixels [x0..x1]x[z0..z1] from an already-sampled dense
-  // block window at canonical step = 1.0f.
+  // block window at canonical step = 1.0f, with bounds-checked indexing.
   const auto fillOutputFromDense = [&](const TerrainColumnBuffers &buffers,
-                                       int denseStartX, int denseStartZ, int denseW,
+                                       int denseStartX, int denseStartZ,
+                                       int denseW, int denseH,
                                        int x0, int x1, int z0, int z1) {
     for (int zi = z0; zi <= z1; ++zi)
     {
       for (int xi = x0; xi <= x1; ++xi)
       {
         const glm::ivec2 col = canonicalColumn(xi, zi);
-        const int denseX = col.x - denseStartX;
-        const int denseZ = col.y - denseStartZ;
-        out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
-            static_cast<size_t>(xi)] =
-            evalDense(buffers, denseZ * denseW + denseX, denseW, col.x, col.y);
+        const int64_t denseX = static_cast<int64_t>(col.x) - static_cast<int64_t>(denseStartX);
+        const int64_t denseZ = static_cast<int64_t>(col.y) - static_cast<int64_t>(denseStartZ);
+        auto &slot = out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
+                         static_cast<size_t>(xi)];
+        if (denseX >= 0 && denseX < denseW && denseZ >= 0 && denseZ < denseH)
+        {
+          const size_t idx = static_cast<size_t>(denseZ) * static_cast<size_t>(denseW) +
+                             static_cast<size_t>(denseX);
+          slot = evalDense(buffers, static_cast<int>(idx), denseW, col.x, col.y);
+        }
+        else
+        {
+          slot = evalFallback(col.x, col.y);
+        }
       }
     }
   };
@@ -3156,12 +3198,9 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     updatePeak(static_cast<int64_t>(paddedPoints));
   };
 
-  const glm::ivec2 minCol = canonicalColumn(0, 0);
-  const glm::ivec2 maxCol = canonicalColumn(tile.width - 1, tile.height - 1);
-  const int64_t minWorldX = std::min<int64_t>(minCol.x, maxCol.x);
-  const int64_t maxWorldX = std::max<int64_t>(minCol.x, maxCol.x);
-  const int64_t minWorldZ = std::min<int64_t>(minCol.y, maxCol.y);
-  const int64_t maxWorldZ = std::max<int64_t>(minCol.y, maxCol.y);
+  int64_t minWorldX = 0, maxWorldX = 0, minWorldZ = 0, maxWorldZ = 0;
+  computeColumnBounds(0, tile.width - 1, 0, tile.height - 1,
+                      minWorldX, maxWorldX, minWorldZ, maxWorldZ);
 
   // Spans in int64_t: extreme grid parameters must not overflow.
   const int64_t spanX = maxWorldX - minWorldX + 1;
@@ -3232,7 +3271,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
 
     shapeRivers(buffers, denseStartX, denseStartZ, int(denseWidth), int(denseHeight));
     fillOutputFromDense(buffers, denseStartX, denseStartZ,
-                        static_cast<int>(denseWidth),
+                        static_cast<int>(denseWidth), static_cast<int>(denseHeight),
                         0, tile.width - 1, 0, tile.height - 1);
     ++stats.denseTiles;
     updatePeak(totalDensePoints);
@@ -3288,12 +3327,8 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
       const int x1 = std::min(x0 + tileDim - 1, tile.width - 1);
       const int z1 = std::min(z0 + tileDim - 1, tile.height - 1);
 
-      const glm::ivec2 tMinCol = canonicalColumn(x0, z0);
-      const glm::ivec2 tMaxCol = canonicalColumn(x1, z1);
-      const int64_t tMinX = std::min<int64_t>(tMinCol.x, tMaxCol.x);
-      const int64_t tMaxX = std::max<int64_t>(tMinCol.x, tMaxCol.x);
-      const int64_t tMinZ = std::min<int64_t>(tMinCol.y, tMaxCol.y);
-      const int64_t tMaxZ = std::max<int64_t>(tMinCol.y, tMaxCol.y);
+      int64_t tMinX = 0, tMaxX = 0, tMinZ = 0, tMaxZ = 0;
+      computeColumnBounds(x0, x1, z0, z1, tMinX, tMaxX, tMinZ, tMaxZ);
 
       const int64_t tDenseW = (tMaxX - tMinX + 1) + 2 * HALO;
       const int64_t tDenseH = (tMaxZ - tMinZ + 1) + 2 * HALO;
@@ -3339,7 +3374,8 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
 
         shapeRivers(buffers, tDenseStartX, tDenseStartZ, int(tDenseW), int(tDenseH));
         fillOutputFromDense(buffers, tDenseStartX, tDenseStartZ,
-                            static_cast<int>(tDenseW), x0, x1, z0, z1);
+                            static_cast<int>(tDenseW), static_cast<int>(tDenseH),
+                            x0, x1, z0, z1);
         ++stats.denseTiles;
         updatePeak(tDensePoints);
       }
@@ -3597,85 +3633,12 @@ namespace
 /// Species helpers mirroring the placeTree switch — used for bushes / fallen logs.
 inline TextureType leafTypeForBiome(BiomeType biome, uint32_t h)
 {
-  switch (biome)
-  {
-  case BIOME_SNOWY_TAIGA:
-  case BIOME_REDWOOD_FOREST:
-    return TextureType::SPRUCE_LEAVES;
-  case BIOME_MOUNTAINS:
-    return ((h % 10) < 7) ? TextureType::SPRUCE_LEAVES : TextureType::OAK_LEAVES;
-  case BIOME_BIRCH_FOREST:
-    return ((h % 5) < 4) ? TextureType::BIRCH_LEAVES : TextureType::OAK_LEAVES;
-  case BIOME_CHERRY_GROVE:
-    return TextureType::CHERRY_LEAVES;
-  case BIOME_DARK_FOREST:
-  case BIOME_AUTUMN_FOREST:
-  {
-    const uint32_t r = h % 20;
-    if (r < 12)
-      return TextureType::DARK_OAK_LEAVES;
-    if (r < 17)
-      return TextureType::SPRUCE_LEAVES;
-    return TextureType::BIRCH_LEAVES;
-  }
-  case BIOME_JUNGLE:
-  case BIOME_BAMBOO_JUNGLE:
-    return TextureType::JUNGLE_LEAVES;
-  case BIOME_MANGROVE_SWAMP:
-    return TextureType::MANGROVE_LEAVES;
-  case BIOME_SAVANNA:
-  case BIOME_OASIS:
-    return TextureType::ACACIA_LEAVES;
-  case BIOME_MOOR:
-    return (h & 1u) == 0u ? TextureType::SPRUCE_LEAVES
-                          : TextureType::OAK_LEAVES;
-  case BIOME_MUSHROOM_FIELDS:
-    return (h & 1u) == 0u ? TextureType::RED_MUSHROOM_BLOCK
-                          : TextureType::BROWN_MUSHROOM_BLOCK;
-  default:
-    return TextureType::OAK_LEAVES;
-  }
+  return worldgen::groundPropLeafForBiome(biome, h);
 }
 
 inline TextureType logTypeForBiome(BiomeType biome, uint32_t h)
 {
-  switch (biome)
-  {
-  case BIOME_SNOWY_TAIGA:
-  case BIOME_REDWOOD_FOREST:
-    return TextureType::SPRUCE_LOG;
-  case BIOME_MOUNTAINS:
-    return ((h % 10) < 7) ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
-  case BIOME_BIRCH_FOREST:
-    return ((h % 5) < 4) ? TextureType::BIRCH_LOG : TextureType::OAK_LOG;
-  case BIOME_CHERRY_GROVE:
-    return TextureType::CHERRY_LOG;
-  case BIOME_DARK_FOREST:
-  case BIOME_AUTUMN_FOREST:
-  {
-    const uint32_t r = h % 20;
-    if (r < 12)
-      return TextureType::DARK_OAK_LOG;
-    if (r < 17)
-      return TextureType::SPRUCE_LOG;
-    return TextureType::BIRCH_LOG;
-  }
-  case BIOME_JUNGLE:
-    return TextureType::JUNGLE_LOG;
-  case BIOME_MANGROVE_SWAMP:
-    return TextureType::MANGROVE_LOG;
-  case BIOME_BAMBOO_JUNGLE:
-    return TextureType::BAMBOO_BLOCK;
-  case BIOME_SAVANNA:
-  case BIOME_OASIS:
-    return TextureType::ACACIA_LOG;
-  case BIOME_MOOR:
-    return (h & 1u) == 0u ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
-  case BIOME_MUSHROOM_FIELDS:
-    return TextureType::MUSHROOM_STEM;
-  default:
-    return TextureType::OAK_LOG;
-  }
+  return worldgen::groundPropLogForBiome(biome, h);
 }
 
 } // namespace
@@ -4113,6 +4076,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       cell.flags |= worldgen::SupportCell::kSubmerged;
       if (worldgen::isShallowWaterBedCompatible(mat))
         cell.flags |= worldgen::SupportCell::kShallowBed;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::SubmergedBed))
+        cell.flags |= worldgen::SupportCell::kSubmergedBed;
     }
     else
     {
@@ -4122,6 +4087,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         cell.flags |= worldgen::SupportCell::kOasisSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::ShallowWater))
         cell.flags |= worldgen::SupportCell::kShallowBed;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::AridSand))
+        cell.flags |= worldgen::SupportCell::kAridSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::GlacialIce))
         cell.flags |= worldgen::SupportCell::kGlacialIce;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::RockyGround))
@@ -4183,12 +4150,19 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   // Strict spacing < 7 needs at most 6 integer steps per axis. The
   // outermost anchor then has two support steps and one slope/seal step
   // inside the erosion-safe [-18,33]. See the branch proof in the spec.
-  std::array<Candidate, 144> rawCandidates;
-  std::array<worldgen::MaternCandidate, 144> rawMatern{};
-  size_t rawCount = 0;
+  // Inclusive cell loops over [origin - 1 - evalRadius, origin + CHUNK_SIZE + evalRadius]
+  // span 12 cells per axis for cell-aligned origins and up to 13 cells per axis for
+  // unaligned origins (origin % cell == 2), so reserve 13 * 13 = 169 slots.
   constexpr int reachRadius = worldgen::maxFeatureRadius;
   constexpr int evalRadius = reachRadius + worldgen::kMaxCompetitionRadius - 1;
   constexpr int cell = worldgen::candidateCellSize;
+  constexpr int kMaxCellsPerAxis =
+      (CHUNK_SIZE + 2 * (1 + evalRadius) + (cell - 1)) / cell + 1;
+  constexpr size_t kMaxRawCandidates =
+      static_cast<size_t>(kMaxCellsPerAxis * kMaxCellsPerAxis);
+  std::array<Candidate, kMaxRawCandidates> rawCandidates;
+  std::array<worldgen::MaternCandidate, kMaxRawCandidates> rawMatern{};
+  size_t rawCount = 0;
 
   for (int cz = worldgen::cellAt(chunkZ - 1 - evalRadius); cz <= worldgen::cellAt(chunkZ + CHUNK_SIZE + evalRadius); ++cz)
     for (int cx = worldgen::cellAt(chunkX - 1 - evalRadius); cx <= worldgen::cellAt(chunkX + CHUNK_SIZE + evalRadius); ++cx)
@@ -4364,7 +4338,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (anchorY + spec.maxY >= CHUNK_HEIGHT || anchorY + spec.minY < BEDROCK_LEVEL)
         continue;
 
-      assert(rawCount < rawCandidates.size());
+      if (rawCount >= rawCandidates.size())
+        continue;
       rawCandidates[rawCount] = {x, z, anchorY, worldX, worldZ, family, age, effectiveBiome, hash, submerged};
       rawMatern[rawCount] = {worldX, worldZ, family, hash};
       ++rawCount;
@@ -4373,8 +4348,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   // One reservation per raw cell, no per-voxel insertion or fallback.
   static_assert(EXT_SIZE == 56 && reachRadius == 8 && cell == 4 && CHUNK_SIZE == 16);
   static_assert(1 + evalRadius + 2 + 1 <= EXT_CORE_OFFSET - 2);
-  constexpr int cellsAcross = CHUNK_SIZE / cell + 2 * ((1 + evalRadius + cell - 1) / cell);
-  static_assert(cellsAcross * cellsAcross == 144);
+  static_assert(kMaxCellsPerAxis == 13 && kMaxRawCandidates == 169);
 
   haloCtx.pool = rawMatern.data();
   haloCtx.count = rawCount;
@@ -4385,7 +4359,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     m_activeOccupancyStats->maxFill = std::max(m_activeOccupancyStats->maxFill, used);
   }
 
-  std::array<uint8_t, 144> order;
+  std::array<uint8_t, kMaxRawCandidates> order;
   size_t count = 0;
   for (size_t n = 0; n < rawCount; ++n)
   {
@@ -4837,9 +4811,6 @@ TextureType TerrainGenerator::voxelTypeInColumn(const ColumnVoxelContext &ctx, i
 {
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
-
-  if (density == -1.0f)
-    density = static_cast<float>(ctx.terrainHeight - worldY);
 
   if (density >= 0.0f)
   {

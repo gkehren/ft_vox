@@ -178,8 +178,9 @@ void Chunk::rebuildBordersFromNeighbors(const Chunk *west, const Chunk *east,
 
 void Chunk::reset(const glm::vec3 &newPosition, ResetMode mode)
 {
-  // Drop GPU meshes — next upload recreates the arena ranges.
-  releaseGPU();
+  // Drop GPU meshes frame-aware so pool release / recycle cannot free ranges
+  // still referenced by submitted frames (issue #485).
+  releaseGPUDeferred();
   opaqueIndexCount = 0;
   waterIndexCount = 0;
 

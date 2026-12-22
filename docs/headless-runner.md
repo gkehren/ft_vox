@@ -165,7 +165,7 @@ Smoke commands (copy/paste):
 | 3 | script error (I/O, grammar, wait budget exceeds `--ticks`) |
 | 4 | world/save I/O failure (open refused, seed mismatch, flush/close failed) |
 | 5 | script assertion or `--expect-digest` mismatch |
-| 6 | run timeout (bounded teardown; never stalls indefinitely) |
+| 6 | run timeout (bounds cooperative frame/quiesce loop; external watchdog / CTest `TIMEOUT` enforces hard teardown deadline) |
 
 Unlike the graphical host (which continues transient when a save cannot
 open), the runner treats a requested-but-unopened world as an **error exit**

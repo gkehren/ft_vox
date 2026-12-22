@@ -435,9 +435,11 @@ public:
                                BiomeRegionStats *outStats = nullptr) const;
 
   // Canonical solid terrain surface block at (worldX, worldZ) using the exact
-  // getVoxelTypeAt path and 2D context of chunk generation (dry surface on land,
-  // underwater substrate at postErosionHeight when submerged; excludes 3D
-  // surface perturbation, caves, ores, and vegetation/props).
+  // getVoxelTypeAt path and 2D context of chunk generation (dry surface on land
+  // for postErosionHeight > waterLevel + 2; shoreline/wet-bank and underwater
+  // substrate via underwaterSurfaceBlockForBiome when postErosionHeight <=
+  // waterLevel + 2, matching chunk generation; excludes 3D surface perturbation,
+  // caves, ores, and vegetation/props).
   TextureType sampleSurfaceBlock(int worldX, int worldZ,
                                  const SurfaceContext &ctx) const;
   TextureType sampleSurfaceBlock(int worldX, int worldZ) const;

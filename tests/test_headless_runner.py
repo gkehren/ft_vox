@@ -375,6 +375,29 @@ def main() -> int:
         check(js.get("edits") == 6 and js.get("digest") == sync_digest,
               "--json summary agrees with the key=value gameplay run")
 
+        # --- 14. Issue #482 regressions ---------------------------------------
+        # (a) Failed runs must NOT emit an authoritative digest.
+        failed_json = run_runner(runner, ["--seed", "42", "--ticks", "30",
+                                          "--script", mismatch, "--json"], work)
+        check(failed_json.returncode == 5, "failed --json run exits 5")
+        fj = json_summary(failed_json)
+        check(fj.get("digest", "") == "", "failed run emits empty digest (never hashes errored state)")
+
+        # (b) Usage errors under --json must still emit a machine-readable JSON object.
+        usage_json = run_runner(runner, ["--json", "--no-such-flag"], work)
+        check(usage_json.returncode == 2, "--json unknown option exits 2")
+        uj = json_summary(usage_json)
+        check(uj.get("exit_code") == 2 and uj.get("status") == "error",
+              "--json usage error emits machine-readable error object")
+
+        # (c) SimScript numeric COUNT ordinal (107) must be rejected; AIR (108) accepted.
+        count_script = write_script(work / "count_sentinel.txt", "place 8 220 8 107\n")
+        pc = run_runner(runner, ["--seed", "42", "--ticks", "10", "--script", count_script], work)
+        check(pc.returncode == 3, f"numeric COUNT sentinel (107) rejected with exit 3 (got {pc.returncode})")
+        air_script = write_script(work / "air_ordinal.txt", "expect voxel 8 220 8 108\n")
+        pa = run_runner(runner, ["--seed", "42", "--ticks", "10", "--script", air_script], work)
+        check(pa.returncode == 0, f"numeric AIR ordinal (108) accepted (got {pa.returncode})")
+
     print(f"\n{CHECKS} checks, {FAILS} failures")
     return 1 if FAILS else 0
 

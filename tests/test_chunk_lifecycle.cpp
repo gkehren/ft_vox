@@ -5,6 +5,7 @@
 // pooled-style storage across reset/regenerate cycles - with the compact
 // occupancy metadata staying in sync and no capacity churn.
 #include <Chunk/Chunk.hpp>
+#include <Renderer/Lighting.hpp>
 #include <Renderer/RenderWorldBridge.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Chunk/ChunkPool.hpp>
@@ -6133,6 +6134,185 @@ int main(int argc, char **argv)
 					CHECK(snap.stageCalls[telemetry::MeshFamily][s] == 0,
 					      "mesh.* stages untouched by the cache-only build");
 			}
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Issue #485 regressions: ChunkPool double/foreign release, 1-block wall
+	// block-light isolation & initial attenuation, LOD entity-light cache
+	// halo contract, and bind/unbind stale owned record.
+	// -----------------------------------------------------------------------
+	{
+		// 1. ChunkPool double-release & foreign-release (Release builds refuse
+		// without corrupting counters or aliasing Chunk*).
+#ifdef NDEBUG
+		{
+			ChunkPool poolA(2);
+			ChunkPool poolB(2);
+			Chunk *a1 = poolA.acquire(glm::vec3(16.0f, 0.0f, 0.0f));
+			Chunk *b1 = poolB.acquire(glm::vec3(32.0f, 0.0f, 0.0f));
+			CHECK(a1 != nullptr && b1 != nullptr, "485 pool: initial acquires succeed");
+			const size_t acqBefore = poolA.acquiredCount();
+			const size_t freeBefore = poolA.freeCount();
+
+			// Foreign release into poolA must be rejected without touching b1 or poolA counts.
+			poolA.release(b1);
+			CHECK(poolA.acquiredCount() == acqBefore && poolA.freeCount() == freeBefore,
+				  "485 pool: foreign release leaves poolA counts unchanged");
+			CHECK(b1->getPosition() == glm::vec3(32.0f, 0.0f, 0.0f),
+				  "485 pool: foreign release does not reset foreign chunk");
+
+			// Valid release then duplicate release into poolA must not alias chunks.
+			poolA.release(a1);
+			CHECK(poolA.acquiredCount() == 0, "485 pool: valid release decrements acquiredCount");
+			poolA.release(a1);
+			CHECK(poolA.acquiredCount() == 0 && poolA.freeCount() == poolA.capacity(),
+				  "485 pool: double release does not corrupt counts");
+			Chunk *re1 = poolA.acquire(glm::vec3(0.0f));
+			Chunk *re2 = poolA.acquire(glm::vec3(16.0f, 0.0f, 0.0f));
+			CHECK(re1 != nullptr && re2 != nullptr && re1 != re2,
+				  "485 pool: double release never aliases the same Chunk*");
+			poolA.release(re1);
+			poolA.release(re2);
+			poolB.release(b1);
+		}
+#endif
+
+		// 2. Block-light 1-block solid wall & exact adjacent-cell attenuation.
+		{
+			ChunkLightPool lightPool;
+			MeshResultPool meshPool;
+			Chunk blk(glm::vec3(0.0f), ChunkState::UNLOADED, nullptr, nullptr, &meshPool, &lightPool);
+			CHECK(blk.prepareVoxelStorageForGeneration(), "485 light: prepare storage");
+			for (int x = 0; x < CHUNK_SIZE; ++x)
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					for (int y = 0; y <= 14; ++y)
+						blk.setVoxel(x, y, z, STONE);
+			// Lit pocket x=3..5 | 1-block solid stone wall at x=6 | sealed pocket x=7..9.
+			for (int x = 3; x <= 5; ++x)
+				for (int z = 7; z <= 9; ++z)
+					for (int y = 7; y <= 9; ++y)
+						blk.setVoxel(x, y, z, AIR);
+			for (int x = 7; x <= 9; ++x)
+				for (int z = 7; z <= 9; ++z)
+					for (int y = 7; y <= 9; ++y)
+						blk.setVoxel(x, y, z, AIR);
+			// Lava at (5, 8, 8) immediately adjacent to the 1-thick stone wall at x=6.
+			blk.setVoxel(5, 8, 8, LAVA);
+
+			ChunkLightStorage *storage = lightPool.acquire();
+			blk.buildLightCache(*storage);
+			auto sampleR = [&](int x, int y, int z) -> uint8_t {
+				const size_t idx = static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
+				return static_cast<uint8_t>((*storage)[idx] & 0xFu);
+			};
+			auto sampleRGB = [&](int x, int y, int z) -> uint16_t {
+				const size_t idx = static_cast<size_t>(x + CHUNK_SIZE * (y + CHUNK_HEIGHT * z));
+				return static_cast<uint16_t>((*storage)[idx] & 0xFFFu);
+			};
+			uint8_t emR = 0, emG = 0, emB = 0;
+			lighting::unpackBlockLightRGB4(lighting::blockLightEmissionRGB4(LAVA), emR, emG, emB);
+			CHECK(sampleR(5, 8, 8) == emR, "485 light: emitter cell seeded at full strength");
+			CHECK(sampleR(4, 8, 8) == static_cast<uint8_t>(emR - 1u),
+				  "485 light: adjacent air cell attenuated by 1 step");
+			CHECK(sampleR(3, 8, 8) == static_cast<uint8_t>(emR - 2u),
+				  "485 light: distance-2 air cell attenuated by 2 steps");
+			CHECK(sampleRGB(7, 8, 8) == 0u,
+				  "485 light: 1-block solid stone wall completely blocks light");
+			lightPool.release(storage);
+		}
+
+		// 3. LOD mesh build without halo leaves entity-light cache absent (Clear)
+		// so updateEntityLightCaches() can commission a halo-backed light-only job.
+		{
+			ChunkLightPool lightPool;
+			MeshResultPool meshPool;
+			Chunk lod(glm::vec3(0.0f), ChunkState::UNLOADED, nullptr, nullptr, &meshPool, &lightPool);
+			CHECK(lod.prepareVoxelStorageForGeneration(), "485 lod: prepare storage");
+			lod.setVoxel(4, 8, 4, STONE);
+			lod.setLocalLightCacheWanted(true);
+			CHECK(lod.lightHalo() == nullptr, "485 lod: no halo attached");
+
+			MeshBuildResult *res = meshPool.acquire();
+			lod.buildLODMesh(*res, lod.meshGeneration(), lod.meshRevision());
+			meshPool.finishBuild(res);
+			CHECK(res->lightCacheAction == LightCacheAction::Clear,
+				  "485 lod: without halo, buildLODMesh clears/omits light cache");
+			CHECK(res->lightStorage == nullptr,
+				  "485 lod: without halo, buildLODMesh does not allocate un-haloed light storage");
+			CHECK(lod.publishMeshResult(res), "485 lod: publish succeeds");
+			CHECK(!lod.hasLightStorage(),
+				  "485 lod: chunk remains without light storage for halo-backed light job");
+		}
+
+		// 3b. Two-chunk LOD emitter/seam test: LOD chunk within 128m gets halo-backed
+		// entity light cache that includes a lava emitter across the neighbor seam.
+		{
+			ThreadPool tp(2);
+			TerrainGenerator gen(485);
+			ChunkPool chunkPool(8);
+			VoxelWorld mgrWorld(&gen, &tp);
+			RenderWorldBridge mgr(&mgrWorld, &tp, &chunkPool);
+
+			Chunk *west = chunkPool.acquire(glm::vec3(48.0f, 0.0f, 0.0f));
+			Chunk *east = chunkPool.acquire(glm::vec3(64.0f, 0.0f, 0.0f));
+			CHECK(west != nullptr && east != nullptr, "485 lod-seam: acquire pair");
+			if (west && east)
+			{
+				RenderBridgeProbe::registerChunk(mgr, glm::ivec3(3, 0, 0), west);
+				RenderBridgeProbe::registerChunk(mgr, glm::ivec3(4, 0, 0), east);
+				CHECK(mgr.prepareAndGenerateChunk(west, gen) &&
+					      mgr.prepareAndGenerateChunk(east, gen),
+					  "485 lod-seam: generate pair");
+				// Carve a sealed air tunnel across the seam at y=8, z=8 and place LAVA at west x=15.
+				for (int x = 13; x <= 15; ++x)
+					for (int z = 7; z <= 9; ++z)
+						for (int y = 7; y <= 9; ++y)
+							west->setVoxel(x, y, z, STONE);
+				for (int x = 0; x <= 3; ++x)
+					for (int z = 7; z <= 9; ++z)
+						for (int y = 7; y <= 9; ++y)
+							east->setVoxel(x, y, z, STONE);
+				west->setVoxel(15, 8, 8, LAVA);
+				east->setVoxel(0, 8, 8, AIR);
+				east->setVoxel(1, 8, 8, AIR);
+
+				RenderSettings rs;
+				rs.minRenderDistance = 16; // lodThresh = 32m -> east at ~52m builds LOD
+				rs.maxRenderDistance = 256;
+				const Camera nearCam(glm::vec3(20.0f, 40.0f, 8.0f));
+				mgr.meshPendingChunks(nearCam, rs, 4);
+				drainManagerJobs(mgr);
+
+				CHECK(east->isLODMesh(), "485 lod-seam: east built as LOD");
+				CHECK(east->hasLightStorage(), "485 lod-seam: east has halo-backed light storage");
+				const uint8_t seamR = static_cast<uint8_t>(east->sampleLightRaw(0, 8, 8) & 0xFu);
+				uint8_t emR = 0, emG = 0, emB = 0;
+				lighting::unpackBlockLightRGB4(lighting::blockLightEmissionRGB4(LAVA), emR, emG, emB);
+				CHECK(seamR == static_cast<uint8_t>(emR - 1u),
+					  "485 lod-seam: neighbor emitter crosses seam into LOD light cache");
+			}
+		}
+
+		// 4. Bind/unbind never resurrects a stale storage-free owned record.
+		{
+			Chunk handle(glm::vec3(16.0f, 0.0f, 0.0f));
+			// Materialize a storage-free owned record at (16, 0, 0).
+			WorldChunk *staleOwned = handle.mutableWorldChunk();
+			CHECK(staleOwned != nullptr && !staleOwned->hasVoxelStorage(),
+				  "485 bind: initial standalone owned record has no voxel storage");
+			WorldChunk worldRec(glm::vec3(64.0f, 0.0f, 32.0f), nullptr, nullptr);
+			handle.bindWorldChunk(&worldRec);
+			CHECK(handle.getPosition() == glm::vec3(64.0f, 0.0f, 32.0f),
+				  "485 bind: bound position matches world record");
+			handle.unbindWorldChunk();
+			CHECK(handle.worldChunk() == nullptr,
+				  "485 bind: unbind leaves active record null instead of stale owned record");
+			CHECK(handle.getPosition() == glm::vec3(64.0f, 0.0f, 32.0f),
+				  "485 bind: unbind preserves bound position");
+			WorldChunk *freshOwned = handle.mutableWorldChunk();
+			CHECK(freshOwned != nullptr && freshOwned->getPosition() == glm::vec3(64.0f, 0.0f, 32.0f),
+				  "485 bind: subsequent standalone use creates owned record at cached position");
 		}
 	}
 
