@@ -297,6 +297,8 @@ std::vector<std::string> listWorlds(const fs::path &root)
 	return worlds;
 }
 
+ServerSupervisor::ServerSupervisor(std::chrono::milliseconds notice) : m_notice(notice) {}
+
 ServerSupervisor::~ServerSupervisor()
 {
 	stop();
