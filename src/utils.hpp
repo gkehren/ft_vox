@@ -157,10 +157,47 @@ inline uint64_t clampDoubleToUint64(double value, uint64_t max)
 	return v > max ? max : v;
 }
 
-/// Resource root resolution (review §4.1): prefer the directory of the
-/// running executable so resources are found regardless of the working
+/// Validate that an executable-side resource tree contains all required runtime
+/// artifacts so a partial tree (e.g. shaders-only test output or a ZIP missing
+/// fonts/SPIR-V) never shadows a complete working-directory tree (issue #498).
+inline bool isCompleteResourceRoot(const std::filesystem::path &rootDir)
+{
+	constexpr std::array<std::string_view, 5> kRequiredFiles = {
+		"default-resource-pack.zip",
+		"fonts/source-sans-3/SourceSans3-Regular.ttf",
+		"fonts/source-sans-3/SourceSans3-Semibold.ttf",
+		"shaders/spv/terrain.vert.spv",
+		"shaders/spv/terrain.frag.spv",
+	};
+	for (const std::string_view rel : kRequiredFiles)
+	{
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(rootDir / rel, ec))
+			return false;
+	}
+	return true;
+}
+
+/// Resolve the resource root given the running executable's directory.
+/// Anchors on `<exeDir>/ressources/` only when the complete manifest is
+/// present; otherwise falls back to `cwdFallback`.
+inline std::string resolveResourceRoot(
+	const std::filesystem::path &exeDir,
+	const std::string &cwdFallback = "./ressources/")
+{
+	if (!exeDir.empty())
+	{
+		const std::filesystem::path candidate = exeDir / "ressources";
+		if (isCompleteResourceRoot(candidate))
+			return candidate.string() + "/";
+	}
+	return cwdFallback;
+}
+
+/// Resource root resolution (review §4.1, issue #498): prefer the directory of
+/// the running executable so resources are found regardless of the working
 /// directory; fall back to the historical CWD-relative layout when the
-/// executable directory holds no ressources/ folder. Replaces the old
+/// executable directory holds no complete ressources/ folder. Replaces the old
 /// RES_PATH macro (CWD-relative only).
 inline const std::string &resourceRootPath()
 {
@@ -184,19 +221,7 @@ inline const std::string &resourceRootPath()
 		if (!ec)
 			exeDir = exe.parent_path();
 #endif
-		if (!exeDir.empty())
-		{
-			// Anchor on the COMPLETE resource tree (review §4.1): test
-			// executables get a shaders-only ressources/ copy next to them,
-			// which must not shadow the full CWD-relative tree the ctest
-			// working directory provides. The bundled default pack is the
-			// completeness witness.
-			std::error_code ec;
-			if (std::filesystem::is_regular_file(
-					exeDir / "ressources" / "default-resource-pack.zip", ec))
-				return (exeDir / "ressources").string() + "/";
-		}
-		return std::string("./ressources/");
+		return resolveResourceRoot(exeDir);
 	}();
 	return root;
 }
