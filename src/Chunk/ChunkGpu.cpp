@@ -480,6 +480,7 @@ bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
                             scratch.vertexPointers[static_cast<size_t>(s)]))
           return false;
         std::memcpy(scratch.vertexPointers[static_cast<size_t>(s)], verts->data(), p.vertexBytes);
+        staging->flush(scratch.vertexOffsets[static_cast<size_t>(s)], p.vertexBytes);
       }
       if (p.indexBytes != 0)
       {
@@ -489,6 +490,7 @@ bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
         // Indices are stored section-local: the indirect draw's
         // vertexOffset rebases them on the GPU (issue #109).
         std::memcpy(scratch.indexPointers[static_cast<size_t>(s)], idxs->data(), p.indexBytes);
+        staging->flush(scratch.indexOffsets[static_cast<size_t>(s)], p.indexBytes);
       }
     }
     return true;
@@ -855,12 +857,16 @@ bool Chunk::recordLodReplacement(VmaAllocator allocator, StagingRing &staging,
   if (replacement.needOpaque)
   {
     std::memcpy(ptrV, result.opaqueVertices.data(), replacement.newOV.bytes);
+    staging.flush(offV, replacement.newOV.bytes);
     std::memcpy(ptrI, result.opaqueIndices.data(), replacement.newOI.bytes);
+    staging.flush(offI, replacement.newOI.bytes);
   }
   if (replacement.needWater)
   {
     std::memcpy(ptrWV, result.waterVertices.data(), replacement.newWV.bytes);
+    staging.flush(offWV, replacement.newWV.bytes);
     std::memcpy(ptrWI, result.waterIndices.data(), replacement.newWI.bytes);
+    staging.flush(offWI, replacement.newWI.bytes);
   }
 
   if (replacement.needOpaque)

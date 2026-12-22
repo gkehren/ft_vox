@@ -14,6 +14,7 @@
 #include <Renderer/ColorSpace.hpp>
 #include <Renderer/ScreenSpace.hpp>
 #include <Renderer/TextureMips.hpp>
+#include <Vulkan/VkBounds.hpp>
 #include <Renderer/GameUiDrawList.hpp>
 #include <Engine/PlayerUi.hpp>
 #include <Renderer/SurfaceDetail.hpp>
@@ -3148,6 +3149,32 @@ int main()
 		    playerui::worldToBlockAxis(-1e30f) != std::numeric_limits<int>::min() ||
 		    playerui::worldToBlockAxis(-0.5f) != -1)
 			ok = fail("worldToBlockAxis boundary check failed");
+	}
+
+	// Issue #496: overflow-safe alignment and range helpers for Vulkan staging/uploads.
+	{
+		if (vkbounds::checkedAlignUp(0, 256) != 0u)
+			ok = fail("checkedAlignUp(0, 256) must return 0");
+		if (vkbounds::checkedAlignUp(1, 256) != 256u)
+			ok = fail("checkedAlignUp(1, 256) must return 256");
+		if (vkbounds::checkedAlignUp(256, 256) != 256u)
+			ok = fail("checkedAlignUp(256, 256) must return 256");
+		if (vkbounds::checkedAlignUp(13, 12) != 24u)
+			ok = fail("checkedAlignUp(13, 12) must handle non-power-of-two alignment");
+		if (vkbounds::checkedAlignUp(100, 0).has_value())
+			ok = fail("checkedAlignUp with alignment 0 must return nullopt");
+		if (vkbounds::checkedAlignUp(UINT64_MAX - 10, 256).has_value())
+			ok = fail("checkedAlignUp near UINT64_MAX must reject overflow");
+		if (vkbounds::checkedAlignUp(UINT64_MAX, 2).has_value())
+			ok = fail("checkedAlignUp(UINT64_MAX, 2) must reject overflow");
+		if (!vkbounds::checkedRangeFits(0, 0, 0))
+			ok = fail("checkedRangeFits(0, 0, 0) must fit");
+		if (!vkbounds::checkedRangeFits(4, 6, 10))
+			ok = fail("checkedRangeFits(4, 6, 10) must fit");
+		if (vkbounds::checkedRangeFits(UINT64_MAX - 4, 16, 100))
+			ok = fail("checkedRangeFits must reject uint64 wrap");
+		if (vkbounds::checkedRangeFits(10, UINT64_MAX, 100))
+			ok = fail("checkedRangeFits must reject UINT64_MAX size");
 	}
 
 	if (!ok)

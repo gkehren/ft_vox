@@ -29,6 +29,13 @@ public:
 	/// Returns false if the slice is full (caller should defer remaining uploads).
 	bool alloc(VkDeviceSize size, VkDeviceSize &outOffset, void *&outPtr);
 
+	/// Flush a written range so CPU writes become visible to GPU transfer reads
+	/// on non-coherent host-visible memory types. Throws on invalid range or VMA error.
+	void flush(VkDeviceSize offset, VkDeviceSize size);
+
+	/// Flush the entire portion of the current slice allocated this frame.
+	void flushFrame();
+
 	VkBuffer buffer() const { return m_buffer.buffer; }
 	bool isValid() const { return m_buffer.buffer != VK_NULL_HANDLE; }
 

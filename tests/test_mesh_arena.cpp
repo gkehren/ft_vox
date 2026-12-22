@@ -400,6 +400,41 @@ int main()
 		retire.flush();
 	}
 
+	// Issue #496: MeshArena::init rejects invalid parameters and allocate rejects uint32 overflow.
+	{
+		auto expectInvalid = [&](auto fn, const char *label) {
+			bool threw = false;
+			try { fn(); }
+			catch (const std::invalid_argument &) { threw = true; }
+			CHECK(threw, label);
+		};
+		MeshArena bad;
+		expectInvalid([&] {
+			bad.init(VK_NULL_HANDLE, retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects null allocator");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, 0, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects zero pageSize");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects zero alignment");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, VkDeviceSize(UINT32_MAX) + 1,
+					 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16, telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects pageSize > UINT32_MAX");
+
+		MeshArena okArena;
+		okArena.init(vk.allocator.handle(), retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		MeshArena::Range r;
+		CHECK(!okArena.allocate(UINT32_MAX, r), "MeshArena::allocate rejects UINT32_MAX without wrapping");
+		okArena.shutdown();
+		retire.flush();
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";

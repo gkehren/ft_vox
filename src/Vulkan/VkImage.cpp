@@ -1,8 +1,10 @@
 #include "Vulkan/VkImage.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 AllocatedImage createImage2D(VmaAllocator allocator,
@@ -231,6 +233,8 @@ void uploadImage2D(VmaAllocator allocator,
 {
 	if (!pixels || dataSize == 0)
 		throw std::runtime_error("uploadImage2D: empty pixel data");
+	if (image.mipLevels != 1 || image.arrayLayers != 1)
+		throw std::runtime_error("uploadImage2D: image must be a single-mip, single-layer 2D image");
 
 	// dataSize validation (review §4.7): the mip-chain path already rejects
 	// a mismatch up front; this single-level path must do the same so a
@@ -268,9 +272,12 @@ void uploadImage2D(VmaAllocator allocator,
 	if (!mapped)
 		mapped = mapBuffer(allocator, staging);
 	std::memcpy(mapped, pixels, static_cast<size_t>(dataSize));
-	vmaFlushAllocation(allocator, staging.allocation, 0, dataSize);
+	const VkResult flushRes = vmaFlushAllocation(allocator, staging.allocation, 0, dataSize);
 	if (!staging.info.pMappedData)
 		unmapBuffer(allocator, staging);
+	if (flushRes != VK_SUCCESS)
+		throw std::runtime_error("uploadImage2D: vmaFlushAllocation failed (VkResult " +
+								 std::to_string(flushRes) + ")");
 
 	imm.submitAndWait([&](VkCommandBuffer cmd) {
 		cmdTransitionImageLayout(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -310,6 +317,16 @@ void uploadRgba8Image2DMipChain(VmaAllocator allocator,
 		throw std::runtime_error("uploadRgba8Image2DMipChain: empty pixel data");
 	// The name is the contract: one 2D layer of an RGBA8-family format
 	// (4 bytes per texel — the size check below relies on it).
+	switch (image.format)
+	{
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_R8G8B8A8_SRGB:
+	case VK_FORMAT_B8G8R8A8_UNORM:
+	case VK_FORMAT_B8G8R8A8_SRGB:
+		break;
+	default:
+		throw std::runtime_error("uploadRgba8Image2DMipChain: image format must be an RGBA8/BGRA8 family format");
+	}
 	if (image.mipLevels <= 1 || image.arrayLayers != 1)
 		throw std::runtime_error("uploadRgba8Image2DMipChain: image must be a single-layer 2D image with a mip chain");
 
@@ -317,8 +334,16 @@ void uploadRgba8Image2DMipChain(VmaAllocator allocator,
 	// command buffer exists — so a caller bug cannot abort mid-recording.
 	VkDeviceSize chainSize = 0;
 	for (uint32_t level = 0; level < image.mipLevels; ++level)
-		chainSize += VkDeviceSize(std::max(image.width >> level, 1u)) *
-					 std::max(image.height >> level, 1u) * 4;
+	{
+		const uint64_t lw = std::max(image.width >> level, 1u);
+		const uint64_t lh = std::max(image.height >> level, 1u);
+		if (lw > UINT64_MAX / lh || (lw * lh) > UINT64_MAX / 4)
+			throw std::runtime_error("uploadRgba8Image2DMipChain: mip level size overflow");
+		const uint64_t levelBytes = lw * lh * 4;
+		if (levelBytes > UINT64_MAX - chainSize)
+			throw std::runtime_error("uploadRgba8Image2DMipChain: mip chain size overflow");
+		chainSize += levelBytes;
+	}
 	if (chainSize != dataSize)
 		throw std::runtime_error("uploadRgba8Image2DMipChain: dataSize does not match the image mip chain");
 
@@ -337,9 +362,12 @@ void uploadRgba8Image2DMipChain(VmaAllocator allocator,
 		if (!mapped)
 			mapped = mapBuffer(allocator, staging);
 		std::memcpy(mapped, mips, static_cast<size_t>(dataSize));
-		vmaFlushAllocation(allocator, staging.allocation, 0, dataSize);
+		const VkResult flushRes = vmaFlushAllocation(allocator, staging.allocation, 0, dataSize);
 		if (!staging.info.pMappedData)
 			unmapBuffer(allocator, staging);
+		if (flushRes != VK_SUCCESS)
+			throw std::runtime_error("uploadRgba8Image2DMipChain: vmaFlushAllocation failed (VkResult " +
+									 std::to_string(flushRes) + ")");
 
 		imm.submitAndWait([&](VkCommandBuffer cmd) {
 			cmdTransitionImageLayout(cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED,
