@@ -282,6 +282,18 @@ void checkBootstrapAndRoles(const fs::path &exe, const fs::path &root)
 	CHECK(await(supervisor, [](const Snapshot &s) { return !s.active(); }).message.find("role authority") != std::string::npos,
 		"insecure Windows authority fails before UDP");
 	require(localcontrol::writePrivateFile(authorityFile, authorityBytes, true), "restore private authority DACL");
+	// Issue #493: widened PLAYER_KEY must be rejected by offline recover/provision too.
+	const auto recoveryProfileBytes = readPrivateFixture(recoveryProfile);
+	allowEveryoneToRead(recoveryProfile);
+	CHECK(mutation("recover", worldId, rev, recoveryProfile, recoverFile).code == 2,
+		"protected PLAYER_KEY with an Everyone read grant is rejected by offline recover");
+	require(localcontrol::writePrivateFile(recoveryProfile, recoveryProfileBytes, true),
+		"restore private recovery PLAYER_KEY DACL");
+#else
+	fs::permissions(recoveryProfile, fs::perms::group_read | fs::perms::others_read, fs::perm_options::add);
+	CHECK(mutation("recover", worldId, rev, recoveryProfile, recoverFile).code == 2,
+		"group/other-readable PLAYER_KEY is rejected by offline recover");
+	fs::permissions(recoveryProfile, fs::perms::group_all | fs::perms::others_all, fs::perm_options::remove);
 #endif
 	CHECK(mutation("grant-admin", worldId, rev, guestId, wireKeyFile).code == 2,
 		"wire key file is not a control credential");
