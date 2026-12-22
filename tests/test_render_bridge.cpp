@@ -528,6 +528,36 @@ int main()
 		}
 	}
 
+	// --- 7. Issue #489: bridge sampling rejects NaN/Inf/out-of-envelope coords -
+	{
+		TerrainGenerator gen(489);
+		ThreadPool tp(1);
+		ChunkPool pool(64);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float pinf = std::numeric_limits<float>::infinity();
+		const float ninf = -std::numeric_limits<float>::infinity();
+		const float huge = 1e20f;
+		const glm::vec3 badPositions[] = {
+			{nan, 64.f, 0.f}, {0.f, nan, 0.f}, {0.f, 64.f, pinf},
+			{ninf, 64.f, 0.f}, {huge, 64.f, -huge}, {0.f, huge, 0.f}};
+		const glm::vec4 envFallback = atmosphere::environment(BIOME_PLAINS, 64);
+		for (const glm::vec3 &p : badPositions)
+		{
+			const auto l = bridge.sampleSmoothedLight(p);
+			CHECK(l.skylight == 1.0f && l.blockRgb == glm::vec3(0.0f),
+				  "489 sampleSmoothedLight returns neutral fallback on invalid pos");
+			const auto wg = bridge.sampleWaterGrid(p);
+			CHECK(wg[0] == glm::vec4(0.0f) && wg[144] == glm::vec4(0.0f),
+				  "489 sampleWaterGrid returns zero grid on invalid pos");
+			const auto env = bridge.sampleEnvironment(p);
+			CHECK(env == envFallback,
+				  "489 sampleEnvironment returns neutral fallback on invalid pos");
+		}
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed (" << testmain::checks << " run)\n";

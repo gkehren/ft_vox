@@ -274,9 +274,9 @@ void DeveloperUi::drawStatusOverlay(DeveloperUiFrame &frame)
 			ImGui::Text("Selected: %s", textureName(*frame.selectedTexture));
 		if (frame.highlight && frame.highlight->active)
 			ImGui::Text("Target: %d / %d / %d",
-						static_cast<int>(std::floor(frame.highlight->position.x)),
-						static_cast<int>(std::floor(frame.highlight->position.y)),
-						static_cast<int>(std::floor(frame.highlight->position.z)));
+						playerui::worldToBlockAxis(frame.highlight->position.x),
+						playerui::worldToBlockAxis(frame.highlight->position.y),
+						playerui::worldToBlockAxis(frame.highlight->position.z));
 	}
 
 	// State badges only while meaningful (issue #184) — never a permanent
@@ -391,9 +391,9 @@ void DeveloperUi::drawPlayerPanel(DeveloperUiFrame &frame)
 	{
 		if (frame.highlight->active)
 			ImGui::Text("Target: %d / %d / %d",
-						static_cast<int>(std::floor(frame.highlight->position.x)),
-						static_cast<int>(std::floor(frame.highlight->position.y)),
-						static_cast<int>(std::floor(frame.highlight->position.z)));
+						playerui::worldToBlockAxis(frame.highlight->position.x),
+						playerui::worldToBlockAxis(frame.highlight->position.y),
+						playerui::worldToBlockAxis(frame.highlight->position.z));
 		else
 			ImGui::TextDisabled("Target: —");
 	}

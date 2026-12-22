@@ -47,12 +47,16 @@ Clip slotCell(const SlotGrid &grid, int column, int row)
 
 int slotIndexAt(const SlotGrid &grid, glm::vec2 point)
 {
-	if (grid.cell <= 0.f || grid.columns < 1 || grid.rows < 1)
+	if (grid.cell <= 0.f || grid.columns < 1 || grid.rows < 1 ||
+	    !std::isfinite(point.x) || !std::isfinite(point.y))
 		return -1;
 	const glm::vec2 local = point - glm::vec2(grid.bounds.rect);
-	if (local.x < 0.f || local.y < 0.f)
-		return -1;
 	const float pitch = grid.cell + grid.gap;
+	if (pitch <= 0.f || !std::isfinite(local.x) || !std::isfinite(local.y) ||
+	    local.x < 0.f || local.y < 0.f ||
+	    local.x >= pitch * static_cast<float>(grid.columns) ||
+	    local.y >= pitch * static_cast<float>(grid.rows))
+		return -1;
 	const int column = int(std::floor(local.x / pitch));
 	const int row = int(std::floor(local.y / pitch));
 	if (column < 0 || row < 0 || column >= grid.columns || row >= grid.rows)

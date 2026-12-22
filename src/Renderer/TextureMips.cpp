@@ -383,9 +383,15 @@ void dilateLevelBorders(uint8_t *level, uint32_t w, uint32_t h, const std::vecto
 
 uint32_t mipLevelCount(uint32_t size)
 {
+	if (size == 0)
+		return 0;
 	uint32_t levels = 1;
-	while ((size >> levels) != 0)
+	uint32_t cur = size;
+	while (cur > 1)
+	{
+		cur >>= 1;
 		++levels;
+	}
 	return levels;
 }
 
@@ -393,11 +399,15 @@ uint32_t mipLevelCount(uint32_t width, uint32_t height)
 {
 	// Both dimensions halve per level, so the chain length is governed by the
 	// larger axis; it ends only when BOTH sides have reached 1 texel.
+	if (width == 0 || height == 0)
+		return 0;
 	return mipLevelCount(std::max(width, height));
 }
 
 uint32_t mipDim(uint32_t baseSize, uint32_t level)
 {
+	if (level >= 32)
+		return 1u;
 	return std::max(baseSize >> level, 1u);
 }
 
@@ -408,7 +418,14 @@ uint32_t mipLevelBytes(uint32_t baseSize, uint32_t level)
 
 uint32_t mipLevelBytes(uint32_t baseWidth, uint32_t baseHeight, uint32_t level)
 {
-	return mipDim(baseWidth, level) * mipDim(baseHeight, level) * kBytesPerTexel;
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("mipLevelBytes: dimensions must be nonzero");
+	const uint64_t w = mipDim(baseWidth, level);
+	const uint64_t h = mipDim(baseHeight, level);
+	const uint64_t bytes = w * h * kBytesPerTexel;
+	if (w > UINT64_MAX / h || (w * h) > UINT64_MAX / kBytesPerTexel || bytes > UINT32_MAX)
+		throw std::overflow_error("mipLevelBytes: byte count overflows uint32_t");
+	return static_cast<uint32_t>(bytes);
 }
 
 uint32_t chainOffset(uint32_t baseSize, uint32_t level)
@@ -418,19 +435,33 @@ uint32_t chainOffset(uint32_t baseSize, uint32_t level)
 
 uint32_t chainOffset(uint32_t baseWidth, uint32_t baseHeight, uint32_t level)
 {
-	uint32_t offset = 0;
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("chainOffset: dimensions must be nonzero");
+	uint64_t offset = 0;
+	const uint32_t maxLevels = mipLevelCount(baseWidth, baseHeight);
+	if (level > maxLevels)
+		throw std::out_of_range("chainOffset: level exceeds mipLevelCount");
 	for (uint32_t l = 0; l < level; ++l)
-		offset += mipLevelBytes(baseWidth, baseHeight, l);
-	return offset;
+	{
+		const uint64_t step = mipLevelBytes(baseWidth, baseHeight, l);
+		if (step > UINT32_MAX - offset)
+			throw std::overflow_error("chainOffset: byte offset overflows uint32_t");
+		offset += step;
+	}
+	return static_cast<uint32_t>(offset);
 }
 
 uint32_t chainBytes(uint32_t baseSize)
 {
+	if (baseSize == 0)
+		throw std::invalid_argument("chainBytes: size must be nonzero");
 	return chainOffset(baseSize, baseSize, mipLevelCount(baseSize));
 }
 
 uint32_t chainBytes(uint32_t baseWidth, uint32_t baseHeight)
 {
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("chainBytes: dimensions must be nonzero");
 	return chainOffset(baseWidth, baseHeight, mipLevelCount(baseWidth, baseHeight));
 }
 
@@ -442,6 +473,11 @@ void generateLayerChain(uint32_t baseSize, const uint8_t *layerPixels, uint8_t *
 void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *layerPixels,
 						uint8_t *outChain)
 {
+	if (!layerPixels || !outChain)
+		throw std::invalid_argument("generateLayerChain: null pixel buffer");
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("generateLayerChain: dimensions must be nonzero");
+	(void)chainBytes(baseWidth, baseHeight);
 	const uint32_t levels = mipLevelCount(baseWidth, baseHeight);
 
 	// Mip 0 keeps the source alpha and the RGB of alpha > 0 texels; only
@@ -550,7 +586,13 @@ void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *
 void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *layerPixels,
 							 const MipRect *rects, size_t rectCount, uint8_t *outChain)
 {
-	if (rectCount == 0 || !rects)
+	if (!layerPixels || !outChain)
+		throw std::invalid_argument("generateLayerChainRects: null pixel buffer");
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("generateLayerChainRects: dimensions must be nonzero");
+	if (rectCount > 0 && !rects)
+		throw std::invalid_argument("generateLayerChainRects: null rects with nonzero count");
+	if (rectCount == 0)
 	{
 		generateLayerChain(baseWidth, baseHeight, layerPixels, outChain);
 		return;
@@ -559,6 +601,17 @@ void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint
 	// count and the last index must stay clear of the sentinel.
 	if (rectCount >= 255)
 		throw std::runtime_error("generateLayerChainRects: at most 254 UV rects are supported");
+	(void)chainBytes(baseWidth, baseHeight);
+	for (size_t r = 0; r < rectCount; ++r)
+	{
+		const MipRect &rect = rects[r];
+		if (rect.w == 0 || rect.h == 0 ||
+		    rect.x > baseWidth || rect.w > baseWidth - rect.x ||
+		    rect.y > baseHeight || rect.h > baseHeight - rect.y)
+		{
+			throw std::invalid_argument("generateLayerChainRects: rect out of bounds or zero area");
+		}
+	}
 	const uint32_t levels = mipLevelCount(baseWidth, baseHeight);
 
 	// Level 0 keeps the source texels inside every rect; don't-care texels get

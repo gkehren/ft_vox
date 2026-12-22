@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/GameUiGeometry.hpp>
+#include <utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -65,7 +66,8 @@ public:
 
 	void icon(glm::vec4 rect, AtlasIcon icon, glm::vec4 color, Clip clip)
 	{
-		if (icon.generation != m_atlasGeneration || icon.layer > INT32_MAX)
+		if (icon.generation != m_atlasGeneration ||
+		    icon.layer >= static_cast<uint32_t>(TextureType::COUNT))
 			return;
 		append({rect, {0.f, 0.f, 1.f, 1.f}, color, static_cast<int32_t>(icon.layer)}, clip);
 	}

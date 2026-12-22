@@ -14,6 +14,8 @@
 #include <Renderer/ColorSpace.hpp>
 #include <Renderer/ScreenSpace.hpp>
 #include <Renderer/TextureMips.hpp>
+#include <Renderer/GameUiDrawList.hpp>
+#include <Engine/PlayerUi.hpp>
 #include <Renderer/SurfaceDetail.hpp>
 // stb_image decodes bundled pack PNGs byte-exactly for the glass/ice mip
 // contract (mip block 13). This test owns the IMPLEMENTATION translation
@@ -3076,6 +3078,66 @@ int main()
 		    std::abs(lerpMid.blockRgb.g - 0.5f) > 1e-6f ||
 		    std::abs(lerpMid.blockRgb.b - 0.5f) > 1e-6f)
 			ok = fail("lerpLocalVoxelLight at t=0.5 must return midpoint");
+	}
+
+	// Issue #489: TextureMips, DrawList::icon, and worldToBlockAxis boundary validation.
+	{
+		if (texture_mips::mipLevelCount(0u) != 0u)
+			ok = fail("mipLevelCount(0) must return 0");
+		if (texture_mips::mipLevelCount(1u << 31) != 32u)
+			ok = fail("mipLevelCount(2^31) must return 32 without shifting by 32");
+		if (texture_mips::mipDim(16u, 32u) != 1u || texture_mips::mipDim(16u, 100u) != 1u)
+			ok = fail("mipDim with level >= 32 must return 1");
+
+		auto expectThrow = [&](auto fn, const char *label) {
+			bool threw = false;
+			try { fn(); }
+			catch (const std::exception &) { threw = true; }
+			if (!threw)
+				ok = fail(label);
+		};
+		expectThrow([] { (void)texture_mips::mipLevelBytes(0, 16, 0); }, "mipLevelBytes zero dim must throw");
+		expectThrow([] { (void)texture_mips::mipLevelBytes(1u << 16, 1u << 16, 0); }, "mipLevelBytes overflow must throw");
+		expectThrow([] { (void)texture_mips::chainOffset(16, 16, 10); }, "chainOffset out-of-range level must throw");
+		expectThrow([] { texture_mips::generateLayerChain(16, 16, nullptr, nullptr); }, "generateLayerChain null must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			texture_mips::generateLayerChainRects(16, 16, px.data(), nullptr, 1, out.data());
+		}, "generateLayerChainRects null rects with nonzero count must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			const texture_mips::MipRect bad{0, 0, 0, 4};
+			texture_mips::generateLayerChainRects(16, 16, px.data(), &bad, 1, out.data());
+		}, "generateLayerChainRects zero-area rect must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			const texture_mips::MipRect bad{12, 0, 8, 4};
+			texture_mips::generateLayerChainRects(16, 16, px.data(), &bad, 1, out.data());
+		}, "generateLayerChainRects out-of-bounds rect must throw");
+
+		// DrawList::icon must reject layers >= TextureType::COUNT.
+		gameui::DrawList list;
+		list.reset({800.f, 600.f}, 7u);
+		const gameui::Clip full = gameui::rectangle({0.f, 0.f}, {800.f, 600.f});
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, static_cast<uint32_t>(TextureType::COUNT)}, {1.f, 1.f, 1.f, 1.f}, full);
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, UINT32_MAX}, {1.f, 1.f, 1.f, 1.f}, full);
+		if (!list.quads().empty())
+			ok = fail("DrawList::icon must reject out-of-range atlas layers");
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, static_cast<uint32_t>(STONE)}, {1.f, 1.f, 1.f, 1.f}, full);
+		if (list.quads().size() != 1)
+			ok = fail("DrawList::icon must accept valid atlas layer");
+
+		// worldToBlockAxis handles NaN/Inf/extreme values cleanly.
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float pinf = std::numeric_limits<float>::infinity();
+		const float ninf = -std::numeric_limits<float>::infinity();
+		if (playerui::worldToBlockAxis(nan) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(ninf) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(pinf) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(1e30f) != std::numeric_limits<int>::max() ||
+		    playerui::worldToBlockAxis(-1e30f) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(-0.5f) != -1)
+			ok = fail("worldToBlockAxis boundary check failed");
 	}
 
 	if (!ok)
