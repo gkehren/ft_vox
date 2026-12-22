@@ -78,7 +78,7 @@ struct Snapshot
 class ServerSupervisor
 {
 public:
-	explicit ServerSupervisor(std::chrono::milliseconds notice = std::chrono::seconds(5)) : m_notice(notice) {}
+	explicit ServerSupervisor(std::chrono::milliseconds notice = std::chrono::seconds(5));
 	~ServerSupervisor();
 	ServerSupervisor(const ServerSupervisor &) = delete;
 	ServerSupervisor &operator=(const ServerSupervisor &) = delete;
