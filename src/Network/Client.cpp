@@ -23,6 +23,22 @@ bool Client::connect(const std::string &host, unsigned short port, std::string &
 		outError = "client already connected";
 		return false;
 	}
+	if (clientThread.joinable())
+		clientThread.join();
+	ioContext.restart();
+	worldSeed.store(0);
+	playerId.store(0);
+	sequenceNumber.store(0);
+	worldStatePacketCount.store(0);
+	lastWorldStateSequenceNumber.store(0);
+	{
+		std::lock_guard<std::mutex> lock(playerMutex);
+		playerPositions.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(voxelEditMutex);
+		pendingVoxelEdits.clear();
+	}
 	// Resolver instead of make_address (review M18): hostnames like
 	// "localhost" resolve; a bad host reports through outError instead of
 	// throwing into the caller with connected already set.
@@ -103,9 +119,9 @@ void Client::run()
 	handshakeTimer.expires_after(std::chrono::seconds(5));
 	handshakeTimer.async_wait([this](const boost::system::error_code &error)
 							  {
-		if (error || worldSeed.load() != 0 || !connected)
+		if (error || (worldSeed.load() != 0 && playerId.load() != 0) || !connected)
 			return;
-		std::cerr << "Failed to receive seed from server within 5s; disconnecting\n";
+		std::cerr << "Failed to complete handshake with server within 5s; disconnecting\n";
 		connected = false;
 		boost::system::error_code ec;
 		socket.close(ec);
@@ -139,7 +155,7 @@ void Client::sendMessage(const Message &message)
 void Client::receive()
 {
 	socket.async_receive_from(
-		boost::asio::buffer(recvBuffer), serverEndpoint,
+		boost::asio::buffer(recvBuffer), recvSenderEndpoint,
 		[this](const boost::system::error_code &error, std::size_t bytesTransferred)
 		{
 			handleReceive(error, bytesTransferred);
@@ -152,6 +168,8 @@ void Client::handleReceive(const boost::system::error_code &error, std::size_t b
 {
 	if (!error && bytesTransferred > 0)
 	{
+		if (recvSenderEndpoint != serverEndpoint)
+			return; // drop datagrams from unexpected sources
 		// thread_local: the buffer keeps its capacity across packets instead
 		// of allocating once per receive.
 		thread_local std::vector<uint8_t> data;
@@ -172,7 +190,8 @@ void Client::handleMessage(const std::vector<uint8_t> &data)
 		if (!buf.hasMore(sizeof(uint32_t)))
 			return;
 		worldSeed = buf.readUInt32();
-		handshakeTimer.cancel();
+		if (worldSeed.load() != 0 && playerId.load() != 0)
+			handshakeTimer.cancel();
 		std::cout << "Seed received: " << worldSeed << "\n";
 	}
 	else if (message.type == MessageType::PLAYER_POSITION)
@@ -269,9 +288,14 @@ void Client::handleMessage(const std::vector<uint8_t> &data)
 		ByteBuffer buf(message.payload);
 		if (!buf.hasMore(sizeof(uint32_t)))
 			return;
-		playerId.store(buf.readUInt32());
-		Logger::getInstance().logClient("Authenticated with player ID: " + std::to_string(playerId.load()));
-		sendAck(playerId.load());
+		const uint32_t assignedId = buf.readUInt32();
+		if (assignedId == 0)
+			return;
+		playerId.store(assignedId);
+		if (worldSeed.load() != 0)
+			handshakeTimer.cancel();
+		Logger::getInstance().logClient("Authenticated with player ID: " + std::to_string(assignedId));
+		sendAck(assignedId);
 	}
 }
 

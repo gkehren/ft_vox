@@ -466,6 +466,125 @@ void testMovementAdmission()
 		"old generation drove the replacement session");
 	loop.server.stop(loop.owner);
 }
+void testOwnerNulloptSynthesizesActionResult()
+{
+	struct NulloptOwner : Owner
+	{
+		unsigned actionCalls{};
+		std::optional<wire::ActionResult> receiveRemote(sim::PlayerId /*player*/, const udp::SessionIntents &work) override
+		{
+			if (!work.action)
+				return std::nullopt;
+			++actionCalls;
+			if (actionCalls == 1)
+				return std::nullopt; // must synthesize Unavailable instead of wedging
+			return wire::ActionResult{work.action->actionId, ticks, 2, 1,
+				work.action->operation, wire::ActionCode::Accepted};
+		}
+	};
+
+	NulloptOwner owner;
+	udp::ServerTransport server(loopback, 1, world);
+	Clock::time_point now{};
+	auto step = [&](Clock::duration elapsed = 0ms) {
+		now += elapsed;
+		server.poll(now);
+		owner.ticks++;
+		server.serviceOwner(owner, owner.ticks);
+		server.poll(now);
+	};
+
+	udp::ClientTransport client(server.address());
+	client.connect(now);
+	client.poll(now);
+	step();
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "nullopt test client failed to connect");
+
+	const wire::Action action1{.operation = wire::ActionKind::Break, .target = {0, 0, 10}, .expected = {1, 0}};
+	const auto id1 = client.sendAction(action1, now);
+	require(id1.has_value(), "first action was not sent");
+	client.poll(now);
+	step();
+	client.poll(now);
+	const auto res1 = client.takeActionResult();
+	require(res1 && res1->actionId == *id1 && res1->code == wire::ActionCode::Unavailable,
+		"owner nullopt did not synthesize Unavailable ActionResult");
+
+	const wire::Action action2{.operation = wire::ActionKind::Break, .target = {0, 0, 11}, .expected = {1, 0}};
+	const auto id2 = client.sendAction(action2, now);
+	require(id2.has_value(), "second action wedged after owner nullopt");
+	client.poll(now);
+	step();
+	client.poll(now);
+	const auto res2 = client.takeActionResult();
+	require(res2 && res2->actionId == *id2 && res2->code == wire::ActionCode::Accepted,
+		"second action did not complete after synthesized result");
+	server.stop(owner);
+}
+
+void testStaleBaseline()
+{
+	udp::Socket fakeServer(loopback);
+	udp::ClientTransport client(fakeServer.address());
+	Clock::time_point now{};
+	client.connect(now);
+	client.poll(now);
+
+	udp::Received frame;
+	require(fakeServer.receive(frame), "missing Hello");
+	wire::Packet helloPkt;
+	require(wire::decode(wire::Endpoint::Client, {frame.bytes.data(), frame.size}, helloPkt) ==
+		wire::CodecStatus::Ok, "bad Hello");
+	const auto &hello = std::get<wire::Hello>(helloPkt.payload);
+	const wire::SessionScope scope{77, 1};
+	auto sendFromServer = [&](const wire::Packet &pkt) {
+		wire::Datagram bytes;
+		require(wire::encode(wire::Endpoint::Server, pkt, bytes) == wire::CodecStatus::Ok,
+			"encode server pkt failed");
+		require(fakeServer.send(frame.from, bytes.view()), "send server pkt failed");
+	};
+	const wire::Welcome welcome{hello.nonce, 1, {2}, 42, TerrainGenerator::kGeneratorVersion,
+		wire::localCompatibility(), 10, 10};
+	sendFromServer({scope, 0, welcome});
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "client did not accept Welcome");
+
+	auto sendChunk = [&](uint64_t transferId, wire::ChunkCoord coord,
+	                     wire::ChunkVersion ver, uint64_t nextEditId, uint64_t &seq) {
+		std::array<uint8_t, wire::kChunkBytes> materials{};
+		std::array<uint8_t, wire::kChunkBytes> payload{};
+		const uint16_t encodedSize = wire::packChunk(materials, payload);
+		const wire::ChunkBaseline baseline{transferId, coord, ver, nextEditId,
+			wire::chunkChecksum(materials), encodedSize};
+		const size_t count = wire::fragmentCount(encodedSize);
+		for (size_t i = 0; i < count; ++i)
+		{
+			wire::ChunkFragment part{baseline, static_cast<uint8_t>(i), {}};
+			const size_t n = wire::fragmentSize(part.index, encodedSize);
+			std::copy_n(payload.begin() + i * wire::kFragmentBytes, n, part.data.begin());
+			sendFromServer({scope, seq++, part});
+		}
+	};
+
+	uint64_t seq = 1;
+	sendChunk(1, {0, 0}, {1, 0}, 10, seq);
+	client.poll(now);
+	require(client.chunks().contains({0, 0}), "initial baseline missing");
+
+	// Apply an edit advancing global lastEditId to 12.
+	wire::WorldEdit edit{12, {0, 0, 10}, {1, 0}, 1};
+	sendFromServer({scope, seq++, edit});
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "valid edit unexpectedly resynced");
+
+	// Fresh transfer on a NEW coordinate with nextEditId <= lastEditId (12) must resync!
+	sendChunk(2, {1, 0}, {1, 0}, 11, seq);
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Resyncing,
+		"stale baseline on new coordinate did not trigger resync");
+}
+
 } // namespace
 
 int main()
@@ -478,6 +597,8 @@ int main()
 		testAdmission();
 		testMovementAdmission();
 		testThreadedShutdown();
+		testOwnerNulloptSynthesizesActionResult();
+		testStaleBaseline();
 	}
 	catch (const std::exception &error)
 	{
