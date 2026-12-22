@@ -1128,7 +1128,7 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
   out.isLOD = true;
   out.lightCacheWantedAtBuild = localLightCacheWanted();
 
-  if (out.lightCacheWantedAtBuild)
+  if (out.lightCacheWantedAtBuild && m_lightHalo != nullptr)
   {
     telemetry::MeshSample meshSample(telemetry::Skylight);
     computeLightField(meshSample);
@@ -1136,6 +1136,10 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
   }
   else
   {
+    // Without a cross-chunk light halo, leave the entity light cache absent
+    // (clearing any stale cache) so updateEntityLightCaches() commissions a
+    // halo-backed light-only rebuild instead of caching seam-broken lighting
+    // (issue #485).
     out.lightCacheAction = LightCacheAction::Clear;
   }
 

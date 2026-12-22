@@ -6,6 +6,7 @@
 #include <Chunk/StreamHelpers.hpp>
 
 #include <vector>
+#include <unordered_set>
 #include <mutex>
 #include <memory>
 #include <cstddef>
@@ -52,7 +53,10 @@ public:
 	/// Thread-safe. Does not heap-allocate overflow chunks.
 	Chunk *acquire(const glm::vec3 &worldPosition);
 
-	/// Return a chunk to the free list (pool-owned) or delete (unknown pointer).
+	/// Return a chunk to the free list (pool-owned). Rejects null,
+	/// world-bound, foreign, or already-free pointers without resetting or
+	/// mutating counters. GPU ranges are retired frame-aware (deferred) via
+	/// Chunk::reset() so in-flight frames cannot observe freed buffers.
 	/// Thread-safe.
 	void release(Chunk *chunk);
 
@@ -110,6 +114,7 @@ private:
 	std::vector<std::unique_ptr<Chunk>> m_storage;
 	std::vector<Chunk *> m_freeList;
 	std::vector<const Chunk *> m_owned;
+	std::unordered_set<const Chunk *> m_acquired;
 	std::mutex m_mutex;
 
 	std::atomic<size_t> m_capacity{0};
