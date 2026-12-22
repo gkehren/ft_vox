@@ -73,9 +73,9 @@ CMAKE_CONFIGURE_ARGS := -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
 
 ifeq ($(USE_VCPKG_EFFECTIVE),1)
   ifeq ($(TOOLCHAIN_FILE),)
-    $(warning USE_VCPKG=1 but no vcpkg toolchain found. Set VCPKG_ROOT=...)
+    $(error USE_VCPKG=1 but no vcpkg toolchain found. Set VCPKG_ROOT=...)
   else
-    CMAKE_CONFIGURE_ARGS += -DCMAKE_TOOLCHAIN_FILE=$(TOOLCHAIN_FILE)
+    CMAKE_CONFIGURE_ARGS += -DCMAKE_TOOLCHAIN_FILE=$(TOOLCHAIN_FILE) -DFT_VOX_DEP_MODE=vcpkg
   endif
 else
   # Explicit system-first mode (even if a leftover toolchain is in the env)
@@ -122,21 +122,32 @@ configure:
 	cmake -B $(BUILD_DIR) $(CMAKE_CONFIGURE_ARGS) $(CMAKE_EXTRA_ARGS)
 
 build: configure
-	cmake --build $(BUILD_DIR) -j$(JOBS)
+	cmake --build $(BUILD_DIR) --config $(BUILD_TYPE) -j$(JOBS)
 
 test: build
-	cd $(BUILD_DIR) && ctest --output-on-failure --timeout 120
+	cd $(BUILD_DIR) && ctest -C $(BUILD_TYPE) --output-on-failure --timeout 120
 
 run: build
 ifeq ($(UNAME_S),Darwin)
-	@# MoltenVK ICD — Homebrew default (Apple Silicon); override with VK_ICD_FILENAMES
-	@export VK_ICD_FILENAMES="$${VK_ICD_FILENAMES:-/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json}"; \
-		if [ ! -f "$${VK_ICD_FILENAMES}" ]; then \
-			export VK_ICD_FILENAMES="$${VK_ICD_FILENAMES:-/usr/local/etc/vulkan/icd.d/MoltenVK_icd.json}"; \
+	@# MoltenVK ICD — prefer Homebrew ARM, then Intel /usr/local; preserve user overrides
+	@if [ -z "$${VK_ICD_FILENAMES+x}" ]; then \
+		if [ -f "/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json" ]; then \
+			export VK_ICD_FILENAMES="/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json"; \
+		elif [ -f "/usr/local/etc/vulkan/icd.d/MoltenVK_icd.json" ]; then \
+			export VK_ICD_FILENAMES="/usr/local/etc/vulkan/icd.d/MoltenVK_icd.json"; \
 		fi; \
-		./$(BUILD_DIR)/ft_vox $(ARGS)
+	fi; \
+	if [ -x "./$(BUILD_DIR)/$(BUILD_TYPE)/ft_vox" ]; then \
+		./$(BUILD_DIR)/$(BUILD_TYPE)/ft_vox $(ARGS); \
+	else \
+		./$(BUILD_DIR)/ft_vox $(ARGS); \
+	fi
 else
-	./$(BUILD_DIR)/ft_vox $(ARGS)
+	@if [ -x "./$(BUILD_DIR)/$(BUILD_TYPE)/ft_vox" ]; then \
+		./$(BUILD_DIR)/$(BUILD_TYPE)/ft_vox $(ARGS); \
+	else \
+		./$(BUILD_DIR)/ft_vox $(ARGS); \
+	fi
 endif
 
 clean:

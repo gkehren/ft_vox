@@ -107,6 +107,30 @@ jobs:
           }
           ctest --test-dir build-cpu -C Release -R '^GameUiStyle$' --repeat "until-fail:$runs" --verbose --timeout 60
 
+  cpu-windows-asan:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache FetchContent deps
+        uses: actions/cache@v4
+        with:
+          path: build-cpu-asan/_deps
+          key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure (CPU-only, MSVC ASan)
+        run: >
+          cmake -S . -B build-cpu-asan
+          -DFT_VOX_GRAPHICS=OFF
+          -DFT_VOX_DEP_MODE=system
+          -DFT_VOX_SANITIZERS=ON
+
+      - name: Build
+        run: cmake --build build-cpu-asan --config Release --parallel
+
+      - name: Test (CPU suite under MSVC ASan)
+        run: ctest --test-dir build-cpu-asan -C Release --output-on-failure --timeout 900 -E "CpuOnlyBuild|TerrainGeneration"
+
   cpu-sanitizers:
     runs-on: ubuntu-latest
     steps:
