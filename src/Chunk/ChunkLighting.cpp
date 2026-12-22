@@ -194,7 +194,8 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
   auto &blockLightR = chunk_detail::s_blockLightR;
   auto &blockLightG = chunk_detail::s_blockLightG;
   auto &blockLightB = chunk_detail::s_blockLightB;
-  skyLight.assign(ChunkLightHalo::kVolume, 0);
+  if (skyLight.size() != ChunkLightHalo::kVolume)
+    skyLight.assign(ChunkLightHalo::kVolume, 0);
   // Block light lives on the halo domain (center + 15-voxel ring) so it
   // crosses chunk borders (issue #141 review fix); with no halo attached
   // the ring stays zero and the historical in-chunk-only behavior holds.
@@ -202,9 +203,40 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
   const int lo = halo ? -ChunkLightHalo::kRadius : 0;
   const int hi = halo ? CHUNK_SIZE + ChunkLightHalo::kRadius
                       : static_cast<int>(CHUNK_SIZE);
-  blockLightR.assign(ChunkLightHalo::kVolume, 0);
-  blockLightG.assign(ChunkLightHalo::kVolume, 0);
-  blockLightB.assign(ChunkLightHalo::kVolume, 0);
+  if (blockLightR.size() != ChunkLightHalo::kVolume ||
+      blockLightG.size() != ChunkLightHalo::kVolume ||
+      blockLightB.size() != ChunkLightHalo::kVolume)
+  {
+    blockLightR.assign(ChunkLightHalo::kVolume, 0);
+    blockLightG.assign(ChunkLightHalo::kVolume, 0);
+    blockLightB.assign(ChunkLightHalo::kVolume, 0);
+    chunk_detail::s_blockLightDirty = false;
+  }
+  else if (chunk_detail::s_blockLightDirty)
+  {
+    // Clear only the exact bounding box dirtied by the previous build (issue #502).
+    const int minX = chunk_detail::s_blockLightMinX;
+    const int maxX = chunk_detail::s_blockLightMaxX;
+    const int minY = chunk_detail::s_blockLightMinY;
+    const int maxY = chunk_detail::s_blockLightMaxY;
+    const int minZ = chunk_detail::s_blockLightMinZ;
+    const int maxZ = chunk_detail::s_blockLightMaxZ;
+    if (minX <= maxX && minY <= maxY && minZ <= maxZ)
+    {
+      const size_t spanX = static_cast<size_t>(maxX - minX + 1);
+      for (int z = minZ; z <= maxZ; ++z)
+      {
+        for (int y = minY; y <= maxY; ++y)
+        {
+          const size_t base = ChunkLightHalo::hidx(minX, y, z);
+          std::fill_n(blockLightR.data() + base, spanX, uint8_t{0});
+          std::fill_n(blockLightG.data() + base, spanX, uint8_t{0});
+          std::fill_n(blockLightB.data() + base, spanX, uint8_t{0});
+        }
+      }
+    }
+    chunk_detail::s_blockLightDirty = false;
+  }
   {
     auto lightIdx = [](int x, int y, int z) -> size_t {
       return ChunkLightHalo::hidx(x, y, z);
@@ -238,7 +270,9 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
     };
     // Direct skylight descends at full strength to the first blocker.
     // Resolve the backing per column so the ray has no per-voxel bounds
-    // or center/halo checks along its sunlit stretch.
+    // or center/halo checks along its sunlit stretch. Zero only the blocked
+    // lower portion of the column instead of clearing the full 46x46x256
+    // scratch plane upfront (issue #502).
     auto castSkyColumn = [&](int x, int z, auto openAt) {
       int y = CHUNK_HEIGHT - 1;
       for (; y >= 0; --y)
@@ -249,6 +283,8 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
         skyLight[i] = 15;
       }
       firstLit[columnIndex(x, z)] = y + 1;
+      for (; y >= 0; --y)
+        skyLight[lightIdx(x, y, z)] = 0;
     };
     const VoxelStorage *storage = worldChunk() ? worldChunk()->voxelStorage() : nullptr;
     const Voxel *center = storage ? storage->data() : nullptr;
@@ -332,6 +368,21 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
     // beyond the chunk so light crosses borders (review fix).
     auto &queue = workspace.blockQ;
     queue.clear();
+    int dirtyMinX = ChunkLightHalo::kExtent;
+    int dirtyMaxX = -ChunkLightHalo::kExtent;
+    int dirtyMinY = CHUNK_HEIGHT;
+    int dirtyMaxY = -1;
+    int dirtyMinZ = ChunkLightHalo::kExtent;
+    int dirtyMaxZ = -ChunkLightHalo::kExtent;
+    auto markDirty = [&](int x, int y, int z)
+    {
+      if (x < dirtyMinX) dirtyMinX = x;
+      if (x > dirtyMaxX) dirtyMaxX = x;
+      if (y < dirtyMinY) dirtyMinY = y;
+      if (y > dirtyMaxY) dirtyMaxY = y;
+      if (z < dirtyMinZ) dirtyMinZ = z;
+      if (z > dirtyMaxZ) dirtyMaxZ = z;
+    };
     auto seedCell = [&](int x, int y, int z, uint8_t emR, uint8_t emG, uint8_t emB, bool mayPropagate)
     {
       const size_t i = lightIdx(x, y, z);
@@ -340,8 +391,12 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
       if (blockLightR[i] < emR) { blockLightR[i] = emR; improved = true; }
       if (blockLightG[i] < emG) { blockLightG[i] = emG; improved = true; }
       if (blockLightB[i] < emB) { blockLightB[i] = emB; improved = true; }
-      if (improved && mayPropagate && isAirLike(x, y, z))
-        queue.emplace_back(x, y, z);
+      if (improved)
+      {
+        markDirty(x, y, z);
+        if (mayPropagate && isAirLike(x, y, z))
+          queue.emplace_back(x, y, z);
+      }
     };
     auto seedSource = [&](int x, int y, int z, uint16_t em)
     {
@@ -434,9 +489,23 @@ void Chunk::computeLightField(telemetry::MeshSample &meshSample)
         if (blockLightR[i] < nextR) { blockLightR[i] = nextR; improved = true; }
         if (blockLightG[i] < nextG) { blockLightG[i] = nextG; improved = true; }
         if (blockLightB[i] < nextB) { blockLightB[i] = nextB; improved = true; }
-        if (improved && isAirLike(nx, ny, nz))
-          queue.emplace_back(nx, ny, nz);
+        if (improved)
+        {
+          markDirty(nx, ny, nz);
+          if (isAirLike(nx, ny, nz))
+            queue.emplace_back(nx, ny, nz);
+        }
       }
+    }
+    if (dirtyMinX <= dirtyMaxX && dirtyMinY <= dirtyMaxY && dirtyMinZ <= dirtyMaxZ)
+    {
+      chunk_detail::s_blockLightDirty = true;
+      chunk_detail::s_blockLightMinX = dirtyMinX;
+      chunk_detail::s_blockLightMaxX = dirtyMaxX;
+      chunk_detail::s_blockLightMinY = dirtyMinY;
+      chunk_detail::s_blockLightMaxY = dirtyMaxY;
+      chunk_detail::s_blockLightMinZ = dirtyMinZ;
+      chunk_detail::s_blockLightMaxZ = dirtyMaxZ;
     }
   }
 }

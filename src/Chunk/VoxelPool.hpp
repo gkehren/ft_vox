@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include <mutex>
+#include <unordered_map>
 #include <cstddef>
 #include <atomic>
 #include <utils.hpp>
@@ -63,6 +64,8 @@ private:
 	mutable std::mutex m_mutex;
 	std::vector<std::unique_ptr<VoxelStorage>> m_storage;
 	std::vector<VoxelStorage *> m_freeList;
-	std::vector<const VoxelStorage *> m_owned;
+	// O(1) ownership and free-state tracking (issue #502): maps each owned
+	// block pointer to whether it is currently in m_freeList.
+	std::unordered_map<const VoxelStorage *, bool> m_owned;
 	std::atomic<size_t> m_activeCount{0};
 };
