@@ -101,6 +101,10 @@ class Inventory
   private:
     std::array<ItemStack, kInventorySize> m_slots{};
     int m_selectedSlot{0};
+    // Conservative 256-bit cache of ItemId ordinals known to have zero room
+    // (no partial stack and no empty slot); invalidated by every mutation that
+    // can free or reorganize capacity (issue #504).
+    std::array<uint64_t, 4> m_fullItemsMask{};
 };
 
 static_assert(std::is_trivially_copyable_v<Inventory>,
