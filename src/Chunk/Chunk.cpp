@@ -69,6 +69,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   m_ownedWorld = std::move(other.m_ownedWorld);
   m_world = other.m_world;
   m_active = other.m_active;
+  m_boundGeneration = other.m_boundGeneration;
   m_position = other.m_position;
   // Pool pointers survive the move (pre-split semantics): a moved-from
   // handle recycled through the pool re-creates its record with them.
@@ -110,6 +111,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   // zeroed so a recycled chunk starts from a clean GPU state.
   other.m_world = nullptr;
   other.m_active = nullptr;
+  other.m_boundGeneration = 0;
   other.m_activeIndex = SIZE_MAX;
   other.m_lightStorage = nullptr;
   other.m_lightHalo = nullptr;

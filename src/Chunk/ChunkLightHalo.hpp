@@ -181,6 +181,8 @@ public:
 			m_activeCount.fetch_sub(1, std::memory_order_relaxed);
 	}
 
+	size_t activeCount() const { return m_activeCount.load(std::memory_order_relaxed); }
+
 private:
 	void reserve(size_t minCapacity)
 	{

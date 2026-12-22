@@ -305,6 +305,9 @@ public:
 	/// render mesh rebuilds.
 	uint64_t meshJobsDispatched() const { return m_meshJobsDispatched.load(std::memory_order_relaxed); }
 	uint64_t lightJobsDispatched() const { return m_lightJobsDispatched.load(std::memory_order_relaxed); }
+	/// Number of times the projection was rebuilt from a world snapshot after
+	/// event-queue overflow (issue #486 observability & test seam).
+	uint64_t projectionRebuildCount() const { return m_projectionRebuildCount; }
 	ChunkPool *getChunkPool() const { return m_chunkPool; }
 	/// Test/inspection access to the active chunk set (unordered).
 	const std::vector<Chunk *> &getActiveChunks() const { return m_activeChunks; }
@@ -401,6 +404,10 @@ private:
 	void onWorldEditApplied(const WorldEvent &e);
 	void onReplicaChanged(const glm::ivec3 &coord);
 	void retryPendingBinds();
+	/// Quiesce in-flight render jobs and rebuild the derived handle map from
+	/// a fresh VoxelWorld snapshot (invoked when the bounded world event
+	/// stream drops events, issue #486).
+	void rebuildProjectionFromWorld();
 	/// Single bind contract shared by every handle-registration path (attach,
 	/// Loaded event, bind retry, bootstrap): acquire a render handle, bind it
 	/// to the record, re-arm a stale MESHED claim, and register it in the
@@ -439,8 +446,11 @@ private:
 	VoxelWorld *m_world{nullptr};
 	/// Host world epoch at attach (issue #209); 0 for standalone/test use.
 	uint64_t m_worldGenerationId{0};
-	/// Last observed world event-drop count (one-shot warning on change).
+	/// Last observed world event-drop count (triggers projection rebuild on change).
 	uint64_t m_lastDroppedEvents{0};
+	uint64_t m_projectionRebuildCount{0};
+	bool m_rebuildingProjection{false};
+	bool m_failNextSubmitForTest{false};
 	/// Persistent event-drain scratch (issue #219): reused across the several
 	/// drainWorldEvents() calls per frame so the stream copy allocates only
 	/// until the buffer reaches its steady-state capacity. Main-thread only.
