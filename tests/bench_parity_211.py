@@ -109,6 +109,30 @@ def aggregate(trials: list[dict[str, float]]) -> dict[str, float]:
     return med
 
 
+def classify_delta(
+    base_val: float,
+    cur_val: float,
+    higher_is_better: bool,
+    noise_band_pct: float = NOISE_BAND_PCT,
+    zero_abs_tol: float = 0.0,
+) -> tuple[str, bool, bool]:
+    """Compare cur_val against base_val.
+
+    Returns (formatted_delta, is_worse, exceeds_band). When base_val == 0,
+    percentage change is undefined and reported as `n/a` alongside the signed
+    absolute difference; regressions beyond zero_abs_tol still trigger
+    investigation (issue #501).
+    """
+    worse = (cur_val < base_val) if higher_is_better else (cur_val > base_val)
+    if base_val == 0.0:
+        diff = cur_val - base_val
+        delta_str = "n/a (0)" if diff == 0.0 else f"n/a ({diff:+.4g})"
+        exceeds = abs(diff) > zero_abs_tol
+        return delta_str, worse, exceeds
+    delta_pct = (cur_val - base_val) / base_val * 100.0
+    return f"{delta_pct:+.1f}%", worse, abs(delta_pct) >= noise_band_pct
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--baseline", required=True)
@@ -177,8 +201,7 @@ def main() -> int:
             lines.append(f"| {key} | {unit} | n/a | n/a | n/a | **unmatched — see warning** |")
             continue
         b, c = base[key], cur[key]
-        delta_pct = ((c - b) / b * 100.0) if b else 0.0
-        worse = (c < b) if hib else (c > b)
+        delta_str, worse, exceeds = classify_delta(b, c, hib, NOISE_BAND_PCT)
         # Per-trial unanimity is reported, but a MEDIAN regression beyond the
         # band surfaces as "investigate" regardless (review #220 finding 2).
         consistent = True
@@ -187,18 +210,17 @@ def main() -> int:
                 consistent = False
                 break
             bb, cc = bt[key], ct[key]
-            d = ((cc - bb) / bb * 100.0) if bb else 0.0
-            trial_worse = (cc < bb) if hib else (cc > bb)
-            if not trial_worse or abs(d) < NOISE_BAND_PCT:
+            _, trial_worse, trial_exceeds = classify_delta(bb, cc, hib, NOISE_BAND_PCT)
+            if not trial_worse or not trial_exceeds:
                 consistent = False
                 break
-        median_regression = worse and abs(delta_pct) >= NOISE_BAND_PCT
+        median_regression = worse and exceeds
         if median_regression:
             investigate.append(key)
             flag = "**INVESTIGATE** (all trials)" if consistent else "**INVESTIGATE** (median; not all trials)"
         else:
             flag = "no"
-        lines.append(f"| {key} | {unit} | {b:.4g} | {c:.4g} | {delta_pct:+.1f}% | {flag} |")
+        lines.append(f"| {key} | {unit} | {b:.4g} | {c:.4g} | {delta_str} | {flag} |")
     lines.append("")
     lines.append(f"Grade: baseline {base_grade} / current {cur_grade}")
     lines.append("")

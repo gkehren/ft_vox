@@ -247,6 +247,14 @@ add_test(NAME CoreIncludeGuard
 add_test(NAME GpuWorkflowTrustGuard
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_gpu_workflow.py
         --repo-root ${CMAKE_SOURCE_DIR})
+add_test(NAME PhaseEReportTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_phase_e_report)
+set_tests_properties(PhaseEReportTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME BenchParity211Tests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_bench_parity_211)
+set_tests_properties(BenchParity211Tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
 
 # ---------------------------------------------------------------------------
 # Vulkan resource smoke (PR2) — real device path via shipped helpers
