@@ -36,9 +36,6 @@
 #include <Core/WorkloadTelemetry.hpp>
 #include <World/WorldChunk.hpp>
 
-// TextureManager only for static isTransparent — no GL dependency in mesh gen.
-#include <Renderer/TextureManager.hpp>
-
 class ImmediateCommands;
 class StagingRing;
 class GpuResourceRetire;

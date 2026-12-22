@@ -5,6 +5,7 @@
 // keeps the render-side section invalidation that consumes it.
 #include "Chunk.hpp"
 #include <Renderer/Lighting.hpp>
+#include <Renderer/MinecraftTextures.hpp>
 
 #include <algorithm>
 #include <cassert>
