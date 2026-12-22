@@ -51,56 +51,84 @@ wire::EntityMotion entityMotion(const physics::Body &body)
 	return motion;
 }
 
-template<class Record, size_t N, class Entity, class Decorate>
-uint8_t captureEntities(std::array<Record, N> &records, const std::vector<Entity> &population,
-	glm::dvec3 feet, int radius, uint64_t Entity::*id, Decorate decorate)
+uint64_t chunkBucketKey(net::wire::ChunkCoord coord)
+{
+	return (static_cast<uint64_t>(static_cast<uint32_t>(coord.x)) << 32) |
+		static_cast<uint32_t>(coord.z);
+}
+
+bool entityRepresentable(glm::dvec3 position)
+{
+	const auto ok = [](double coordinate) {
+		return coordinate >= -wire::kHorizontalLimit && coordinate < wire::kHorizontalLimit;
+	};
+	return ok(position.x) && ok(position.y) && ok(position.z);
+}
+
+template<class Record, size_t N, class Cached>
+uint8_t selectNearestCached(std::array<Record, N> &records,
+	const std::vector<Cached> &population,
+	const std::unordered_map<uint64_t, std::vector<size_t>> &buckets,
+	glm::dvec3 feet, glm::ivec2 center, int radius)
 {
 	struct Candidate
 	{
-		const Entity *entity;
+		const Cached *entry;
 		double distanceSquared;
 	};
-	std::array<Candidate, N> nearest;
+	std::array<Candidate, N> nearest{};
 	size_t count = 0;
-	const auto center = chunkAt(feet);
-	const auto closer = [id](const Candidate &a, const Candidate &b) {
+	const auto closer = [](const Candidate &a, const Candidate &b) {
 		if (a.distanceSquared != b.distanceSquared)
 			return a.distanceSquared < b.distanceSquared;
-		return a.entity->*id < b.entity->*id;
+		return a.entry->id < b.entry->id;
 	};
-	for (const auto &entity : population)
-	{
-		const auto position = entity.body.position;
-		const auto representable = [](double coordinate) {
-			return coordinate >= -wire::kHorizontalLimit && coordinate < wire::kHorizontalLimit;
-		};
-		if (!representable(position.x) || !representable(position.y) || !representable(position.z))
-			continue;
-		const auto coord = chunkAt(position);
-		if (!inInterest({coord.x, coord.y}, center, radius))
-			continue;
-		const auto offset = position - feet;
-		const Candidate candidate{&entity, offset.x * offset.x + offset.z * offset.z};
+	auto consider = [&](const Cached &entry) {
+		const auto offset = entry.position - feet;
+		const Candidate candidate{&entry, offset.x * offset.x + offset.z * offset.z};
 		if (count == N)
 		{
 			if (!closer(candidate, nearest.front()))
-				continue;
+				return;
 			std::pop_heap(nearest.begin(), nearest.end(), closer);
 			--count;
 		}
 		nearest[count++] = candidate;
 		std::push_heap(nearest.begin(), nearest.begin() + count, closer);
+	};
+	const int64_t side = static_cast<int64_t>(radius) * 2 + 1;
+	const int64_t r2 = static_cast<int64_t>(radius) * static_cast<int64_t>(radius);
+	const bool useBuckets = radius >= 0 && side > 0 &&
+		static_cast<uint64_t>(side) * static_cast<uint64_t>(side) <= buckets.size();
+	if (useBuckets)
+	{
+		for (int dz = -radius; dz <= radius; ++dz)
+		{
+			for (int dx = -radius; dx <= radius; ++dx)
+			{
+				if (static_cast<int64_t>(dx) * dx + static_cast<int64_t>(dz) * dz > r2)
+					continue;
+				const auto found = buckets.find(chunkBucketKey({center.x + dx, center.y + dz}));
+				if (found == buckets.end())
+					continue;
+				for (const size_t idx : found->second)
+					consider(population[idx]);
+			}
+		}
 	}
-	std::sort(nearest.begin(), nearest.begin() + count, [id](const Candidate &a, const Candidate &b) {
-		return a.entity->*id < b.entity->*id;
+	else
+	{
+		for (const auto &entry : population)
+		{
+			if (inInterest(entry.coord, center, radius))
+				consider(entry);
+		}
+	}
+	std::sort(nearest.begin(), nearest.begin() + count, [](const Candidate &a, const Candidate &b) {
+		return a.entry->id < b.entry->id;
 	});
 	for (size_t i = 0; i < count; ++i)
-	{
-		const auto &entity = *nearest[i].entity;
-		records[i].id = entity.*id;
-		records[i].motion = entityMotion(entity.body);
-		decorate(records[i], entity);
-	}
+		records[i] = nearest[i].entry->record;
 	return static_cast<uint8_t>(count);
 }
 
@@ -228,6 +256,7 @@ bool ServerHost::activateRemote(sim::PlayerId player)
 		return false;
 	}
 	key.reset();
+	invalidateSnapshotCache();
 	return true;
 }
 
@@ -238,6 +267,7 @@ void ServerHost::leaveRemote(sim::PlayerId player)
 	if (m_identities->contains(player) && m_sim->playerPositioned(player))
 		m_savedPlayers.insert_or_assign(player, m_sim->captureRemotePlayerState(player));
 	m_sim->removePlayer(player);
+	invalidateSnapshotCache();
 }
 
 localcontrol::Reply ServerHost::adminStatus(uint64_t epoch) const
@@ -307,7 +337,9 @@ std::optional<net::wire::ActionResult> ServerHost::receiveRemote(
 	if (!intents.action || intents.action->actionId != remote.nextActionId || !wire::validAction(*intents.action))
 		return std::nullopt;
 	++remote.nextActionId;
-	return applyAction(player, *intents.action);
+	const auto result = applyAction(player, *intents.action);
+	m_snapshotCache.entitiesValid = false;
+	return result;
 }
 
 wire::ActionResult ServerHost::applyAction(sim::PlayerId player, const wire::Action &action)
@@ -379,30 +411,28 @@ wire::ActionResult ServerHost::applyAction(sim::PlayerId player, const wire::Act
 	return result;
 }
 
-wire::PlayerSnapshot ServerHost::snapshotRemote(sim::PlayerId player) const
+void ServerHost::invalidateSnapshotCache() const
 {
-	wire::PlayerSnapshot snapshot;
-	snapshot.tick = m_ticks;
-	snapshot.lastProcessedInput = m_remotePlayers.at(player).lastProcessedInput;
-	const auto center = chunkAt(m_sim->playerFeet(player));
-	const int radius = m_config.interestRadiusChunks;
-	unsigned others = 0;
+	m_snapshotCache.playersValid = false;
+	m_snapshotCache.entitiesValid = false;
+}
+
+void ServerHost::ensurePlayerSnapshotCache() const
+{
+	if (m_snapshotCache.playersValid && m_snapshotCache.playersTick == m_ticks)
+		return;
+	m_snapshotCache.players.clear();
+	m_snapshotCache.playerBuckets.clear();
+	m_snapshotCache.players.reserve(m_remotePlayers.size());
 	for (const auto &[id, remote] : m_remotePlayers)
 	{
 		if (!m_sim->playerPositioned(id))
 			continue;
-		if (id != player)
-		{
-			if (others == wire::kMaxPlayersPerSnapshot - 1)
-				continue;
-			const auto coord = chunkAt(m_sim->playerFeet(id));
-			if (!inInterest({coord.x, coord.y}, center, radius))
-				continue;
-			++others;
-		}
 		sim::PlayerSnapshot state;
 		m_sim->playerSnapshot(id, state);
-		auto &record = snapshot.players[snapshot.count++];
+		const auto c = chunkAt(state.position);
+		const net::wire::ChunkCoord coord{c.x, c.y};
+		wire::PlayerState record{};
 		record.player = id;
 		record.feet = {state.position.x, state.position.y, state.position.z};
 		record.velocity = {static_cast<float>(state.velocity.x), static_cast<float>(state.velocity.y),
@@ -411,9 +441,141 @@ wire::PlayerSnapshot ServerHost::snapshotRemote(sim::PlayerId player) const
 			(state.waitingForTerrain ? wire::PlayerState::waitingForTerrain : 0u) |
 			(state.flight ? wire::PlayerState::flight : 0u);
 		record.motionReset = state.motionReset;
-		if (id == player)
-			snapshot.localTimers = {state.movementTimers.bufferedJump, state.movementTimers.coyote,
-				state.movementTimers.swimJump};
+		const size_t idx = m_snapshotCache.players.size();
+		m_snapshotCache.players.push_back({id, coord, record, state.movementTimers});
+		m_snapshotCache.playerBuckets[chunkBucketKey(coord)].push_back(idx);
+	}
+	m_snapshotCache.playersTick = m_ticks;
+	m_snapshotCache.playersValid = true;
+}
+
+void ServerHost::ensureEntitySnapshotCache() const
+{
+	if (m_snapshotCache.entitiesValid && m_snapshotCache.entitiesTick == m_ticks)
+		return;
+	m_snapshotCache.items.clear();
+	m_snapshotCache.itemBuckets.clear();
+	m_snapshotCache.mobs.clear();
+	m_snapshotCache.mobBuckets.clear();
+	m_snapshotCache.itemIdHighWater = m_sim->itemIdHighWater();
+
+	const auto &itemPop = m_sim->itemEntities().entities();
+	m_snapshotCache.items.reserve(itemPop.size());
+	for (const auto &entity : itemPop)
+	{
+		if (!entityRepresentable(entity.body.position))
+			continue;
+		const auto c = chunkAt(entity.body.position);
+		const net::wire::ChunkCoord coord{c.x, c.y};
+		wire::ItemState record{};
+		record.id = entity.id;
+		record.motion = entityMotion(entity.body);
+		record.stack = entity.stack;
+		const size_t idx = m_snapshotCache.items.size();
+		m_snapshotCache.items.push_back({entity.id, coord, entity.body.position, record});
+		m_snapshotCache.itemBuckets[chunkBucketKey(coord)].push_back(idx);
+	}
+
+	const auto &mobPop = m_sim->mobs().mobs();
+	m_snapshotCache.mobs.reserve(mobPop.size());
+	for (const auto &entity : mobPop)
+	{
+		if (!entityRepresentable(entity.body.position))
+			continue;
+		const auto c = chunkAt(entity.body.position);
+		const net::wire::ChunkCoord coord{c.x, c.y};
+		wire::MobState record{};
+		record.id = entity.replicationId;
+		record.motion = entityMotion(entity.body);
+		record.species = static_cast<uint8_t>(entity.species);
+		const size_t idx = m_snapshotCache.mobs.size();
+		m_snapshotCache.mobs.push_back({entity.replicationId, coord, entity.body.position, record});
+		m_snapshotCache.mobBuckets[chunkBucketKey(coord)].push_back(idx);
+	}
+
+	m_snapshotCache.entitiesTick = m_ticks;
+	m_snapshotCache.entitiesValid = true;
+}
+
+wire::PlayerSnapshot ServerHost::snapshotRemote(sim::PlayerId player) const
+{
+	ensurePlayerSnapshotCache();
+	wire::PlayerSnapshot snapshot;
+	snapshot.tick = m_ticks;
+	snapshot.lastProcessedInput = m_remotePlayers.at(player).lastProcessedInput;
+	const auto center = chunkAt(m_sim->playerFeet(player));
+	const int radius = m_config.interestRadiusChunks;
+	const int64_t side = static_cast<int64_t>(radius) * 2 + 1;
+	const int64_t r2 = static_cast<int64_t>(radius) * static_cast<int64_t>(radius);
+	const bool useBuckets = radius >= 0 && side > 0 &&
+		static_cast<uint64_t>(side) * static_cast<uint64_t>(side) <= m_snapshotCache.playerBuckets.size();
+
+	if (useBuckets)
+	{
+		std::vector<size_t> candidates;
+		candidates.reserve(wire::kMaxPlayersPerSnapshot);
+		bool hasSelf = false;
+		for (int dz = -radius; dz <= radius; ++dz)
+		{
+			for (int dx = -radius; dx <= radius; ++dx)
+			{
+				if (static_cast<int64_t>(dx) * dx + static_cast<int64_t>(dz) * dz > r2)
+					continue;
+				const auto found = m_snapshotCache.playerBuckets.find(
+					chunkBucketKey({center.x + dx, center.y + dz}));
+				if (found == m_snapshotCache.playerBuckets.end())
+					continue;
+				for (const size_t idx : found->second)
+				{
+					candidates.push_back(idx);
+					if (m_snapshotCache.players[idx].id == player)
+						hasSelf = true;
+				}
+			}
+		}
+		if (!hasSelf)
+		{
+			for (size_t idx = 0; idx < m_snapshotCache.players.size(); ++idx)
+			{
+				if (m_snapshotCache.players[idx].id == player)
+				{
+					candidates.push_back(idx);
+					break;
+				}
+			}
+		}
+		std::sort(candidates.begin(), candidates.end());
+		unsigned others = 0;
+		for (const size_t idx : candidates)
+		{
+			const auto &entry = m_snapshotCache.players[idx];
+			if (entry.id != player)
+			{
+				if (others == wire::kMaxPlayersPerSnapshot - 1)
+					continue;
+				++others;
+			}
+			snapshot.players[snapshot.count++] = entry.state;
+			if (entry.id == player)
+				snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote, entry.timers.swimJump};
+		}
+		return snapshot;
+	}
+
+	unsigned others = 0;
+	for (const auto &entry : m_snapshotCache.players)
+	{
+		if (entry.id != player)
+		{
+			if (others == wire::kMaxPlayersPerSnapshot - 1)
+				continue;
+			if (!inInterest(entry.coord, center, radius))
+				continue;
+			++others;
+		}
+		snapshot.players[snapshot.count++] = entry.state;
+		if (entry.id == player)
+			snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote, entry.timers.swimJump};
 	}
 	return snapshot;
 }
@@ -435,17 +597,17 @@ std::optional<wire::Inventory> ServerHost::inventoryRemote(sim::PlayerId player)
 
 std::optional<udp::EntitySnapshots> ServerHost::entitySnapshotsRemote(sim::PlayerId player) const
 {
+	ensureEntitySnapshotCache();
 	udp::EntitySnapshots snapshot;
 	snapshot.items.tick = snapshot.mobs.tick = m_ticks;
-	snapshot.items.idHighWater = m_sim->itemIdHighWater();
+	snapshot.items.idHighWater = m_snapshotCache.itemIdHighWater;
 	const auto feet = m_sim->playerFeet(player);
+	const auto center = chunkAt(feet);
 	const auto radius = m_config.interestRadiusChunks;
-	snapshot.items.count = captureEntities(snapshot.items.items, m_sim->itemEntities().entities(), feet,
-		radius, &items::ItemEntity::id, [](auto &record, const auto &entity) { record.stack = entity.stack; });
-	snapshot.mobs.count = captureEntities(snapshot.mobs.mobs, m_sim->mobs().mobs(), feet,
-		radius, &entities::Mob::replicationId, [](auto &record, const auto &entity) {
-			record.species = static_cast<uint8_t>(entity.species);
-		});
+	snapshot.items.count = selectNearestCached(snapshot.items.items,
+		m_snapshotCache.items, m_snapshotCache.itemBuckets, feet, center, radius);
+	snapshot.mobs.count = selectNearestCached(snapshot.mobs.mobs,
+		m_snapshotCache.mobs, m_snapshotCache.mobBuckets, feet, center, radius);
 	return snapshot;
 }
 
@@ -496,6 +658,39 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 		return wire::Resync{wire::ResyncReason::Baseline};
 	const auto center = chunkAt(m_sim->playerFeet(player));
 	const auto &world = *m_sim->world();
+	// Only baseline coordinates not currently tracked in remote.chunks,
+	// preserving remove-before-rebaseline ordering per coordinate (issue #507).
+	auto tryNextBaseline = [&]() -> std::optional<udp::WorldUpdate> {
+		if (!allowBaseline)
+			return std::nullopt;
+		for (const auto offset : VoxelWorld::playerInterestOffsets(radius))
+		{
+			const wire::ChunkCoord coord{center.x + offset.x, center.y + offset.z};
+			const glm::ivec3 coreCoord{coord.x, 0, coord.z};
+			if (remote.chunks.contains(coord) || !world.chunkContentVersion(coreCoord))
+				continue;
+			auto transfer = std::make_unique<udp::ChunkTransfer>();
+			std::array<uint8_t, wire::kChunkBytes> materials;
+			ChunkContentVersion version;
+			const auto watermark = world.captureChunkContent(coreCoord, materials, version);
+			std::ranges::transform(materials, materials.begin(), wireMaterial);
+			transfer->baseline = {remote.nextTransferId++, coord, {version.generation, version.revision},
+				watermark, wire::chunkChecksum(materials), wire::packChunk(materials, transfer->payload)};
+			remote.chunks.emplace(coord, transfer->baseline.version);
+			return udp::WorldUpdate{std::move(transfer)};
+		}
+		return std::nullopt;
+	};
+	// Interleave current-interest baselines with removals/edits so large
+	// teleports or continuous edit streams cannot starve new terrain.
+	if (remote.preferBaselineNext && allowBaseline)
+	{
+		if (auto baseline = tryNextBaseline())
+		{
+			remote.preferBaselineNext = false;
+			return baseline;
+		}
+	}
 	for (auto it = remote.chunks.begin(); it != remote.chunks.end(); ++it)
 	{
 		const auto coord = it->first;
@@ -505,33 +700,18 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 		const wire::ChunkRemove remove{coord, it->second.generation};
 		std::erase_if(remote.edits, [&](const auto &edit) { return edit.base.generation == remove.generation; });
 		remote.chunks.erase(it);
+		remote.preferBaselineNext = true;
 		return remove;
 	}
 	if (!remote.edits.empty())
 	{
 		const auto edit = remote.edits.front();
 		remote.edits.pop_front();
+		remote.preferBaselineNext = true;
 		return edit;
 	}
-	if (!allowBaseline)
-		return std::nullopt;
-	for (const auto offset : VoxelWorld::playerInterestOffsets(radius))
-	{
-		const wire::ChunkCoord coord{center.x + offset.x, center.y + offset.z};
-		const glm::ivec3 coreCoord{coord.x, 0, coord.z};
-		if (remote.chunks.contains(coord) || !world.chunkContentVersion(coreCoord))
-			continue;
-		auto transfer = std::make_unique<udp::ChunkTransfer>();
-		std::array<uint8_t, wire::kChunkBytes> materials;
-		ChunkContentVersion version;
-		const auto watermark = world.captureChunkContent(coreCoord, materials, version);
-		std::ranges::transform(materials, materials.begin(), wireMaterial);
-		transfer->baseline = {remote.nextTransferId++, coord, {version.generation, version.revision},
-			watermark, wire::chunkChecksum(materials), wire::packChunk(materials, transfer->payload)};
-		remote.chunks.emplace(coord, transfer->baseline.version);
-		return udp::WorldUpdate{std::move(transfer)};
-	}
-	return std::nullopt;
+	remote.preferBaselineNext = false;
+	return tryNextBaseline();
 }
 
 void ServerHost::suspendPlayerInput()
@@ -539,6 +719,7 @@ void ServerHost::suspendPlayerInput()
 	for (auto &[id, remote] : m_remotePlayers)
 		remote.inputs = {};
 	m_sim->advancePlayers(0, true);
+	invalidateSnapshotCache();
 }
 
 void ServerHost::advancePlayers()
@@ -721,6 +902,7 @@ bool ServerHost::step(TerrainTiming terrainTiming, std::string &error)
 	m_worldEvents.clear();
 	m_itemEvents.clear();
 	++m_ticks;
+	invalidateSnapshotCache();
 	return true;
 }
 
@@ -777,6 +959,7 @@ bool ServerHost::stop(std::string &error)
 	// Dedicated teardown cannot publish an implicit solo checkpoint.
 	m_sim->shutdown();
 	m_remotePlayers.clear();
+	invalidateSnapshotCache();
 	m_savedPlayers.clear();
 	m_sim.reset();
 	m_workers.reset();

@@ -88,9 +88,18 @@ struct Sender
 	bool send(Time now, wire::Kind kind, const wire::Datagram &frame)
 	{
 		const auto bytes = frame.view();
+		auto &family = peer.families[static_cast<size_t>(kind) - 1];
+		const Bucket savedFamily = family;
+		const Traffic savedPeer = peer.traffic;
+		const Traffic savedGlobal = global;
 		if (!peer.takeKind(now, kind) || !peer.traffic.take(now, bytes.size()) ||
 		    !global.take(now, bytes.size(), true) || !socket.send(target, bytes))
+		{
+			family = savedFamily;
+			peer.traffic = savedPeer;
+			global = savedGlobal;
 			return false;
+		}
 		if (sentBytes)
 			*sentBytes += bytes.size();
 		return true;
@@ -133,7 +142,10 @@ struct Link
 	{
 		if (ack && incoming.reliableThrough() != 0 &&
 		    sender.send(now, {scope, 0, wire::Ack{incoming.reliableThrough()}}))
+		{
 			ack = false;
+			nextHeartbeat = now + kHeartbeatInterval;
+		}
 	}
 
 	bool sendFresh(Sender sender, Time now, wire::Payload payload)
@@ -148,15 +160,24 @@ struct Link
 	bool flush(Sender sender, Time now)
 	{
 		flushAck(sender, now);
-		const bool sent = pending && now >= pending->retry && sender.send(now, pending->kind, pending->datagram);
-		if (sent)
+		bool sent = false;
+		if (pending && now >= pending->retry)
 		{
-			pending->sent = true;
-			pending->retry = now + kReliableRetry;
-			nextHeartbeat = now + kHeartbeatInterval;
+			sent = sender.send(now, pending->kind, pending->datagram);
+			if (sent)
+			{
+				pending->sent = true;
+				pending->retry = now + kReliableRetry;
+				nextHeartbeat = now + kHeartbeatInterval;
+			}
+			else
+			{
+				// Back off failed reliable sends instead of spinning every pump.
+				pending->retry = now + kReliableRetry;
+			}
 		}
-		if (now >= nextHeartbeat)
-			sendFresh(sender, now, wire::Heartbeat{});
+		if (now >= nextHeartbeat && !sendFresh(sender, now, wire::Heartbeat{}))
+			nextHeartbeat = now + kReliableRetry;
 		return sent;
 	}
 

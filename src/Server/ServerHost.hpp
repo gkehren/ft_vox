@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace server
@@ -85,7 +86,46 @@ private:
 	bool reserveItemIds(std::string &error);
 	void advancePlayers();
 	void distributeWorldEdits();
+	void invalidateSnapshotCache() const;
+	void ensurePlayerSnapshotCache() const;
+	void ensureEntitySnapshotCache() const;
 	net::wire::ActionResult applyAction(sim::PlayerId player, const net::wire::Action &action);
+
+	struct CachedPlayer
+	{
+		sim::PlayerId id{};
+		net::wire::ChunkCoord coord{};
+		net::wire::PlayerState state{};
+		physics::PlayerController::Timers timers{};
+	};
+	struct CachedItem
+	{
+		uint64_t id{};
+		net::wire::ChunkCoord coord{};
+		glm::dvec3 position{};
+		net::wire::ItemState record{};
+	};
+	struct CachedMob
+	{
+		uint64_t id{};
+		net::wire::ChunkCoord coord{};
+		glm::dvec3 position{};
+		net::wire::MobState record{};
+	};
+	struct TickSnapshotCache
+	{
+		bool playersValid{false};
+		bool entitiesValid{false};
+		uint64_t playersTick{0};
+		uint64_t entitiesTick{0};
+		uint64_t itemIdHighWater{0};
+		std::vector<CachedPlayer> players;
+		std::unordered_map<uint64_t, std::vector<size_t>> playerBuckets;
+		std::vector<CachedItem> items;
+		std::unordered_map<uint64_t, std::vector<size_t>> itemBuckets;
+		std::vector<CachedMob> mobs;
+		std::unordered_map<uint64_t, std::vector<size_t>> mobBuckets;
+	};
 
 	struct RemotePlayer
 	{
@@ -97,6 +137,7 @@ private:
 		std::deque<net::wire::WorldEdit> edits;
 		uint64_t nextTransferId{1};
 		bool worldGap{};
+		bool preferBaselineNext{};
 		std::optional<net::wire::PlayerKey> pendingKey;
 	};
 
@@ -118,6 +159,7 @@ private:
 	float m_yaw{0.f};
 	float m_pitch{0.f};
 	bool m_restoredPlayer{false};
+	mutable TickSnapshotCache m_snapshotCache;
 };
 
 } // namespace server
