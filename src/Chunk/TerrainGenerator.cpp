@@ -1193,6 +1193,13 @@ void TerrainGenerator::generateChunkInto(int chunkX, int chunkZ,
   const auto totalStart =
       m_activeProfile ? Clock::now() : Clock::time_point{};
 
+  // Issue #483: clamp extreme public chunk origins to the supported coordinate
+  // domain so downstream + NOISE_OFFSET, +/- evalRadius, and cx * cell math
+  // never overflows signed 32-bit integers.
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  chunkX = std::clamp(chunkX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  chunkZ = std::clamp(chunkZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+
   // Reset semantics: the destination storage is reused across pooled
   // chunks, so fully re-initialize every field before generating. Nothing
   // from a previously generated chunk may leak into this one.
@@ -2477,6 +2484,10 @@ TerrainGenerator::SurfaceContext TerrainGenerator::sampleSurfaceContext(int worl
       .heightMap = heightMap.data(),
       .erosionTemp = erosionTemp.data()};
 
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  worldX = std::clamp(worldX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  worldZ = std::clamp(worldZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+
   const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
   const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
 
@@ -2518,6 +2529,10 @@ TerrainGenerator::TerrainSample TerrainGenerator::getTerrainSample(int worldX, i
       .river = river.data(),
       .heightMap = heightMap.data(),
       .erosionTemp = erosionTemp.data()};
+
+  constexpr int kWorldGenCoordLimit = 1000000000;
+  worldX = std::clamp(worldX, -kWorldGenCoordLimit, kWorldGenCoordLimit);
+  worldZ = std::clamp(worldZ, -kWorldGenCoordLimit, kWorldGenCoordLimit);
 
   const int extStartX = worldX + static_cast<int>(NOISE_OFFSET) - HALO;
   const int extStartZ = worldZ + static_cast<int>(NOISE_OFFSET) - HALO;
@@ -2630,18 +2645,16 @@ size_t TerrainGenerator::sampleSparseDiamondTile(const int *colX, int tw,
   assert(pixelCount > 0 && pixelCount <= kMaxSparseTilePixels);
   assert(paddedPoints <= kMaxTileDensePoints);
 
-  if (bufs.temperature.size() < paddedPoints)
+  // Grow every scratch vector independently (issue #483): if a mid-resize
+  // bad_alloc throws after resizing temperature, the next call must still
+  // bring all remaining fields up to paddedPoints.
+  for (std::vector<float> *field : {&bufs.temperature, &bufs.humidity, &bufs.weirdness,
+                                    &bufs.river, &bufs.continental, &bufs.erosion,
+                                    &bufs.peaksValleys, &bufs.ridge, &bufs.height,
+                                    &bufs.erosionTemp})
   {
-    bufs.temperature.resize(paddedPoints);
-    bufs.humidity.resize(paddedPoints);
-    bufs.weirdness.resize(paddedPoints);
-    bufs.river.resize(paddedPoints);
-    bufs.continental.resize(paddedPoints);
-    bufs.erosion.resize(paddedPoints);
-    bufs.peaksValleys.resize(paddedPoints);
-    bufs.ridge.resize(paddedPoints);
-    bufs.height.resize(paddedPoints);
-    bufs.erosionTemp.resize(paddedPoints);
+    if (field->size() < paddedPoints)
+      field->resize(paddedPoints);
   }
 
   // Stage 1: build coordinate arrays for the 13-cell Manhattan diamonds in the
@@ -3085,39 +3098,68 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     }
   };
 
-  // Grow all scratch fields to hold `points` floats.
+  // Grow every scratch field independently (issue #483): an exception during a
+  // partial resize can never leave shorter fields unresized on a subsequent call.
   const auto ensureScratch = [&](int64_t points) {
     const size_t n = static_cast<size_t>(points);
-    if (bufs.temperature.size() < n)
+    for (std::vector<float> *field : {&bufs.temperature, &bufs.humidity, &bufs.weirdness,
+                                      &bufs.river, &bufs.continental, &bufs.erosion,
+                                      &bufs.peaksValleys, &bufs.ridge, &bufs.height,
+                                      &bufs.erosionTemp})
     {
-      bufs.temperature.resize(n);
-      bufs.humidity.resize(n);
-      bufs.weirdness.resize(n);
-      bufs.river.resize(n);
-      bufs.continental.resize(n);
-      bufs.erosion.resize(n);
-      bufs.peaksValleys.resize(n);
-      bufs.ridge.resize(n);
-      bufs.height.resize(n);
-      bufs.erosionTemp.resize(n);
+      if (field->size() < n)
+        field->resize(n);
+    }
+  };
+
+  // Compute true min/max canonical column bounds across all pixels in
+  // [x0..x1] x [z0..z1] (issue #483): float overflow at extreme step can make
+  // endpoints collapse while intermediate columns span the full domain.
+  const auto computeColumnBounds = [&](int x0, int x1, int z0, int z1,
+                                       int64_t &minX, int64_t &maxX,
+                                       int64_t &minZ, int64_t &maxZ) {
+    const glm::ivec2 first = canonicalColumn(x0, z0);
+    minX = maxX = first.x;
+    minZ = maxZ = first.y;
+    for (int xi = x0 + 1; xi <= x1; ++xi)
+    {
+      const int cx = canonicalColumn(xi, z0).x;
+      minX = std::min<int64_t>(minX, cx);
+      maxX = std::max<int64_t>(maxX, cx);
+    }
+    for (int zi = z0 + 1; zi <= z1; ++zi)
+    {
+      const int cz = canonicalColumn(x0, zi).y;
+      minZ = std::min<int64_t>(minZ, cz);
+      maxZ = std::max<int64_t>(maxZ, cz);
     }
   };
 
   // Fill output pixels [x0..x1]x[z0..z1] from an already-sampled dense
-  // block window at canonical step = 1.0f.
+  // block window at canonical step = 1.0f, with bounds-checked indexing.
   const auto fillOutputFromDense = [&](const TerrainColumnBuffers &buffers,
-                                       int denseStartX, int denseStartZ, int denseW,
+                                       int denseStartX, int denseStartZ,
+                                       int denseW, int denseH,
                                        int x0, int x1, int z0, int z1) {
     for (int zi = z0; zi <= z1; ++zi)
     {
       for (int xi = x0; xi <= x1; ++xi)
       {
         const glm::ivec2 col = canonicalColumn(xi, zi);
-        const int denseX = col.x - denseStartX;
-        const int denseZ = col.y - denseStartZ;
-        out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
-            static_cast<size_t>(xi)] =
-            evalDense(buffers, denseZ * denseW + denseX, denseW, col.x, col.y);
+        const int64_t denseX = static_cast<int64_t>(col.x) - static_cast<int64_t>(denseStartX);
+        const int64_t denseZ = static_cast<int64_t>(col.y) - static_cast<int64_t>(denseStartZ);
+        auto &slot = out[static_cast<size_t>(zi) * static_cast<size_t>(tile.width) +
+                         static_cast<size_t>(xi)];
+        if (denseX >= 0 && denseX < denseW && denseZ >= 0 && denseZ < denseH)
+        {
+          const size_t idx = static_cast<size_t>(denseZ) * static_cast<size_t>(denseW) +
+                             static_cast<size_t>(denseX);
+          slot = evalDense(buffers, static_cast<int>(idx), denseW, col.x, col.y);
+        }
+        else
+        {
+          slot = evalFallback(col.x, col.y);
+        }
       }
     }
   };
@@ -3156,12 +3198,9 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
     updatePeak(static_cast<int64_t>(paddedPoints));
   };
 
-  const glm::ivec2 minCol = canonicalColumn(0, 0);
-  const glm::ivec2 maxCol = canonicalColumn(tile.width - 1, tile.height - 1);
-  const int64_t minWorldX = std::min<int64_t>(minCol.x, maxCol.x);
-  const int64_t maxWorldX = std::max<int64_t>(minCol.x, maxCol.x);
-  const int64_t minWorldZ = std::min<int64_t>(minCol.y, maxCol.y);
-  const int64_t maxWorldZ = std::max<int64_t>(minCol.y, maxCol.y);
+  int64_t minWorldX = 0, maxWorldX = 0, minWorldZ = 0, maxWorldZ = 0;
+  computeColumnBounds(0, tile.width - 1, 0, tile.height - 1,
+                      minWorldX, maxWorldX, minWorldZ, maxWorldZ);
 
   // Spans in int64_t: extreme grid parameters must not overflow.
   const int64_t spanX = maxWorldX - minWorldX + 1;
@@ -3232,7 +3271,7 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
 
     shapeRivers(buffers, denseStartX, denseStartZ, int(denseWidth), int(denseHeight));
     fillOutputFromDense(buffers, denseStartX, denseStartZ,
-                        static_cast<int>(denseWidth),
+                        static_cast<int>(denseWidth), static_cast<int>(denseHeight),
                         0, tile.width - 1, 0, tile.height - 1);
     ++stats.denseTiles;
     updatePeak(totalDensePoints);
@@ -3288,12 +3327,8 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
       const int x1 = std::min(x0 + tileDim - 1, tile.width - 1);
       const int z1 = std::min(z0 + tileDim - 1, tile.height - 1);
 
-      const glm::ivec2 tMinCol = canonicalColumn(x0, z0);
-      const glm::ivec2 tMaxCol = canonicalColumn(x1, z1);
-      const int64_t tMinX = std::min<int64_t>(tMinCol.x, tMaxCol.x);
-      const int64_t tMaxX = std::max<int64_t>(tMinCol.x, tMaxCol.x);
-      const int64_t tMinZ = std::min<int64_t>(tMinCol.y, tMaxCol.y);
-      const int64_t tMaxZ = std::max<int64_t>(tMinCol.y, tMaxCol.y);
+      int64_t tMinX = 0, tMaxX = 0, tMinZ = 0, tMaxZ = 0;
+      computeColumnBounds(x0, x1, z0, z1, tMinX, tMaxX, tMinZ, tMaxZ);
 
       const int64_t tDenseW = (tMaxX - tMinX + 1) + 2 * HALO;
       const int64_t tDenseH = (tMaxZ - tMinZ + 1) + 2 * HALO;
@@ -3339,7 +3374,8 @@ bool TerrainGenerator::sampleRegionTileImpl(const BiomeRegionGrid &grid,
 
         shapeRivers(buffers, tDenseStartX, tDenseStartZ, int(tDenseW), int(tDenseH));
         fillOutputFromDense(buffers, tDenseStartX, tDenseStartZ,
-                            static_cast<int>(tDenseW), x0, x1, z0, z1);
+                            static_cast<int>(tDenseW), static_cast<int>(tDenseH),
+                            x0, x1, z0, z1);
         ++stats.denseTiles;
         updatePeak(tDensePoints);
       }
