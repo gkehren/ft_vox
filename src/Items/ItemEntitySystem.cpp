@@ -264,13 +264,15 @@ void ItemEntitySystem::step(const physics::VoxelCollisionWorld &world,
         // is bit-identical to the historical single-player rule.
         if (e.pickupDelay == 0 && !e.stack.isEmpty())
         {
+            const double pickupRadiusSq = settings.pickupRadius * settings.pickupRadius;
             for (const PickupCandidate &candidate : candidates)
             {
                 if (e.stack.isEmpty())
                     break; // fully claimed by an earlier (higher-priority) player
                 if (candidate.inventory == nullptr)
                     continue;
-                if (glm::distance(e.body.position, candidate.feet) <= settings.pickupRadius)
+                const glm::dvec3 diff = e.body.position - candidate.feet;
+                if (glm::dot(diff, diff) <= pickupRadiusSq)
                 {
                     const AddResult added = candidate.inventory->addStack(e.stack);
                     if (added.result == ItemResult::Ok || added.result == ItemResult::Partial)

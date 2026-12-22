@@ -288,7 +288,9 @@ inline bool recover(const VoxelCollisionWorld &world, Body &body, QueryStats &st
     body.velocity = glm::dvec3(0);
     return false;
 }
-inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
+/// Advance a body that has already passed recover() in the current tick without
+/// repeating the overlapping-cell clearance query (issue #504).
+inline void moveRecovered(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
 {
     body.grounded = false;
     body.waitingForTerrain = false;
@@ -299,7 +301,6 @@ inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta,
         body.velocity = glm::dvec3(0);
         return;
     }
-    if (!recover(world, body, stats)) return;
     for (int i = 0; i < 4 && glm::dot(delta, delta) > 1e-20; ++i)
     {
         ++stats.iterations;
@@ -322,5 +323,17 @@ inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta,
         const Hit support = sweep(world, body.bounds(), {0, -skin * 2, 0}, stats);
         body.grounded |= support.hit && support.solidGround;
     }
+}
+inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
+{
+    body.grounded = false;
+    body.waitingForTerrain = false;
+    if (!isFiniteVec3(delta))
+    {
+        body.velocity = glm::dvec3(0);
+        return;
+    }
+    if (!recover(world, body, stats)) return;
+    moveRecovered(world, body, delta, stats);
 }
 } // namespace physics

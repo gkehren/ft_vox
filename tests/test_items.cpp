@@ -1006,6 +1006,40 @@ void testExhaustiveOrdinalPins()
           "TextureType prefix (0..106) ordinals/names match save/wire baseline");
 }
 
+void testFullInventoryCacheInvalidation()
+{
+    items::Inventory inv;
+    for (int i = 0; i < items::kInventorySize; ++i)
+        check(inv.addStack(S(ItemId::Stone, 64)).result == ItemResult::Ok, "fill slot");
+
+    // Repeated full adds hit cache and still report Full with exact remainder.
+    const auto f1 = inv.addStack(S(ItemId::Stone, 1));
+    const auto f2 = inv.addStack(S(ItemId::Stone, 1));
+    check(f1.result == ItemResult::Full && f1.remainder == S(ItemId::Stone, 1) &&
+              f2.result == ItemResult::Full && f2.remainder == S(ItemId::Stone, 1),
+          "cached full inventory returns Full with exact remainder");
+
+    // removeCount invalidates the cache.
+    check(inv.removeCount(0, 1).result == ItemResult::Ok, "remove 1 stone");
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Ok,
+          "removeCount invalidates full cache");
+
+    // Fill again, then verify restore invalidates the cache.
+    check(inv.addStack(S(ItemId::Dirt, 1)).result == ItemResult::Full, "cache Dirt as full");
+    std::array<items::ItemStack, items::kInventorySize> empty{};
+    inv.restore(empty, 0);
+    check(inv.addStack(S(ItemId::Dirt, 1)).result == ItemResult::Ok,
+          "restore invalidates full cache");
+
+    // Fill again, then verify clear invalidates the cache.
+    for (int i = 0; i < items::kInventorySize; ++i)
+        (void)inv.addStack(S(ItemId::Stone, 64));
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Full, "cache Stone as full");
+    inv.clear();
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Ok,
+          "clear invalidates full cache");
+}
+
 } // namespace
 
 int main()
@@ -1030,6 +1064,7 @@ int main()
     testSelectionBounds();
     testValueSemanticsAndTotals();
     testDeterministicSequences();
+    testFullInventoryCacheInvalidation();
     std::printf("%ld checks, %ld failures\n", testmain::checks, testmain::fails);
     if (testmain::fails == 0)
         std::printf("PASS\n");

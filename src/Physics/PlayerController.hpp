@@ -165,7 +165,8 @@ private:
         }
         body.velocity.y = std::max(body.velocity.y, -settings.terminalSpeed);
         const auto recovered = body.position;
-        move(world, body, body.velocity * fixedStep, metrics.queries);
+        // body was already recovered at the top of tick() (issue #504).
+        moveRecovered(world, body, body.velocity * fixedStep, metrics.queries);
         // Recovery is a discontinuity, not a path through solid geometry.
         if (recovered != previous) previous = body.position;
     }
