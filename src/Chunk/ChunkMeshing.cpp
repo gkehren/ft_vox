@@ -1143,12 +1143,14 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
     out.lightCacheAction = LightCacheAction::Clear;
   }
 
-  // No column holds a voxel above the last occupied section (issue #105):
-  // start every column scan there instead of at CHUNK_HEIGHT - 1.
+  // No column holds a voxel above the highest occupied layer (issue #105, #502):
+  // refine the section-granular bound to the exact topmost voxel layer so
+  // column scans skip up to 15 empty reads per column.
   int occMinY = 0;
   int occMaxY = CHUNK_HEIGHT - 1;
   if (!occupiedSpanY(occMinY, occMaxY))
     return; // empty chunk: the result stays empty
+  refineOccupiedSpanY(occMinY, occMaxY);
   buildLODMeshRanged(out, occMaxY);
 }
 

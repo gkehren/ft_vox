@@ -149,6 +149,11 @@ install_apt() {
     # Optional header package (zeux/volk is FetchContent'd if absent)
     # libvulkan-memory-allocator-dev — not on all releases; CMake will FetchContent
   )
+  if [[ "$CHECK_ONLY" -eq 0 ]]; then
+    # Update package metadata BEFORE probing libsdl3-dev availability (issue #498).
+    sudo apt-get update
+  fi
+
   # Older Ubuntu may not ship libsdl3-dev yet
   if ! apt-cache show libsdl3-dev >/dev/null 2>&1; then
     warn "libsdl3-dev not in apt cache (common on Ubuntu < 24.10)."
@@ -177,11 +182,7 @@ install_apt() {
   fi
 
   info "Installing via apt: ${pkgs[*]}"
-  sudo apt-get update
-  sudo apt-get install -y "${pkgs[@]}" || {
-    warn "apt install reported errors (often missing libsdl3-dev on older Ubuntu)."
-    warn "Fallback: make USE_VCPKG=1   or   cmake -DFT_VOX_FETCH_SDL3=ON …"
-  }
+  sudo apt-get install -y "${pkgs[@]}"
 }
 
 install_dnf() {
@@ -259,7 +260,7 @@ elif have zypper; then
     exit 0
   fi
   sudo zypper install -y cmake gcc-c++ pkg-config libboost_system-devel \
-    vulkan-devel glslang-devel || true
+    vulkan-devel glslang-devel
   warn "Install SDL3 devel manually if not available (SDL3-devel)."
 else
   warn "No supported package manager found (apt/dnf/pacman/zypper)."

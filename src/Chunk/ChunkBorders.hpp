@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <utils.hpp>
 
@@ -165,6 +166,7 @@ private:
 	mutable std::mutex m_mutex;
 	std::vector<std::unique_ptr<ChunkNeighborBorders>> m_storage;
 	std::vector<ChunkNeighborBorders *> m_freeList;
-	std::vector<const ChunkNeighborBorders *> m_owned;
+	// O(1) ownership and free-state tracking (issue #502).
+	std::unordered_map<const ChunkNeighborBorders *, bool> m_owned;
 	std::atomic<size_t> m_activeCount{0};
 };

@@ -21,6 +21,7 @@ ChunkNeighborBorders *BorderPool::acquire()
 		{
 			ChunkNeighborBorders *b = m_freeList.back();
 			m_freeList.pop_back();
+			m_owned[b] = false;
 			m_activeCount.fetch_add(1, std::memory_order_relaxed);
 			return b;
 		}
@@ -36,8 +37,7 @@ ChunkNeighborBorders *BorderPool::acquire()
 	ChunkNeighborBorders *ptr = block.get();
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_storage.push_back(std::move(block));
-	auto it = std::lower_bound(m_owned.begin(), m_owned.end(), ptr);
-	m_owned.insert(it, ptr);
+	m_owned.emplace(ptr, false);
 	m_activeCount.fetch_add(1, std::memory_order_relaxed);
 	telemetry::registry().add(telemetry::BorderPoolGrow);
 	return ptr;
@@ -51,21 +51,21 @@ void BorderPool::release(ChunkNeighborBorders *borders)
 
 	std::lock_guard<std::mutex> lock(m_mutex);
 
-	// Two protection levels (same policy as VoxelPool):
+	// Two protection levels (same policy as VoxelPool, O(1) lookup #502):
 	// Debug: a programming error is fatal and immediately visible.
 	// Release: refuse invalid ownership without corrupting the pool.
-	const bool owned =
-		std::binary_search(m_owned.begin(), m_owned.end(), borders);
+	auto it = m_owned.find(borders);
+	const bool owned = (it != m_owned.end());
 	assert(owned && "ChunkNeighborBorders returned to wrong pool");
 	if (!owned)
 		return;
 
-	const bool alreadyFree =
-		std::find(m_freeList.begin(), m_freeList.end(), borders) != m_freeList.end();
+	const bool alreadyFree = it->second;
 	assert(!alreadyFree && "Double release of ChunkNeighborBorders detected");
 	if (alreadyFree)
 		return;
 
+	it->second = true;
 	m_freeList.push_back(borders);
 
 	const size_t active = m_activeCount.load(std::memory_order_relaxed);
@@ -108,9 +108,8 @@ void BorderPool::reserve(size_t minCapacity)
 		ChunkNeighborBorders *ptr = block.get();
 		m_storage.push_back(std::move(block));
 		m_freeList.push_back(ptr);
-		m_owned.push_back(ptr);
+		m_owned.emplace(ptr, true);
 	}
-	std::sort(m_owned.begin(), m_owned.end());
 }
 
 BorderPool &BorderPool::defaultPool()

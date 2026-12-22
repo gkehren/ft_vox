@@ -47,5 +47,47 @@ int main()
 	fences.assign(4, 0);
 	wsi::retireImageFence(fences, 2u);
 	CHECK((fences == std::vector<unsigned>(4)), "recreated swapchain starts without associations");
+
+	// Issue #497: acquire-side SUBOPTIMAL latches recreation while allowing
+	// the already-acquired image to be submitted and presented first.
+	{
+		wsi::FrameLifecycleState state;
+		CHECK(state.canAcquire(), "fresh lifecycle allows acquire");
+		CHECK(state.onAcquireResult(wsi::AcquireStatus::Suboptimal),
+		      "suboptimal acquire must still proceed to submit/present");
+		CHECK(state.isRecreateRequested(),
+		      "suboptimal acquire must latch recreate request");
+		CHECK(!state.onPresentResult(wsi::PresentStatus::Success),
+		      "present success after suboptimal acquire must request recreate");
+		CHECK(!state.canAcquire(),
+		      "latched recreate must block next acquire until recreate completes");
+		state.onSwapchainRecreate();
+		CHECK(state.canAcquire() && !state.isPoisoned() && !state.isRecreateRequested(),
+		      "swapchain recreate must clear latched recreate");
+	}
+
+	// Issue #497: post-acquire and submit failures poison the context until
+	// full WSI sync rebuild on swapchain recreate.
+	{
+		wsi::FrameLifecycleState state;
+		CHECK(state.onAcquireResult(wsi::AcquireStatus::Success), "normal acquire proceeds");
+		state.onPostAcquireFailure();
+		CHECK(state.isPoisoned() && !state.canAcquire(),
+		      "post-acquire failure must poison context");
+		state.onSwapchainRecreate();
+		CHECK(state.canAcquire() && !state.isPoisoned(),
+		      "recreate clears post-acquire poison");
+
+		CHECK(state.onAcquireResult(wsi::AcquireStatus::Success), "second acquire proceeds");
+		state.onSubmitFailure();
+		CHECK(state.isPoisoned() && !state.canAcquire(),
+		      "submit failure must poison context");
+		CHECK(!state.onPresentResult(wsi::PresentStatus::Success),
+		      "poisoned context cannot report healthy present");
+		state.onSwapchainRecreate();
+		CHECK(state.canAcquire() && !state.isPoisoned(),
+		      "recreate clears submit poison");
+	}
+
 	return testmain::exitCode();
 }

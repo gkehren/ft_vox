@@ -275,6 +275,14 @@ add_test(NAME PostMotionTests
 set_tests_properties(PostMotionTests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks
     SKIP_RETURN_CODE 77)
+add_test(NAME PhaseEReportTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_phase_e_report)
+set_tests_properties(PhaseEReportTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME BenchParity211Tests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_bench_parity_211)
+set_tests_properties(BenchParity211Tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
 
 # ---------------------------------------------------------------------------
 # Vulkan resource smoke (PR2) — real device path via shipped helpers
@@ -1835,6 +1843,23 @@ add_executable(test_public_seam_validation
 target_link_libraries(test_public_seam_validation PRIVATE ft_vox_core)
 add_test(NAME PublicSeamValidation COMMAND test_public_seam_validation)
 
+add_executable(test_resource_root
+    test_resource_root.cpp
+)
+target_include_directories(test_resource_root PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_resource_root PRIVATE glm)
+add_test(NAME ResourceRootResolution COMMAND test_resource_root)
+
+add_test(NAME BuildHardening
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_build_hardening.py)
+
+add_test(NAME InstallSmoke
+    COMMAND ${CMAKE_COMMAND}
+        -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -DBUILD_CONFIG=$<CONFIG>
+        -P ${CMAKE_SOURCE_DIR}/cmake/TestInstallSmoke.cmake)
+set_tests_properties(InstallSmoke PROPERTIES LABELS "cpu-only")
+
 if(FT_VOX_CPU_ONLY_BUILD_CHECK)
     add_test(NAME CpuOnlyBuild
         COMMAND ${CMAKE_COMMAND}
@@ -1869,7 +1894,7 @@ foreach(_cpu_test IN ITEMS
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
     test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
-    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components bench_gameplay_items)
+    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items)
     if(NOT TARGET ${_cpu_test})
         message(FATAL_ERROR
             "CPU-only dependency guard lists '${_cpu_test}' but no such target exists "

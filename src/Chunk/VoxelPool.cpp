@@ -22,6 +22,7 @@ VoxelStorage *VoxelPool::acquire()
 		{
 			VoxelStorage *s = m_freeList.back();
 			m_freeList.pop_back();
+			m_owned[s] = false;
 			m_activeCount.fetch_add(1, std::memory_order_relaxed);
 			return s;
 		}
@@ -37,8 +38,7 @@ VoxelStorage *VoxelPool::acquire()
 		ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_storage.push_back(std::move(block));
-		auto it = std::lower_bound(m_owned.begin(), m_owned.end(), ptr);
-		m_owned.insert(it, ptr);
+		m_owned.emplace(ptr, false);
 		m_activeCount.fetch_add(1, std::memory_order_relaxed);
 	}
 	telemetry::registry().add(telemetry::VoxelPoolGrow);
@@ -53,21 +53,21 @@ void VoxelPool::release(VoxelStorage *storage)
 
 	std::lock_guard<std::mutex> lock(m_mutex);
 
-	// Two protection levels (issue #112 review):
+	// Two protection levels (issue #112 review, O(1) lookup #502):
 	// Debug: a programming error is fatal and immediately visible.
 	// Release: refuse invalid ownership without corrupting the pool.
-	const bool owned =
-		std::binary_search(m_owned.begin(), m_owned.end(), storage);
+	auto it = m_owned.find(storage);
+	const bool owned = (it != m_owned.end());
 	assert(owned && "VoxelStorage returned to wrong pool");
 	if (!owned)
 		return;
 
-	const bool alreadyFree =
-		std::find(m_freeList.begin(), m_freeList.end(), storage) != m_freeList.end();
+	const bool alreadyFree = it->second;
 	assert(!alreadyFree && "Double release of VoxelStorage detected");
 	if (alreadyFree)
 		return;
 
+	it->second = true;
 	m_freeList.push_back(storage);
 
 	// Guard against silent underflow if a broken lifecycle double-frees.
@@ -111,9 +111,8 @@ void VoxelPool::reserve(size_t minCapacity)
 		VoxelStorage *ptr = block.get();
 		m_storage.push_back(std::move(block));
 		m_freeList.push_back(ptr);
-		m_owned.push_back(ptr);
+		m_owned.emplace(ptr, true);
 	}
-	std::sort(m_owned.begin(), m_owned.end());
 }
 
 VoxelPool &VoxelPool::defaultPool()

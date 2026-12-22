@@ -6316,6 +6316,37 @@ int main(int argc, char **argv)
 		}
 	}
 
+	// Issue #502: dirty-bbox block-light clearing and column-wise skylight
+	// zeroing must leave zero stale light across emitter -> dark -> moved-emitter
+	// rebuild sequences on the same worker thread.
+	{
+		Chunk lightChunk(glm::vec3(0.0f, 0.0f, 0.0f));
+		auto storageA = std::make_unique<ChunkLightStorage>();
+		auto storageB = std::make_unique<ChunkLightStorage>();
+		auto storageC = std::make_unique<ChunkLightStorage>();
+
+		// 1. Place LAVA in section 1 (y=20), build light cache.
+		lightChunk.setVoxel(8, 20, 8, LAVA);
+		lightChunk.buildLightCache(*storageA);
+		CHECK((lighting::unpackLocalVoxelLight(storageA->voxels[8 + CHUNK_SIZE * (20 + CHUNK_HEIGHT * 8)]).blockRgb.r > 0.0f),
+		      "502 light: emitter seeds block light");
+
+		// 2. Remove LAVA -> dark chunk; previously lit cell must be strictly zero.
+		lightChunk.setVoxel(8, 20, 8, AIR);
+		lightChunk.buildLightCache(*storageB);
+		CHECK(lighting::unpackLocalVoxelLight(storageB->voxels[8 + CHUNK_SIZE * (20 + CHUNK_HEIGHT * 8)]).blockRgb.r == 0.0f &&
+		      lighting::unpackLocalVoxelLight(storageB->voxels[8 + CHUNK_SIZE * (21 + CHUNK_HEIGHT * 8)]).blockRgb.r == 0.0f,
+		      "502 light: removing emitter leaves zero stale block light");
+
+		// 3. Place LAVA in a different section (y=100); old section stays dark, new section lit.
+		lightChunk.setVoxel(4, 100, 4, LAVA);
+		lightChunk.buildLightCache(*storageC);
+		CHECK(lighting::unpackLocalVoxelLight(storageC->voxels[8 + CHUNK_SIZE * (20 + CHUNK_HEIGHT * 8)]).blockRgb.r == 0.0f,
+		      "502 light: old emitter section remains dark after move");
+		CHECK(lighting::unpackLocalVoxelLight(storageC->voxels[4 + CHUNK_SIZE * (100 + CHUNK_HEIGHT * 4)]).blockRgb.r > 0.0f,
+		      "502 light: moved emitter lights new section");
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";

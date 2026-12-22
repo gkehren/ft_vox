@@ -176,6 +176,7 @@ struct RepResult
     uint64_t allocs = 0;
     uint64_t spawned = 0, removed = 0, pickedUp = 0;
     size_t finalPopulation = 0;
+    size_t maxFinalPopulation = 0;
     double saveMs = 0, closeMs = 0, reopenMs = 0;
     uint64_t savedBytes = 0;
     bool saveVerified = false;
@@ -379,6 +380,7 @@ struct ScenarioReport
     uint64_t peakRssKB = 0;
     uint64_t spawned = 0, removed = 0, pickedUp = 0;
     size_t finalPopulation = 0;
+    size_t maxFinalPopulation = 0;
     double saveMs = 0, closeMs = 0, reopenMs = 0;
     uint64_t savedBytes = 0;
     bool saveVerified = false;
@@ -486,6 +488,17 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    if (!opt.only.empty())
+    {
+        const bool known = std::any_of(std::begin(kScenarios), std::end(kScenarios),
+            [&](const Scenario &sc) { return opt.only == sc.name; });
+        if (!known)
+        {
+            std::fprintf(stderr, "unknown --scenario: %s\n", opt.only.c_str());
+            return 1;
+        }
+    }
+
     // Silence the grant audit log for the whole run (no allocations).
     NullBuf nullBuf;
     std::streambuf *oldCout = std::cout.rdbuf(&nullBuf);
@@ -520,6 +533,7 @@ int main(int argc, char **argv)
         // Pool the per-frame samples of every repetition for the percentiles;
         // variability is the spread of the per-rep medians.
         std::vector<double> frames, items, snaps;
+        rep.saveVerified = (sc.mode == Mode::Save);
         for (const auto &r : reps)
         {
             frames.insert(frames.end(), r.frameMs.begin(), r.frameMs.end());
@@ -532,11 +546,13 @@ int main(int argc, char **argv)
             rep.removed += r.removed;
             rep.pickedUp += r.pickedUp;
             rep.finalPopulation = r.finalPopulation;
+            rep.maxFinalPopulation = std::max(rep.maxFinalPopulation, r.finalPopulation);
             rep.saveMs += r.saveMs;
             rep.closeMs += r.closeMs;
             rep.reopenMs += r.reopenMs;
             rep.savedBytes += r.savedBytes;
-            rep.saveVerified = rep.saveVerified || r.saveVerified;
+            if (sc.mode == Mode::Save)
+                rep.saveVerified = rep.saveVerified && r.saveVerified;
         }
         rep.queryCellsPerTick /= opt.reps;
         rep.queryItersPerTick /= opt.reps;
@@ -584,20 +600,25 @@ int main(int argc, char **argv)
     if (!opt.csvPath.empty())
         writeCsv(opt.csvPath, reports);
 
-    // Sanity gates (not FPS thresholds): population cap respected, no
-    // unbounded growth, save round-trip verified.
+    // Sanity gates (not FPS thresholds): non-empty workload, population cap
+    // respected across every repetition, save round-trip verified in every rep.
     int failures = 0;
+    if (reports.empty())
+    {
+        std::fprintf(stderr, "FAIL: no benchmark scenarios executed\n");
+        return 1;
+    }
     for (const auto &r : reports)
     {
-        if (r.finalPopulation > items::ItemEntitySettings::capacity)
+        if (r.maxFinalPopulation > items::ItemEntitySettings::capacity)
         {
-            std::fprintf(stderr, "FAIL: %s population %zu exceeds cap\n", r.name.c_str(),
-                         r.finalPopulation);
+            std::fprintf(stderr, "FAIL: %s max population %zu exceeds cap\n", r.name.c_str(),
+                         r.maxFinalPopulation);
             ++failures;
         }
         if (r.name == std::string("save") && !r.saveVerified)
         {
-            std::fprintf(stderr, "FAIL: save/reload population mismatch\n");
+            std::fprintf(stderr, "FAIL: save/reload population mismatch in one or more repetitions\n");
             ++failures;
         }
     }

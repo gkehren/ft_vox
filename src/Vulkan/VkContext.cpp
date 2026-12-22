@@ -463,8 +463,30 @@ std::vector<const char *> VkContext::getRequiredDeviceExtensions() const
 	return exts;
 }
 
+bool VkContext::checkRequiredCapabilities(
+	uint32_t apiVersion,
+	bool hasRequiredQueues,
+	bool hasRequiredExts,
+	bool hasSurfaceSupport,
+	bool drawIndirectFirstInstance,
+	bool dynamicRenderingFeature)
+{
+	return apiVersion >= kApiVersion &&
+	       hasRequiredQueues &&
+	       hasRequiredExts &&
+	       hasSurfaceSupport &&
+	       drawIndirectFirstInstance &&
+	       dynamicRenderingFeature;
+}
+
 bool VkContext::isDeviceSuitable(VkPhysicalDevice device) const
 {
+	VkPhysicalDeviceProperties props{};
+	vkGetPhysicalDeviceProperties(device, &props);
+	// Reject pre-1.2 devices before querying the Vulkan 1.2 feature chain (issue #497).
+	if (props.apiVersion < kApiVersion)
+		return false;
+
 	QueueFamilyIndices indices = findQueueFamilies(device);
 	if (!indices.isComplete())
 		return false;
@@ -474,10 +496,31 @@ bool VkContext::isDeviceSuitable(VkPhysicalDevice device) const
 		return false;
 
 	uint32_t formatCount = 0;
-	vkGetPhysicalDeviceSurfaceFormatsKHR(device, m_surface, &formatCount, nullptr);
+	if (vkGetPhysicalDeviceSurfaceFormatsKHR(device, m_surface, &formatCount, nullptr) != VK_SUCCESS)
+		return false;
 	uint32_t presentModeCount = 0;
-	vkGetPhysicalDeviceSurfacePresentModesKHR(device, m_surface, &presentModeCount, nullptr);
-	return formatCount > 0 && presentModeCount > 0;
+	if (vkGetPhysicalDeviceSurfacePresentModesKHR(device, m_surface, &presentModeCount, nullptr) != VK_SUCCESS)
+		return false;
+	if (formatCount == 0 || presentModeCount == 0)
+		return false;
+
+	VkPhysicalDeviceVulkan12Features available12{};
+	available12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+	VkPhysicalDeviceDynamicRenderingFeatures availableDyn{};
+	availableDyn.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
+	available12.pNext = &availableDyn;
+	VkPhysicalDeviceFeatures2 features2{};
+	features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	features2.pNext = &available12;
+	vkGetPhysicalDeviceFeatures2(device, &features2);
+
+	return checkRequiredCapabilities(
+		props.apiVersion,
+		true,
+		true,
+		true,
+		features2.features.drawIndirectFirstInstance == VK_TRUE,
+		availableDyn.dynamicRendering == VK_TRUE);
 }
 
 void VkContext::pickPhysicalDevice()

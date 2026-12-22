@@ -3,6 +3,7 @@
 // high-water behavior, concurrency, foreign release and double release
 // refusal (Release-safe), and pool growth events.
 #include <Chunk/VoxelPool.hpp>
+#include <Chunk/ChunkLightPool.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
 #include <algorithm>
@@ -156,6 +157,36 @@ int main()
 		}
 		for (VoxelStorage *s : held)
 			pool.release(s);
+	}
+
+	// 8) High-water O(1) release and ChunkLightPool trim (issue #502).
+	{
+		constexpr size_t kHighWater = 4096;
+		VoxelPool pool;
+		pool.reserve(kHighWater);
+		std::vector<VoxelStorage *> held;
+		held.reserve(kHighWater);
+		for (size_t i = 0; i < kHighWater; ++i)
+			held.push_back(pool.acquire());
+		CHECK(pool.activeCount() == kHighWater, "high-water VoxelPool acquires all blocks");
+		for (VoxelStorage *s : held)
+			pool.release(s);
+		CHECK(pool.activeCount() == 0 && pool.freeCount() == kHighWater,
+		      "high-water VoxelPool releases all blocks cleanly");
+
+		ChunkLightPool lightPool;
+		constexpr size_t kLightCount = 512;
+		std::vector<ChunkLightStorage *> lightHeld;
+		lightHeld.reserve(kLightCount);
+		for (size_t i = 0; i < kLightCount; ++i)
+			lightHeld.push_back(lightPool.acquire());
+		for (ChunkLightStorage *s : lightHeld)
+			lightPool.release(s);
+		CHECK(lightPool.capacity() == kLightCount && lightPool.freeCount() == kLightCount,
+		      "ChunkLightPool tracks all free blocks before trim");
+		lightPool.trim(64);
+		CHECK(lightPool.capacity() == 64 && lightPool.freeCount() == 64 && lightPool.activeCount() == 0,
+		      "ChunkLightPool trims down to targetFreeBlocks in O(k)");
 	}
 
 	if (testmain::fails != 0)

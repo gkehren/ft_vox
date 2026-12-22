@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <utils.hpp>
@@ -141,6 +142,7 @@ public:
 			{
 				ChunkLightHalo *halo = m_freeList.back();
 				m_freeList.pop_back();
+				m_owned[halo] = false;
 				m_activeCount.fetch_add(1, std::memory_order_relaxed);
 				return halo;
 			}
@@ -153,7 +155,7 @@ public:
 		ChunkLightHalo *ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_storage.push_back(std::move(block));
-		m_owned.push_back(ptr);
+		m_owned.emplace(ptr, false);
 		m_activeCount.fetch_add(1, std::memory_order_relaxed);
 		return ptr;
 	}
@@ -164,16 +166,16 @@ public:
 		if (!halo)
 			return;
 		std::lock_guard<std::mutex> lock(m_mutex);
-		const bool owned =
-			std::find(m_owned.begin(), m_owned.end(), halo) != m_owned.end();
+		auto it = m_owned.find(halo);
+		const bool owned = (it != m_owned.end());
 		assert(owned && "ChunkLightHalo returned to wrong pool");
 		if (!owned)
 			return;
-		const bool alreadyFree =
-			std::find(m_freeList.begin(), m_freeList.end(), halo) != m_freeList.end();
+		const bool alreadyFree = it->second;
 		assert(!alreadyFree && "Double release of ChunkLightHalo detected");
 		if (alreadyFree)
 			return;
+		it->second = true;
 		m_freeList.push_back(halo);
 		const size_t active = m_activeCount.load(std::memory_order_relaxed);
 		assert(active > 0 && "LightHaloPool active count underflow");
@@ -189,19 +191,21 @@ private:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_storage.reserve(m_storage.size() + minCapacity);
 		m_freeList.reserve(m_freeList.size() + minCapacity);
+		m_owned.reserve(m_owned.size() + minCapacity);
 		for (size_t i = 0; i < minCapacity; ++i)
 		{
 			auto block = std::make_unique<ChunkLightHalo>();
 			ChunkLightHalo *ptr = block.get();
 			m_storage.push_back(std::move(block));
 			m_freeList.push_back(ptr);
-			m_owned.push_back(ptr);
+			m_owned.emplace(ptr, true);
 		}
 	}
 
 	mutable std::mutex m_mutex;
 	std::vector<std::unique_ptr<ChunkLightHalo>> m_storage;
 	std::vector<ChunkLightHalo *> m_freeList;
-	std::vector<const ChunkLightHalo *> m_owned;
+	// O(1) ownership and free-state tracking (issue #502).
+	std::unordered_map<const ChunkLightHalo *, bool> m_owned;
 	std::atomic<size_t> m_activeCount{0};
 };

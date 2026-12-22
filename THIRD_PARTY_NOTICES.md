@@ -2,11 +2,12 @@
 
 ## Bundled resource pack (Minecraft assets)
 
-`ressources/default-resource-pack.zip` and the fallback textures under
-`ressources/textures/` are unmodified assets taken from Mojang's Minecraft
-client (`assets/minecraft/...`). They are **not** covered by this project's
-Apache License 2.0: they remain the property of Mojang Studios / Microsoft
-and are subject to the
+`ressources/default-resource-pack.zip` (primary default pack resolved by the
+engine when no pack override is given) and the loose textures under
+`ressources/textures/` (secondary legacy fallback directory) are unmodified
+assets taken from Mojang's Minecraft client (`assets/minecraft/...`). They are
+**not** covered by this project's Apache License 2.0: they remain the property
+of Mojang Studios / Microsoft and are subject to the
 [Minecraft Usage Guidelines](https://www.minecraft.net/usage-guidelines).
 They are bundled only as the development-time fallback so a fresh checkout
 renders out of the box. Those guidelines do not authorize redistributing
