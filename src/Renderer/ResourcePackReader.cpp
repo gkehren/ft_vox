@@ -5,13 +5,92 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
+
+namespace
+{
+/// Validate a pack-relative path component (no absolute root, no `..` traversal).
+bool normalizeRelativePath(const std::string &input, std::string &out)
+{
+	out.clear();
+	if (input.empty())
+		return false;
+	std::string norm = input;
+	std::replace(norm.begin(), norm.end(), '\\', '/');
+	const fs::path p(norm);
+	if (p.is_absolute() || p.has_root_name() || p.has_root_directory())
+		return false;
+	for (const auto &part : p)
+	{
+		if (part == "..")
+			return false;
+	}
+	out = p.lexically_normal().generic_string();
+	if (out.empty() || out == "." || out.rfind("..", 0) == 0 || out.front() == '/')
+		return false;
+	return true;
+}
+
+/// Extract a namespace-bounded `assets/minecraft/...` suffix from a ZIP entry name.
+/// Accepts either root-level `assets/minecraft/...` or wrapped `<prefix>/assets/minecraft/...`,
+/// and rejects foreign namespaces (e.g. `assets/other/...`) or non-component matches
+/// (e.g. `myassets/minecraft/...`).
+bool extractMinecraftAssetPath(std::string entryName, std::string &outCanonical)
+{
+	std::replace(entryName.begin(), entryName.end(), '\\', '/');
+	while (entryName.rfind("./", 0) == 0)
+		entryName.erase(0, 2);
+	while (!entryName.empty() && entryName.front() == '/')
+		entryName.erase(0, 1);
+
+	static const std::string kMarker = "assets/minecraft/";
+	size_t searchFrom = 0;
+	while (true)
+	{
+		const size_t pos = entryName.find(kMarker, searchFrom);
+		if (pos == std::string::npos)
+			return false;
+		if (pos == 0 || entryName[pos - 1] == '/')
+		{
+			outCanonical = entryName.substr(pos);
+			return true;
+		}
+		searchFrom = pos + 1;
+	}
+}
+
+bool readFileBounded(const fs::path &filePath, std::vector<uint8_t> &outBuffer, size_t byteLimit)
+{
+	outBuffer.clear();
+	if (byteLimit == 0)
+		return false;
+	std::error_code ec;
+	if (!fs::exists(filePath, ec) || !fs::is_regular_file(filePath, ec))
+		return false;
+	const uintmax_t fileSize = fs::file_size(filePath, ec);
+	if (ec || fileSize == 0 || fileSize > byteLimit)
+		return false;
+	std::ifstream file(filePath, std::ios::binary);
+	if (!file)
+		return false;
+	outBuffer.resize(static_cast<size_t>(fileSize));
+	if (file.read(reinterpret_cast<char *>(outBuffer.data()), static_cast<std::streamsize>(fileSize)) &&
+	    static_cast<size_t>(file.gcount()) == outBuffer.size())
+		return true;
+	outBuffer.clear();
+	return false;
+}
+} // namespace
 
 struct ResourcePackReader::Impl
 {
 	mz_zip_archive zip{};
 	bool zipInitialized{false};
+	/// Normalized exact-path index built once at open() for O(1) lookups
+	/// shared by block, companion, and entity reads (issue #487).
+	std::unordered_map<std::string, mz_uint> zipIndex;
 };
 
 ResourcePackReader::ResourcePackReader() = default;
@@ -28,7 +107,7 @@ ResourcePackReader::~ResourcePackReader()
 
 ResourcePackReader::ResourcePackReader(ResourcePackReader &&other) noexcept
 	: m_path(std::move(other.m_path)), m_isZip(other.m_isZip), m_isOpen(other.m_isOpen),
-	  m_zipBlockPrefix(std::move(other.m_zipBlockPrefix)), m_minecraftRoot(std::move(other.m_minecraftRoot)),
+	  m_minecraftRoot(std::move(other.m_minecraftRoot)),
 	  m_impl(std::move(other.m_impl))
 {
 	other.m_isOpen = false;
@@ -43,7 +122,6 @@ ResourcePackReader &ResourcePackReader::operator=(ResourcePackReader &&other) no
 		m_path = std::move(other.m_path);
 		m_isZip = other.m_isZip;
 		m_isOpen = other.m_isOpen;
-		m_zipBlockPrefix = std::move(other.m_zipBlockPrefix);
 		m_minecraftRoot = std::move(other.m_minecraftRoot);
 		m_impl = std::move(other.m_impl);
 		other.m_isOpen = false;
@@ -62,7 +140,6 @@ void ResourcePackReader::close()
 	m_impl.reset();
 	m_isOpen = false;
 	m_isZip = false;
-	m_zipBlockPrefix.clear();
 	m_minecraftRoot.clear();
 	m_path.clear();
 }
@@ -112,156 +189,100 @@ bool ResourcePackReader::open(const std::string &path)
 		m_isZip = true;
 		m_isOpen = true;
 
-		// Scan ZIP entries to locate assets/minecraft/textures/block/
+		// Build one normalized, namespace-bounded exact-path index at open
+		// so block, companion, and entity lookups are O(1) without rescans
+		// or cross-namespace suffix collisions (issue #487).
 		const mz_uint numFiles = mz_zip_reader_get_num_files(&m_impl->zip);
-		const std::string target = "assets/minecraft/textures/block/";
+		m_impl->zipIndex.reserve(numFiles);
 		for (mz_uint i = 0; i < numFiles; ++i)
 		{
-			char filename[512]{};
-			if (mz_zip_reader_get_filename(&m_impl->zip, i, filename, sizeof(filename)))
-			{
-				std::string fn(filename);
-				// Standardize separators to '/'
-				std::replace(fn.begin(), fn.end(), '\\', '/');
-				auto pos = fn.find(target);
-				if (pos != std::string::npos)
-				{
-					m_zipBlockPrefix = fn.substr(0, pos + target.size());
-					break;
-				}
-			}
+			if (mz_zip_reader_is_file_a_directory(&m_impl->zip, i))
+				continue;
+			const mz_uint nameLen = mz_zip_reader_get_filename(&m_impl->zip, i, nullptr, 0);
+			if (nameLen == 0)
+				continue;
+			std::string fn(nameLen, '\0');
+			mz_zip_reader_get_filename(&m_impl->zip, i, fn.data(), nameLen);
+			if (!fn.empty() && fn.back() == '\0')
+				fn.pop_back();
+			std::string canonical;
+			if (extractMinecraftAssetPath(std::move(fn), canonical))
+				m_impl->zipIndex.emplace(std::move(canonical), i);
 		}
-
-		if (m_zipBlockPrefix.empty())
-		{
-			// Default prefix if not found during scan
-			m_zipBlockPrefix = target;
-		}
-
 		return true;
 	}
 
 	return false;
 }
 
+bool ResourcePackReader::readIndexedZipEntry(const std::string &canonicalPath,
+                                             std::vector<uint8_t> &outBuffer,
+                                             size_t byteLimit)
+{
+	outBuffer.clear();
+	if (!m_isZip || !m_impl || !m_impl->zipInitialized || byteLimit == 0)
+		return false;
+	const auto it = m_impl->zipIndex.find(canonicalPath);
+	if (it == m_impl->zipIndex.end())
+		return false;
+	mz_zip_archive_file_stat stat{};
+	if (!mz_zip_reader_file_stat(&m_impl->zip, it->second, &stat) ||
+	    stat.m_uncomp_size == 0 || stat.m_uncomp_size > byteLimit)
+		return false;
+	outBuffer.resize(static_cast<size_t>(stat.m_uncomp_size));
+	if (!mz_zip_reader_extract_to_mem(&m_impl->zip, it->second, outBuffer.data(), outBuffer.size(), 0))
+	{
+		outBuffer.clear();
+		return false;
+	}
+	return true;
+}
+
 bool ResourcePackReader::readBlockTexture(const std::string &basename, std::vector<uint8_t> &outBuffer,
                                           size_t byteLimit)
 {
 	outBuffer.clear();
-	if (!m_isOpen)
+	if (!m_isOpen || byteLimit == 0)
 		return false;
 
-	if (m_isZip && m_impl && m_impl->zipInitialized)
-	{
-		const std::string entryName = m_zipBlockPrefix + basename;
-		const int fileIdx = mz_zip_reader_locate_file(&m_impl->zip, entryName.c_str(), nullptr, 0);
-		if (fileIdx < 0)
-		{
-			// Secondary fallback: search for basename anywhere under textures/block/
-			const mz_uint numFiles = mz_zip_reader_get_num_files(&m_impl->zip);
-			const std::string suffix = "textures/block/" + basename;
-			for (mz_uint i = 0; i < numFiles; ++i)
-			{
-				char filename[512]{};
-				if (mz_zip_reader_get_filename(&m_impl->zip, i, filename, sizeof(filename)))
-				{
-					std::string fn(filename);
-					std::replace(fn.begin(), fn.end(), '\\', '/');
-					if (fn.size() >= suffix.size() &&
-						fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) == 0)
-					{
-						mz_zip_archive_file_stat stat{};
-						if (mz_zip_reader_file_stat(&m_impl->zip, i, &stat) && stat.m_uncomp_size > 0 &&
-                            stat.m_uncomp_size <= byteLimit)
-						{
-							outBuffer.resize(static_cast<size_t>(stat.m_uncomp_size));
-							if (mz_zip_reader_extract_to_mem(&m_impl->zip, i, outBuffer.data(), outBuffer.size(), 0))
-								return true;
-							outBuffer.clear();
-						}
-					}
-				}
-			}
-			return false;
-		}
+	std::string rel;
+	if (!normalizeRelativePath(basename, rel))
+		return false;
 
-		mz_zip_archive_file_stat stat{};
-		if (!mz_zip_reader_file_stat(&m_impl->zip, static_cast<mz_uint>(fileIdx), &stat) || stat.m_uncomp_size == 0 ||
-            stat.m_uncomp_size > byteLimit)
-			return false;
+	const std::string canonical = "assets/minecraft/textures/block/" + rel;
+	if (m_isZip)
+		return readIndexedZipEntry(canonical, outBuffer, byteLimit);
 
-		outBuffer.resize(static_cast<size_t>(stat.m_uncomp_size));
-		if (!mz_zip_reader_extract_to_mem(&m_impl->zip, static_cast<mz_uint>(fileIdx), outBuffer.data(),
-										  outBuffer.size(), 0))
-		{
-			outBuffer.clear();
-			return false;
-		}
+	// Directory mode: honor resolved m_minecraftRoot (root or wrapped folder),
+	// falling back to direct basename only for flat unwrapped packs.
+	const fs::path blockPath = m_minecraftRoot.empty()
+		? fs::path(m_path) / canonical
+		: fs::path(m_minecraftRoot) / "textures/block" / rel;
+	if (readFileBounded(blockPath, outBuffer, byteLimit))
 		return true;
-	}
-	else
-	{
-		// Directory mode
-		std::string filePath = m_path + "/assets/minecraft/textures/block/" + basename;
-		std::ifstream file(filePath, std::ios::binary | std::ios::ate);
-		if (!file)
-		{
-			// Fallback: check direct file path
-			filePath = m_path + "/" + basename;
-			file.open(filePath, std::ios::binary | std::ios::ate);
-			if (!file)
-				return false;
-		}
-
-		const std::streamsize size = file.tellg();
-		if (size <= 0 || static_cast<uintmax_t>(size) > byteLimit)
-			return false;
-
-		file.seekg(0, std::ios::beg);
-		outBuffer.resize(static_cast<size_t>(size));
-		if (file.read(reinterpret_cast<char *>(outBuffer.data()), size))
-			return true;
-
-		outBuffer.clear();
-		return false;
-	}
+	if (m_minecraftRoot.empty() && rel.find('/') == std::string::npos)
+		return readFileBounded(fs::path(m_path) / rel, outBuffer, byteLimit);
+	return false;
 }
 
-// Exact namespace-relative paths; ZIPs may wrap assets in one or more folders.
-bool ResourcePackReader::readEntityTexture(const std::string &relativePath, std::vector<uint8_t> &out)
+// Exact namespace-relative paths; ZIPs and directories may wrap assets/minecraft.
+bool ResourcePackReader::readEntityTexture(const std::string &relativePath, std::vector<uint8_t> &out,
+                                           size_t byteLimit)
 {
-    out.clear();
-    if (!m_isOpen || relativePath.empty()) return false;
-    const fs::path relative(relativePath);
-    if (relative.is_absolute() || relative.has_root_name()) return false;
-    for (const auto &part : relative) if (part == "..") return false;
-    const std::string suffix = "assets/minecraft/textures/entity/" + relative.generic_string();
-    if (m_isZip) {
-        const mz_uint count = mz_zip_reader_get_num_files(&m_impl->zip);
-        for (mz_uint i=0; i<count; ++i) {
-            mz_zip_archive_file_stat stat{};
-            if (!mz_zip_reader_file_stat(&m_impl->zip,i,&stat)) continue;
-            std::string name(stat.m_filename);
-            std::replace(name.begin(),name.end(),'\\','/');
-            if (name.size()<suffix.size() || name.compare(name.size()-suffix.size(),suffix.size(),suffix)!=0) continue;
-            const auto start=name.size()-suffix.size();
-            if (start && name[start-1]!='/') continue;
-            if (!stat.m_uncomp_size || stat.m_uncomp_size>64*1024*1024) return false;
-            out.resize(size_t(stat.m_uncomp_size));
-            if (mz_zip_reader_extract_to_mem(&m_impl->zip,i,out.data(),out.size(),0)) return true;
-            out.clear(); return false;
-        }
-    } else {
-        const fs::path entityPath = m_minecraftRoot.empty()
-            ? fs::path(m_path) / suffix
-            : fs::path(m_minecraftRoot) / "textures/entity" / relative.generic_string();
-        std::ifstream file(entityPath,std::ios::binary|std::ios::ate);
-        if (!file) return false;
-        auto size=file.tellg();
-        if (size<=0 || size>64*1024*1024) return false;
-        out.resize(size_t(size)); file.seekg(0);
-        if (file.read(reinterpret_cast<char*>(out.data()),size)) return true;
-        out.clear();
-    }
-    return false;
+	out.clear();
+	if (!m_isOpen || byteLimit == 0)
+		return false;
+
+	std::string rel;
+	if (!normalizeRelativePath(relativePath, rel))
+		return false;
+
+	const std::string canonical = "assets/minecraft/textures/entity/" + rel;
+	if (m_isZip)
+		return readIndexedZipEntry(canonical, out, byteLimit);
+
+	const fs::path entityPath = m_minecraftRoot.empty()
+		? fs::path(m_path) / canonical
+		: fs::path(m_minecraftRoot) / "textures/entity" / rel;
+	return readFileBounded(entityPath, out, byteLimit);
 }
