@@ -184,7 +184,9 @@ either counter.
   own receive cursor within the same outgoing fresh counter. Input,
   PlayerSnapshot and Heartbeat retain their shared cursor. Loss, duplication
   and reordering can skip values. Heartbeat has
-  an empty payload and is sent only when the direction is otherwise idle.
+  an empty payload and is sent only when the direction is otherwise idle
+  (every successful outbound send, including `flushAck()`, advances
+  `nextHeartbeat = now + kHeartbeatInterval` in `UdpLink.hpp`, issue #507).
   Player snapshots are complete for their advertised set. They supersede
   earlier player snapshots and are never retransmitted. Items and mobs use
   the same complete replacement rule independently.

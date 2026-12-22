@@ -128,8 +128,8 @@ private:
 	/// reset/default layouts rebuild the same node id).
 	ImGuiID m_dockspaceId{0};
 
-	/// Current workspace state: pixels are only submitted when visible, but the
-	/// dockspace is submitted in both states.
+	/// Engine skips ImGui submission entirely while the workspace is hidden
+	/// (see UiShell.cpp and UiWorkspace.hpp).
 
 	bool m_defaultLayoutQueued{false};
 	bool m_resetLayoutQueued{false};
