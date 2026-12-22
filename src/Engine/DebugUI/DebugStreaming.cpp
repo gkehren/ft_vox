@@ -193,8 +193,8 @@ void drawStreaming(UiState &s, DeveloperUiFrame &frame)
 	if (frame.hasWorld && ImGui::Button("Inspect chunk under player (F9)"))
 	{
 		const glm::vec3 p = frame.player.position;
-		s.inspectCoord = glm::ivec3(int(std::floor(p.x / CHUNK_SIZE)), 0,
-									int(std::floor(p.z / CHUNK_SIZE)));
+		const glm::ivec2 cc = playerui::worldToChunkCoord(p.x, p.z);
+		s.inspectCoord = glm::ivec3(cc.x, 0, cc.y);
 		s.inspectHasTarget = true;
 		s.panels.chunkInspector = true;
 	}

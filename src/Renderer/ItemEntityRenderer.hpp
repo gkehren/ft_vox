@@ -51,8 +51,9 @@ class ItemEntityRenderer
     void shutdown();
 
     /// Cull + build the frame slot's instance slice (allocation-free steady
-    /// state, the MobRenderer::prepare discipline). Throws when the input
-    /// exceeds kMaxItems (a sim/renderer capacity drift, never silent).
+    /// state, the MobRenderer::prepare discipline). Invalid frame indices are
+    /// ignored; inputs exceeding kMaxItems are clamped to the first kMaxItems
+    /// entries with a one-shot warning so work stays strictly bounded.
     void prepare(uint32_t frame, const FrameUBO &ubo, const std::vector<ItemRenderState> &items);
 
     void recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, VkDescriptorSet atlasSet);

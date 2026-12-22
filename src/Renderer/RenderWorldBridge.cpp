@@ -1671,26 +1671,35 @@ lighting::LocalVoxelLight RenderWorldBridge::sampleVoxelLight(const glm::ivec3 &
 
 lighting::LocalVoxelLight RenderWorldBridge::sampleSmoothedLightUnlocked(const glm::vec3 &worldPos) const
 {
+	// Issue #489: validate finite supported-envelope coordinates before float->int
+	// conversion and +1 adjacent sample offsets.
+	constexpr double kEnvelope = 1e8;
+	if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.y) || !std::isfinite(worldPos.z) ||
+	    std::abs(double(worldPos.x)) > kEnvelope ||
+	    std::abs(double(worldPos.y)) > kEnvelope ||
+	    std::abs(double(worldPos.z)) > kEnvelope)
+		return {1.0f, glm::vec3(0.0f)};
+
 	const glm::vec3 s = worldPos - glm::vec3(0.5f);
-	const int x0 = static_cast<int>(std::floor(s.x));
-	const int y0 = static_cast<int>(std::floor(s.y));
-	const int z0 = static_cast<int>(std::floor(s.z));
-	const int x1 = x0 + 1;
-	const int y1 = y0 + 1;
-	const int z1 = z0 + 1;
+	const int64_t x0 = static_cast<int64_t>(std::floor(double(s.x)));
+	const int64_t y0 = static_cast<int64_t>(std::floor(double(s.y)));
+	const int64_t z0 = static_cast<int64_t>(std::floor(double(s.z)));
+	const int64_t x1 = x0 + 1;
+	const int64_t y1 = y0 + 1;
+	const int64_t z1 = z0 + 1;
 
 	const float fx = s.x - static_cast<float>(x0);
 	const float fy = s.y - static_cast<float>(y0);
 	const float fz = s.z - static_cast<float>(z0);
 
-	const auto c000 = sampleVoxelLightUnlocked({x0, y0, z0});
-	const auto c100 = sampleVoxelLightUnlocked({x1, y0, z0});
-	const auto c010 = sampleVoxelLightUnlocked({x0, y1, z0});
-	const auto c110 = sampleVoxelLightUnlocked({x1, y1, z0});
-	const auto c001 = sampleVoxelLightUnlocked({x0, y0, z1});
-	const auto c101 = sampleVoxelLightUnlocked({x1, y0, z1});
-	const auto c011 = sampleVoxelLightUnlocked({x0, y1, z1});
-	const auto c111 = sampleVoxelLightUnlocked({x1, y1, z1});
+	const auto c000 = sampleVoxelLightUnlocked({static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(z0)});
+	const auto c100 = sampleVoxelLightUnlocked({static_cast<int>(x1), static_cast<int>(y0), static_cast<int>(z0)});
+	const auto c010 = sampleVoxelLightUnlocked({static_cast<int>(x0), static_cast<int>(y1), static_cast<int>(z0)});
+	const auto c110 = sampleVoxelLightUnlocked({static_cast<int>(x1), static_cast<int>(y1), static_cast<int>(z0)});
+	const auto c001 = sampleVoxelLightUnlocked({static_cast<int>(x0), static_cast<int>(y0), static_cast<int>(z1)});
+	const auto c101 = sampleVoxelLightUnlocked({static_cast<int>(x1), static_cast<int>(y0), static_cast<int>(z1)});
+	const auto c011 = sampleVoxelLightUnlocked({static_cast<int>(x0), static_cast<int>(y1), static_cast<int>(z1)});
+	const auto c111 = sampleVoxelLightUnlocked({static_cast<int>(x1), static_cast<int>(y1), static_cast<int>(z1)});
 
 	const auto c00 = lighting::lerpLocalVoxelLight(c000, c100, fx);
 	const auto c10 = lighting::lerpLocalVoxelLight(c010, c110, fx);
@@ -1707,7 +1716,12 @@ RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 
 {
 	PROFILE_SCOPE("Water grid");
 	WaterGrid grid{};
-	const glm::ivec2 base(glm::floor(glm::vec2(eye.x, eye.z) / 8.f));
+	constexpr double kEnvelope = 1e8;
+	if (!std::isfinite(eye.x) || !std::isfinite(eye.z) ||
+	    std::abs(double(eye.x)) > kEnvelope || std::abs(double(eye.z)) > kEnvelope)
+		return grid;
+	const int64_t baseX = static_cast<int64_t>(std::floor(double(eye.x) / 8.0));
+	const int64_t baseZ = static_cast<int64_t>(std::floor(double(eye.z) / 8.0));
 	std::shared_lock lock(m_mutex, std::defer_lock);
 	{
 		PROFILE_SCOPE("Water grid lock");
@@ -1716,13 +1730,14 @@ RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 
 	for (int z = 0; z < 17; ++z)
 		for (int x = 0; x < 17; ++x)
 		{
-			const glm::ivec2 p = (base + glm::ivec2(x - 8, z - 8)) * 8;
-			const int cx = floorDivChunk(p.x), cz = floorDivChunk(p.y);
+			const int px = static_cast<int>((baseX + (x - 8)) * 8);
+			const int pz = static_cast<int>((baseZ + (z - 8)) * 8);
+			const int cx = floorDivChunk(px), cz = floorDivChunk(pz);
 			const auto it = m_chunks.find({cx, 0, cz});
 			if (it == m_chunks.end() || !it->second || !it->second->isVoxelBackingReadable())
 				continue;
 			const auto &chunk = *it->second->worldChunk();
-			const int u = p.x - cx * CHUNK_SIZE, v = p.y - cz * CHUNK_SIZE;
+			const int u = px - cx * CHUNK_SIZE, v = pz - cz * CHUNK_SIZE;
 			const int i = v * CHUNK_SIZE + u;
 			if (chunk.heightMap[i] <= 0) continue;
 			const auto flow = chunk.drainageSamples[v / 8 * 2 + u / 8];
@@ -1741,11 +1756,17 @@ glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const
 {
 	// A fixed 8-block lattice avoids snapping the sample set to the camera.
 	// The compact kernel reaches zero with zero slope at its 24-block edge.
+	const auto fallback = atmosphere::environment(BIOME_PLAINS, 64);
+	constexpr double kEnvelope = 1e8;
+	if (!std::isfinite(worldPos.x) || !std::isfinite(worldPos.z) ||
+	    std::abs(double(worldPos.x)) > kEnvelope || std::abs(double(worldPos.z)) > kEnvelope)
+		return fallback;
 	const glm::vec2 eye(worldPos.x, worldPos.z);
-	const glm::ivec2 base(glm::floor(eye / 8.f));
+	const int64_t baseX = static_cast<int64_t>(std::floor(double(eye.x) / 8.0));
+	const int64_t baseZ = static_cast<int64_t>(std::floor(double(eye.y) / 8.0));
+	const glm::ivec2 base(static_cast<int>(baseX), static_cast<int>(baseZ));
 	glm::vec4 climate(0.f);
 	float weight = 0.f;
-	const auto fallback = atmosphere::environment(BIOME_PLAINS, 64);
 	// All exclusive writers currently run on the main thread; try_to_lock is a
 	// defensive non-blocking guard so sampling can never stall if a future
 	// worker holds m_mutex exclusively.

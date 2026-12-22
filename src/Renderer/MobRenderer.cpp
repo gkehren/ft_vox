@@ -380,6 +380,8 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
                           const std::vector<entities::MobRenderState> &mobs, bool directionalShadows)
 {
     PROFILE_SCOPE("MobPrepare");
+    if (frame >= m_instances.size() || !m_context || !m_instances[frame].info.pMappedData || !m_textures)
+        return;
     // Clamp + one-shot log instead of a frame-aborting throw (review §4.6):
     // the sim's population cap makes this unreachable, but a presentation
     // surface must degrade gracefully, not kill the frame. With the count
@@ -423,8 +425,11 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
             ++m_visible;
         if (!mask)
             continue;
-        const uint32_t begin = m_batchBegin[size_t(mob.species)];
-        const uint32_t end = begin + m_batchPartCount[size_t(mob.species)];
+        const size_t speciesIdx = static_cast<size_t>(mob.species);
+        if (speciesIdx >= entities::kMobSpeciesCount)
+            continue;
+        const uint32_t begin = m_batchBegin[speciesIdx];
+        const uint32_t end = begin + m_batchPartCount[speciesIdx];
         for (uint32_t batch = begin; batch < end; ++batch)
             for (uint32_t pass = 0; pass < passCount; ++pass)
                 if (mask & (1 << pass))
@@ -473,10 +478,13 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         const uint8_t mask = m_masks[i];
         if (!mask)
             continue;
-        const uint32_t begin = m_batchBegin[size_t(mob.species)];
+        const size_t speciesIdx = static_cast<size_t>(mob.species);
+        if (speciesIdx >= entities::kMobSpeciesCount)
+            continue;
+        const uint32_t begin = m_batchBegin[speciesIdx];
         const float sky = (mob.localSkylight < 0.0f) ? 1.0f : std::clamp(mob.localSkylight, 0.0f, 1.0f);
         uint32_t batch = begin;
-        for (const auto &part : m_models.models[size_t(mob.species)].parts)
+        for (const auto &part : m_models.models[speciesIdx].parts)
         {
             const Instance instance{entities::mobPartTransform(mob, part), m_uvScales[batch],
                                     {sky, mob.localBlockRgb.r, mob.localBlockRgb.g, mob.localBlockRgb.b}};
@@ -506,6 +514,8 @@ MobRenderer::BatchInfo MobRenderer::batchInfo(uint32_t batch) const
 
 void MobRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet)
 {
+    if (frame >= m_draws.size() || !m_textures)
+        return;
     const auto &draws = m_draws[frame][0];
     if (draws.empty())
         return;
@@ -531,6 +541,8 @@ void MobRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescript
 
 void MobRenderer::record(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, int cascade)
 {
+    if (frame >= m_draws.size() || cascade < -1 || cascade >= int(kMobPassCount) - 1 || !m_textures)
+        return;
     const uint32_t pass = uint32_t(cascade + 1);
     const auto &draws = m_draws[frame][pass];
     if (draws.empty())

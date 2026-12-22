@@ -44,7 +44,7 @@ public:
 	// Prepare only after waiting on this slot's fence. Atlas is borrowed.
 	void prepare(uint32_t slot, VkExtent2D extent, const DrawList &list,
 				 const TextureManager &atlas, uint64_t currentGeneration);
-	bool hasDraws(uint32_t slot) const { return m_slots[slot].batchCount != 0; }
+	bool hasDraws(uint32_t slot) const { return slot < m_slots.size() && m_slots[slot].batchCount != 0; }
 	const AllocatedImage *linearTarget(uint32_t slot) const;
 	void record(VkCommandBuffer cmd, uint32_t slot, VkExtent2D extent,
 				VkImage output, VkImageView outputView, VkGpuProfiler *gpu);

@@ -222,26 +222,28 @@ void ItemEntityRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
                                  const std::vector<ItemRenderState> &items)
 {
     PROFILE_SCOPE("ItemPrepare");
-    // Clamp + one-shot log instead of a frame-aborting throw (review §4.6,
-    // the MobRenderer pattern): the sim's population cap makes this
-    // unreachable; presentation degrades gracefully instead.
-    if (items.size() > kMaxItems)
+    if (frame >= m_instances.size() || !m_context || !m_instances[frame].info.pMappedData)
+        return;
+    // Clamp input iteration + one-shot log instead of scanning unbounded input
+    // or throwing mid-frame (issue #489).
+    size_t itemLimit = items.size();
+    if (itemLimit > kMaxItems)
     {
         static bool warned = false;
         if (!warned)
         {
             warned = true;
-            std::cerr << "[items] input count " << items.size() << " exceeds renderer capacity "
-                      << kMaxItems << " — clamped\n";
+            std::cerr << "[items] input count " << itemLimit << " exceeds renderer capacity "
+                      << kMaxItems << " — clamped to first " << kMaxItems << "\n";
         }
+        itemLimit = kMaxItems;
     }
     m_viewProjection[frame] = ubo.projection * ubo.view;
     auto *instances = static_cast<Instance *>(m_instances[frame].info.pMappedData);
     uint32_t count = 0;
-    for (const ItemRenderState &item : items)
+    for (size_t i = 0; i < itemLimit; ++i)
     {
-        if (count >= kMaxItems)
-            break; // instance buffer bound (the clamp above)
+        const ItemRenderState &item = items[i];
         // Conservative sphere around the mini-cube center (feet + half body).
         const glm::vec3 center = item.position + glm::vec3(0.0f, 0.125f + item.bob, 0.0f);
         if (!visible(m_viewProjection[frame], center, 0.3f))
@@ -265,6 +267,8 @@ void ItemEntityRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
 void ItemEntityRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
                                         VkDescriptorSet atlasSet)
 {
+    if (frame >= m_visibleCount.size())
+        return;
     const uint32_t count = m_visibleCount[frame];
     if (!count)
         return;
@@ -283,6 +287,8 @@ void ItemEntityRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkD
 void ItemEntityRenderer::record(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
                                 VkDescriptorSet atlasSet)
 {
+    if (frame >= m_visibleCount.size())
+        return;
     const uint32_t count = m_visibleCount[frame];
     if (!count)
         return;

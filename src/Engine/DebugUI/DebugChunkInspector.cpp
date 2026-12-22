@@ -60,8 +60,8 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 	const glm::vec3 camPos = frame.player.position;
 
 	// Selection: chunk under the player by default.
-	const glm::ivec3 playerChunk(int(std::floor(camPos.x / CHUNK_SIZE)), 0,
-								 int(std::floor(camPos.z / CHUNK_SIZE)));
+	const glm::ivec2 pc2 = playerui::worldToChunkCoord(camPos.x, camPos.z);
+	const glm::ivec3 playerChunk(pc2.x, 0, pc2.y);
 	if (!s.inspectHasTarget)
 	{
 		s.inspectCoord = playerChunk;
@@ -75,8 +75,11 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 	if (frame.highlight && frame.highlight->active)
 	{
 		if (ImGui::Button("Under target"))
-			s.inspectCoord = glm::ivec3(int(std::floor(frame.highlight->position.x / CHUNK_SIZE)), 0,
-										int(std::floor(frame.highlight->position.z / CHUNK_SIZE)));
+		{
+			const glm::ivec2 tc = playerui::worldToChunkCoord(
+				frame.highlight->position.x, frame.highlight->position.z);
+			s.inspectCoord = glm::ivec3(tc.x, 0, tc.y);
+		}
 	}
 	else
 	{
