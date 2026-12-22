@@ -114,7 +114,8 @@ BiomeMapResult generateBiomeMap(const BiomeMapRequest &req)
 		return {};
 
 	TerrainGenerator &gen = TerrainGenerator::getThreadLocal(req.seed);
-	std::vector<BiomeType> biomes;
+	thread_local std::vector<BiomeType> biomes;
+	biomes.clear();
 	// Scratch provided by the request's owner when available: one shared
 	// scratch whose retainedPointsCap policy controls retention (the biome
 	// map retains dense capacity for churn-free refreshes). When absent,
@@ -126,9 +127,16 @@ BiomeMapResult generateBiomeMap(const BiomeMapRequest &req)
 	// Cancellation is checked before, during (between tiles), and after the
 	// region sampling; an interrupted build publishes nothing.
 	if (!gen.getBiomeRegion(grid, biomes, scratch, [&] { return cancelled(); }))
+	{
+		if (biomes.capacity() > TerrainGenerator::kMaxDenseDomainPoints)
+			std::vector<BiomeType>().swap(biomes);
 		return {};
+	}
 
-	return colorBiomeMap(req, grid, biomes);
+	BiomeMapResult res = colorBiomeMap(req, grid, biomes);
+	if (biomes.capacity() > TerrainGenerator::kMaxDenseDomainPoints)
+		std::vector<BiomeType>().swap(biomes);
+	return res;
 }
 
 namespace
@@ -181,7 +189,8 @@ struct BiomeMapBuild : std::enable_shared_from_this<BiomeMapBuild>
 			if (!cancelled())
 			{
 				auto &gen = TerrainGenerator::getThreadLocal(request.seed);
-				std::vector<BiomeType> pixels;
+				thread_local std::vector<BiomeType> pixels;
+				pixels.clear();
 				// Dedicated thread-local tile scratch, never the shared request
 				// scratch. Retention stays below ~0.7 MiB per worker.
 				if (!gen.getBiomeRegionTile(grid, tile, pixels, nullptr,

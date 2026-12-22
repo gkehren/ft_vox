@@ -163,6 +163,11 @@ void testChunkSnapshotAndTrace()
 	chunk->markSectionsDirty(0x5);
 	chunk->setLocalLightCacheWanted(true);
 	debugui::ChunkDebugSnapshot snap = debugui::makeChunkDebugSnapshot(manager, coord, camPos);
+	debugui::ChunkDebugSnapshot directSnap = debugui::makeChunkDebugSnapshot(*chunk, coord, camPos);
+	CHECK(directSnap.loaded == snap.loaded && directSnap.valid == snap.valid &&
+			  directSnap.state == snap.state && directSnap.dirtySections == snap.dirtySections &&
+			  directSnap.activeIndex == snap.activeIndex && directSnap.distance == snap.distance,
+		  "direct Chunk* snapshot overload matches lookup overload");
 	CHECK(snap.loaded && snap.valid, "registered chunk snapshots");
 	CHECK(snap.state == ChunkState::MESHED, "lifecycle state captured");
 	CHECK(snap.inTransit, "in-transit flag captured");
@@ -666,16 +671,30 @@ void testStreamingHealthSubset()
 	// Overview + Streaming open together (issue #191 review): the monitors
 	// must advance exactly once per sample — the sampler's overview branch
 	// is exclusive with the streaming subset, so a double advance would show
-	// ~2x the nominal first-sample dt (16 ms).
+	// ~2x the sample dt. Supply a live ChunkPool/RenderWorldBridge because
+	// missing streaming sources reset their monitors (issue #494).
+	TerrainGenerator gen(494);
+	ChunkPool pool(64);
+	VoxelWorld world(&gen, nullptr);
+	RenderWorldBridge bridge(&world, nullptr, &pool);
+	std::vector<Chunk *> held;
+	while (Chunk *c = pool.acquire(glm::vec3(float(held.size()) * 16.f, 0.f, 0.f)))
+		held.push_back(c);
+	CHECK(!held.empty(), "pool provides chunks for reject test");
 	debugui::UiState both;
 	both.panels.overview = true;
 	both.panels.streaming = true;
-	both.streaming.pendingMesh = 128;
 	DeveloperUiFrame frame{};
+	frame.chunks = &bridge;
+	frame.pool = &pool;
 	debugui::updateDebugUiState(both, frame, 1000.0);
-	CHECK(both.health.meshBacklog.conditionSeconds() > 0.f &&
-			  both.health.meshBacklog.conditionSeconds() <= 0.02f,
+	CHECK(pool.acquire(glm::vec3(-16.f, 0.f, 0.f)) == nullptr, "exhausted pool records a reject");
+	debugui::updateDebugUiState(both, frame, 1000.1);
+	CHECK(both.health.poolRejects.conditionSeconds() > 0.05f &&
+			  both.health.poolRejects.conditionSeconds() < 0.15f,
 		  "monitors advance exactly once per sample with Overview and Streaming both open");
+	for (Chunk *c : held)
+		pool.release(c);
 
 	std::cout << "PASS\n";
 }
@@ -696,6 +715,35 @@ static void testScopeFilter()
 	CHECK(scopeMatches("", "") && scopeMatches("draw.2", ".2"), "empty name and punctuation are literal");
 }
 
+static void testSourceLossResetsSnapshots()
+{
+	std::cout << "[Test] Source loss resets stale DebugUI snapshots...\n";
+	debugui::UiState state;
+	state.panels.overview = true;
+	state.streaming.loadedChunks = 123;
+	state.streaming.pendingMesh = 42;
+	state.streaming.uploadBacklog = 7;
+	state.streamingAvailable = true;
+	state.memory.arenaLiveBytes = 4096;
+	state.memoryAvailable = true;
+	state.stagingAvailable = true;
+	state.memory.stagingCapacityBytes = 8192;
+
+	DeveloperUiFrame emptyFrame{};
+	debugui::updateDebugUiState(state, emptyFrame, 2000.0);
+	CHECK(!state.streamingAvailable, "missing chunks clears streamingAvailable");
+	CHECK(!state.memoryAvailable, "missing worldRenderer clears memoryAvailable");
+	CHECK(!state.stagingAvailable, "missing staging clears stagingAvailable");
+	CHECK(state.streaming.loadedChunks == 0 && state.streaming.pendingMesh == 0 &&
+			  state.streaming.uploadBacklog == 0,
+		  "missing chunks resets stale streaming snapshot counters");
+	CHECK(state.memory.arenaLiveBytes == 0 && state.memory.stagingCapacityBytes == 0,
+		  "missing renderer/staging resets stale memory/staging bytes");
+	CHECK(state.activeChunks.count() == 0 && state.pendingMesh.count() == 0,
+		  "unavailable streaming source does not append stale history samples");
+	std::cout << "PASS\n";
+}
+
 int main()
 {
 	try
@@ -713,6 +761,7 @@ int main()
 		testGpuCaptureObservations();
 		testPlayerDiagnosticsSnapshot();
 		testStreamingHealthSubset();
+		testSourceLossResetsSnapshots();
 	}
 	catch (const std::exception &e)
 	{
