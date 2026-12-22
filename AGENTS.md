@@ -28,12 +28,13 @@ This file is an orientation map for contributors and coding agents. **Implementa
 - `Physics/`, `Block/` — shared voxel collision solver, player controller, block traits
 - `Core/` — render-independent contracts and CPU utilities (thread pool, telemetry)
 - `Headless/` — `ft_vox_headless` deterministic runner; links only `ft_vox_core`
+- `Chunk/` (dual-use, CPU-only files) — `TerrainGenerator.*`, `TerrainVegetation.cpp`, `VoxelPool.*`, `ChunkBorders.*`, `LightSample.hpp`, `BiomeRegionGrid.hpp`, `TerrainProfiles.hpp`, `TerrainEcology.hpp`, `Drainage*.hpp`, `Geology.hpp`, `Vegetation.hpp`
 
 **Derived presentation and platform:**
 - `Engine/` — main loop, SDL3 window/input; hosts `GameSimulation` (authoritative) + `RenderWorldBridge` (derived); native Game UI (`PlayerUi*`, `GameUi*`, `PlayerHud`) and ImGui `DeveloperUi` (F1, `--dev-ui`)
 - `Renderer/` — `WorldRenderer` pass graph (Shadow → Opaque → Water → Sky → Post) and `RenderWorldBridge`, the renderer-owned derived projection of `VoxelWorld`
 - `Vulkan/` — device/surface/swapchain, frames-in-flight, VMA resources, pipeline helpers
-- `Chunk/` — render chunk handles bound to `WorldChunk`, greedy meshing, GPU upload, `TerrainGenerator` (FastNoise2)
+- `Chunk/` (dual-use, render-side files) — `Chunk.*`, `ChunkMeshing.cpp`, `ChunkLighting.cpp`, `ChunkGpu.cpp`, `ChunkEditing.cpp`, `ChunkPool.hpp`, `ChunkLightPool.hpp`, `ChunkLightHalo.hpp`, `ChunkMeshResult.hpp`, `ChunkMeshScratch.hpp`
 - `Camera/` — camera
 
 **Multiplayer:**

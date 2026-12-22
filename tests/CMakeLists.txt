@@ -1894,7 +1894,8 @@ foreach(_cpu_test IN ITEMS
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
     test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
-    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items)
+    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items
+    test_far_cascade_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
     if(NOT TARGET ${_cpu_test})
         message(FATAL_ERROR
             "CPU-only dependency guard lists '${_cpu_test}' but no such target exists "

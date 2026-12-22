@@ -5,6 +5,7 @@
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/MinecraftTextures.hpp>
+#include <Renderer/TextureManager.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
 #include <algorithm>
