@@ -63,16 +63,20 @@ Engine::Engine(std::string resourcePackRoot)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO))
 		throw std::runtime_error(std::string("Failed to initialize SDL: ") + SDL_GetError());
-	// Developer capture is explicit. SDL auto-capture would otherwise
-	// retain the window after the router quarantines a physical button.
-	SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE);
-
-	// Shared loader probe (VkLoadLibrary.hpp) — same path used by test_vulkan_resources.
-	if (!loadVulkanLibrary(&std::cout))
+	m_sdlInitialized = true;
+	try
 	{
-		throw std::runtime_error(std::string("Failed to load Vulkan library: ") + SDL_GetError() + "\n" +
-								 vulkanLibraryLoadHint());
-	}
+		// Developer capture is explicit. SDL auto-capture would otherwise
+		// retain the window after the router quarantines a physical button.
+		SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE);
+
+		// Shared loader probe (VkLoadLibrary.hpp) — same path used by test_vulkan_resources.
+		if (!loadVulkanLibrary(&std::cout))
+		{
+			throw std::runtime_error(std::string("Failed to load Vulkan library: ") + SDL_GetError() + "\n" +
+									 vulkanLibraryLoadHint());
+		}
+		m_vulkanLibLoaded = true;
 
 	windowWidth = gameui::kDefaultWindowSize.width;
 	windowHeight = gameui::kDefaultWindowSize.height;
@@ -167,10 +171,22 @@ Engine::Engine(std::string resourcePackRoot)
 	std::cout << "  WASD move · Space jump/swim up · Shift sprint/swim down · V flight\n";
 	std::cout << "  Mouse look · LMB/RMB break/place · 1-9 hotbar · Q drop · B borders\n";
 	std::cout << "  C free mouse · E inventory · F1 Developer UI · F5 developer controls · F6 HUD hints · F10 VSync\n";
-	std::cout << "  ThreadPool workers: " << hw << "\n";
+		std::cout << "  ThreadPool workers: " << hw << "\n";
+	}
+	catch (...)
+	{
+		// ~Engine() does not run when the constructor throws (issue #508).
+		cleanup();
+		throw;
+	}
 }
 
 Engine::~Engine()
+{
+	cleanup();
+}
+
+void Engine::cleanup()
 {
 	// CPU session work owns its simulation until completion and uses the
 	// Engine worker pool. Finish it before tearing that pool down.
@@ -248,8 +264,16 @@ Engine::~Engine()
 		window = nullptr;
 	}
 
-	SDL_Vulkan_UnloadLibrary();
-	SDL_Quit();
+	if (m_vulkanLibLoaded)
+	{
+		SDL_Vulkan_UnloadLibrary();
+		m_vulkanLibLoaded = false;
+	}
+	if (m_sdlInitialized)
+	{
+		SDL_Quit();
+		m_sdlInitialized = false;
+	}
 }
 
 void Engine::resetWorldProjection()

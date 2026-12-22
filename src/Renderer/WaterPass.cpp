@@ -83,8 +83,9 @@ void WaterPass::resize(uint32_t width, uint32_t height, VkFormat depthFmt)
 void WaterPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo &vertexInput,
 							   VkFormat colorFmt, VkFormat depthFmt)
 {
-	VkShaderModule vert = loadShaderModule(m_context->getDevice(), resolveSpvPath("water.vert.spv"));
-	VkShaderModule frag = loadShaderModule(m_context->getDevice(), resolveSpvPath("water.frag.spv"));
+	VkDevice device = m_context->getDevice();
+	ScopedShaderModule vert = loadScopedShaderModule(device, resolveSpvPath("water.vert.spv"));
+	ScopedShaderModule frag = loadScopedShaderModule(device, resolveSpvPath("water.frag.spv"));
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
@@ -112,18 +113,18 @@ void WaterPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexIn
 	blendAtt.colorWriteMask = 0xF;
 	blendAtt.blendEnable = VK_FALSE;
 
-	m_pipeline = GraphicsPipelineBuilder()
-					 .setLayout(layout)
-					 .setShaderStages(stages, 2)
-					 .setVertexInput(&vertexInput)
-					 .setRaster(raster)
-					 .setDepth(depth)
-					 .setColorBlendAttachments(&blendAtt, 1)
-					 .setRenderingFormats(&colorFmt, 1, depthFmt)
-					 .build(m_context->getDevice());
+	VkPipeline newPipe = GraphicsPipelineBuilder()
+							 .setLayout(layout)
+							 .setShaderStages(stages, 2)
+							 .setVertexInput(&vertexInput)
+							 .setRaster(raster)
+							 .setDepth(depth)
+							 .setColorBlendAttachments(&blendAtt, 1)
+							 .setRenderingFormats(&colorFmt, 1, depthFmt)
+							 .build(device);
 
-	destroyShaderModule(m_context->getDevice(), vert);
-	destroyShaderModule(m_context->getDevice(), frag);
+	destroyPipeline();
+	m_pipeline = newPipe;
 }
 
 void WaterPass::destroyPipeline()

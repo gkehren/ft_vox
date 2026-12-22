@@ -82,39 +82,48 @@ void ImGuiLayer::init(SDL_Window *window, VkContext &context, VkSwapchain &swapc
 	m_window = window;
 
 	IMGUI_CHECKVERSION();
-	ImGui::CreateContext();
-	ImGuiIO &io = ImGui::GetIO();
-	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-	// Docked windows must be moved by their title bar, not their body: the
-	// central viewport region stays a click-through game view (issue #183).
-	io.ConfigWindowsMoveFromTitleBarOnly = true;
-
-	// Initial UI scale from the display content scale; a persisted override
-	// in imgui.ini wins when present (issue #183). The display scale is
-	// divided by the framebuffer scale so platforms where the logical window
-	// size already differs from the pixel size (macOS, Wayland) do not
-	// double-scale — there the OS scaling is the framebuffer ratio itself.
-	m_framebufferScale = queryFramebufferScale(window);
-	m_uiScale = ui::snapScale(ui::clampScale(SDL_GetWindowDisplayScale(window) / m_framebufferScale));
-	registerScaleSettingsHandler();
+	try
 	{
-		std::error_code ec;
-		m_hadIniAtStartup = io.IniFilename && std::filesystem::exists(io.IniFilename, ec);
+		ImGui::CreateContext();
+		m_contextCreated = true;
+		ImGuiIO &io = ImGui::GetIO();
+		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+		// Docked windows must be moved by their title bar, not their body: the
+		// central viewport region stays a click-through game view (issue #183).
+		io.ConfigWindowsMoveFromTitleBarOnly = true;
+
+		// Initial UI scale from the display content scale; a persisted override
+		// in imgui.ini wins when present (issue #183). The display scale is
+		// divided by the framebuffer scale so platforms where the logical window
+		// size already differs from the pixel size (macOS, Wayland) do not
+		// double-scale — there the OS scaling is the framebuffer ratio itself.
+		m_framebufferScale = queryFramebufferScale(window);
+		m_uiScale = ui::snapScale(ui::clampScale(SDL_GetWindowDisplayScale(window) / m_framebufferScale));
+		registerScaleSettingsHandler();
+		{
+			std::error_code ec;
+			m_hadIniAtStartup = io.IniFilename && std::filesystem::exists(io.IniFilename, ec);
+		}
+		if (m_hadIniAtStartup)
+			ImGui::LoadIniSettingsFromDisk(io.IniFilename); // docking layout + persisted UI scale
+
+		ui::applyStyle(m_uiScale);
+		ui::rebuildFontAtlas(m_uiScale, m_framebufferScale);
+
+		if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_2, imguiVulkanLoader, &context))
+			throw std::runtime_error("ImGui_ImplVulkan_LoadFunctions failed");
+
+		if (!ImGui_ImplSDL3_InitForVulkan(window))
+			throw std::runtime_error("ImGui_ImplSDL3_InitForVulkan failed");
+		m_initialized = true;
+		initVulkanBackend(context, swapchain);
 	}
-	if (m_hadIniAtStartup)
-		ImGui::LoadIniSettingsFromDisk(io.IniFilename); // docking layout + persisted UI scale
-
-	ui::applyStyle(m_uiScale);
-	ui::rebuildFontAtlas(m_uiScale, m_framebufferScale);
-
-	if (!ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_2, imguiVulkanLoader, &context))
-		throw std::runtime_error("ImGui_ImplVulkan_LoadFunctions failed");
-
-	if (!ImGui_ImplSDL3_InitForVulkan(window))
-		throw std::runtime_error("ImGui_ImplSDL3_InitForVulkan failed");
-	m_initialized = true;
-	initVulkanBackend(context, swapchain);
+	catch (...)
+	{
+		shutdown();
+		throw;
+	}
 }
 
 void ImGuiLayer::registerScaleSettingsHandler()
@@ -210,7 +219,7 @@ bool ImGuiLayer::onSwapchainRecreate(VkSwapchain &swapchain)
 
 void ImGuiLayer::shutdown()
 {
-	if (!m_initialized && !m_vulkanInitialized)
+	if (!m_contextCreated && !m_initialized && !m_vulkanInitialized)
 		return;
 	if (m_device != VK_NULL_HANDLE)
 		vkDeviceWaitIdle(m_device);
@@ -218,12 +227,12 @@ void ImGuiLayer::shutdown()
 	if (m_vulkanInitialized)
 		ImGui_ImplVulkan_Shutdown();
 	if (m_initialized)
-	{
 		ImGui_ImplSDL3_Shutdown();
+	if (m_contextCreated)
 		ImGui::DestroyContext();
-	}
 	m_vulkanInitialized = false;
 	m_initialized = false;
+	m_contextCreated = false;
 	m_device = VK_NULL_HANDLE;
 	m_context = nullptr;
 	m_window = nullptr;

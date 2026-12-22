@@ -405,7 +405,10 @@ private:
 	/// the still-live old world) — this barrier clears the CPU-side derived
 	/// state that outlives the bridge handles.
 	void resetWorldProjection();
+	void cleanup();
 
+	bool m_sdlInitialized{false};
+	bool m_vulkanLibLoaded{false};
 	SDL_Window *window{nullptr};
 	int windowWidth{1920};
 	int windowHeight{1080};

@@ -472,29 +472,29 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	m_swapchainRequiresSrgbEncode =
 		colorspace::outputTransferRequiresShaderEncode(m_outputTransfer);
 
-	auto load = [&](const char *n) { return loadShaderModule(m_context->getDevice(), spvPath(n)); };
-	VkShaderModule fsVert = load("fullscreen.vert.spv");
-	VkShaderModule extractF = load("bloomExtract.frag.spv");
-	VkShaderModule blurF = load("bloomBlur.frag.spv");
-	VkShaderModule shafts = m_shaftLayout ? load("shafts.frag.spv") : VK_NULL_HANDLE;
-	VkShaderModule godF = load("godRays.frag.spv");
-	VkShaderModule ssaoF = load("ssao.frag.spv");
-	VkShaderModule ssaoUpF = load("ssaoUpsample.frag.spv");
+	auto load = [&](const char *n) { return loadScopedShaderModule(m_context->getDevice(), spvPath(n)); };
+	ScopedShaderModule fsVert = load("fullscreen.vert.spv");
+	ScopedShaderModule extractF = load("bloomExtract.frag.spv");
+	ScopedShaderModule blurF = load("bloomBlur.frag.spv");
+	ScopedShaderModule shafts = m_shaftLayout ? load("shafts.frag.spv") : ScopedShaderModule{};
+	ScopedShaderModule godF = load("godRays.frag.spv");
+	ScopedShaderModule ssaoF = load("ssao.frag.spv");
+	ScopedShaderModule ssaoUpF = load("ssaoUpsample.frag.spv");
 #ifdef FT_VOX_POST_FINITE_TEST_SPV
-	VkShaderModule compF = m_injectNonFinitePost >= 0
-		? loadShaderModule(m_context->getDevice(), FT_VOX_POST_FINITE_TEST_SPV)
+	ScopedShaderModule compF = m_injectNonFinitePost >= 0
+		? loadScopedShaderModule(m_context->getDevice(), FT_VOX_POST_FINITE_TEST_SPV)
 		: load("composite.frag.spv");
 #else
-	VkShaderModule compF = load("composite.frag.spv");
+	ScopedShaderModule compF = load("composite.frag.spv");
 #endif
-	VkShaderModule fxaaF = load("fxaa.frag.spv");
-	VkShaderModule upscaleF = load("upscale.frag.spv");
-	VkShaderModule downF = load("luminance_downsample.frag.spv");
+	ScopedShaderModule fxaaF = load("fxaa.frag.spv");
+	ScopedShaderModule upscaleF = load("upscale.frag.spv");
+	ScopedShaderModule downF = load("luminance_downsample.frag.spv");
 	// exposure_adapt.frag writes SSBOs from the fragment stage: without
 	// fragmentStoresAndAtomics the SPIR-V contract (NonWritable) would be
 	// violated, so the pipeline is not created at all and the engine stays
 	// on the manual exposure path (autoExposureActive gates recording).
-	VkShaderModule adaptF = VK_NULL_HANDLE;
+	ScopedShaderModule adaptF;
 	if (m_context->fragmentStoresAndAtomics())
 		adaptF = load("exposure_adapt.frag.spv");
 
@@ -559,14 +559,6 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 
 	const VkFormat ssaoFmt = VK_FORMAT_R8G8B8A8_UNORM; // half-res AO+normals
 	const VkFormat ssaoUpFmt = VK_FORMAT_R8_UNORM;	 // full-res final AO
-	// Shader modules are loaded before the creation block; every throw below
-	// (layout precondition or pipeline creation failure) must release them.
-	const std::array<VkShaderModule, 12> modules = {
-		{fsVert, extractF, blurF, godF, shafts, ssaoF, ssaoUpF, compF, fxaaF, upscaleF, downF, adaptF}};
-	auto destroyModules = [&]() {
-		for (VkShaderModule m : modules)
-			destroyShaderModule(m_context->getDevice(), m);
-	};
 
 	try
 	{
@@ -614,10 +606,9 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	}
 	catch (...)
 	{
-		destroyModules();
+		destroyPipelines();
 		throw;
 	}
-	destroyModules();
 
 	// Postcondition (issue #156): every enabled post pipeline was created.
 	// Layout non-nullness is already guaranteed by the precondition above,

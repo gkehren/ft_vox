@@ -33,6 +33,10 @@ class OverlayRenderer
 public:
 	OverlayRenderer() = default;
 	~OverlayRenderer();
+	OverlayRenderer(const OverlayRenderer &) = delete;
+	OverlayRenderer &operator=(const OverlayRenderer &) = delete;
+	OverlayRenderer(OverlayRenderer &&) = delete;
+	OverlayRenderer &operator=(OverlayRenderer &&) = delete;
 
 	void init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameSetLayout,
 			  VkFormat colorFormat, VkFormat depthFormat);

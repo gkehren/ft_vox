@@ -65,6 +65,21 @@ void ImmediateCommands::submitAndWait(const std::function<void(VkCommandBuffer)>
 	if (vkAllocateCommandBuffers(m_device, &allocInfo, &cmd) != VK_SUCCESS)
 		throw std::runtime_error("Failed to allocate immediate command buffer");
 
+	// Always release the temporary command buffer and fence on every exit
+	// (begin/callback/end/fence-create/submit/wait) so upload callers never
+	// destroy staging buffers while a leaked cmd still references them (#508).
+	struct CmdGuard
+	{
+		VkDevice device;
+		VkCommandPool pool;
+		VkCommandBuffer cmd;
+		~CmdGuard()
+		{
+			if (cmd != VK_NULL_HANDLE)
+				vkFreeCommandBuffers(device, pool, 1, &cmd);
+		}
+	} cmdGuard{m_device, m_pool, cmd};
+
 	VkCommandBufferBeginInfo beginInfo{};
 	beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -82,22 +97,28 @@ void ImmediateCommands::submitAndWait(const std::function<void(VkCommandBuffer)>
 	if (vkCreateFence(m_device, &fenceInfo, nullptr, &fence) != VK_SUCCESS)
 		throw std::runtime_error("Failed to create immediate fence");
 
+	struct FenceGuard
+	{
+		VkDevice device;
+		VkFence fence;
+		~FenceGuard()
+		{
+			if (fence != VK_NULL_HANDLE)
+				vkDestroyFence(device, fence, nullptr);
+		}
+	} fenceGuard{m_device, fence};
+
 	VkSubmitInfo submitInfo{};
 	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submitInfo.commandBufferCount = 1;
 	submitInfo.pCommandBuffers = &cmd;
 
 	if (vkQueueSubmit(m_queue, 1, &submitInfo, fence) != VK_SUCCESS)
-	{
-		vkDestroyFence(m_device, fence, nullptr);
 		throw std::runtime_error("Immediate queue submit failed");
-	}
 
 	// Checked (review §4.7): a device-lost wait must not be treated as a
 	// completed upload.
 	const VkResult waitResult = vkWaitForFences(m_device, 1, &fence, VK_TRUE, UINT64_MAX);
-	vkDestroyFence(m_device, fence, nullptr);
-	vkFreeCommandBuffers(m_device, m_pool, 1, &cmd);
 	if (waitResult != VK_SUCCESS)
 		throw std::runtime_error("Immediate submit fence wait failed (device lost?)");
 }

@@ -137,9 +137,10 @@ void ShadowPass::destroyResources()
 void ShadowPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo &vertexInput)
 {
 	m_layout = layout;
-	VkShaderModule vert = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow.vert.spv"));
-	VkShaderModule solidVert = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow_solid.vert.spv"));
-	VkShaderModule frag = loadShaderModule(m_context->getDevice(), resolveSpvPath("shadow.frag.spv"));
+	VkDevice device = m_context->getDevice();
+	ScopedShaderModule vert = loadScopedShaderModule(device, resolveSpvPath("shadow.vert.spv"));
+	ScopedShaderModule solidVert = loadScopedShaderModule(device, resolveSpvPath("shadow_solid.vert.spv"));
+	ScopedShaderModule frag = loadScopedShaderModule(device, resolveSpvPath("shadow.frag.spv"));
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
@@ -160,31 +161,40 @@ void ShadowPass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 	depth.depthWriteEnable = VK_TRUE;
 	depth.depthCompareOp = VK_COMPARE_OP_LESS;
 
-	m_pipeline = GraphicsPipelineBuilder()
-					 .setLayout(layout)
-					 .setShaderStages(stages, 2)
-					 .setVertexInput(&vertexInput)
-					 .setRaster(raster)
-					 .setDepth(depth)
-					 .setNoColorAttachments()
-					 .setRenderingFormats(nullptr, 0, m_depthFormat)
-					 .build(m_context->getDevice());
+	VkPipeline newPipe = GraphicsPipelineBuilder()
+							 .setLayout(layout)
+							 .setShaderStages(stages, 2)
+							 .setVertexInput(&vertexInput)
+							 .setRaster(raster)
+							 .setDepth(depth)
+							 .setNoColorAttachments()
+							 .setRenderingFormats(nullptr, 0, m_depthFormat)
+							 .build(device);
 
 	VkPipelineVertexInputStateCreateInfo solidInput = vertexInput;
 	solidInput.vertexAttributeDescriptionCount = 1; // position only
-	m_solidPipeline = GraphicsPipelineBuilder()
-						  .setLayout(layout)
-						  .setShaderStages(&solidStage, 1)
-						  .setVertexInput(&solidInput)
-						  .setRaster(raster)
-						  .setDepth(depth)
-						  .setNoColorAttachments()
-						  .setRenderingFormats(nullptr, 0, m_depthFormat)
-						  .build(m_context->getDevice());
+	VkPipeline newSolid = VK_NULL_HANDLE;
+	try
+	{
+		newSolid = GraphicsPipelineBuilder()
+					   .setLayout(layout)
+					   .setShaderStages(&solidStage, 1)
+					   .setVertexInput(&solidInput)
+					   .setRaster(raster)
+					   .setDepth(depth)
+					   .setNoColorAttachments()
+					   .setRenderingFormats(nullptr, 0, m_depthFormat)
+					   .build(device);
+	}
+	catch (...)
+	{
+		vkDestroyPipeline(device, newPipe, nullptr);
+		throw;
+	}
 
-	destroyShaderModule(m_context->getDevice(), vert);
-	destroyShaderModule(m_context->getDevice(), solidVert);
-	destroyShaderModule(m_context->getDevice(), frag);
+	destroyPipeline();
+	m_pipeline = newPipe;
+	m_solidPipeline = newSolid;
 }
 
 void ShadowPass::destroyPipeline()
