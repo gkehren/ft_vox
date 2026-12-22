@@ -58,13 +58,13 @@ High-level engine ownership remains documented in
 5. Fill voxel columns, carve caves, and assign deterministic aquifer fluids.
 6. Place depth- and biome-aware ore veins.
 7. Decorate caves with dripstone, wet moss, and volcanic magma.
-8. Place surface and aquatic features from the cross-chunk candidate halo
-   (Matérn Type II competition for 21 tree/vertical families, then six
-   `LocalGroundPass` decorations under `VoxelReplacePolicy`).
-9. Generate the deterministic neighbor shell used by greedy meshing.
-10. Apply accepted regional landmark volumes (arches, basalt ridges, granite
-    tors) additively into air above the final surface. This pass writes no
-    water, cave air or ore, and updates `ChunkData::heightMap` only.
+8. Generate the deterministic neighbor shell (borders) used by greedy meshing.
+9. Run `generateVegetation`: apply accepted regional landmark volumes (arches,
+   basalt ridges, granite tors) additively into air above the final surface
+   (updating `ChunkData::heightMap` only), then place surface and aquatic
+   features from the cross-chunk candidate halo (Matérn Type II competition for
+   21 tree/vertical families, then six `LocalGroundPass` decorations under
+   `VoxelReplacePolicy`).
 
 ## FastNoise2 graphs
 
@@ -378,7 +378,7 @@ biome consistency.
 | Province stencil per worker | 264 B |
 | Geology stencil per worker | 516 B |
 | **Total worker caches** (`TerrainGenerator::workerCacheBytes()`) | **78,604 B** |
-| Generation scratch TLS (`sizeof(GenBuffers)`, includes regional landmark scratch) | 1,157,624 B |
+| Generation scratch TLS (`generationScratchBytes()` = `sizeof(GenBuffers)`; region/landmark sampling uses separate `s_biomeRegionScratch`) | 1,157,624 B |
 | Reusable `ChunkGenerationTarget` buffers | 87,040 B |
 | `BiomeRegionScratch` tiled retention cap | 696,960 B |
 | `BiomeRegionScratch` dedicated UI dense cap | 10,650,240 B |
@@ -451,9 +451,13 @@ Biome sampling is unified across the engine via a canonical erosion-aware pipeli
   Rectangles are never recentered, preserving canonical column rounding exactly.
   Returns `false` (with the output cleared) when the grid is invalid or the optional
   cancellation callback fires; partial results are never produced:
-  - Small dense domains (â‰¤ 516Ã—516 haloed block bounding box): sampled in a single
+  - Sparse diamond / haloed queries: for `Halo = 2`, point/sparse region
+    queries evaluate the 13-cell Manhattan diamond (and sparse tiling when
+    beneficial), matching the dense canonical erosion result without sampling
+    unused corners.
+  - Small dense domains (≤ 516×516 haloed block bounding box): sampled in a single
     vectorized pass at `step = 1.0f` with halo = 2. Peak scratch is bounded at roughly
-    10 MiB: 266K points Ã— 10 float fields Ã— 4 bytes (not per buffer).
+    10 MiB: 266K points × 10 float fields × 4 bytes (not per buffer).
   - Larger domains / zoom-outs: memory-bounded tiled processing. The tile dimension is
     derived from `grid.step` (`floor((132 - 2*halo - 1) / step) + 1`, capped at 32) so
     every tile's haloed dense domain stays within the per-tile cap (~132Â² points â‰ˆ
