@@ -19,6 +19,7 @@
 
 namespace hosting
 {
+class ChildProcess;
 inline constexpr int kMaxPlayerSlots = static_cast<int>(monitoring::kMaxPlayers);
 inline constexpr int kMaxInterestRadius = 8;
 inline constexpr size_t kMaxLogLines = 48;
@@ -95,9 +96,12 @@ private:
 	void run(std::stop_token lifetime, const Options &options, const std::filesystem::path &executable,
 		const std::filesystem::path &savesRoot, const std::optional<OwnerProfile> &owner);
 	void publish(const Snapshot &next);
+	void retainDetached(std::unique_ptr<ChildProcess> child);
+	void reapDetachedLocked() const;
 
 	const std::chrono::milliseconds m_notice;
 	mutable std::mutex m_mutex;
+	mutable std::vector<std::unique_ptr<ChildProcess>> m_detachedChildren;
 	Snapshot m_snapshot;
 	std::atomic<uint64_t> m_revision{};
 	std::atomic<Command> m_command{Command::None};
