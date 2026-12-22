@@ -355,8 +355,8 @@ ft_vox_visual_tests [--update-references] [--smoke] [--strict]
 ```
 
 - `--strict` forces strict tolerances even when `FT_VOX_VISUAL_SMOKE=1`.
-- A `--scene` filter matching no scene is an error (exit 1), never a
-  vacuous pass.
+- A `--scene` filter matching no scene reports an error and exits 1 (validated
+  after filtering/run aggregation), never a vacuous pass.
 - Artifacts dir defaults to `build/visual-qa` (relative to the working
   directory).
 
@@ -374,7 +374,7 @@ Exit codes:
 |------|---------|
 | 0 | Pass |
 | 1 | Failure (metrics, invariant, self-determinism, or missing reference) |
-| 77 | Environment skip — no Vulkan device / no surface; ctest reports SKIP (`SKIP_RETURN_CODE 77`) |
+| 77 | Environment skip — no Vulkan device / surface, SDL/loader/window init failure, or swapchain extent/format contract mismatch (`VisualHarness.cpp`); ctest reports SKIP (`SKIP_RETURN_CODE 77`) |
 
 ## 10. Adding a scene
 

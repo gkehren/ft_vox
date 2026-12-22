@@ -28,8 +28,10 @@ volume inside liquid cells, not just a sample at the eyes. Movement blends
 towards swimming speed 2.5, gravity 4 and vertical drag 4/s. Lava is a separate
 non-solid medium with half the swimming speed. A new jump press while less than
 90% immersed in water can initiate a surface jump; liquid vertical drag is
-suppressed for 250 ms to allow clearing a bank. Glass, leaves, ice, sand, gravel
-and all other current non-fluid blocks remain solid cubes. Render transparency
+suppressed for 250 ms to allow clearing a bank. `blockCell()` (`src/Physics/BlockPhysics.hpp`)
+marks fluids (`WATER`, `LAVA`) and low/aquatic vegetation (`SHORT_GRASS`, `FERN`,
+`WILDFLOWER`, `DRY_SHRUB`, `LILY_PAD`, `KELP`, `SEAGRASS`) as non-solid; glass,
+leaves, ice, sand, gravel, and remaining solid blocks stay solid cubes. Render transparency
 does not determine collision. Underwater rendering remains an eye-level effect
 in the composite pass, driven by reconstructed scene depth and the local water
 surface — still not a physics or volumetric system.
