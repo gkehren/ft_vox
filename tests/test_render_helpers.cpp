@@ -1349,6 +1349,16 @@ int main()
 		pp.ssaoDebugView = 1;
 		if (bloomActive(pp))
 			ok = fail("raw AO diagnostics should skip bloom");
+		// Issue #488: skipped Pass 1 must select default black at binding 7 and
+		// participate in PostCompositeSources equality/cache invalidation.
+		const auto indirectSkipped = postCompositeSources(true, true, true, false);
+		if (!indirectSkipped.indirectUseDefault)
+			ok = fail("skipped Pass 1 must set indirectUseDefault");
+		if (indirectSkipped == allOn)
+			ok = fail("indirectUseDefault must participate in descriptor cache key");
+		const auto allOff4 = postCompositeSources(false, false, false, false);
+		if (!allOff4.indirectUseDefault)
+			ok = fail("postCompositeSources with indirectDrawn=false must bind default black");
 		pp.ssaoEnabled = false;
 		if (!bloomActive(pp))
 			ok = fail("inactive AO diagnostics must not suppress bloom");
