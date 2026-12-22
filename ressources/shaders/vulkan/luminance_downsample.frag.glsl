@@ -26,29 +26,60 @@ layout(push_constant) uniform PC
     vec4 params;   // x = sourceIsLog: 1.0 when the source is already log2 luminance
 } pc;
 
-const float kMinMeteredLogLum = -8.0; // autoexposure::kMinMeteredLogLum
-const float kMaxMeteredLogLum = 8.0;  // autoexposure::kMaxMeteredLogLum
-const float kMinLuminanceEps = 1e-4;  // autoexposure::kMinLuminanceEps
+const float kMinMeteredLogLum = -8.0;       // autoexposure::kMinMeteredLogLum
+const float kMaxMeteredLogLum = 8.0;        // autoexposure::kMaxMeteredLogLum
+const float kMinLuminanceEps = 1e-4;        // autoexposure::kMinLuminanceEps
+const float kInvalidLogLumSentinel = -1000.0; // survives 1-channel R32F targets
 
-float sampleLogLuminance(vec2 uv)
+bool sampleLogLuminance(vec2 uv, out float outLogLum)
 {
-    vec3 c = texture(srcTexture, uv).rgb;
+    vec4 tex = texture(srcTexture, uv);
     if (pc.params.x > 0.5)
-        return c.r; // source is already clipped log2 luminance
-    float lum = dot(c, kRec709Luma);
-    return clamp(log2(max(lum, kMinLuminanceEps)), kMinMeteredLogLum, kMaxMeteredLogLum);
+    {
+        // Stage >= 1: m_lum[*] targets are R32F (single channel), so invalid
+        // blocks carry an out-of-range sentinel in .r rather than .g.
+        if (isnan(tex.r) || isinf(tex.r) || tex.r < (kMinMeteredLogLum - 1.0))
+        {
+            outLogLum = 0.0;
+            return false;
+        }
+        outLogLum = clamp(tex.r, kMinMeteredLogLum, kMaxMeteredLogLum);
+        return true;
+    }
+    if (any(isnan(tex.rgb)) || any(isinf(tex.rgb)))
+    {
+        outLogLum = 0.0;
+        return false;
+    }
+    float lum = dot(tex.rgb, kRec709Luma);
+    if (isnan(lum) || isinf(lum))
+    {
+        outLogLum = 0.0;
+        return false;
+    }
+    outLogLum = clamp(log2(max(lum, kMinLuminanceEps)), kMinMeteredLogLum, kMaxMeteredLogLum);
+    return true;
 }
 
 void main()
 {
     float sum = 0.0;
+    float validCount = 0.0;
     for (int j = 0; j < 4; ++j)
     {
         for (int i = 0; i < 4; ++i)
         {
             vec2 offset = (vec2(float(i), float(j)) + 0.5) * 0.25 - 0.5;
-            sum += sampleLogLuminance(vUV + offset * pc.stepUV.xy);
+            float tap = 0.0;
+            if (sampleLogLuminance(vUV + offset * pc.stepUV.xy, tap))
+            {
+                sum += tap;
+                validCount += 1.0;
+            }
         }
     }
-    outColor = vec4(sum * 0.0625, 0.0, 0.0, 0.0);
+    if (validCount > 0.0)
+        outColor = vec4(sum / validCount, 0.0, 0.0, 0.0);
+    else
+        outColor = vec4(kInvalidLogLumSentinel, 0.0, 0.0, 0.0); // mark invalid block in R32F .r channel
 }

@@ -123,9 +123,11 @@ private:
 	void destroyExposureBuffers();
 	void writeExposureDescriptors();
 	/// HDR → 64² → 16² → 4² log-luminance reduction + adaptation into the
-	/// shared history buffer (auto mode only; updates the seed tracking).
+	/// shared history buffer. When `probeOnly` is true, persistent history and
+	/// CPU seed tracking are untouched and only snapshot/debug outputs update.
 	void recordExposure(VkCommandBuffer cmd, uint32_t frameIndex,
-						const PostProcessSettings &settings, float frameDt);
+						const PostProcessSettings &settings, float frameDt,
+						bool probeOnly = false);
 	bool autoExposureActive(const PostProcessSettings &settings) const;
 	/// Fullscreen quad draw used by every post pass (dynamic rendering).
 	/// set1 optionally binds a second descriptor set (composite: the frame
@@ -239,5 +241,5 @@ private:
 	colorspace::OutputTransfer m_outputTransfer{colorspace::OutputTransfer::HardwareSrgb};
 	bool m_swapchainRequiresSrgbEncode{false};
 	PostCompositeSources m_lastCompositeSrc[kFramesInFlight] = {
-		{true, true, true}, {true, true, true}}; // force first write per frame
+		{true, true, true, true}, {true, true, true, true}}; // force first write per frame
 };

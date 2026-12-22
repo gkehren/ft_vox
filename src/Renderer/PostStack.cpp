@@ -244,7 +244,7 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	// Every frame-in-flight owns its composite set, so descriptor writes occur
 	// only after that frame's fence has been waited.
 	for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-		writeCompositeDescriptors(postCompositeSources(false, false, false),
+		writeCompositeDescriptors(postCompositeSources(false, false, false, false),
 								  frame);
 }
 
@@ -726,7 +726,7 @@ void PostStack::createDefaultImages(ImmediateCommands &imm)
 								  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 	});
 	for (PostCompositeSources &sources : m_lastCompositeSrc)
-		sources = {true, true, true}; // force rewrite per frame
+		sources = {true, true, true, true}; // force rewrite per frame
 }
 
 void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
@@ -739,6 +739,7 @@ void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
 	VkImageView godView = src.godRaysUseDefault ? m_defaultBlack.view : m_godRays.view;
 	VkImageView ssaoView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssaoUp.view; // final AO
 	VkImageView ssaoRawView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssao.view; // raw AO+normals
+	VkImageView indirectView = src.indirectUseDefault ? m_defaultBlack.view : m_indirectDiffuse.view;
 	VkDescriptorImageInfo imgs[7] = {
 		{m_linearSampler, m_hdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, bloomView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -746,7 +747,7 @@ void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
 		{m_linearSampler, ssaoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, ssaoRawView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {m_nearestSampler, m_indirectDiffuse.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {m_nearestSampler, indirectView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 	};
 	std::array<VkWriteDescriptorSet, 7> ws{};
 	for (size_t i = 0; i < ws.size(); ++i)
@@ -909,7 +910,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 
 	// Composite — bind 1×1 defaults for skipped effects (no clear of half-res targets)
 	const PostCompositeSources compositeSources =
-		postCompositeSources(settings, godRaysProduced);
+		postCompositeSources(settings, godRaysProduced, indirectDrawn);
 	if (frameIndex < kFramesInFlight &&
 		compositeSources != m_lastCompositeSrc[frameIndex])
 		writeCompositeDescriptors(compositeSources, frameIndex);
@@ -1153,20 +1154,25 @@ void PostStack::fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout la
 }
 
 void PostStack::recordExposure(VkCommandBuffer cmd, uint32_t frameIndex,
-							   const PostProcessSettings &settings, float frameDt)
+							   const PostProcessSettings &settings, float frameDt,
+							   bool probeOnly)
 {
 	if (frameIndex >= kFramesInFlight)
 		return;
 
 	const bool useAuto = autoExposureActive(settings);
-	const bool seed = m_forceSeed || (useAuto && !m_lastAutoEnabled);
-	m_forceSeed = false;
-	m_lastAutoEnabled = useAuto;
+	bool seed = false;
+	if (!probeOnly)
+	{
+		seed = m_forceSeed || (useAuto && !m_lastAutoEnabled);
+		m_forceSeed = false;
+		m_lastAutoEnabled = useAuto;
+	}
 	if (!useAuto)
 		return;
 
 	// Long stalls (window drag, debugger break) must not slew the adaptation.
-	const float dt = std::clamp(frameDt, 0.0f, 0.1f);
+	const float dt = probeOnly ? 0.0f : std::clamp(frameDt, 0.0f, 0.1f);
 
 	// HDR -> 64x64 -> 16x16 -> 4x4 log-luminance reduction. m_setExtract
 	// already binds the HDR scene target; m_lum views feed the next stages.
@@ -1219,7 +1225,7 @@ void PostStack::recordExposure(VkCommandBuffer cmd, uint32_t frameIndex,
 	apc.p0 = glm::vec4(dt, settings.autoExposureSpeedUp, settings.autoExposureSpeedDown, seed ? 1.f : 0.f);
 	apc.p1 = glm::vec4(settings.exposure, settings.autoExposureMiddleGrey,
 					   settings.exposureCompensation, settings.autoExposureMinEv);
-	apc.p2 = glm::vec4(settings.autoExposureMaxEv, 0.f, 0.f, 0.f);
+	apc.p2 = glm::vec4(settings.autoExposureMaxEv, probeOnly ? 1.f : 0.f, 0.f, 0.f);
 	fsDraw(cmd, m_adaptPipe, m_exposureLayout, m_exposureSets[frameIndex], m_lum1.view, {1, 1},
 		   &apc, sizeof(apc));
 	vkbar::cmdTransitionColor(cmd, m_lum1.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1265,7 +1271,7 @@ void PostStack::refreshExposureReadout(uint32_t frameIndex)
 void PostStack::recordExposureProbe(VkCommandBuffer cmd, uint32_t frameIndex,
 									const PostProcessSettings &settings)
 {
-	// dt = 0: the adaptation history is a strict no-op, only the metered /
-	// target / clamp outputs of this synthetic frame are produced.
-	recordExposure(cmd, frameIndex, settings, 0.0f);
+	// Strict no-op for persistent history and CPU seed tracking (issue #488):
+	// only metered/target/clamp snapshot outputs are refreshed.
+	recordExposure(cmd, frameIndex, settings, 0.0f, /*probeOnly=*/true);
 }

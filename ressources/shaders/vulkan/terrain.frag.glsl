@@ -145,7 +145,8 @@ void main()
         if (shadowDebugMode == 2)
         {
             float bandW = 0.0;
-            if (cascade < 2)
+            const int maxCascade = max(int(frame.cascadeSplits.w + 0.5) - 1, 0);
+            if (cascade < maxCascade)
             {
                 float splitEnd = cascade == 0 ? s0 : s1;
                 float splitStart = cascade == 0 ? 0.1 : s0;
