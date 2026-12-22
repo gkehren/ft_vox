@@ -629,8 +629,9 @@ The simulation steps the item population once at 60 Hz and offers each
 eligible drop in ascending PlayerId order. Inventory capacity can leave a
 remainder for the next eligible player on the same tick. The server alone
 resolves pickup, slot changes and drops. Each client receives its own 36 slots and hotbar
-selection through `ClientTransport::inventory()`. Remote inventories start
-empty for each session. A slot command's reliable result arrives after the
+selection through `ClientTransport::inventory()`. Each client's local
+inventory **cache** starts empty on session start and is repopulated from the
+server's authoritative (or restored persistent) inventory state. A slot command's reliable result arrives after the
 client has received the corresponding inventory revision or a newer one.
 
 Passive mobs share one 60 Hz simulation and one population cap. The
@@ -654,8 +655,10 @@ selection buffers, and the client holds two fixed-size samples per
 family. Fresh updates replace unsent ones. The wire format and delivery
 rules are described in the [protocol ADR](adr/authoritative-wire-protocol.md#nearby-entities).
 
-A future CPU-only load benchmark can measure per-client snapshot rate and
-age, server tick latency and client progress at 16, 32 and 64 clients.
+A snapshot-capture scaling micro-benchmark for 16, 32, and 64 peers lives in
+`tests/test_server_host.cpp` (using `ServerHost`'s per-tick chunk-bucketed
+snapshot cache, issue #507); a full end-to-end 16/32/64-client network load
+benchmark remains future work.
 
 Malformed requests, old or skipped IDs, and wrong scopes are discarded
 before consuming an action slot. Reliable receipt ACKs are independent of
