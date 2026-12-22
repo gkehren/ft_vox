@@ -1855,6 +1855,9 @@ add_test(NAME ResourceRootResolution COMMAND test_resource_root)
 add_test(NAME BuildHardening
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_build_hardening.py)
 
+add_test(NAME ThirdPartyNotices
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_third_party_notices.py)
+
 add_test(NAME InstallSmoke
     COMMAND ${CMAKE_COMMAND}
         -DBUILD_DIR=${CMAKE_BINARY_DIR}
