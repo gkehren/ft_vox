@@ -1,5 +1,6 @@
 #include <Network/ClientTransport.hpp>
 #include <Network/ServerTransport.hpp>
+#include <Network/UdpLink.hpp>
 
 #include <Chunk/TerrainGenerator.hpp>
 
@@ -585,6 +586,59 @@ void testStaleBaseline()
 		"stale baseline on new coordinate did not trigger resync");
 }
 
+void testTransactionalRateAndHeartbeat()
+{
+	udp::Socket senderSock(loopback), sink(loopback);
+	const auto target = sink.address();
+	const auto now = Clock::time_point{} + 10s;
+	const wire::SessionScope scope{1, 1};
+	const wire::Packet heartbeat{scope, 1, wire::Heartbeat{}};
+
+	// 1. Transactional rate rollback: when global bucket denies send, peer
+	//    family and traffic buckets must remain completely intact.
+	udp::Rate peer;
+	udp::Traffic exhaustedGlobal, freshGlobal;
+	for (int i = 0; i < 256; ++i)
+		require(exhaustedGlobal.take(now, 0, true), "global frame bucket drain");
+	udp::Sender blocked{senderSock, target, wire::Endpoint::Server, peer, exhaustedGlobal, nullptr};
+	require(!blocked.send(now, heartbeat), "send must fail when global bucket is exhausted");
+
+	udp::Sender open{senderSock, target, wire::Endpoint::Server, peer, freshGlobal, nullptr};
+	// Heartbeat burst is 2; both must succeed if the denied send rolled back.
+	require(open.send(now, heartbeat), "first heartbeat after rollback failed");
+	require(open.send(now, {scope, 2, wire::Heartbeat{}}), "second heartbeat after rollback failed");
+	require(!open.send(now, {scope, 3, wire::Heartbeat{}}), "third heartbeat should hit peer burst=2");
+
+	// 2. ACK-only flush advances nextHeartbeat so flush() at deadline does not
+	//    immediately emit a redundant Heartbeat.
+	udp::Link ackLink(scope, now);
+	const wire::Packet incomingRel{scope, 1, wire::Disconnect{wire::DisconnectReason::Leaving}};
+	require(ackLink.incoming.admit(incomingRel) == wire::ReceiveStatus::Accepted, "admit reliable packet");
+	ackLink.ack = true;
+	ackLink.nextHeartbeat = now;
+	udp::Rate ackPeer;
+	udp::Traffic ackGlobal;
+	udp::Sender ackSender{senderSock, target, wire::Endpoint::Server, ackPeer, ackGlobal, nullptr};
+	require(!ackLink.flush(ackSender, now), "ACK-only flush should not report reliable send");
+	require(!ackLink.ack, "ACK should have been flushed");
+	require(ackLink.freshSent == 0, "ACK-only flush must not emit immediate heartbeat");
+	require(ackLink.nextHeartbeat == now + udp::kHeartbeatInterval,
+		"ACK-only flush must advance nextHeartbeat by kHeartbeatInterval");
+
+	// 3. Failed reliable send and failed heartbeat back off by kReliableRetry.
+	udp::Link retryLink(scope, now);
+	retryLink.queue(wire::Endpoint::Server, wire::Resync{wire::ResyncReason::Baseline}, now);
+	retryLink.nextHeartbeat = now;
+	udp::Rate retryPeer;
+	udp::Sender failSender{senderSock, target, wire::Endpoint::Server, retryPeer, exhaustedGlobal, nullptr};
+	require(!retryLink.flush(failSender, now), "flush must fail when global bucket is exhausted");
+	require(retryLink.pending && !retryLink.pending->sent, "failed reliable send must stay unsent");
+	require(retryLink.pending->retry == now + udp::kReliableRetry,
+		"failed reliable send must back off by kReliableRetry");
+	require(retryLink.nextHeartbeat == now + udp::kReliableRetry,
+		"failed heartbeat send must back off by kReliableRetry");
+}
+
 } // namespace
 
 int main()
@@ -599,6 +653,7 @@ int main()
 		testThreadedShutdown();
 		testOwnerNulloptSynthesizesActionResult();
 		testStaleBaseline();
+		testTransactionalRateAndHeartbeat();
 	}
 	catch (const std::exception &error)
 	{
