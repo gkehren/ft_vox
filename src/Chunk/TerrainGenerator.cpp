@@ -4054,15 +4054,29 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   const auto support = [&](int x, int z) { return haloCtx.support(x, z); };
   const auto unit = [](uint32_t h) { return static_cast<float>(h & 65535u) / 65536.f; };
 
-  // Helper to evaluate a single column's true physical SupportCell relative to anchorY.
-  auto evalSupportCell = [&](int px, int pz, int anchorY) -> worldgen::SupportCell {
-    worldgen::SupportCell cell{};
+  // Anchor-independent support/material/geology descriptor cached once per
+  // extended column so validation, 5x5 mangrove grids, placement, and ground
+  // prop rooting never repeat sampleGeology()/getVoxelTypeAt() (issue #503).
+  struct SupportColumnDesc
+  {
+    uint8_t computed{0};
+    int16_t sy{-1};
+    uint16_t flags{0};
+    TextureType mat{AIR};
+  };
+  std::array<SupportColumnDesc, EXT_SIZE * EXT_SIZE> supportDescs{};
+  auto evalSupportDesc = [&](int px, int pz) -> const SupportColumnDesc & {
     const int j = extIndex(px, pz);
+    SupportColumnDesc &desc = supportDescs[static_cast<size_t>(j)];
+    if (desc.computed)
+      return desc;
+    desc.computed = 1;
     if (b.river[j] > 0.f)
-      cell.flags |= worldgen::SupportCell::kTouchesRiver;
+      desc.flags |= worldgen::SupportCell::kTouchesRiver;
     const int sy = support(px, pz);
+    desc.sy = static_cast<int16_t>(sy);
     if (sy < 0)
-      return cell; // explicit missing support (cavity / void)
+      return desc; // explicit missing support (cavity / void)
     const int wl = surfaceWaterLevel(j);
     const int wx = chunkX + px;
     const int wz = chunkZ + pz;
@@ -4071,31 +4085,41 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
                                     b.temperature[j], std::clamp(b.humidity[j], -1.0f, 1.0f),
                                     sl, 0.f, surfaceMaterial(j, wx, wz, m_seed),
                                     wl, sampleGeology(wx, wz));
-    cell.deltaY = static_cast<int16_t>(sy - anchorY);
-    cell.flags |= worldgen::SupportCell::kValid;
+    desc.mat = mat;
+    desc.flags |= worldgen::SupportCell::kValid;
     if (sy < wl)
     {
-      cell.flags |= worldgen::SupportCell::kSubmerged;
+      desc.flags |= worldgen::SupportCell::kSubmerged;
       if (worldgen::isShallowWaterBedCompatible(mat))
-        cell.flags |= worldgen::SupportCell::kShallowBed;
+        desc.flags |= worldgen::SupportCell::kShallowBed;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::SubmergedBed))
-        cell.flags |= worldgen::SupportCell::kSubmergedBed;
+        desc.flags |= worldgen::SupportCell::kSubmergedBed;
     }
     else
     {
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::DrySoil))
-        cell.flags |= worldgen::SupportCell::kDrySoil;
+        desc.flags |= worldgen::SupportCell::kDrySoil;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::OasisSand))
-        cell.flags |= worldgen::SupportCell::kOasisSand;
+        desc.flags |= worldgen::SupportCell::kOasisSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::ShallowWater))
-        cell.flags |= worldgen::SupportCell::kShallowBed;
+        desc.flags |= worldgen::SupportCell::kShallowBed;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::AridSand))
-        cell.flags |= worldgen::SupportCell::kAridSand;
+        desc.flags |= worldgen::SupportCell::kAridSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::GlacialIce))
-        cell.flags |= worldgen::SupportCell::kGlacialIce;
+        desc.flags |= worldgen::SupportCell::kGlacialIce;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::RockyGround))
-        cell.flags |= worldgen::SupportCell::kRockyGround;
+        desc.flags |= worldgen::SupportCell::kRockyGround;
     }
+    return desc;
+  };
+
+  // Helper to evaluate a single column's true physical SupportCell relative to anchorY.
+  auto evalSupportCell = [&](int px, int pz, int anchorY) -> worldgen::SupportCell {
+    const SupportColumnDesc &desc = evalSupportDesc(px, pz);
+    worldgen::SupportCell cell{};
+    cell.flags = desc.flags;
+    if (desc.sy >= 0)
+      cell.deltaY = static_cast<int16_t>(desc.sy - anchorY);
     return cell;
   };
 
@@ -4183,7 +4207,6 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto owner = b.extBiomes[i];
       const auto surface = b.extSurfaceBiomes[i];
       const auto &config = getBiomeConfig(surface);
-      const auto stand = sampleForestStand(worldX, worldZ);
 
       const auto eco = worldgen::ecotone(owner, b.humidity[i], b.erosion[i], b.ridge[i]);
       const auto &neighborConfig = getBiomeConfig(eco.neighbor);
@@ -4217,6 +4240,9 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       }
       if (baseDensity <= 0.0001f)
         continue;
+
+      // Defer the 5-noise forest-stand query until after zero-density rejection (issue #503).
+      const auto stand = sampleForestStand(worldX, worldZ);
 
       const float grove = worldgen::blend(-0.5f, 0.5f, b.forestDensityResults[i]);
       const float humidity = std::clamp((b.humidity[i] + 1.f) * 0.5f, 0.f, 1.f);
@@ -4420,13 +4446,9 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       const auto &bushSpec = worldgen::featureSpec(worldgen::FeatureFamily::Bush);
       const auto rooted = [&](int px, int pz, worldgen::SupportPolicy pol) {
         const int j = extIndex(px, pz);
-        if (support(px, pz) != y || y <= surfaceWaterLevel(j) || y + 1 >= CHUNK_HEIGHT) return false;
-        const auto soil = getVoxelTypeAt(chunkX + px, y, chunkZ + pz, y, b.extBiomes[j], b.temperature[j],
-            std::clamp(b.humidity[j], -1.0f, 1.0f),
-            columnSlopeAt(b.extHeights.data(), EXT_SIZE, j), 0.f,
-            surfaceMaterial(j, chunkX + px, chunkZ + pz, m_seed), surfaceWaterLevel(j),
-            sampleGeology(chunkX + px, chunkZ + pz));
-        return worldgen::isMaterialCompatibleWithPolicy(soil, pol);
+        const SupportColumnDesc &desc = evalSupportDesc(px, pz);
+        if (desc.sy != y || y <= surfaceWaterLevel(j) || y + 1 >= CHUNK_HEIGHT) return false;
+        return worldgen::isMaterialCompatibleWithPolicy(desc.mat, pol);
       };
       const float logMult = 0.65f + 1.15f * stand.oldGrowthFactor * (1.f - 0.6f * stand.clearingFactor);
       if (slope <= logSpec.maxSlope && unit(hash ^ 0x343fu) < plants.fallenLogDensity * logMult)
