@@ -17,8 +17,9 @@ sudo apt install vulkan-validationlayers
 
 On the investigated Windows machine, RivaTuner Statistics Server (RTSS)
 7.3.5.28314 hooks Vulkan dispatch and adds STORAGE/TRANSFER_SRC usage to the
-swapchain creation request. The engine requests only COLOR_ATTACHMENT |
-TRANSFER_DST (decimal 18), with `VK_FORMAT_B8G8R8A8_SRGB`. That SRGB format does
+swapchain creation request. The engine requests `COLOR_ATTACHMENT`, adding
+`TRANSFER_DST` only when supported by the surface (decimal 18 when both are
+supported), with `VK_FORMAT_B8G8R8A8_SRGB`. That SRGB format does
 not support storage images on the tested GPU, so validation reports:
 
 - `VUID-VkSwapchainCreateInfoKHR-imageFormat-01778`

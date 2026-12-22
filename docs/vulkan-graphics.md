@@ -74,7 +74,7 @@ Supporting types:
 | `ImmediateCommands` | `VkCommands.hpp` | One-shot uploads (bootstrap, texture init) |
 | `AllocatedBuffer` / `AllocatedImage` | `VkBuffer` / `VkImage` | VMA-backed resources |
 | `VkShader` | `VkShader.hpp` | Load SPIR-V → `VkShaderModule` |
-| `StagingRing` | `StagingRing.hpp` | Ring-buffered host→device copies for mesh upload |
+| `StagingRing` | `StagingRing.hpp` | Fixed per-frame host→device staging slices for mesh upload (name is historical; non-wrapping) |
 | `GpuResourceRetire` | `GpuResourceRetire.hpp` | Delay destroy until frames-in-flight have finished |
 
 `WorldRenderer` does **not** own WSI sync. The `Engine` calls `VkFrameContext::beginFrame` / `submitAndPresent` and passes a reset command buffer into `WorldRenderer::recordFrame`.
@@ -310,7 +310,7 @@ The distance falloff is applied per sample before the side-local maximum, so far
 HDR RGBA16F -> 64x64 -> 16x16 -> 4x4 R32F log-luminance   luminance_downsample.frag.glsl
 4x4 -> 1x1 R32F (debug) + 16-byte state SSBO write         exposure_adapt.frag.glsl
 - **Metering — clipped log-average:** each downsample stage averages 16 spread taps of log2 luminance, every sample clipped to [−8, +8] EV so sun-disc/emissive pixels cannot dominate the mean. The HDR stage samples through the linear sampler (RGBA16F is always filterable); the smaller stages use nearest. `exposure_adapt` averages the 4×4 into the meter reading and derives `targetEv = clamp(log2(middleGrey) − meteredLogLum + compensationEv, minEv, maxEv)`, `exposure = 2^targetEv`.
-- **State & sync:** `exposure_adapt` writes a 16-byte `autoexposure::ExposureGpuState` `{adaptedExposure, targetExposure, meteredLogLum, clampState}` into a host-visible persistent-mapped SSBO, **one per frame-in-flight**. A buffer barrier (fragment-shader write → read) orders the adapt write before the composite read within the frame; cross-slot hazards are covered by the existing per-slot fence wait in `VkFrameContext::beginFrame`. The CPU debug readout copies the current slot's buffer at the top of `recordExposure` — after that slot's fence was already waited — so there is no readback and no new synchronization on the hot path. This is the engine's only fragment-stage SSBO write, which is why `fragmentStoresAndAtomics` is now a queried + **hard-required** device feature (`VkContext`).
+- **State & sync:** `exposure_adapt` writes a 16-byte `autoexposure::ExposureGpuState` `{adaptedExposure, targetExposure, meteredLogLum, clampState}` into a host-visible persistent-mapped SSBO, **one per frame-in-flight**. A buffer barrier (fragment-shader write → read) orders the adapt write before the composite read within the frame; cross-slot hazards are covered by the existing per-slot fence wait in `VkFrameContext::beginFrame`. The CPU debug readout copies the current slot's buffer at the top of `recordExposure` — after that slot's fence was already waited — so there is no readback and no new synchronization on the hot path. This is the engine's only fragment-stage SSBO write; `fragmentStoresAndAtomics` is queried in `VkContext` and **optional** (when absent, auto-exposure is disabled and the engine stays on the manual-exposure path).
 
 #### Auto exposure — HDR luminance metering + temporal adaptation (issue #140)
 
@@ -741,7 +741,7 @@ Conventions:
 
 - Prefer **push constants** for per-draw / per-fullscreen knobs on post.
 - Never `vkUpdateDescriptorSets` mid-command-buffer for world sets; use fixed sets + rewrite between frames where needed (composite rebind uses defaults each frame).
-- Image layout transitions go through **`vkbar::`** (`ImageBarrier.hpp`) rather than ad-hoc barrier copies.
+- Image layout transitions on the render-pass graph go through **`vkbar::`** (`ImageBarrier.hpp`); upload helpers in `src/Vulkan/VkImage.cpp` maintain a separate barrier helper for immediate/bootstrap uploads.
 
 ---
 
