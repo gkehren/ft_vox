@@ -19,6 +19,7 @@
 // no second supported {format, color space} pair, or no validation layer).
 
 #include "Renderer/PostStack.hpp"
+#include "Renderer/WaterPass.hpp"
 #include "Renderer/ScenePipelineKey.hpp"
 #include "Renderer/FrameUBO.hpp"
 #include "Renderer/ColorSpace.hpp"
@@ -578,6 +579,28 @@ int main(int argc, char **argv)
 			++frameSlot;
 		};
 
+		// Capture fixed metering target identities; they must survive every
+		// extent and format resize without recreation (issue #505).
+		const std::array<VkImage, 3> lumBefore{
+			post.meteringLumImage(0),
+			post.meteringLumImage(1),
+			post.meteringLumImage(2)};
+		const VkImage lum1Before = post.meteringLum1Image();
+		const auto checkMeteringIdentity = [&](const char *phase) {
+			for (size_t i = 0; i < 3; ++i)
+			{
+				if (post.meteringLumImage(i) == VK_NULL_HANDLE ||
+					post.meteringLumImage(i) != lumBefore[i])
+					throw std::runtime_error(
+						std::string("metering lum[") + std::to_string(i) +
+						"] handle changed " + phase);
+			}
+			if (post.meteringLum1Image() == VK_NULL_HANDLE ||
+				post.meteringLum1Image() != lum1Before)
+				throw std::runtime_error(
+					std::string("metering lum1 handle changed ") + phase);
+		};
+
 		// 1. Two frames on the initial pair A.
 		recordFrame(imgA, {kW, kH});
 		recordFrame(imgA, {kW, kH});
@@ -590,6 +613,7 @@ int main(int argc, char **argv)
 		if (!requireState("after A->B resize", pairB.format, pairB.colorSpace,
 						  colorspace::classifyOutputTransfer(pairB.format, pairB.colorSpace)))
 			throw std::runtime_error("resize did not switch the recorded output pair");
+		checkMeteringIdentity("after A->B resize");
 		recordFrame(imgB, {kW, kH});
 		recordFrame(imgB, {kW, kH});
 		const double meanB = meanBrightness(context, imm, imgB, kW, kH, readback);
@@ -600,6 +624,7 @@ int main(int argc, char **argv)
 		if (!requireState("after B->A resize", pairA.format, pairA.colorSpace,
 						  colorspace::classifyOutputTransfer(pairA.format, pairA.colorSpace)))
 			throw std::runtime_error("resize back did not switch the recorded output pair");
+		checkMeteringIdentity("after B->A resize");
 		recordFrame(imgA, {kW, kH});
 		const double meanA1 = meanBrightness(context, imm, imgA, kW, kH, readback);
 
@@ -608,7 +633,19 @@ int main(int argc, char **argv)
 		sceneFresh = true;
 		if (post.hdrColor().width != kBigW || post.hdrColor().height != kBigH)
 			throw std::runtime_error("extent-only resize must recreate the post targets");
+		checkMeteringIdentity("after extent-only resize");
 		recordFrame(imgBig, {kBigW, kBigH});
+
+		// Water bucketing must depend only on XZ distance so high camera altitudes
+		// do not collapse distant chunks into the final bucket (issue #505).
+		{
+			const uint32_t b0 = WaterPass::distanceBucket(0.f, 0.f, 8.f, 8.f);
+			const uint32_t b1 = WaterPass::distanceBucket(100.f, 0.f, 8.f, 8.f);
+			const uint32_t b2 = WaterPass::distanceBucket(250.f, 0.f, 8.f, 8.f);
+			const uint32_t bFar = WaterPass::distanceBucket(5000.f, 0.f, 8.f, 8.f);
+			if (!(b0 == 0 && b1 > b0 && b2 > b1 && bFar == 31))
+				throw std::runtime_error("WaterPass::distanceBucket failed XZ ordering");
+		}
 
 		// 5. Re-enter legacy after a production frame. The mask has not
 		// been initialized yet, so discard and seed the synthetic scene.

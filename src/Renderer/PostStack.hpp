@@ -81,6 +81,8 @@ public:
 	/// 1x1 R32F adapted-exposure target (last recorded frame), for tooling
 	/// readback. Layout is SHADER_READ_ONLY_OPTIMAL between frames.
 	AllocatedImage &exposureTarget() { return m_lum1; }
+	VkImage meteringLumImage(size_t i) const { return m_lum[i].image; }
+	VkImage meteringLum1Image() const { return m_lum1.image; }
 
 	/// Tooling only (synthetic-meter tests): runs the metering + adaptation
 	/// chain on the CURRENT HDR content. The caller owns the HDR image — it
@@ -106,6 +108,8 @@ private:
 #endif
 	void createTargets(uint32_t w, uint32_t h);
 	void destroyTargets();
+	void createFixedTargets();
+	void destroyFixedTargets();
 	void createDefaultImages(ImmediateCommands &imm);
 	void destroyDefaultImages();
 	/// Descriptor set layouts + pool + sets + pipeline layouts (issue #156).

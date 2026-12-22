@@ -31,7 +31,8 @@ void ShadowPass::init(VkContext &context)
 {
 	m_context = &context;
 	const char *reuse = std::getenv("FT_VOX_REUSE_NEUTRAL_SHADOW_MAP");
-	m_reuseNeutralOverview = reuse && std::strcmp(reuse, "1") == 0;
+	// Reuse neutral overview shadow maps by default; set =0 to disable for diagnostics (issue #505).
+	m_reuseNeutralOverview = !(reuse && std::strcmp(reuse, "0") == 0);
 	const char *cull = std::getenv("FT_VOX_CULL_FAR_SHADOW_RECEIVERS");
 	m_cullFarReceivers = !(cull && std::strcmp(cull, "0") == 0);
 	createResources();

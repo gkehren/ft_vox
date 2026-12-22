@@ -192,19 +192,12 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 	// when the indirect buffer fills. Equal buckets keep residency order.
 	for (auto &bucket : m_waterBuckets)
 		bucket.clear();
-	const float camOffsetX = camPos.x - CHUNK_SIZE * 0.5f;
-	const float camOffsetZ = camPos.z - CHUNK_SIZE * 0.5f;
-	const float camOffsetY = camPos.y;
 	for (Chunk *chunk : chunks)
 	{
 		if (chunk && chunk->hasRenderableWaterDraws())
 		{
 			const glm::vec3 p = chunk->getPosition();
-			const glm::vec3 d(p.x - camOffsetX, p.y - camOffsetY, p.z - camOffsetZ);
-			const float dist2 = glm::dot(d, d);
-			uint32_t bucket = static_cast<uint32_t>(std::sqrt(dist2) / kWaterBucketWidth);
-			if (bucket >= kWaterBucketCount)
-				bucket = kWaterBucketCount - 1; // far tail shares the last bucket
+			const uint32_t bucket = distanceBucket(p.x, p.z, camPos.x, camPos.z);
 			m_waterBuckets[bucket].push_back(chunk);
 		}
 	}

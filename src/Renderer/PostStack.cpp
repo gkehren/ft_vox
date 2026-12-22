@@ -89,6 +89,7 @@ void PostStack::shutdown()
 	m_context->waitIdle();
 	destroyPipelines();
 	destroyTargets();
+	destroyFixedTargets();
 	destroyExposureBuffers();
 	destroyLayoutsAndDescriptors();
 	if (m_linearSampler)
@@ -163,22 +164,6 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	// FXAA 3.11 pass samples. Written only when spatial AA is enabled.
 	m_ldr = makeColor(w, h, VK_FORMAT_R8G8B8A8_UNORM);
 
-	// Auto-exposure metering chain (issue #140). Small R32F log-luminance
-	// targets; m_lum1 carries the adapted exposure for tooling readback. The
-	// chain resolution is fixed, so a swapchain resize does not disturb the
-	// adaptation (the history buffer also persists — see createExposureBuffers).
-	auto makeLum = [&](uint32_t W, uint32_t H) {
-		return createImage2D(m_context->getAllocator(), m_context->getDevice(), W, H,
-							 VK_FORMAT_R32_SFLOAT,
-							 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-								 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-							 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-	};
-	m_lum[0] = makeLum(64, 64);
-	m_lum[1] = makeLum(16, 16);
-	m_lum[2] = makeLum(4, 4);
-	m_lum1 = makeLum(1, 1);
-
 	auto write1 = [&](VkDescriptorSet set, VkImageView view, VkSampler samp = VK_NULL_HANDLE) {
 		VkDescriptorImageInfo ii{samp ? samp : m_linearSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 		VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -194,11 +179,6 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	write1(m_setBlur[1], m_bloom[1].view);
 	write1(m_setSsao, m_sceneDepth.view, m_nearestSampler);
 	write1(m_setFxaa, m_ldr.view);
-	// R32F metering chain: NEAREST — linear filtering of 32-bit float formats
-	// is an optional format feature, while nearest always works. Stage taps
-	// land on spread texel centers, so point sampling is fine for metering.
-	write1(m_setLumSrc[0], m_lum[0].view, m_nearestSampler);
-	write1(m_setLumSrc[1], m_lum[1].view, m_nearestSampler);
 
 	// ssaoUpsample: b0 half-res AO+normals (linear), b1 full-res depth (nearest)
 	{
@@ -237,10 +217,6 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 		vkUpdateDescriptorSets(m_context->getDevice(), 2, ws.data(), 0, nullptr);
 	}
 
-	// Adaptation sets: m_lum[2] sampler + shared history SSBO + per-slot
-	// snapshot SSBO. Buffers persist across resize (created once in init).
-	writeExposureDescriptors();
-
 	// Every frame-in-flight owns its composite set, so descriptor writes occur
 	// only after that frame's fence has been waited.
 	for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
@@ -248,6 +224,51 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 								  frame);
 }
 
+// Fixed-size auto-exposure metering targets (issue #505): independent of
+// output extent and swapchain format, created once in init() and destroyed
+// only in shutdown() so resizes avoid unnecessary VMA/view/descriptor churn.
+void PostStack::createFixedTargets()
+{
+	auto makeLum = [&](uint32_t W, uint32_t H) {
+		return createImage2D(m_context->getAllocator(), m_context->getDevice(), W, H,
+							 VK_FORMAT_R32_SFLOAT,
+							 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+								 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+							 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+	};
+	m_lum[0] = makeLum(64, 64);
+	m_lum[1] = makeLum(16, 16);
+	m_lum[2] = makeLum(4, 4);
+	m_lum1 = makeLum(1, 1);
+
+	auto write1Nearest = [&](VkDescriptorSet set, VkImageView view) {
+		VkDescriptorImageInfo ii{m_nearestSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+		w.dstSet = set;
+		w.dstBinding = 0;
+		w.descriptorCount = 1;
+		w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		w.pImageInfo = &ii;
+		vkUpdateDescriptorSets(m_context->getDevice(), 1, &w, 0, nullptr);
+	};
+	// R32F metering chain: NEAREST — linear filtering of 32-bit float formats
+	// is an optional format feature, while nearest always works.
+	write1Nearest(m_setLumSrc[0], m_lum[0].view);
+	write1Nearest(m_setLumSrc[1], m_lum[1].view);
+
+	// Adaptation sets: m_lum[2] sampler + shared history SSBO + per-slot snapshot SSBO.
+	writeExposureDescriptors();
+}
+
+void PostStack::destroyFixedTargets()
+{
+	if (!m_context)
+		return;
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[0]);
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[1]);
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[2]);
+	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum1);
+}
 
 void PostStack::destroyTargets()
 {
@@ -264,10 +285,6 @@ void PostStack::destroyTargets()
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssao);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssaoUp);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ldr);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[0]);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[1]);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum[2]);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_lum1);
 }
 
 // Issue #156: descriptor set layouts, the pool + sets and the pipeline
@@ -660,6 +677,7 @@ void PostStack::init(VkContext &context, ImmediateCommands &imm, VkDescriptorSet
 	createLayoutsAndDescriptors();
 	createPipelines(swapchainFormat, swapchainColorSpace);
 	createExposureBuffers();
+	createFixedTargets();
 	createTargets(width, height);
 }
 
