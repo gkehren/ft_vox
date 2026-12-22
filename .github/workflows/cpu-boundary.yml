@@ -46,7 +46,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ ninja-build python3 git libboost-system-dev
+          sudo apt-get install -y cmake g++ ninja-build python3 python3-numpy python3-pil git libboost-system-dev
 
       # FetchContent sources (GLM / FastNoise2) keyed on the dependency recipe.
       - name: Cache FetchContent deps
@@ -61,6 +61,7 @@ jobs:
           -DFT_VOX_GRAPHICS=OFF
           -DFT_VOX_DEP_MODE=system
           -DFT_VOX_CPU_ONLY_BUILD_CHECK=ON
+          -DFT_VOX_WARNINGS_AS_ERRORS=ON
           -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
@@ -86,6 +87,7 @@ jobs:
           -DFT_VOX_GRAPHICS=OFF
           -DFT_VOX_DEP_MODE=system
           -DFT_VOX_CPU_ONLY_BUILD_CHECK=ON
+          -DFT_VOX_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build-cpu --config Release --parallel
@@ -115,7 +117,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ ninja-build python3 git libboost-system-dev
+          sudo apt-get install -y cmake g++ ninja-build python3 python3-numpy python3-pil git libboost-system-dev
 
       - name: Cache FetchContent deps
         uses: actions/cache@v4
@@ -153,7 +155,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ ninja-build python3 git libboost-system-dev
+          sudo apt-get install -y cmake g++ ninja-build python3 python3-numpy python3-pil git libboost-system-dev
 
       - name: Cache FetchContent deps
         uses: actions/cache@v4
@@ -220,6 +222,7 @@ jobs:
           -DFT_VOX_GRAPHICS=ON
           -DFT_VOX_DEP_MODE=system
           -DFT_VOX_FETCH_SDL3=ON
+          -DFT_VOX_WARNINGS_AS_ERRORS=ON
           -DSDL_UNIX_CONSOLE_BUILD=ON
           -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF
           -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF
