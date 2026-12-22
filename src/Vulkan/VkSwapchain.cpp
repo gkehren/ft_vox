@@ -232,8 +232,23 @@ void VkSwapchain::createSwapchain(uint32_t width, uint32_t height, bool vsync, b
 	createInfo.clipped = VK_TRUE;
 	createInfo.oldSwapchain = m_swapchainRetired ? VK_NULL_HANDLE : m_swapchain;
 	if (const char *trace = std::getenv("FT_VOX_TRACE_VALIDATION"); trace && std::strcmp(trace, "1") == 0)
+	{
+		std::string usageLabel;
+		auto append = [&](VkImageUsageFlags bit, const char *name) {
+			if ((createInfo.imageUsage & bit) != 0)
+			{
+				if (!usageLabel.empty())
+					usageLabel += " | ";
+				usageLabel += name;
+			}
+		};
+		append(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, "COLOR_ATTACHMENT");
+		append(VK_IMAGE_USAGE_TRANSFER_DST_BIT, "TRANSFER_DST");
+		if (usageLabel.empty())
+			usageLabel = "NONE";
 		std::cerr << "[Vulkan] Swapchain request before dispatch: format=" << createInfo.imageFormat
-			<< " imageUsage=" << createInfo.imageUsage << " (COLOR_ATTACHMENT | TRANSFER_DST)\n";
+			<< " imageUsage=" << createInfo.imageUsage << " (" << usageLabel << ")\n";
+	}
 
 	// Atomic recreation (issue #497): keep the working swapchain and image views
 	// alive until the replacement swapchain, images, and image views all exist.
