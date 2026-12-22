@@ -300,8 +300,10 @@ public:
 	/// Write summary next to the executable (or cwd). Returns path on success, empty on failure.
 	std::string saveReportToFile(const std::string &directory = {}) const;
 
-	/// Path of the last successful save (empty if never saved).
+	/// Path of the last successful save (empty if never saved or last save failed).
 	const std::string &lastSavedPath() const { return m_lastSavedPath; }
+	/// Diagnostic message from the last failed saveReportToFile() call.
+	const std::string &lastSaveError() const { return m_lastSaveError; }
 
 private:
 	void finalize();
@@ -459,4 +461,5 @@ public:
 private:
 	BenchmarkReport m_report{};
 	mutable std::string m_lastSavedPath;
+	mutable std::string m_lastSaveError;
 };

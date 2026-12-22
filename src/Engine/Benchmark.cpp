@@ -72,9 +72,11 @@ void Benchmark::requestStart()
 	m_streamStatsLatest = {};
 	m_streamStatsStarted = false;
 	m_streamWindowStartPending = false;
-	const float dur = std::clamp(m_config.durationSec, 5.f, 300.f);
+	const float rawDur = std::isfinite(m_config.durationSec) ? m_config.durationSec : 60.f;
+	const float dur = std::clamp(rawDur, 5.f, 300.f);
 	m_config.durationSec = dur;
-	m_config.warmupSec = std::clamp(m_config.warmupSec, 0.f, dur);
+	const float rawWarmup = std::isfinite(m_config.warmupSec) ? m_config.warmupSec : 0.f;
+	m_config.warmupSec = std::clamp(rawWarmup, 0.f, dur);
 	const size_t est = static_cast<size_t>(std::ceil((dur + 5.f) * 120.f));
 	m_frameMs.reserve(est);
 	m_recordMs.reserve(est);
@@ -722,8 +724,12 @@ std::string sanitizeFilenameToken(std::string s)
 std::string Benchmark::saveReportToFile(const std::string &directory) const
 {
 	m_lastSavedPath.clear();
+	m_lastSaveError.clear();
 	if (!m_report.valid)
+	{
+		m_lastSaveError = "benchmark report is not valid";
 		return {};
+	}
 
 	std::string dir = directory;
 	if (dir.empty())
@@ -731,7 +737,8 @@ std::string Benchmark::saveReportToFile(const std::string &directory) const
 
 	if (!ensureDir(dir))
 	{
-		// Still try writing; some platforms already have the dir
+		m_lastSaveError = "failed to create directory '" + dir + "': " + std::strerror(errno);
+		return {};
 	}
 
 	// Filename: bench_YYYYMMDD_HHMMSS_<hash>_s<seed>_sc<score>.txt
@@ -754,11 +761,20 @@ std::string Benchmark::saveReportToFile(const std::string &directory) const
 	const std::string path = dir + "/" + name;
 	std::ofstream out(path, std::ios::out | std::ios::trunc);
 	if (!out)
+	{
+		m_lastSaveError = "failed to open '" + path + "' for writing: " + std::strerror(errno);
 		return {};
+	}
 
 	out << formatReportText();
-	if (!out.good())
+	out.flush();
+	const bool writeFailed = out.fail();
+	out.close();
+	if (writeFailed || out.fail())
+	{
+		m_lastSaveError = "failed to write/close '" + path + "': " + std::strerror(errno);
 		return {};
+	}
 
 	m_lastSavedPath = path;
 	return path;

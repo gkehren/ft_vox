@@ -247,7 +247,10 @@ void drawBenchmarkReport(UiState &s, DeveloperUiFrame &frame)
 	}
 	if (ImGui::BeginPopup("bench_save_fail"))
 	{
-		ImGui::TextWrapped("Failed to write benchmark-results/… (check cwd permissions).");
+		if (!bench.lastSaveError().empty())
+			ImGui::TextWrapped("Failed to save benchmark report: %s", bench.lastSaveError().c_str());
+		else
+			ImGui::TextWrapped("Failed to write benchmark-results/… (check cwd permissions).");
 		if (ImGui::Button("OK"))
 			ImGui::CloseCurrentPopup();
 		ImGui::EndPopup();
