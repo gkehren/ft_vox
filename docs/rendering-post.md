@@ -10,7 +10,8 @@ from 60 to 24 frames per second.
 1. Decode albedo once. Material adjustments affect reflectance before lighting.
    Emission stays separate from diffuse visibility. Sky and water provide
    their own transported radiance. Meter and extract bloom from this linear
-   HDR buffer, before camera-medium effects or any display adjustment.
+   HDR buffer, before composite opaque/underwater transport or any display
+   adjustment (water applies its surface air haze before PostStack meters).
 2. Apply diffuse-only AO, tagged opaque air, bloom, foreground cloud
    transmission, shafts and submerged camera transport in composite.
    Attenuate bloom by remaining air visibility at the receiving pixel.

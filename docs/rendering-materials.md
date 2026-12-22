@@ -35,15 +35,14 @@ half-resolution `D32F` depth buffer (`PostStack::m_indirectDepth`,
 guarantees deterministic ROP ordering with zero `imageStore` races on
 double-sided cutout vegetation. The pass uses the sub-pixel viewport
 `{-0.25, 0.5*H - 0.25, 0.5*W, -0.5*H}` so every half-resolution texel center
-aligns with the documented half-res texel-center formula
-`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` (a convention noted
-in `OpaquePass.cpp`, not a shared code helper) for both
+aligns with the shared `halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)`
+helper in `ressources/shaders/vulkan/depth.inc.glsl` for both
 even and odd extents. The opaque surface class is packed into the FP16 sign
 bit of `.a` (`+vertexVisibility` for `kSurfaceDiffuse`, `-vertexVisibility`
 for `kSurfaceLava`, `0.0` for cleared sky or unused pixels) with zero
-mantissa quantization loss. `OpaquePass::record` skips Pass 1 draws (keeping
-only the clear and layout transition) whenever SSAO or composite does not
-consume the attachment (`Low` tier, parallel overview, and debug views).
+mantissa quantization loss. `OpaquePass::record` skips Pass 1 entirely (both
+draws and its clear/layout transition) whenever SSAO or composite does not
+consume the attachment (`Low` / `Performance` tiers, parallel overview, and debug views).
 
 The full-resolution opaque pass writes a single HDR attachment; translucent
 overlays and opaque developer avatars no longer write a second color target.
@@ -54,7 +53,8 @@ and subtracts only the extra diffuse occlusion before camera air.
 
 Since [Phase E](rendering-atmosphere.md), scene HDR alpha carries a tag in
 its integer part and quantized sky reach in its fractional part. Code 0 is clear, sky or
-composited water, 1 is ordinary opaque surface, and 2 is lava. Cutout coverage
+debug output, 1 is ordinary opaque surface, 2 is lava, and 3 (`kSurfaceWater`)
+is composited water (defined in `surface_tags.inc.glsl`). Cutout coverage
 still uses source texture alpha. Source-over overlays preserve destination scene
 alpha, and water refraction and underwater composite choose optical behavior
 with an unfiltered level-zero tag fetch. Background RGB can be filtered
@@ -400,3 +400,6 @@ payloads are 107 and 142.67 MiB. Upload builds one scratch layer chain at a
 time rather than another 142.67 MiB CPU vector. These are payload estimates,
 not RSS or device heap measurements; decoded images, companions, mip scratch,
 allocator overhead, and the previous live atlas can add to peak usage.
+Additionally, raw compressed pack entries are allocated before checking the
+decoded pixel budget (unlimited default in `ResourcePackReader.hpp`), and mob
+reloads do not enforce a single aggregate old+new CPU/GPU memory cap.

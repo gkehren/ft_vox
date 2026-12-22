@@ -1047,9 +1047,10 @@ bool PostStack::autoExposureActive(const PostProcessSettings &settings) const
 void PostStack::createExposureBuffers()
 {
 	// ONE shared adaptation history: the temporal state is a single logical
-	// value, not a per-frame-in-flight one. Cross-submission ordering is
-	// provided by the pre-adapt barrier plus the same-queue in-order execution
-	// guarantee (see recordExposure). The per-frame-in-flight snapshots are
+	// value, not a per-frame-in-flight one. Vulkan does not guarantee in-order
+	// same-queue submission execution: cross-submission ordering relies on the
+	// VkFrameContext m_prevFrameDone semaphore chain plus the pre-adapt buffer
+	// barrier (see recordExposure). The per-frame-in-flight snapshots are
 	// CPU-visible copies for the debug UI, read after that slot's fence has
 	// been waited. All buffers persist across swapchain resize - the metering
 	// chain has a fixed resolution, so adaptation survives resize by design.

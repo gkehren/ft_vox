@@ -31,6 +31,7 @@ tap counts are water-domain detail, not preset work limits).*
 | Medium | Same fallback, directional shadows (no SSR march) | Submerged floor |
 | High | SSR march enabled, two rough taps | Both sides |
 | Cinematic | SSR march enabled, four rough taps | Both sides with finer ridges |
+| Performance | Shared sky and projected clouds (no SSR march, 2 cascades, 1 receiver tap) | Off |
 
 Project the ray once, compare homogeneous depth against current opaque depth, then bisect the first crossing five times. Reject bad crossings immediately. Every bilinear tap checks all four depths for sky, foreground and discontinuities. Reflections also reject points below the water plane. Edge distance, hit thickness, range, horizon angle and missing rough taps reduce confidence. Refraction retains four attempts with exact-texel fallback. The smooth cloud projection is shared with the sky model. Missing offscreen or occluded detail and thin objects skipped between coarse probes remain screen-space limitations.
 
@@ -89,4 +90,4 @@ Each cell shows control / Phase G p50 milliseconds. Widths 1920, 2560 and 3440 c
 
 The shore benefits most from fewer reflection probes. The shelf pays for floor evaluation. Ultrawide High shelf Water rose from 0.782 to 0.818 ms, above the historical 0.756 ms review line in both builds. The experimental checker flagged 3, 5 and 8 intervals respectively. All were p99 except ultrawide Medium underwater Post p50 and Composite p50/p95. Medium now validates the floor normal. Ultrawide Medium underwater Composite p50 reached 0.201 ms. Keep these costs visible for #358. Linux and MoltenVK remain unverified.
 
-All selected views issued two history copies. RGBA16F and D32 total 12 bytes per pixel, or 23.73, 42.19 and 56.69 MiB per frame. Read plus write traffic is twice that before compression. Zero eligible water commands still skip both copies. Device-local allocation increased by 9,216 bytes at every tested tier and resolution. No Hi-Z cost or planar pass is included.
+All selected views issued two history copies. RGBA16F and D32 total 12 bytes per pixel, or 23.73, 42.19 and 56.69 MiB per frame. Read plus write traffic is twice that before compression. Zero eligible water commands still skip both copies. Compared to the pre-Phase-D baseline (where full `w × h` RGBA16F + D32 water histories already existed), the reported device-local allocation delta was 9,216 bytes at every tested tier and resolution. No Hi-Z cost or planar pass is included.
