@@ -50,7 +50,8 @@ layout(push_constant) uniform PC
     vec4 p2; // x=maxEv, y=probeOnly (1.0 leaves persistent history untouched), zw unused
 } pc;
 
-const float kMinLuminanceEps = 1e-4; // autoexposure::kMinLuminanceEps
+const float kMinMeteredLogLum = -8.0; // autoexposure::kMinMeteredLogLum
+const float kMinLuminanceEps = 1e-4;  // autoexposure::kMinLuminanceEps
 
 bool isFiniteFloat(float v)
 {
@@ -74,8 +75,9 @@ void main()
     {
         for (int x = 0; x < 4; ++x)
         {
+            // m_lum[*] is R32F: invalid blocks carry an out-of-range sentinel in .r.
             vec4 tex = texelFetch(srcTexture, ivec2(x, y), 0);
-            if (tex.g <= 0.5 && isFiniteFloat(tex.r))
+            if (isFiniteFloat(tex.r) && tex.r >= (kMinMeteredLogLum - 1.0))
             {
                 sum += tex.r;
                 validCount += 1.0;

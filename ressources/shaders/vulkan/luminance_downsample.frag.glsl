@@ -26,17 +26,19 @@ layout(push_constant) uniform PC
     vec4 params;   // x = sourceIsLog: 1.0 when the source is already log2 luminance
 } pc;
 
-const float kMinMeteredLogLum = -8.0; // autoexposure::kMinMeteredLogLum
-const float kMaxMeteredLogLum = 8.0;  // autoexposure::kMaxMeteredLogLum
-const float kMinLuminanceEps = 1e-4;  // autoexposure::kMinLuminanceEps
+const float kMinMeteredLogLum = -8.0;       // autoexposure::kMinMeteredLogLum
+const float kMaxMeteredLogLum = 8.0;        // autoexposure::kMaxMeteredLogLum
+const float kMinLuminanceEps = 1e-4;        // autoexposure::kMinLuminanceEps
+const float kInvalidLogLumSentinel = -1000.0; // survives 1-channel R32F targets
 
 bool sampleLogLuminance(vec2 uv, out float outLogLum)
 {
     vec4 tex = texture(srcTexture, uv);
     if (pc.params.x > 0.5)
     {
-        // Stage >= 1: .g > 0.5 marks a texel with no finite source taps.
-        if (tex.g > 0.5 || isnan(tex.r) || isinf(tex.r))
+        // Stage >= 1: m_lum[*] targets are R32F (single channel), so invalid
+        // blocks carry an out-of-range sentinel in .r rather than .g.
+        if (isnan(tex.r) || isinf(tex.r) || tex.r < (kMinMeteredLogLum - 1.0))
         {
             outLogLum = 0.0;
             return false;
@@ -79,5 +81,5 @@ void main()
     if (validCount > 0.0)
         outColor = vec4(sum / validCount, 0.0, 0.0, 0.0);
     else
-        outColor = vec4(0.0, 1.0, 0.0, 0.0); // mark invalid block (no finite taps)
+        outColor = vec4(kInvalidLogLumSentinel, 0.0, 0.0, 0.0); // mark invalid block in R32F .r channel
 }
