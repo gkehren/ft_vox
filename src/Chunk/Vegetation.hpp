@@ -467,17 +467,19 @@ struct SupportCell
 {
     static constexpr int16_t kNoSupport = std::numeric_limits<int16_t>::min();
 
-    static constexpr uint8_t kValid        = 1u << 0;
-    static constexpr uint8_t kDrySoil      = 1u << 1;
-    static constexpr uint8_t kOasisSand    = 1u << 2;
-    static constexpr uint8_t kShallowBed   = 1u << 3;
-    static constexpr uint8_t kGlacialIce   = 1u << 4;
-    static constexpr uint8_t kRockyGround  = 1u << 5;
-    static constexpr uint8_t kSubmerged    = 1u << 6;
-    static constexpr uint8_t kTouchesRiver = 1u << 7;
+    static constexpr uint16_t kValid        = 1u << 0;
+    static constexpr uint16_t kDrySoil      = 1u << 1;
+    static constexpr uint16_t kOasisSand    = 1u << 2;
+    static constexpr uint16_t kShallowBed   = 1u << 3;
+    static constexpr uint16_t kGlacialIce   = 1u << 4;
+    static constexpr uint16_t kRockyGround  = 1u << 5;
+    static constexpr uint16_t kSubmerged    = 1u << 6;
+    static constexpr uint16_t kTouchesRiver = 1u << 7;
+    static constexpr uint16_t kAridSand     = 1u << 8;
+    static constexpr uint16_t kSubmergedBed = 1u << 9;
 
     int16_t deltaY{kNoSupport}; // True signed (supportY - anchorY); never clamped to FeatureSpec::minY
-    uint8_t flags{0};
+    uint16_t flags{0};
 
     constexpr bool valid() const { return (flags & kValid) != 0 && deltaY != kNoSupport; }
     constexpr bool submerged() const { return (flags & kSubmerged) != 0; }
@@ -496,8 +498,12 @@ struct SupportCell
             return !submerged() && (flags & kOasisSand) != 0;
         case SupportPolicy::ShallowWater:
             return !touchesRiver() && ((flags & kShallowBed) != 0);
+        case SupportPolicy::AridSand:
+            return !submerged() && (flags & kAridSand) != 0;
         case SupportPolicy::GlacialIce:
             return !submerged() && (flags & kGlacialIce) != 0;
+        case SupportPolicy::SubmergedBed:
+            return submerged() && (flags & kSubmergedBed) != 0;
         case SupportPolicy::RockyGround:
             return !submerged() && (flags & kRockyGround) != 0;
         default:
@@ -512,6 +518,92 @@ struct SupportCell
         return valid() && (deltaY + 1 >= minAllowedY) && (deltaY <= maxAllowedDelta);
     }
 };
+
+// Species helpers mirroring placeTree / selectTreeFamily — used for bushes and fallen logs.
+inline TextureType groundPropLeafForBiome(BiomeType biome, uint32_t h)
+{
+    switch (biome)
+    {
+    case BIOME_SNOWY_TAIGA:
+    case BIOME_SNOWY_TUNDRA:
+    case BIOME_REDWOOD_FOREST:
+        return TextureType::SPRUCE_LEAVES;
+    case BIOME_MOUNTAINS:
+        return ((h % 10) < 7) ? TextureType::SPRUCE_LEAVES : TextureType::OAK_LEAVES;
+    case BIOME_BIRCH_FOREST:
+        return ((h % 5) < 4) ? TextureType::BIRCH_LEAVES : TextureType::OAK_LEAVES;
+    case BIOME_CHERRY_GROVE:
+        return TextureType::CHERRY_LEAVES;
+    case BIOME_DARK_FOREST:
+    case BIOME_AUTUMN_FOREST:
+    {
+        const uint32_t r = h % 20;
+        if (r < 12)
+            return TextureType::DARK_OAK_LEAVES;
+        if (r < 17)
+            return TextureType::SPRUCE_LEAVES;
+        return TextureType::BIRCH_LEAVES;
+    }
+    case BIOME_JUNGLE:
+    case BIOME_BAMBOO_JUNGLE:
+    case BIOME_OASIS:
+        return TextureType::JUNGLE_LEAVES;
+    case BIOME_MANGROVE_SWAMP:
+        return TextureType::MANGROVE_LEAVES;
+    case BIOME_SAVANNA:
+        return TextureType::ACACIA_LEAVES;
+    case BIOME_MOOR:
+        return (h & 1u) == 0u ? TextureType::SPRUCE_LEAVES
+                              : TextureType::OAK_LEAVES;
+    case BIOME_MUSHROOM_FIELDS:
+        return (h & 1u) == 0u ? TextureType::RED_MUSHROOM_BLOCK
+                              : TextureType::BROWN_MUSHROOM_BLOCK;
+    default:
+        return TextureType::OAK_LEAVES;
+    }
+}
+
+inline TextureType groundPropLogForBiome(BiomeType biome, uint32_t h)
+{
+    switch (biome)
+    {
+    case BIOME_SNOWY_TAIGA:
+    case BIOME_SNOWY_TUNDRA:
+    case BIOME_REDWOOD_FOREST:
+        return TextureType::SPRUCE_LOG;
+    case BIOME_MOUNTAINS:
+        return ((h % 10) < 7) ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
+    case BIOME_BIRCH_FOREST:
+        return ((h % 5) < 4) ? TextureType::BIRCH_LOG : TextureType::OAK_LOG;
+    case BIOME_CHERRY_GROVE:
+        return TextureType::CHERRY_LOG;
+    case BIOME_DARK_FOREST:
+    case BIOME_AUTUMN_FOREST:
+    {
+        const uint32_t r = h % 20;
+        if (r < 12)
+            return TextureType::DARK_OAK_LOG;
+        if (r < 17)
+            return TextureType::SPRUCE_LOG;
+        return TextureType::BIRCH_LOG;
+    }
+    case BIOME_JUNGLE:
+    case BIOME_OASIS:
+        return TextureType::JUNGLE_LOG;
+    case BIOME_MANGROVE_SWAMP:
+        return TextureType::MANGROVE_LOG;
+    case BIOME_BAMBOO_JUNGLE:
+        return TextureType::BAMBOO_BLOCK;
+    case BIOME_SAVANNA:
+        return TextureType::ACACIA_LOG;
+    case BIOME_MOOR:
+        return (h & 1u) == 0u ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
+    case BIOME_MUSHROOM_FIELDS:
+        return TextureType::MUSHROOM_STEM;
+    default:
+        return TextureType::OAK_LOG;
+    }
+}
 
 struct SupportGrid5x5
 {

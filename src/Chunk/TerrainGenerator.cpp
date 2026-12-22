@@ -1046,7 +1046,7 @@ inline TextureType resolveColumnVoxel(
     density += surfaceNoise() * perturbAmp * blend;
   }
 
-  if (density < 0.0f && density != -1.0f)
+  if (density < 0.0f)
   {
     if (y <= waterLevel)
     {
@@ -3633,85 +3633,12 @@ namespace
 /// Species helpers mirroring the placeTree switch — used for bushes / fallen logs.
 inline TextureType leafTypeForBiome(BiomeType biome, uint32_t h)
 {
-  switch (biome)
-  {
-  case BIOME_SNOWY_TAIGA:
-  case BIOME_REDWOOD_FOREST:
-    return TextureType::SPRUCE_LEAVES;
-  case BIOME_MOUNTAINS:
-    return ((h % 10) < 7) ? TextureType::SPRUCE_LEAVES : TextureType::OAK_LEAVES;
-  case BIOME_BIRCH_FOREST:
-    return ((h % 5) < 4) ? TextureType::BIRCH_LEAVES : TextureType::OAK_LEAVES;
-  case BIOME_CHERRY_GROVE:
-    return TextureType::CHERRY_LEAVES;
-  case BIOME_DARK_FOREST:
-  case BIOME_AUTUMN_FOREST:
-  {
-    const uint32_t r = h % 20;
-    if (r < 12)
-      return TextureType::DARK_OAK_LEAVES;
-    if (r < 17)
-      return TextureType::SPRUCE_LEAVES;
-    return TextureType::BIRCH_LEAVES;
-  }
-  case BIOME_JUNGLE:
-  case BIOME_BAMBOO_JUNGLE:
-    return TextureType::JUNGLE_LEAVES;
-  case BIOME_MANGROVE_SWAMP:
-    return TextureType::MANGROVE_LEAVES;
-  case BIOME_SAVANNA:
-  case BIOME_OASIS:
-    return TextureType::ACACIA_LEAVES;
-  case BIOME_MOOR:
-    return (h & 1u) == 0u ? TextureType::SPRUCE_LEAVES
-                          : TextureType::OAK_LEAVES;
-  case BIOME_MUSHROOM_FIELDS:
-    return (h & 1u) == 0u ? TextureType::RED_MUSHROOM_BLOCK
-                          : TextureType::BROWN_MUSHROOM_BLOCK;
-  default:
-    return TextureType::OAK_LEAVES;
-  }
+  return worldgen::groundPropLeafForBiome(biome, h);
 }
 
 inline TextureType logTypeForBiome(BiomeType biome, uint32_t h)
 {
-  switch (biome)
-  {
-  case BIOME_SNOWY_TAIGA:
-  case BIOME_REDWOOD_FOREST:
-    return TextureType::SPRUCE_LOG;
-  case BIOME_MOUNTAINS:
-    return ((h % 10) < 7) ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
-  case BIOME_BIRCH_FOREST:
-    return ((h % 5) < 4) ? TextureType::BIRCH_LOG : TextureType::OAK_LOG;
-  case BIOME_CHERRY_GROVE:
-    return TextureType::CHERRY_LOG;
-  case BIOME_DARK_FOREST:
-  case BIOME_AUTUMN_FOREST:
-  {
-    const uint32_t r = h % 20;
-    if (r < 12)
-      return TextureType::DARK_OAK_LOG;
-    if (r < 17)
-      return TextureType::SPRUCE_LOG;
-    return TextureType::BIRCH_LOG;
-  }
-  case BIOME_JUNGLE:
-    return TextureType::JUNGLE_LOG;
-  case BIOME_MANGROVE_SWAMP:
-    return TextureType::MANGROVE_LOG;
-  case BIOME_BAMBOO_JUNGLE:
-    return TextureType::BAMBOO_BLOCK;
-  case BIOME_SAVANNA:
-  case BIOME_OASIS:
-    return TextureType::ACACIA_LOG;
-  case BIOME_MOOR:
-    return (h & 1u) == 0u ? TextureType::SPRUCE_LOG : TextureType::OAK_LOG;
-  case BIOME_MUSHROOM_FIELDS:
-    return TextureType::MUSHROOM_STEM;
-  default:
-    return TextureType::OAK_LOG;
-  }
+  return worldgen::groundPropLogForBiome(biome, h);
 }
 
 } // namespace
@@ -4149,6 +4076,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       cell.flags |= worldgen::SupportCell::kSubmerged;
       if (worldgen::isShallowWaterBedCompatible(mat))
         cell.flags |= worldgen::SupportCell::kShallowBed;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::SubmergedBed))
+        cell.flags |= worldgen::SupportCell::kSubmergedBed;
     }
     else
     {
@@ -4158,6 +4087,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
         cell.flags |= worldgen::SupportCell::kOasisSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::ShallowWater))
         cell.flags |= worldgen::SupportCell::kShallowBed;
+      if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::AridSand))
+        cell.flags |= worldgen::SupportCell::kAridSand;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::GlacialIce))
         cell.flags |= worldgen::SupportCell::kGlacialIce;
       if (worldgen::isMaterialCompatibleWithPolicy(mat, worldgen::SupportPolicy::RockyGround))
@@ -4219,12 +4150,19 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   // Strict spacing < 7 needs at most 6 integer steps per axis. The
   // outermost anchor then has two support steps and one slope/seal step
   // inside the erosion-safe [-18,33]. See the branch proof in the spec.
-  std::array<Candidate, 144> rawCandidates;
-  std::array<worldgen::MaternCandidate, 144> rawMatern{};
-  size_t rawCount = 0;
+  // Inclusive cell loops over [origin - 1 - evalRadius, origin + CHUNK_SIZE + evalRadius]
+  // span 12 cells per axis for cell-aligned origins and up to 13 cells per axis for
+  // unaligned origins (origin % cell == 2), so reserve 13 * 13 = 169 slots.
   constexpr int reachRadius = worldgen::maxFeatureRadius;
   constexpr int evalRadius = reachRadius + worldgen::kMaxCompetitionRadius - 1;
   constexpr int cell = worldgen::candidateCellSize;
+  constexpr int kMaxCellsPerAxis =
+      (CHUNK_SIZE + 2 * (1 + evalRadius) + (cell - 1)) / cell + 1;
+  constexpr size_t kMaxRawCandidates =
+      static_cast<size_t>(kMaxCellsPerAxis * kMaxCellsPerAxis);
+  std::array<Candidate, kMaxRawCandidates> rawCandidates;
+  std::array<worldgen::MaternCandidate, kMaxRawCandidates> rawMatern{};
+  size_t rawCount = 0;
 
   for (int cz = worldgen::cellAt(chunkZ - 1 - evalRadius); cz <= worldgen::cellAt(chunkZ + CHUNK_SIZE + evalRadius); ++cz)
     for (int cx = worldgen::cellAt(chunkX - 1 - evalRadius); cx <= worldgen::cellAt(chunkX + CHUNK_SIZE + evalRadius); ++cx)
@@ -4400,7 +4338,8 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
       if (anchorY + spec.maxY >= CHUNK_HEIGHT || anchorY + spec.minY < BEDROCK_LEVEL)
         continue;
 
-      assert(rawCount < rawCandidates.size());
+      if (rawCount >= rawCandidates.size())
+        continue;
       rawCandidates[rawCount] = {x, z, anchorY, worldX, worldZ, family, age, effectiveBiome, hash, submerged};
       rawMatern[rawCount] = {worldX, worldZ, family, hash};
       ++rawCount;
@@ -4409,8 +4348,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
   // One reservation per raw cell, no per-voxel insertion or fallback.
   static_assert(EXT_SIZE == 56 && reachRadius == 8 && cell == 4 && CHUNK_SIZE == 16);
   static_assert(1 + evalRadius + 2 + 1 <= EXT_CORE_OFFSET - 2);
-  constexpr int cellsAcross = CHUNK_SIZE / cell + 2 * ((1 + evalRadius + cell - 1) / cell);
-  static_assert(cellsAcross * cellsAcross == 144);
+  static_assert(kMaxCellsPerAxis == 13 && kMaxRawCandidates == 169);
 
   haloCtx.pool = rawMatern.data();
   haloCtx.count = rawCount;
@@ -4421,7 +4359,7 @@ void TerrainGenerator::generateVegetation(const ChunkGenerationTarget &data, int
     m_activeOccupancyStats->maxFill = std::max(m_activeOccupancyStats->maxFill, used);
   }
 
-  std::array<uint8_t, 144> order;
+  std::array<uint8_t, kMaxRawCandidates> order;
   size_t count = 0;
   for (size_t n = 0; n < rawCount; ++n)
   {
@@ -4873,9 +4811,6 @@ TextureType TerrainGenerator::voxelTypeInColumn(const ColumnVoxelContext &ctx, i
 {
   if (worldY <= BEDROCK_LEVEL)
     return TextureType::BEDROCK;
-
-  if (density == -1.0f)
-    density = static_cast<float>(ctx.terrainHeight - worldY);
 
   if (density >= 0.0f)
   {
