@@ -3,6 +3,7 @@
 #include "Vulkan/VkContext.hpp"
 #include "Vulkan/VkSwapchain.hpp"
 #include "Vulkan/VkGpuProfiler.hpp"
+#include "Vulkan/SwapchainImageFences.hpp"
 
 #include <array>
 #include <cstdint>
@@ -39,6 +40,8 @@ public:
 	uint32_t frameIndex() const { return m_currentFrame; }
 	uint32_t currentFrameIndex() const { return m_currentFrame; }
 	VkCommandBuffer commandBuffer() const { return m_frames[m_currentFrame].commandBuffer; }
+	bool isPoisoned() const { return m_lifecycle.isPoisoned(); }
+	bool isRecreateRequested() const { return m_lifecycle.isRecreateRequested(); }
 	/// Advance FIF index after a successful present (called by submitAndPresent).
 	void advanceFrame() { m_currentFrame = (m_currentFrame + 1) % kMaxFramesInFlight; }
 
@@ -51,13 +54,15 @@ private:
 		VkFence inFlight{VK_NULL_HANDLE};
 	};
 
-	void ensureSwapchainImageSync(uint32_t imageCount);
+	void ensureSwapchainImageSync(uint32_t imageCount, bool forceRebuild = false);
+	void rebuildFrameSync();
 	void resetFrameChain();
 
 	VkGpuProfiler m_gpuProfiler;
 	VkContext *m_context{nullptr};
 	std::array<FrameData, kMaxFramesInFlight> m_frames{};
 	std::vector<VkFence> m_imagesInFlight;
+	wsi::FrameLifecycleState m_lifecycle{};
 	// Presentation completion is associated with a swapchain image, not a
 	// frame slot. Indexing render-finished semaphores by image prevents reuse
 	// before the presentation engine has consumed the previous signal.

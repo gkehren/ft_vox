@@ -53,13 +53,14 @@ public:
 	/// mode can pace presentation to the display refresh.
 	static VkPresentModeKHR selectPresentMode(
 		const std::vector<VkPresentModeKHR> &modes, bool vsync);
+	static VkCompositeAlphaFlagBitsKHR selectCompositeAlpha(
+		VkCompositeAlphaFlagsKHR supported);
 	static const char *presentModeName(VkPresentModeKHR mode);
 
 	static SwapchainSupportDetails querySupport(VkPhysicalDevice device, VkSurfaceKHR surface);
 
 private:
 	void createSwapchain(uint32_t width, uint32_t height, bool vsync, bool requireExactExtent);
-	void createImageViews();
 	void cleanupSwapchain();
 
 	VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR> &formats) const;
@@ -67,6 +68,11 @@ private:
 
 	VkContext *m_context{nullptr};
 	VkSwapchainKHR m_swapchain{VK_NULL_HANDLE};
+	// Tracks whether m_swapchain was already passed as oldSwapchain to
+	// vkCreateSwapchainKHR (which retires it per VUID-...-oldSwapchain-01933
+	// even if creation fails) so a retry passes VK_NULL_HANDLE while still
+	// destroying the old handle on next success or shutdown().
+	bool m_swapchainRetired{false};
 	std::vector<VkImage> m_images;
 	std::vector<VkImageView> m_imageViews;
 	VkFormat m_imageFormat{VK_FORMAT_UNDEFINED};
