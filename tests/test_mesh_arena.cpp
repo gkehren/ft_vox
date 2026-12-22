@@ -435,6 +435,43 @@ int main()
 		retire.flush();
 	}
 
+	// Issue #506: repeated grow/drain recycles retired page slots so
+	// m_pages stays bounded by peak concurrent live pages, and duplicate
+	// retire() calls are refused in O(1) without corrupting accounting.
+	{
+		MeshArena stress;
+		stress.init(vk.allocator.handle(), retire, 64 * 1024,
+					VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					telemetry::GpuOpaqueVertex, 2);
+		uint64_t frame = 1;
+		size_t maxSlots = 0;
+		for (int cycle = 0; cycle < 20; ++cycle)
+		{
+			MeshArena::Range a, b;
+			CHECK(stress.allocate(48 * 1024, a), "grow/drain alloc a");
+			CHECK(stress.allocate(48 * 1024, b), "grow/drain alloc b");
+			maxSlots = std::max(maxSlots, stress.pageSlotCount());
+			stress.retire(a);
+			stress.retire(b);
+#ifdef NDEBUG
+			// Duplicate retire on an already-pending range must be refused cleanly.
+			stress.retire(a);
+			CHECK(stress.liveBlocks() == 2, "double-retire does not corrupt liveBlocks");
+#endif
+			for (int f = 0; f < 6; ++f)
+				stress.beginFrame(++frame);
+			CHECK(stress.metrics().pages == 0, "grow/drain cycle drains all pages");
+			CHECK(stress.liveBlocks() == 0 && stress.liveBytes() == 0,
+				  "grow/drain cycle returns live accounting to zero");
+			retire.flush();
+		}
+		// With 2 concurrent pages retired + 3-frame safety delay, slot recycling
+		// must prevent m_pages from growing linearly with the 20 cycles (40 pages).
+		CHECK(maxSlots <= 4, "retired page slots are recycled across grow/drain cycles");
+		stress.shutdown();
+		retire.flush();
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";

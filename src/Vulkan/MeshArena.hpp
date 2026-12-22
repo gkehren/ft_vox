@@ -5,6 +5,7 @@
 #include "Core/WorkloadTelemetry.hpp"
 
 #include <cstdint>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -89,6 +90,9 @@ public:
 	uint64_t liveBytes() const { return m_liveBytes; }
 	uint64_t highWaterBytes() const { return m_highWater; }
 	uint32_t liveBlocks() const { return m_liveBlocks; }
+	// Total page slots retained in m_pages (live + retiring + reusable).
+	// Stays bounded by peak concurrent pages under grow/drain streaming.
+	size_t pageSlotCount() const { return m_pages.size(); }
 
 private:
 	using FreeBlock = std::pair<uint32_t, uint32_t>; // (offset, bytes), sorted by offset
@@ -103,9 +107,18 @@ private:
 		Range range;
 		uint64_t frame{0};
 	};
+	struct RetiringPage
+	{
+		uint32_t page{0};
+		uint64_t readyFrame{0};
+	};
+	static uint64_t rangeKey(uint32_t page, uint32_t offset)
+	{
+		return (static_cast<uint64_t>(page) << 32) | offset;
+	}
 
-	bool createPage(uint32_t atLeastBytes);
-	void releasePage(Page &page);
+	uint32_t createPage(uint32_t atLeastBytes);
+	void releasePage(uint32_t pageIndex);
 	void insertFree(uint32_t page, uint32_t offset, uint32_t bytes);
 
 	VmaAllocator m_allocator{VK_NULL_HANDLE};
@@ -116,7 +129,10 @@ private:
 	telemetry::Gauge m_gauge{};
 	uint32_t m_retireDelay{3};
 	std::vector<Page> m_pages;
+	std::vector<RetiringPage> m_retiringPages;
+	std::vector<uint32_t> m_reusablePages;
 	std::vector<PendingFree> m_pending;
+	std::unordered_set<uint64_t> m_pendingKeys;
 	uint64_t m_frame{0};
 	uint64_t m_highWater{0};
 	uint64_t m_liveBytes{0};
