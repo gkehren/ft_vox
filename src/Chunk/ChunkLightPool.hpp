@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <utils.hpp>
@@ -64,6 +65,7 @@ public:
 			{
 				ChunkLightStorage *ptr = m_freeList.back();
 				m_freeList.pop_back();
+				m_owned[ptr].isFree = false;
 				m_activeCount.fetch_add(1, std::memory_order_relaxed);
 				return ptr;
 			}
@@ -71,8 +73,7 @@ public:
 		auto block = std::make_unique<ChunkLightStorage>();
 		ChunkLightStorage *ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_storage.push_back(std::move(block));
-		m_owned.push_back(ptr);
+		m_owned.emplace(ptr, Entry{std::move(block), false});
 		m_activeCount.fetch_add(1, std::memory_order_relaxed);
 		return ptr;
 	}
@@ -83,16 +84,16 @@ public:
 		if (!storage)
 			return;
 		std::lock_guard<std::mutex> lock(m_mutex);
-		const bool owned =
-			std::find(m_owned.begin(), m_owned.end(), storage) != m_owned.end();
+		auto it = m_owned.find(storage);
+		const bool owned = (it != m_owned.end());
 		assert(owned && "ChunkLightStorage returned to wrong pool");
 		if (!owned)
 			return;
-		const bool alreadyFree =
-			std::find(m_freeList.begin(), m_freeList.end(), storage) != m_freeList.end();
+		const bool alreadyFree = it->second.isFree;
 		assert(!alreadyFree && "Double release of ChunkLightStorage detected");
 		if (alreadyFree)
 			return;
+		it->second.isFree = true;
 		m_freeList.push_back(storage);
 		const size_t active = m_activeCount.load(std::memory_order_relaxed);
 		assert(active > 0 && "ChunkLightPool active count underflow");
@@ -103,7 +104,7 @@ public:
 	size_t capacity() const
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		return m_storage.size();
+		return m_owned.size();
 	}
 
 	size_t activeCount() const
@@ -120,45 +121,30 @@ public:
 	void reserve(size_t minCapacity)
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		if (m_storage.size() >= minCapacity)
+		if (m_owned.size() >= minCapacity)
 			return;
-		const size_t addCount = minCapacity - m_storage.size();
-		m_storage.reserve(m_storage.size() + addCount);
+		const size_t addCount = minCapacity - m_owned.size();
 		m_freeList.reserve(m_freeList.size() + addCount);
+		m_owned.reserve(m_owned.size() + addCount);
 		for (size_t i = 0; i < addCount; ++i)
 		{
 			auto block = std::make_unique<ChunkLightStorage>();
 			ChunkLightStorage *ptr = block.get();
-			m_storage.push_back(std::move(block));
 			m_freeList.push_back(ptr);
-			m_owned.push_back(ptr);
+			m_owned.emplace(ptr, Entry{std::move(block), true});
 		}
 	}
 
 	/// Trim unused free blocks down to targetFreeBlocks to return memory to the OS.
+	/// O(k) total where k is the number of blocks trimmed (issue #502).
 	void trim(size_t targetFreeBlocks)
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		if (m_freeList.size() <= targetFreeBlocks)
-			return;
-
-		std::vector<ChunkLightStorage *> toRemove;
 		while (m_freeList.size() > targetFreeBlocks)
 		{
-			toRemove.push_back(m_freeList.back());
+			ChunkLightStorage *ptr = m_freeList.back();
 			m_freeList.pop_back();
-		}
-
-		for (ChunkLightStorage *ptr : toRemove)
-		{
-			auto itOwned = std::find(m_owned.begin(), m_owned.end(), ptr);
-			if (itOwned != m_owned.end())
-				m_owned.erase(itOwned);
-
-			auto itStorage = std::find_if(m_storage.begin(), m_storage.end(),
-				[ptr](const std::unique_ptr<ChunkLightStorage> &b) { return b.get() == ptr; });
-			if (itStorage != m_storage.end())
-				m_storage.erase(itStorage);
+			m_owned.erase(ptr);
 		}
 	}
 
@@ -169,9 +155,15 @@ public:
 	}
 
 private:
+	struct Entry
+	{
+		std::unique_ptr<ChunkLightStorage> owner;
+		bool isFree{false};
+	};
+
 	mutable std::mutex m_mutex;
-	std::vector<std::unique_ptr<ChunkLightStorage>> m_storage;
 	std::vector<ChunkLightStorage *> m_freeList;
-	std::vector<const ChunkLightStorage *> m_owned;
+	// O(1) ownership, free-state, and trim removal (issue #502).
+	std::unordered_map<ChunkLightStorage *, Entry> m_owned;
 	std::atomic<size_t> m_activeCount{0};
 };

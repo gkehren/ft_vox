@@ -76,5 +76,14 @@ inline thread_local std::vector<uint8_t> s_skyLight;
 inline thread_local std::vector<uint8_t> s_blockLightR;
 inline thread_local std::vector<uint8_t> s_blockLightG;
 inline thread_local std::vector<uint8_t> s_blockLightB;
+// Inclusive bounding box of the region written during the previous block-light
+// pass so subsequent builds clear only the previously dirtied cells (issue #502).
+inline thread_local bool s_blockLightDirty{false};
+inline thread_local int s_blockLightMinX{0};
+inline thread_local int s_blockLightMaxX{-1};
+inline thread_local int s_blockLightMinY{0};
+inline thread_local int s_blockLightMaxY{-1};
+inline thread_local int s_blockLightMinZ{0};
+inline thread_local int s_blockLightMaxZ{-1};
 
 } // namespace chunk_detail

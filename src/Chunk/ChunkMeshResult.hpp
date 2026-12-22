@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <Core/SimContracts.hpp>
 #include <utils.hpp>
@@ -235,7 +236,8 @@ private:
 	mutable std::mutex m_mutex;
 	std::vector<std::unique_ptr<MeshBuildResult>> m_storage;
 	std::vector<MeshBuildResult *> m_freeList;
-	std::vector<const MeshBuildResult *> m_owned;
+	// O(1) ownership and free-state tracking (issue #502).
+	std::unordered_map<const MeshBuildResult *, bool> m_owned;
 	// O(1) aggregate snapshot, only touched under m_mutex.
 	MeshResultPoolStats m_stats{};
 };
