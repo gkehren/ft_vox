@@ -411,6 +411,21 @@ void WorldRenderer::applyShadowMapSize(uint32_t size)
 void WorldRenderer::init(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
 						 GpuResourceRetire &retire, const std::string &resourcePackRoot)
 {
+	try
+	{
+		initResources(context, swapchain, imm, retire, resourcePackRoot);
+	}
+	catch (...)
+	{
+		// Callers may destroy the context before this object (issue #579).
+		shutdown();
+		throw;
+	}
+}
+
+void WorldRenderer::initResources(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
+								  GpuResourceRetire &retire, const std::string &resourcePackRoot)
+{
 	m_context = &context;
 	m_imm = &imm;
 	m_arenas.init(context.getAllocator(), retire, sizeof(Vertex), kMaxFramesInFlight);

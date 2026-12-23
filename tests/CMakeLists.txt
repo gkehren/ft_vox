@@ -1439,6 +1439,10 @@ set_tests_properties(VisualRegression PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     ENVIRONMENT "FT_VOX_VALIDATION=1;FT_VOX_VISUAL_SMOKE=1"
     SKIP_RETURN_CODE 77)
+add_test(NAME RendererInitFailure
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/benchmarks/test_renderer_init_failure.py
+        $<TARGET_FILE:ft_vox_visual_tests> 1)
+set_tests_properties(RendererInitFailure PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME RenderingCliTests
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/benchmarks/test_rendering_cli.py
         $<TARGET_FILE:ft_vox_visual_tests>)
