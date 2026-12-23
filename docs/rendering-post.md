@@ -88,6 +88,8 @@ monotonic adaptation, time subdivision, pause and reseeding.
   Global TAA would also need motion for wind, water and moving entities,
   disocclusion rejection and streaming identity. The measured spatial gain
   avoids those requirements and any extra history memory or ghost trails.
+  #569 [measured a prototype](#temporal-anti-aliasing-evaluation-issue-569)
+  and kept this decision.
 * The only persistent post value is scalar adaptation in a 16-byte SSBO
   with one 16-byte diagnostic copy per frame slot. Normal camera motion,
   cuts, resizing and quality changes preserve adaptation while auto stays
@@ -130,6 +132,63 @@ and silhouette references pass unchanged. Residual subpixel motion is
 visible at high-contrast cutouts. [Reference review](images/rendering-post/references.png)
 shows previous, new and amplified differences for sunset, item entities,
 item population, shallow water and river steps, in order.
+
+## Temporal anti-aliasing evaluation (issue #569)
+
+**Decision: not adopted. FXAA stays the only anti-aliasing pass.** TAA is closer
+to the ideal image and much calmer, but the prototype fails two acceptance
+criteria (trails and memory), and fixing them is a feature of its own.
+
+The prototype jitters the projection over 8 samples, reprojects from depth,
+clips the history to the variance of the 3x3 neighborhood and blends 20% of the
+new frame. It has no motion vectors. It lives in the history of the pull
+request for #569, not in `main`.
+
+Each frame is compared with a reference: the average of 16 jittered renders of
+the same instant. Captures are 16 frames at 1280x720 on High, with a slow yaw,
+animated wind and water, and no grain. *Error* is the RMS difference from the
+reference (0-255), *temporal RMS* and *detail* are the metrics above. For the
+last two, the target is the reference value, not the lowest one.
+
+| Scene | Error: FXAA / TAA / 2x / 4x | Temporal RMS: FXAA / TAA / reference | Detail: FXAA / TAA / reference |
+|---|---|---|---|
+| `cascade_transition` | 5.15 / 5.05 / 3.96 / 2.50 | 7.96 / 3.69 / 3.70 | 3.99 / 2.49 / 4.20 |
+| `cave_emissive` | 3.11 / 2.95 / 2.58 / 1.69 | 4.68 / 2.45 / 2.31 | 2.77 / 2.21 / 2.70 |
+| `water_shore` | 5.63 / 5.66 / 4.10 / 2.50 | 16.20 / 13.15 / 16.92 | 5.46 / 4.56 / 5.62 |
+| `sunset` | 8.48 / 7.28 / 5.53 / 3.43 | 11.04 / 6.40 / 6.81 | 3.06 / 2.54 / 3.40 |
+| `aa_silhouette` | 9.62 / 7.21 / 7.18 / 4.47 | 14.03 / 8.16 / 10.42 | 7.32 / 6.81 / 9.12 |
+| `mob_lighting`, walking mobs | 10.44 / 6.81 / 7.97 / 4.82 | 7.71 / 7.66 / 7.05 | 7.18 / 7.72 / 9.16 |
+
+The 2x and 4x columns are supersampling at the standard MSAA positions. They
+bound what alpha-to-coverage with MSAA could reach, because MSAA shades once
+per pixel.
+
+![FXAA, TAA and reference](images/rendering-post/taa.jpg)
+
+Columns: FXAA, TAA, reference. Rows: distant foliage, and a mob walking at three
+blocks per second.
+
+| Option | Result |
+|---|---|
+| TAA, GPU | GPU Frame p50 +0.04 to +0.12 ms at 1080p, Medium and above, median of three alternating runs. The pass costs 0.06 to 0.07 ms instead of 0.03 to 0.04. Only `forest` on Medium exceeds the review margin (+0.117 ms, 11%). |
+| TAA, memory | Two 32-bit histories: +15.8 MiB at 1080p, +37.8 MiB at 3440x1440. Over the 16 MiB margin. |
+| TAA, trails | No ghost outside moving mobs, but their texture smears (the eyes in the figure). After a block is removed, the uncovered area stays worse than FXAA for four frames. |
+| Alpha-to-coverage with MSAA | Not built. HDR color and depth need 226.8 MiB at 3440x1440 for 4x and 113.4 MiB for 2x. Both exceed the 16 MiB margin. With about 107 MiB of existing targets, 4x also exceeds the 256 MiB ceiling. |
+| Coverage-preserving alpha mips | Already in use (`TextureMips`). |
+
+TAA also loses 38% of the detail of distant foliage in motion against FXAA, and
+a still view never repeats exactly, which the visual harness requires.
+
+To reopen this, a version for players needs at least:
+
+1. Motion vectors for mobs, dropped items and wind.
+2. A memory-neutral layout. After composite the HDR target is free, so it can
+   hold the resolved image, and a single history is enough. That still adds
+   18.9 MiB at 3440x1440 unless another target is reused.
+3. Rejection of history on block edits and streamed chunks. Streaming was not
+   captured here.
+
+Measured on an RTX 4070 Ti only.
 
 ## Bloom chain (issue #570)
 
