@@ -21,7 +21,8 @@ static constexpr uint32_t WATER_COLOR = 0xFF'E6804D;
 // The classification pass (phase 1) samples the two voxels of a slice cell
 // exactly once and packs them with their biome owner colors; the greedy
 // width/height expansion (phase 2) then evaluates the merge rules on these
-// key fields instead of re-sampling voxels and biome arrays per probe.
+// key fields instead of re-sampling voxels and biome arrays per probe. The
+// AO part of the merge rule reads per-slice occluder rows (kFaceAoTable).
 //
 // The merge semantics require the voxel PAIR, not just the cell's own
 // classified face:
@@ -75,6 +76,60 @@ inline const std::array<uint8_t, 256> &faceColorKindTable()
     return kinds;
   }();
   return table;
+}
+
+// Voxels that darken the corners of the faces around them. AIR is a sentinel
+// outside the atlas, so the transparency query alone would call it opaque.
+// Small details are transparent to cube faces and never occlude.
+inline const std::array<uint8_t, 256> &aoOccluderTable()
+{
+  static const std::array<uint8_t, 256> table = [] {
+    std::array<uint8_t, 256> occludes{};
+    for (int i = 0; i < 256; ++i)
+    {
+      const TextureType type = static_cast<TextureType>(i);
+      occludes[static_cast<size_t>(i)] = type != AIR && !blockIsSmallDetail(type) &&
+                                         !TextureManager::isTransparent(type);
+    }
+    return occludes;
+  }();
+  return table;
+}
+
+// Issue #566: the AO of one unit face, two bits per corner in quad vertex
+// order (-u-v, +u-v, +u+v, -u+v). The index is the 3x3 occluder neighborhood
+// on the open side of the face: bit (du + 1) * 3 + (dv + 1).
+inline constexpr uint8_t kFaceAoOpen = 0xFF;
+inline constexpr std::array<uint8_t, 512> kFaceAoTable = [] {
+  constexpr int corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+  std::array<uint8_t, 512> table{};
+  for (int bits = 0; bits < 512; ++bits)
+    for (int i = 0; i < 4; ++i)
+    {
+      const auto solid = [&](int du, int dv) {
+        return (bits >> ((du + 1) * 3 + dv + 1)) & 1;
+      };
+      const int side1 = solid(corners[i][0], 0);
+      const int side2 = solid(0, corners[i][1]);
+      const int diagonal = solid(corners[i][0], corners[i][1]);
+      const int ao = (side1 && side2) ? 0 : 3 - (side1 + side2 + diagonal);
+      table[static_cast<size_t>(bits)] |= static_cast<uint8_t>(ao << (2 * i));
+    }
+  return table;
+}();
+inline constexpr uint32_t faceAoCorner(uint8_t faceAo, int corner)
+{
+  return (faceAo >> (2 * corner)) & 3u;
+}
+// A run of identical faces interpolates exactly like one stretched face only
+// along an axis where the face itself has no gradient.
+inline constexpr bool faceAoFlatAlongU(uint8_t ao)
+{
+  return faceAoCorner(ao, 0) == faceAoCorner(ao, 1) && faceAoCorner(ao, 3) == faceAoCorner(ao, 2);
+}
+inline constexpr bool faceAoFlatAlongV(uint8_t ao)
+{
+  return faceAoCorner(ao, 0) == faceAoCorner(ao, 3) && faceAoCorner(ao, 1) == faceAoCorner(ao, 2);
 }
 
 void Chunk::buildMesh(MeshBuildResult &out, uint64_t generation, uint64_t revision)
@@ -280,13 +335,12 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   };
 
   // Shared greedy-quad emitter (review M13): the block pass and the fluid
-  // pass used to duplicate the whole "AO 4 corners -> pack vertex ->
-  // winding" sequence with micro-variations, so an AO/lighting fix had to
-  // be applied twice. The two are identical by construction: both face
-  // planes sit at the same slice coordinate and both AO rules sample the
-  // air-side layer (normal[d] > 0 ? plane : plane - 1). The passes differ
-  // only in their LIGHT policy and payload, which they supply per quad:
-  // packedDataBase (normal/texture/tint bits), packedColor, lightBits.
+  // pass used to duplicate the whole "corners -> pack vertex -> winding"
+  // sequence with micro-variations, so a lighting fix had to be applied
+  // twice. The passes differ only in their LIGHT policy and payload, which
+  // they supply per quad: packedDataBase (normal/texture/tint bits),
+  // packedColor, lightBits, faceAo. The water shaders never read vertex AO,
+  // so the fluid pass sends kFaceAoOpen and merges without an AO rule.
   // countAo keeps the historical telemetry split (only the block pass
   // reported aoVertices).
   struct GreedyQuadTarget
@@ -298,7 +352,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   auto emitGreedyQuad = [&](GreedyQuadTarget target, const glm::vec3 quadVerts[4],
                             const glm::vec2 tc[4], const glm::vec3 &normalDir, int d, int u,
                             int v, uint32_t packedDataBase, uint32_t packedColor,
-                            uint32_t lightBits, uint16_t emission, bool countAo)
+                            uint32_t lightBits, uint8_t faceAo, uint16_t emission,
+                            bool countAo)
   {
     uint8_t emR, emG, emB;
     lighting::unpackBlockLightRGB4(emission, emR, emG, emB);
@@ -317,24 +372,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         cell[v] = pv + dv;
         return cell;
       };
-      auto isSolid = [&](int du, int dv)
-      {
-        const auto cell = cornerCell(du, dv);
-        const auto type = getBlockGeometryForMeshing(cell.x, cell.y, cell.z);
-        // AIR is a sentinel outside the atlas. The texture layer query
-        // alone would classify it as opaque, including empty chunk borders.
-        return type != AIR && !TextureManager::isTransparent(type);
-      };
-      const bool q1 = isSolid(0, 0);
-      const bool q2 = isSolid(-1, 0);
-      const bool q3 = isSolid(-1, -1);
-      const bool q4 = isSolid(0, -1);
-      bool s1, s2, c;
-      if (i == 0) { s1 = q2; s2 = q4; c = q3; }
-      else if (i == 1) { s1 = q1; s2 = q3; c = q4; }
-      else if (i == 2) { s1 = q2; s2 = q4; c = q1; }
-      else { s1 = q1; s2 = q3; c = q2; }
-      const uint32_t ao = (s1 && s2) ? 0u : 3u - static_cast<uint32_t>(s1 + s2 + c);
+      const uint32_t ao = faceAoCorner(faceAo, i);
       if (countAo)
         ++meshSample.data.aoVertices;
 
@@ -365,15 +403,20 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       target.vertices.push_back(vert);
       vert_indices[i] = target.indexCounter++;
     }
+    // Split along the brighter diagonal (issue #566), so a dark corner looks
+    // the same whichever quad vertex it lands on. Equal sums mean a planar
+    // gradient: both splits interpolate the same values.
+    const int k = faceAoCorner(faceAo, 0) + faceAoCorner(faceAo, 2) <
+                          faceAoCorner(faceAo, 1) + faceAoCorner(faceAo, 3)
+                      ? 1
+                      : 0;
+    const uint32_t a = vert_indices[k], b = vert_indices[k + 1], c = vert_indices[k + 2],
+                   e = vert_indices[(k + 3) % 4];
     // Winding order based on the normal direction along the main axis 'd'.
     if (normalDir[d] > 0)
-      target.indices.insert(target.indices.end(),
-                            {vert_indices[0], vert_indices[1], vert_indices[2],
-                             vert_indices[0], vert_indices[2], vert_indices[3]});
+      target.indices.insert(target.indices.end(), {a, b, c, a, c, e});
     else
-      target.indices.insert(target.indices.end(),
-                            {vert_indices[0], vert_indices[2], vert_indices[1],
-                             vert_indices[0], vert_indices[3], vert_indices[2]});
+      target.indices.insert(target.indices.end(), {a, c, b, a, e, c});
   };
 
   const int dims[] = {CHUNK_SIZE, CHUNK_HEIGHT, CHUNK_SIZE};
@@ -451,7 +494,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       // only AIR voxels (and border samples never own faces), so no
       // in-chunk face can exist there and the old rule-based probes always
       // broke on the first such cell.
-      bool hasOwnedFace = false;
+      bool hasOwnedFace[2] = {false, false}; // +q faces, -q faces
       uint64_t *faceKeyLo = workspace.faceKeyLo.data();
       uint64_t *faceKeyHi = workspace.faceKeyHi.data();
       // Chunk-ownership of the two sampled voxels is slice-invariant: the
@@ -549,7 +592,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             if (ownerY < ownerMinY || ownerY > ownerMaxY)
               hasFace = false;
           }
-          hasOwnedFace |= hasFace;
+          hasOwnedFace[negSide] |= hasFace;
           faceKeyLo[cell] = makeFaceKeyLo(t1, t2, color1,
                                           (hasFace ? kFaceKeyHasFace : 0) |
                                               (negSide ? kFaceKeyNegSide : 0));
@@ -561,8 +604,47 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
       // Only a section-owned seed can start a merge. Keep the complete
       // key plane above: probes may still need the opposite side's color.
-      if (!hasOwnedFace)
+      if (!hasOwnedFace[0] && !hasOwnedFace[1])
         continue;
+
+      // Issue #566: occluder bits of the voxel layer on the open side of
+      // each face direction, one row per u and one bit per v, with a
+      // one-cell ring around the rect. The rect comes from the keys above;
+      // only the ring samples voxels. A section band is at most 16 cells on
+      // both plane axes, so a padded row always fits in 32 bits.
+      static_assert(CHUNK_SIZE + 2 <= 32 && kOccupancySectionSize + 2 <= 32);
+      uint32_t occluderRows[2][std::max<int>(CHUNK_SIZE, kOccupancySectionSize) + 2];
+      for (int side = 0; side < 2; ++side)
+      {
+        if (!hasOwnedFace[side])
+          continue;
+        const auto &occludes = aoOccluderTable();
+        const int typeShift = side == 0 ? 8 : 0;
+        glm::ivec3 ring;
+        ring[d] = x[d] + (side == 0 ? 1 : 0);
+        const auto ringBit = [&](int cu, int cv) -> uint32_t {
+          ring[u] = cu;
+          ring[v] = cv;
+          const auto type = static_cast<uint8_t>(sampleForMeshing(ring.x, ring.y, ring.z));
+          return uint32_t(occludes[type]) << (cv - vStart + 1);
+        };
+        for (int cu = uStart - 1; cu <= uEnd; ++cu)
+        {
+          uint32_t row = ringBit(cu, vStart - 1) | ringBit(cu, vEnd);
+          if (cu < uStart || cu == uEnd)
+          {
+            for (int cv = vStart; cv < vEnd; ++cv)
+              row |= ringBit(cu, cv);
+          }
+          else
+          {
+            const uint64_t *keys = faceKeyLo + static_cast<size_t>(cu) * dims[v];
+            for (int cv = vStart; cv < vEnd; ++cv)
+              row |= uint32_t(occludes[(keys[cv] >> typeShift) & 0xFF]) << (cv - vStart + 1);
+          }
+          occluderRows[side][cu - uStart + 1] = row;
+        }
+      }
 
       // Reset the consumed-mask rect for this slice. Clearing only the
       // built rect is enough: phase 2 seeds and probes stay inside it (the
@@ -612,6 +694,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           const uint16_t originLight = faceLight(cell);
           const uint32_t originLightKey = mergeLight(originLight);
 
+          const uint32_t *aoRows = occluderRows[ownerAtX ? 0 : 1];
+          const auto faceAo = [&](int cu, int cv) {
+            const uint32_t *row = aoRows + (cu - uStart);
+            const int shift = cv - vStart;
+            return kFaceAoTable[((row[0] >> shift) & 7u) | (((row[1] >> shift) & 7u) << 3) |
+                                (((row[2] >> shift) & 7u) << 6)];
+          };
+          const uint8_t originAo = faceAo(x[u], x[v]);
+
           auto isMergeableFace = [&](uint8_t ownerType, uint8_t backingType) -> bool
           {
             if (ownerType != originType)
@@ -623,11 +714,14 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           };
 
           // Calculate width (w) of the quad along dimension u
+          const int uLimit = faceAoFlatAlongU(originAo) ? uEnd : x[u] + 1;
+          const int vLimit = faceAoFlatAlongV(originAo) ? vEnd : x[v] + 1;
           int w;
-          for (w = 1; x[u] + w < uEnd; ++w)
+          for (w = 1; x[u] + w < uLimit; ++w)
           {
             const size_t probe = static_cast<size_t>(x[u] + w) * dims[v] + x[v];
-            if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
+            if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey ||
+                faceAo(x[u] + w, x[v]) != originAo)
               break;
             const uint64_t key = faceKeyLo[probe];
             if (ownerAtX)
@@ -651,14 +745,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           // Calculate height (h) of the quad along dimension v
           int h;
           bool h_break = false;
-          for (h = 1; x[v] + h < vEnd; ++h)
+          for (h = 1; x[v] + h < vLimit; ++h)
           {
             for (int k = 0; k < w;
                  ++k)
             { // Check all cells in the current row of width w
               const size_t probe =
                   static_cast<size_t>(x[u] + k) * dims[v] + (x[v] + h);
-              if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
+              if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey ||
+                  faceAo(x[u] + k, x[v] + h) != originAo)
               {
                 h_break = true;
                 break;
@@ -790,7 +885,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                                       ? workspace.cutoutIndices
                                       : indices;
             emitGreedyQuad({vertices, targetIndices, indexCounter}, quad_vertices_local, tc,
-                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits, emission,
+                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits, originAo,
+                           emission,
                            /*countAo=*/true);
           } // !isWater: water quads are emitted by the dedicated fluid pass
 
@@ -1037,7 +1133,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
                 emitGreedyQuad({waterVertices, waterIndices, waterIndexCounter},
                                quad_vertices_local, tc, normalDir, d, u, v, packedData,
-                               WATER_COLOR, lightBits, /*emission=*/0, /*countAo=*/false);
+                               WATER_COLOR, lightBits, kFaceAoOpen, /*emission=*/0, /*countAo=*/false);
               }
           }
         }

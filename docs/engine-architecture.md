@@ -431,9 +431,34 @@ array lookups per probe. The key carries the raw pair (not just the cell's
 classified face) because the merge rules accept a candidate whose own
 visible face is the opposite face of a different transparent block, and they
 merge faces fronting air with faces fronting transparent blocks; a pure
-"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces can merge across daylight levels when they share the same RGB block light and sky exposure (zero or nonzero). Each lit vertex averages the four adjacent open-side RGB samples. AO is sampled at the final quad corners. The
+"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces can merge across daylight levels when they share the same RGB block light and sky exposure (zero or nonzero). Each lit vertex averages the four adjacent open-side RGB samples. The
 merge semantics are pinned byte-exact by `tests/test_mesh_facekey.cpp`
 (deterministic scenes plus the `--hash-corpus` dev tool).
+
+**Vertex AO (issue #566).** AO belongs to the unit face, not to the merged
+quad. Each slice packs the occluders on the open side of its faces into one
+bit row per `u`, including a one-cell ring from the neighboring chunk or
+section. A 512-entry table (`kFaceAoTable`) turns a face's 3×3 neighborhood
+into its four corner values. Faces merge along an axis only when their four
+values match and are constant along that axis, so a merged quad interpolates
+exactly like the unit faces it replaces: open floors still merge in two
+directions, and a contact strip still merges along its wall. The quad is
+split along its brighter diagonal, so a dark corner looks the same on every
+vertex, axis and sign. The fluid pass is exempt: the water shaders do not
+read vertex AO, and fluid quads store the unoccluded value. LOD columns also
+stay unoccluded.
+
+Measured on an RTX 4070 Ti at 1080p with 361 chunks, before → after:
+
+| View | Opaque triangles | Opaque arena bytes | Shadow p50, Medium | Opaque p50, Medium |
+|---|---|---|---|---|
+| `forest` | 3.28 M → 4.70 M | 142 → 205 MB | 0.250 → 0.366 ms | 0.490 → 0.54–0.74 ms (noisy) |
+| `mountains` | 1.82 M → 2.64 M | 80 → 115 MB | 0.275 → 0.389 ms | 0.304 → 0.373 ms |
+| `plains` | 2.81 M → 3.96 M | 120 → 171 MB | 0.227 → 0.319 ms | 0.330 → 0.383 ms |
+
+This exceeds the [review margins](rendering-v2.md#measurement-contract-and-review-budgets)
+for GPU time and allocation growth. The mesh build median stayed within the
+noise between runs (about 1.55 ms per chunk).
 
 ### Sectioned meshes (issue #107)
 
