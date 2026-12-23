@@ -253,6 +253,10 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issue #566 (AO on merged quads)** refreshed only `aa_silhouette_off`,
+  `aa_closeup`, `aa_closeup_off` and `water_shallow_top`. AO no longer
+  stretches over merged quads, which removes false gradients on the wall and
+  floor, and hard-edged dark panels on the shallow bed.
 - **Issue #565 (shadow bias and penumbra)** refreshed only `river_confluence`,
   `river_steps`, `river_mouth` and `water_shallow_top`. Tree and bank shadows
   now reach the water and ground next to their casters, and distant shadows are

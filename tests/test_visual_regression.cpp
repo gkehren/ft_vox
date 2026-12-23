@@ -5885,6 +5885,16 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 						throw std::runtime_error("invalid repeated capture " + label);
 					if (image.pixels != repeated.pixels)
 						throw std::runtime_error("unstable still " + label);
+					if (index == 0)
+					{
+						const MeshArenas &arenas = h.renderer().arenas();
+						std::cout << name << ": mesh opaque triangles="
+								  << arenas.opaqueIndex.liveBytes() / (3 * sizeof(uint32_t))
+								  << " vertex bytes=" << arenas.opaqueVertex.liveBytes()
+								  << " index bytes=" << arenas.opaqueIndex.liveBytes()
+								  << " water bytes="
+								  << arenas.waterVertex.liveBytes() + arenas.waterIndex.liveBytes() << '\n';
+					}
 				}
 				if (saveImages && !visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
 					throw std::runtime_error("cannot save " + label);

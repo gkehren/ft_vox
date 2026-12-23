@@ -679,7 +679,8 @@ static void testAoCornerSampling()
 			const auto &vertices = fluid ? section.waterVertices : section.opaqueVertices;
 			CHECK(localPos(vertices[quad->firstVertex], s.chunk) == minCorner,
 				  "ao: sample the minimum-position vertex");
-			CHECK(vAo(vertices[quad->firstVertex]) == expected,
+			// The water shaders never read vertex AO: fluid quads stay at 3.
+			CHECK(vAo(vertices[quad->firstVertex]) == (fluid ? 3u : expected),
 				  "ao: minimum corner matches exact independent tangent samples");
 		}
 		m.release();
@@ -697,6 +698,175 @@ static void testAoCornerSampling()
 					probe(ownerType, origin, d, sign, AIR, AIR, STONE, 2);
 					probe(ownerType, origin, d, sign, STONE, STONE, AIR, 0);
 				}
+}
+
+// Reference AO of one unit face at lattice corner (cu, cv), sampled straight
+// from the voxels. `cell` is the face cell on the plane axes; `layer` is the
+// voxel layer on the open side of the face.
+static float referenceAo(const Chunk &chunk, int d, int layer, glm::ivec2 cell, glm::ivec2 corner)
+{
+	const auto solid = [&](int cu, int cv) {
+		glm::ivec3 p;
+		p[d] = layer;
+		p[(d + 1) % 3] = cu;
+		p[(d + 2) % 3] = cv;
+		const TextureType type = chunk.sampleForMeshing(p.x, p.y, p.z);
+		return type != AIR && !blockIsSmallDetail(type) && !TextureManager::isTransparent(type);
+	};
+	const int ou = corner.x == cell.x ? cell.x - 1 : cell.x + 1;
+	const int ov = corner.y == cell.y ? cell.y - 1 : cell.y + 1;
+	const bool side1 = solid(ou, cell.y), side2 = solid(cell.x, ov);
+	return side1 && side2 ? 0.f : 3.f - float(side1 + side2 + solid(ou, ov));
+}
+
+// AO the rasterizer produces at a point of the quad plane, from the quad's
+// own two indexed triangles. Negative when no triangle covers the point.
+static float rasterizedAo(const SectionMeshPayload &payload, size_t firstIndex, int d, glm::vec2 at)
+{
+	for (size_t t = 0; t < 6; t += 3)
+	{
+		glm::vec2 p[3];
+		float ao[3];
+		for (size_t i = 0; i < 3; ++i)
+		{
+			const Vertex &v = payload.opaqueVertices[payload.opaqueIndices[firstIndex + t + i]];
+			const glm::vec3 pos = v.decodePosition();
+			p[i] = {pos[(d + 1) % 3], pos[(d + 2) % 3]};
+			ao[i] = float(vAo(v));
+		}
+		const auto cross = [](glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; };
+		const float area = cross(p[1] - p[0], p[2] - p[0]);
+		const float w1 = cross(at - p[0], p[2] - p[0]) / area;
+		const float w2 = cross(p[1] - p[0], at - p[0]) / area;
+		if (w1 >= -1e-4f && w2 >= -1e-4f && w1 + w2 <= 1.0001f)
+			return ao[0] + w1 * (ao[1] - ao[0]) + w2 * (ao[2] - ao[0]);
+	}
+	return -1.f;
+}
+
+// Issue #566: every merged quad must interpolate the AO of the unit faces it
+// replaced, at the four corners and the center of each of them.
+static void checkMergedAo(const char *label, Chunk &chunk, MeshResultPool &pool)
+{
+	BuiltMesh m = buildWithMetadataBounds(chunk, pool);
+	size_t faces = 0, mergedFaces = 0, wrong = 0, backfacing = 0;
+	for (const SectionMeshPayload &payload : m.result->sections)
+		for (size_t first = 0; first + 6 <= payload.opaqueIndices.size(); first += 6)
+		{
+			glm::vec3 corner[6];
+			glm::ivec3 mn(std::numeric_limits<int>::max()), mx(std::numeric_limits<int>::lowest());
+			for (size_t i = 0; i < 6; ++i)
+			{
+				const Vertex &v = payload.opaqueVertices[payload.opaqueIndices[first + i]];
+				corner[i] = v.decodePosition();
+				mn = glm::min(mn, localPos(v, chunk));
+				mx = glm::max(mx, localPos(v, chunk));
+			}
+			const uint32_t normal = vNormal(payload.opaqueVertices[payload.opaqueIndices[first]]);
+			const int d = int(normal / 2), u = (d + 1) % 3, v = (d + 2) % 3;
+			const float sign = normal % 2 == 0 ? 1.f : -1.f;
+			for (size_t t = 0; t < 6; t += 3)
+				backfacing += glm::cross(corner[t + 1] - corner[t], corner[t + 2] - corner[t])[d] * sign <= 0.f;
+			const int layer = sign > 0.f ? mn[d] : mn[d] - 1;
+			const bool merged = (mx[u] - mn[u]) * (mx[v] - mn[v]) > 1;
+			for (int cu = mn[u]; cu < mx[u]; ++cu)
+				for (int cv = mn[v]; cv < mx[v]; ++cv)
+				{
+					++faces;
+					mergedFaces += merged;
+					float sum = 0.f;
+					for (const glm::ivec2 o : {glm::ivec2(0, 0), glm::ivec2(1, 0), glm::ivec2(1, 1), glm::ivec2(0, 1)})
+					{
+						const glm::ivec2 at(cu + o.x, cv + o.y);
+						const float expected = referenceAo(chunk, d, layer, {cu, cv}, at);
+						sum += expected;
+						wrong += std::abs(rasterizedAo(payload, first, d, glm::vec2(at)) - expected) > 1e-3f;
+					}
+					// Merged faces are planar, so their center is the mean.
+					if (merged)
+						wrong += std::abs(rasterizedAo(payload, first, d, {cu + 0.5f, cv + 0.5f}) - sum / 4.f) > 1e-3f;
+				}
+		}
+	CHECK(faces > 0 && mergedFaces > 0, label << ": scene exercises merged faces");
+	CHECK(wrong == 0, label << ": " << wrong << " AO samples differ from the unit faces");
+	CHECK(backfacing == 0, label << ": " << backfacing << " triangles face away from their normal");
+	m.release();
+}
+
+static void testMergedAoMatchesUnitFaces()
+{
+	{
+		// A wall on a floor: the floor strip along the wall keeps one
+		// gradient and still merges along it.
+		Scene s;
+		fillSlab(s.chunk, 0, 0, 8, 8, 8, STONE);
+		for (int z = 0; z < 8; ++z)
+			s.chunk.setVoxel(3, 9, z, BRICKS);
+		checkMergedAo("ao merge wall", s.chunk, s.pool);
+		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+		const QuadView *strip = findQuad(m.opaque, 2, STONE, glm::ivec3(4, 9, 1));
+		CHECK(strip != nullptr && strip->mx == glm::ivec3(5, 9, 7),
+			  "ao merge wall: the contact strip merges along the wall");
+		m.release();
+	}
+	{
+		// Pits, pillars, cutouts and details, crossing the chunk borders and
+		// the y=15/16 section seam.
+		Scene s;
+		uint32_t rng = 0x5EED566u;
+		const auto next = [&rng] { rng = rng * 1664525u + 1013904223u; return rng >> 16; };
+		const TextureType palette[] = {STONE, STONE, BRICKS, GLASS, OAK_LEAVES, AIR};
+		for (int x = -1; x <= CHUNK_SIZE; ++x)
+			for (int z = -1; z <= CHUNK_SIZE; ++z)
+			{
+				for (int y = 10; y < 15; ++y)
+					s.chunk.setVoxel(x, y, z, STONE);
+				for (int y = 15; y < 19; ++y)
+					if (next() % 7 == 0)
+						s.chunk.setVoxel(x, y, z, palette[next() % std::size(palette)]);
+			}
+		checkMergedAo("ao merge rubble", s.chunk, s.pool);
+	}
+}
+
+static void testAoDiagonal()
+{
+	// One dark corner must stay inside a single triangle, whichever quad
+	// vertex, axis or sign it lands on: inside the chunk, on its borders and
+	// on both sides of a section seam.
+	for (int d = 0; d < 3; ++d)
+		for (int sign : {-1, 1})
+			for (const auto owner : {glm::ivec3(5, 8, 5), glm::ivec3(0, 8, 0),
+									 glm::ivec3(CHUNK_SIZE - 1, 8, CHUNK_SIZE - 1),
+									 glm::ivec3(5, 15, 5), glm::ivec3(5, 16, 5)})
+				for (int cu : {-1, 1})
+					for (int cv : {-1, 1})
+					{
+						Scene s;
+						glm::ivec3 occluder = owner;
+						occluder[d] += sign;
+						occluder[(d + 1) % 3] += cu;
+						occluder[(d + 2) % 3] += cv;
+						s.chunk.setVoxel(owner.x, owner.y, owner.z, STONE);
+						s.chunk.setVoxel(occluder.x, occluder.y, occluder.z, BRICKS);
+						BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+						glm::ivec3 minCorner = owner;
+						if (sign > 0) ++minCorner[d];
+						const QuadView *quad = findQuad(m.opaque, 2 * d + (sign < 0), STONE, minCorner);
+						CHECK(quad != nullptr, "ao diagonal: probed face emitted");
+						if (quad)
+						{
+							const auto &indices = m.result->sections[size_t(quad->section)].opaqueIndices;
+							int darkUses = 0;
+							for (size_t i = 0; i < 6; ++i)
+							{
+								const uint32_t index = indices[quad->firstVertex / 4 * 6 + i];
+								darkUses += vAo(m.result->sections[size_t(quad->section)].opaqueVertices[index]) == 2;
+							}
+							CHECK(darkUses == 1, "ao diagonal: the split avoids the dark corner");
+						}
+						m.release();
+					}
 }
 
 // ---------------------------------------------------------------------------
@@ -1884,6 +2054,8 @@ int main(int argc, char **argv)
 	testChunkBorders();
 	testOccupiedSpanEdges();
 	testAoCornerSampling();
+	testMergedAoMatchesUnitFaces();
+	testAoDiagonal();
 	testCaveBorderSkylight();
 	testEmissiveVertexLightFloor();
 	testSectionSeamOwnership();
