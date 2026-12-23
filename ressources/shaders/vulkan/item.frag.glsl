@@ -34,6 +34,5 @@ void main() {
     float emission = materialTable.mats[uint(vLayer + 0.5)].y * frame.lightingParams.y;
     vec3 indirect = nightAdapt(albedo * light.indirect);
     vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local)) + texel.rgb * emission;
-    vec4 aoDiffuse;
-    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, aoDiffuse);
+    outColor = composeSurface(sky, indirect, other, 1.0, kSurfaceDiffuse);
 }

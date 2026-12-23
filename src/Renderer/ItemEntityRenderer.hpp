@@ -56,7 +56,8 @@ class ItemEntityRenderer
     /// entries with a one-shot warning so work stays strictly bounded.
     void prepare(uint32_t frame, const FrameUBO &ubo, const std::vector<ItemRenderState> &items);
 
-    void recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, VkDescriptorSet atlasSet);
+    /// Scene depth prepass, alpha-tested. record() shades the same draw.
+    void recordDepth(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, VkDescriptorSet atlasSet);
     /// Record into the opaque pass AFTER mobs: one instanced indexed draw
     /// for every visible item (the shared unit cube, per-instance layer).
     void record(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, VkDescriptorSet atlasSet);
@@ -82,7 +83,7 @@ class ItemEntityRenderer
     VkContext *m_context{nullptr};
     VkPipelineLayout m_layout{VK_NULL_HANDLE};
     VkPipeline m_pipeline{VK_NULL_HANDLE};
-    VkPipeline m_indirectPipeline{VK_NULL_HANDLE};
+    VkPipeline m_depthPipeline{VK_NULL_HANDLE};
     AllocatedBuffer m_vertices{};
     AllocatedBuffer m_indices{};
     std::array<AllocatedBuffer, 2> m_instances{};

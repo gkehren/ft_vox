@@ -16,6 +16,8 @@ Follow-up [#385](rendering-materials.md#half-resolution-follow-up-385) moves
 the diffuse-plus-visibility attachment to half resolution (`RGBA16F` + `D32F`
 ROP pass), bringing all three measured extents back under the 16 MiB
 device-local delta margin vs Phase A (`+3.87 / +5.74 / +7.71 MiB`).
+[#575](rendering-materials.md#depth-prepass-and-ao-before-lighting-575) then
+removes both targets by computing AO before lighting.
 
 ## Art review
 
@@ -234,10 +236,10 @@ the original eye and animation time.
 |---|---|---|
 | WorldRenderer / Upload | frame data, mesh arenas and transfer dependencies | resident scene, no streaming |
 | ShadowPass / shadow, mob_shadow | caster geometry, atlas alpha and cascade matrices → depth layers | compare forest against sky |
-| OpaquePass / terrain, terrain_indirect, mob, mob_indirect, item, item_indirect and OverlayRenderer / overlay | packed mesh, atlas, material table, local light, fog, CSM → half-res indirect diffuse/visibility (Pass 1, skipped when SSAO is inactive) and full-res HDR + depth (Pass 2) | Opaque includes Pass 1 (when active) plus terrain in Pass 2; Mobs covers mobs and items in Pass 2 |
+| OpaquePass / terrain, terrain_depth, mob, mob_shadow, item and OverlayRenderer / overlay | packed mesh, atlas, material table, local light, fog, CSM, AO → scene depth, then full-res HDR | Depth prepass covers terrain, mobs and items; Opaque covers lit terrain; Mobs covers lit mobs and items |
 | WaterPass / water | HDR and depth snapshots, normals, light and sky radiance → surface color and depth | includes copies even in the dry room |
 | SkyPass / skybox | view, day, procedural clouds and celestial bodies, depth test → background | sky fill stress |
-| PostStack / fullscreen | luminance_downsample and exposure_adapt history when automatic, ssao and ssaoUpsample from depth, bloomExtract and bloomBlur, godRays, composite including indirect-diffuse bilateral upsample, underwater and tone map, fxaa → sRGB | SSAO, Exposure, Composite and AA are children of Post. Bloom and shafts share the remaining work, with no isolated timing |
+| PostStack / fullscreen | ssao and ssaoUpsample from the prepass depth, before lighting; then luminance_downsample and exposure_adapt history when automatic, bloomExtract and bloomBlur, godRays, composite including underwater and tone map, fxaa → sRGB | SSAO runs between Depth prepass and Opaque. Exposure, Composite and AA are children of Post. Bloom and shafts share the remaining work, with no isolated timing |
 | Game UI / game_ui, game_ui_encode and ImGui | post output and UI atlases → display | live only, smoke shaders are test-only |
 
 Preset IDs follow [applyPresetBody](../src/Engine/EngineDefs.hpp) and
@@ -324,6 +326,7 @@ committed CSVs.)
   allocation at `3440×1440` is `158.26 MiB` (excluding the fixed ~0.02 MiB
   `m_lum*` chain; down from `181.88 MiB` on `91f96d0`, `97.74 MiB` below the
   ceiling; see [Material System V2](rendering-materials.md#half-resolution-follow-up-385)).
+  #575 removes two of its targets, `14.17 MiB` at this extent.
 * Treat 144 FPS (6.94 ms total) as a stretch target. An offscreen interval
   below it leaves an unknown margin for streaming, UI and presentation.
   Keep a separate eye on live CPU record and streaming averages with the
@@ -369,7 +372,8 @@ with `--partial`, all tiers and all required metrics must be present.
 Interval contract 1 requires GPU Frame, Uploads, Shadow, Opaque, Overlays,
 Water, Sky, Post, Exposure, Mobs, Mob shadow 0/1/2, Composite and CPU Record
 for every preset. SSAO and AA (FXAA) are required on Medium–Cinematic and
-forbidden on Low and Performance (ID 4). Empty intervals may be zero except for an entirely zero GPU Frame.
+forbidden on Low and Performance (ID 4). Contract 2 (#575) adds Depth prepass
+for every preset; SSAO is no longer part of Post there. Empty intervals may be zero except for an entirely zero GPU Frame.
 The checker derives 990 historical or 1,056 current rows from the schema.
 For future profiling changes add an explicit version and tests to both
 producer and reader. Never silently intersect the two metric sets.

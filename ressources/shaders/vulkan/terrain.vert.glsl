@@ -47,6 +47,9 @@ const vec3 NORMALS[6] = vec3[](
 #include "foliage_wind.inc.glsl"
 #include "colorspace.inc.glsl"
 
+// The depth prepass and the lit pass must produce the same depth (EQUAL test).
+invariant gl_Position;
+
 void main()
 {
     uint normalIdx = aPackedData & 0x7u;

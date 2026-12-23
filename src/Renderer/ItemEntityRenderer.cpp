@@ -121,9 +121,9 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     const auto device = m_context->getDevice();
     if (m_pipeline)
         vkDestroyPipeline(device, m_pipeline, nullptr);
-    if (m_indirectPipeline)
-        vkDestroyPipeline(device, m_indirectPipeline, nullptr);
-    m_pipeline = m_indirectPipeline = VK_NULL_HANDLE;
+    if (m_depthPipeline)
+        vkDestroyPipeline(device, m_depthPipeline, nullptr);
+    m_pipeline = m_depthPipeline = VK_NULL_HANDLE;
     const std::array<VkVertexInputBindingDescription, 2> vb{
         {{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
          {1, sizeof(Instance), VK_VERTEX_INPUT_RATE_INSTANCE}}};
@@ -146,9 +146,9 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     auto vert = loadShaderModule(device, resolveSpvPath("item.vert.spv"));
     try
     {
-        for (int indirectPass = 0; indirectPass < 2; ++indirectPass)
+        for (int depthPass = 0; depthPass < 2; ++depthPass)
         {
-            auto frag = loadShaderModule(device, resolveSpvPath(indirectPass ? "item_indirect.frag.spv" : "item.frag.spv"));
+            auto frag = loadShaderModule(device, resolveSpvPath(depthPass ? "terrain_depth.frag.spv" : "item.frag.spv"));
             try
             {
                 const VkPipelineShaderStageCreateInfo stages[2] = {
@@ -173,10 +173,12 @@ void ItemEntityRenderer::recreatePipelines(VkFormat color, VkFormat depth)
                     .setShaderStages(stages, 2)
                     .setVertexInput(&vi)
                     .setRaster(rs)
-                    .setDepth(ds)
-                    .setColorBlendAttachments(&blend, 1)
-                    .setRenderingFormats(&color, 1, depth);
-                (indirectPass ? m_indirectPipeline : m_pipeline) = builder.build(device);
+                    .setDepth(ds);
+                if (depthPass)
+                    builder.setNoColorAttachments().setRenderingFormats(nullptr, 0, depth);
+                else
+                    builder.setColorBlendAttachments(&blend, 1).setRenderingFormats(&color, 1, depth);
+                (depthPass ? m_depthPipeline : m_pipeline) = builder.build(device);
             }
             catch (...)
             {
@@ -202,8 +204,8 @@ void ItemEntityRenderer::shutdown()
     m_context->waitIdle();
     if (m_pipeline)
         vkDestroyPipeline(device, m_pipeline, nullptr);
-    if (m_indirectPipeline)
-        vkDestroyPipeline(device, m_indirectPipeline, nullptr);
+    if (m_depthPipeline)
+        vkDestroyPipeline(device, m_depthPipeline, nullptr);
     if (m_layout)
         vkDestroyPipelineLayout(device, m_layout, nullptr);
     if (m_vertices.buffer)
@@ -213,7 +215,7 @@ void ItemEntityRenderer::shutdown()
     for (auto &slot : m_instances)
         if (slot.buffer)
             destroyBuffer(m_context->getAllocator(), slot);
-    m_pipeline = m_indirectPipeline = VK_NULL_HANDLE;
+    m_pipeline = m_depthPipeline = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_context = nullptr;
 }
@@ -264,7 +266,7 @@ void ItemEntityRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
                            count * sizeof(Instance));
 }
 
-void ItemEntityRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
+void ItemEntityRenderer::recordDepth(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet,
                                         VkDescriptorSet atlasSet)
 {
     if (frame >= m_visibleCount.size())
@@ -272,7 +274,7 @@ void ItemEntityRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkD
     const uint32_t count = m_visibleCount[frame];
     if (!count)
         return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirectPipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_depthPipeline);
     const std::array<VkDescriptorSet, 2> sets{frameSet, atlasSet};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 2, sets.data(), 0, nullptr);
     vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),

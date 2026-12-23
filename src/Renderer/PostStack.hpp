@@ -32,8 +32,6 @@ public:
 	void resize(uint32_t width, uint32_t height, VkFormat swapchainFormat,
 				VkColorSpaceKHR swapchainColorSpace);
 
-	AllocatedImage &indirectDiffuse() { return m_indirectDiffuse; }
-	AllocatedImage &indirectDepth() { return m_indirectDepth; }
 	AllocatedImage &hdrColor() { return m_hdr; }
 	/// Sky mask of the legacy radial rays. Null unless that mode is enabled.
 	AllocatedImage &godSource() { return m_godSource; }
@@ -50,7 +48,16 @@ public:
 	colorspace::OutputTransfer outputTransfer() const { return m_outputTransfer; }
 	bool swapchainRequiresSrgbEncode() const { return m_swapchainRequiresSrgbEncode; }
 
-	/// Fullscreen post: exposure metering → SSAO → AO upsample → bloom →
+	/// Full-res AO read by the lit pass. Recreated by resize().
+	const AllocatedImage &ambientOcclusion() const { return m_ssaoUp; }
+	VkSampler nearestSampler() const { return m_nearestSampler; }
+	/// Between the depth prepass and the lit pass: compute AO from the scene
+	/// depth, or only prepare the images when it is disabled. Expects and
+	/// leaves the depth image in DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+	void recordSsao(VkCommandBuffer cmd, const PostProcessSettings &settings, const glm::mat4 &projection,
+					VkGpuProfiler *profiler = nullptr);
+
+	/// Fullscreen post: exposure metering → bloom →
 	/// depth-aware god rays → composite → FXAA 3.11 spatial AA (issue #143,
 	/// when enabled: composite writes the LDR AA-source target, the FXAA pass
 	/// renders the swapchain). frameDt drives the auto-exposure adaptation;
@@ -68,8 +75,7 @@ public:
 					const glm::mat4 &projection,
 					float frameDt = 1.f / 60.f,
 					VkGpuProfiler *profiler = nullptr,
-					bool linearUiTarget = false,
-					bool indirectDrawn = true);
+					bool linearUiTarget = false);
 
 	/// Start the next automatic frame from manual EV after a world change.
 	void resetExposure() { m_forceSeed = true; }
@@ -159,8 +165,6 @@ private:
 	uint32_t m_width{0}, m_height{0};
 
 	AllocatedImage m_hdr{};
-	AllocatedImage m_indirectDiffuse{}; ///< Half-res RGBA16F: rgb = visible indirect diffuse, a = vertex visibility.
-	AllocatedImage m_indirectDepth{};   ///< Half-res D32F depth exclusively for the indirect-diffuse pass.
 	AllocatedImage m_godSource{};
 	bool m_legacyRays{false};
 	AllocatedImage m_sceneDepth{};
@@ -256,5 +260,5 @@ private:
 	colorspace::OutputTransfer m_outputTransfer{colorspace::OutputTransfer::HardwareSrgb};
 	bool m_swapchainRequiresSrgbEncode{false};
 	PostCompositeSources m_lastCompositeSrc[kFramesInFlight] = {
-		{true, true, true, true}, {true, true, true, true}}; // force first write per frame
+		{true, true, true}, {true, true, true}}; // force first write per frame
 };

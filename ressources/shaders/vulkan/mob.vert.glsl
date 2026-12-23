@@ -11,6 +11,8 @@ layout(location=1) out vec3 worldNormal;
 layout(location=2) out vec2 texCoord;
 layout(location=3) out float vSkyLight;
 layout(location=4) out vec3 vBlockLightRGB;
+// The depth prepass and the lit pass must produce the same depth (EQUAL test).
+invariant gl_Position;
 void main() {
     vec4 p=model*vec4(position,1);
     worldPosition=p.xyz; worldNormal=normalize(mat3(model)*normal);

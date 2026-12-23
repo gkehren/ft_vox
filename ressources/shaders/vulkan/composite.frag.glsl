@@ -18,8 +18,7 @@ layout(location = 0) out vec4 outColor;
 layout(set = 1, binding = 0) uniform sampler2D hdrBuffer;
 layout(set = 1, binding = 1) uniform sampler2D bloomBuffer;
 layout(set = 1, binding = 2) uniform sampler2D godRaysBuffer;
-layout(set = 1, binding = 7) uniform sampler2D diffuseBuffer;
-layout(set = 1, binding = 3) uniform sampler2D ssaoBuffer;     // FINAL upsampled AO (full-res R8, linear)
+layout(set = 1, binding = 3) uniform sampler2D ssaoBuffer;     // FINAL upsampled AO (full-res R8, linear), debug view only
 layout(set = 1, binding = 4) uniform sampler2D ssaoRawBuffer;  // RAW half-res SSAO RGBA (linear: r = raw AO, gb = encoded normal)
 layout(set = 1, binding = 5) uniform sampler2D sceneDepthBuffer; // full-res D32 (nearest)
 
@@ -36,8 +35,8 @@ layout(set = 1, binding = 6) readonly buffer ExposureState
 layout(push_constant) uniform PC {
     vec4 p0; // x=manualExposure, y=bloomIntensity, z=gamma, w=toneMapper
     vec4 p1; // x=bloomOn, y=unused (FXAA moved to its own pass, issue #143), z=godRaysOn, w=postSaturation
-    vec4 p2; // xy=texelSize, z=postContrast, w=ssaoOn
-    vec4 p3; // x=ssaoIntensity, y=underwater, z=underwaterStrength, w=time
+    vec4 p2; // xy=texelSize, z=postContrast, w unused
+    vec4 p3; // x unused, y=underwater, z=underwaterStrength, w=time
     vec4 p4; // x=filmGrain, y=vignette, z=encodeSrgb, w=ssaoDebugView (0=Off 1=FinalAO 2=RawAO 3=Normals)
     vec4 p5; // x=useAutoExposure, y=atmosphereDebug, z=finite probe, w=final 8-bit pass: dither
     vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier (0=off 1=submerged 2=both sides 3=finer), zw unused (issue #144)
@@ -60,49 +59,6 @@ float filmNoise(vec2 uv)
 vec3 underwaterViewPos(vec2 uv, float depth)
 {
     return viewPosAt(uv, viewDepth(depth, frame.projection), frame.projection);
-}
-
-// Joint bilateral upsample of the half-res indirect diffuse + vertex visibility
-// payload, matching ssaoUpsample.frag.glsl's exact depth-aware shape plus the
-// fp16 sign-bit surface-tag gate (+vis = diffuse, -vis = lava, 0 = sky/empty).
-vec4 sampleIndirectDiffuse(vec2 uv, float surfaceTag, float zc, float distC)
-{
-    if (isSkyDepth(zc))
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    ivec2 fullSize = textureSize(sceneDepthBuffer, 0);
-    ivec2 halfSizeI = textureSize(diffuseBuffer, 0);
-    float depthSigma = clamp(0.02 * abs(distC), 0.025, 0.15);
-    float invSigma = 1.0 / depthSigma;
-
-    vec2 halfSize = vec2(halfSizeI);
-    vec2 pHalf = uv * halfSize - 0.5;
-    ivec2 base = ivec2(floor(pHalf));
-    vec2 f = fract(pHalf);
-
-    vec4 acc = vec4(0.0);
-    float wAcc = 0.0;
-    for (int dy = 0; dy < 2; ++dy)
-    {
-        for (int dx = 0; dx < 2; ++dx)
-        {
-            ivec2 tc = clamp(base + ivec2(dx, dy), ivec2(0), halfSizeI - 1);
-            vec4 dTap = texelFetch(diffuseBuffer, tc, 0);
-            if (surfaceTag == kSurfaceDiffuse ? (dTap.a <= 0.0) : (dTap.a >= 0.0))
-                continue;
-            ivec2 pixel = halfDepthPixel(tc, fullSize);
-            float td = texelFetch(sceneDepthBuffer, pixel, 0).r;
-            if (isSkyDepth(td))
-                continue;
-            float depthDiff = abs(viewDepth(td, frame.projection) - distC);
-            if (depthDiff >= 3.0 * depthSigma)
-                continue;
-            vec2 w2 = mix(vec2(1.0) - f, f, vec2(float(dx), float(dy)));
-            float w = w2.x * w2.y * exp(-depthDiff * invSigma);
-            acc += w * vec4(dTap.rgb, abs(dTap.a));
-            wAcc += w;
-        }
-    }
-    return wAcc > 1e-4 ? acc / wAcc : vec4(0.0, 0.0, 0.0, 1.0);
 }
 
 #ifdef FT_VOX_POST_FINITE_PROBE
@@ -163,8 +119,6 @@ void main()
     int toneMapper = int(pc.p0.w + 0.5);
     bool bloomEnabled = pc.p1.x > 0.5;
     bool godRaysEnabled = pc.p1.z > 0.5;
-    bool ssaoEnabled = pc.p2.w > 0.5;
-    float ssaoIntensity = pc.p3.x;
     bool underwater = pc.p3.y > 0.5;
     float underwaterStrength = pc.p3.z;
     float time = pc.p3.w;
@@ -216,39 +170,20 @@ void main()
     float surfaceTag = floor(surface.a);
     bool isOpaqueSurface = (surfaceTag == kSurfaceDiffuse || surfaceTag == kSurfaceLava);
 
-    // Fetch center depth once and reuse across indirect-diffuse upsample,
-    // aerial perspective fog, and above-cloud volume clipping.
+    // Fetch center depth once and reuse across aerial perspective fog and
+    // above-cloud volume clipping.
     float rawDepth = 1.0;
     float linearDepth = 0.0;
     bool depthLoaded = false;
-    if (isOpaqueSurface && (ssaoEnabled || !underwater))
+    if (isOpaqueSurface && !underwater)
     {
         rawDepth = texelFetch(sceneDepthBuffer, fragPixel, 0).r;
         linearDepth = viewDepth(rawDepth, frame.projection);
         depthLoaded = true;
     }
 
-    if (ssaoEnabled)
-    {
-        // Cap intensity (matches lighting::clampSsaoIntensity)
-        float ao = texture(ssaoBuffer, vUV).r;
-        float intens = clamp(ssaoIntensity, 0.0, 0.85);
-        ao = mix(1.0, ao, intens);
-        // Safety-only clamp — the horizon-based estimator no longer needs a
-        // high global floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
-        ao = max(ao, 0.10);
-        if (isOpaqueSurface && ao < 0.999)
-        {
-            vec4 diffuse = sampleIndirectDiffuse(vUV, surfaceTag, rawDepth, linearDepth);
-            // The strongest visibility constraint wins on diffuse irradiance.
-            // Applying both masks multiplicatively would double-darken it.
-            float remaining = min(1.0, ao / max(diffuse.a, 0.001));
-            hdrColor = max(vec3(0.0), hdrColor - diffuse.rgb * (1.0 - remaining));
-        }
-    }
-
     // Water already composed its column and air. Only tagged opaque
-    // surfaces receive camera air here, after diffuse-only occlusion.
+    // surfaces receive camera air here, on top of their occluded radiance.
     float haze = 0.0;
     if (!underwater && isOpaqueSurface)
     {

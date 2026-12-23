@@ -496,7 +496,7 @@ int main(int argc, char **argv)
 														  : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 				const VkAccessFlags srcAccess = fresh ? VK_ACCESS_NONE
 													  : VK_ACCESS_SHADER_READ_BIT;
-				for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
+				for (VkImage image : {post.hdrColor().image, post.godSource().image})
 				{
 					// Match SkyPass: only the legacy path produces a radial mask.
 					// Production frames never transition or clear that image.
@@ -523,13 +523,11 @@ int main(int argc, char **argv)
 					const VkExtent2D sceneExtent{post.hdrColor().width, post.hdrColor().height};
 					VkClearValue gray{};
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
-					for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
+					for (VkImage image : {post.hdrColor().image, post.godSource().image})
 					{
 						const VkImageView view = image == post.hdrColor().image
 													 ? post.hdrColor().view
-													 : (image == post.indirectDiffuse().image
-															? post.indirectDiffuse().view
-															: post.godSource().view);
+													 : post.godSource().view;
 						if (!settings.legacyRadialRays && view == post.godSource().view)
 							continue;
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -537,12 +535,9 @@ int main(int argc, char **argv)
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 						ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 						ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-						ca.clearValue = view == post.indirectDiffuse().view ? VkClearValue{{0.f, 0.f, 0.f, 1.f}} : gray;
-						const VkExtent2D attExtent = view == post.indirectDiffuse().view
-														 ? VkExtent2D{post.indirectDiffuse().width, post.indirectDiffuse().height}
-														 : sceneExtent;
+						ca.clearValue = gray;
 						VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-						ri.renderArea = {{0, 0}, attExtent};
+						ri.renderArea = {{0, 0}, sceneExtent};
 						ri.layerCount = 1;
 						ri.colorAttachmentCount = 1;
 						ri.pColorAttachments = &ca;
@@ -576,6 +571,7 @@ int main(int argc, char **argv)
 					}
 					endRendering(cmd);
 				}
+				post.recordSsao(cmd, settings, projection);
 				post.recordPost(cmd, out.image, out.view, extent, frameSlot % 2,
 								frameSet.set, settings, sunScreen, 1.0f, 12.0f,
 								projection, 1.f / 60.f);

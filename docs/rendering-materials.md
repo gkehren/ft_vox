@@ -27,29 +27,13 @@ visibility on sky and ground diffuse. Local bounce retains its vertex mask.
 Specular, transmission, direct light, self-emission and air in-scatter are
 outside both masks.
 
-Since #385, `OpaquePass` writes vertex-occluded, pre-air diffuse RGB and
-vertex visibility in a dedicated **half-resolution** linear `RGBA16F`
-attachment (`PostStack::m_indirectDiffuse`) paired with a transient
-half-resolution `D32F` depth buffer (`PostStack::m_indirectDepth`,
-`storeOp = DONT_CARE`). Rendering through a standard color attachment
-guarantees deterministic ROP ordering with zero `imageStore` races on
-double-sided cutout vegetation. The pass uses the sub-pixel viewport
-`{-0.25, 0.5*H - 0.25, 0.5*W, -0.5*H}` so every half-resolution texel center
-aligns with the shared `halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)`
-helper in `ressources/shaders/vulkan/depth.inc.glsl` for both
-even and odd extents. The opaque surface class is packed into the FP16 sign
-bit of `.a` (`+vertexVisibility` for `kSurfaceDiffuse`, `-vertexVisibility`
-for `kSurfaceLava`, `0.0` for cleared sky or unused pixels) with zero
-mantissa quantization loss. `OpaquePass::record` skips Pass 1 entirely (both
-draws and its clear/layout transition) whenever SSAO or composite does not
-consume the attachment (`Low` / `Performance` tiers, parallel overview, and debug views).
-
-The full-resolution opaque pass writes a single HDR attachment; translucent
-overlays and opaque developer avatars no longer write a second color target.
-In `composite.frag.glsl`, `ao >= 0.999` bypasses the indirect lookup
-directly. Otherwise, `sampleIndirectDiffuse` performs a depth- and
-sign-tag-aware 2×2 bilateral upsample matching `ssaoUpsample.frag.glsl`'s shape
-and subtracts only the extra diffuse occlusion before camera air.
+Since #575 screen-space AO is known before lighting. `OpaquePass::recordDepth`
+writes the scene depth, `PostStack::recordSsao` computes AO from it, and
+`composeSurface` (`surface_lighting.inc.glsl`) scales indirect diffuse by
+`min(vertexVisibility, screenVisibility)` at full resolution. `moonDir.w`
+carries the intensity and is zero when SSAO is off, in the parallel overview
+and in the material and shadow debug views. See
+[Depth prepass and AO before lighting](#depth-prepass-and-ao-before-lighting-575).
 
 Since [Phase E](rendering-atmosphere.md), scene HDR alpha carries a tag in
 its integer part and quantized sky reach in its fractional part. Code 0 is clear, sky or
@@ -58,8 +42,8 @@ is composited water (defined in `surface_tags.inc.glsl`). Cutout coverage
 still uses source texture alpha. Source-over overlays preserve destination scene
 alpha, and water refraction and underwater composite choose optical behavior
 with an unfiltered level-zero tag fetch. Background RGB can be filtered
-independently. Water reflections, water body and sky bypass indirect diffuse
-subtraction. Water history carries pre-post opaque radiance and preserves the tag.
+independently. Water reflections, water body and sky receive no screen-space
+AO. Water history carries occluded, pre-air opaque radiance and preserves the tag.
 
 ## Pack authoring
 
@@ -129,8 +113,8 @@ Atlas load and reload copy the detail buffer from staging to device-preferred
 memory and synchronize the copy with fragment reads. A resolved detail
 fragment can read one 32-bit sample in place of four per-fragment albedo height
 taps. Albedo storage, voxel mesh stride, streaming uploads and draw submission
-follow their existing contracts. As of #385, the half-resolution diffuse
-pair (`RGBA16F` color + `D32F` depth) allocates 5.93 MiB at 1080p
+follow their existing contracts. From #385 to #575, the half-resolution diffuse
+pair (`RGBA16F` color + `D32F` depth) allocated 5.93 MiB at 1080p
 (3.96 + 1.98), 10.55 MiB at 1440p (7.03 + 3.52) and 14.17 MiB at 3440×1440
 (9.45 + 4.72) before alignment — saving 9.89 / 17.58 / 23.62 MiB relative
 to Phase D's full-resolution `RGBA16F` attachment (8 bytes per pixel:
@@ -145,20 +129,23 @@ probe measures the maximum delta on tagged lava and the 99.9th percentile
 on diffuse pixels, excluding FXAA at material boundaries. Both were 0 LSB
 on the Windows Vulkan reference machine. Because outdoor ambient is exactly
 the term lava sees reduced, that probe cannot isolate the lava branch of the
-composite tag gate on its own; #385 adds two runtime probes alongside the
-shader source contract (whose `expectedConsumer` set also covers
-`terrain_indirect.frag.glsl` and `mob_indirect.frag.glsl`):
+lava path on its own. Two runtime probes, added by #385, cover it alongside
+the shader source contract. The values in parentheses date from #385:
 
 - **`tag-boundary`** (floating `STONE` canopy at `y=223` keeping `vAO = 1.0`
   above a `STONE`/`WATER`/`LAVA` seam, `ambientStrength = 3.0`,
-  `exposure = 0.55`, `ssaoRadius = 4.0`): confirms no subtraction leaks
+  `exposure = 0.55`, `ssaoRadius = 4.0`): confirms no occlusion leaks
   across a tag change (`water border 429 max delta 0, lava border 598 max
-  drop 8 vs interior 4572 max drop 10, diffuse max drop 12`).
+  drop 8 vs interior 4572 max drop 10, diffuse max drop 12`). With #575 the
+  water delta is 1, through refraction of the occluded floor, and the diffuse
+  drop is 8.
 - **`low-sky lava`** (sealed `STONE` room with `sky = 0`, floating `STONE`
   canopy at `y=222`, `ambientStrength = 0`, `moonAmbientStrength = 0`,
   `emissiveScale = 0`, `exposure = 60.0`, `ssaoRadius = 4.0`): leaves cave
-  ambient non-zero in `indirect` so `composite.frag.glsl`'s `kSurfaceLava`
-  branch is exercised at runtime (`pixels 30505 max drop 18 max rise 1`).
+  ambient non-zero in `indirect`, so AO on lava
+  is exercised at runtime (`pixels 30505 max drop 18 max rise 1`).
+  With #575 the maximum drop is 8 and the mean drop is unchanged (0.27 → 0.26
+  of 255): the old peaks came from upsampling light across texels.
 
 ```powershell
 $env:FT_VOX_VALIDATION = "1"
@@ -185,8 +172,8 @@ optics, cave emission, SSAO motion and exposure probes remain in the suite.
 ### GPU measurements (Phase D historical — full-resolution attachment)
 
 The tables below retain the original Phase C (`2c417ae`) → Phase D (full-res
-`m_indirectDiffuse`) evidence linked to the committed CSVs. For the current
-post-#385 half-resolution measurements against Phase A (`ba9872f`) and `main`
+`m_indirectDiffuse`) evidence linked to the committed CSVs. For the
+#385 half-resolution measurements against Phase A (`ba9872f`) and `main`
 (`91f96d0`), see [Half-resolution follow-up (#385)](#half-resolution-follow-up-385).
 
 The [paired capture data](../benchmarks/results/rendering-phase-d.csv) compares
@@ -311,7 +298,56 @@ diffuse attachment or its 8-byte-per-pixel cost.
 | Owner | @gkehren |
 | Follow-up | Evaluated in **#385** below (improves `dry` Cinematic to `2.229 ms`, inside the Phase C `2.267 ms` bound; see note on Phase A comparison and `dry` Medium) |
 
+### Depth prepass and AO before lighting (#575)
+
+#385 drew all opaque geometry twice: once at half resolution for the indirect
+diffuse that composite needed to remove light under AO, once in full. The
+opaque pass now has one depth prepass and one lit pass:
+
+- The prepass draws solid block faces without a fragment shader, then cutout
+  faces, plants, mobs and items with the alpha test. A resource pack with holes
+  in a solid layer sends every face through the alpha test.
+- The lit terrain pass tests `EQUAL` without depth writes, so each visible
+  pixel is shaded once. The vertex shaders declare `gl_Position` invariant.
+  `terrain.frag` keeps its `discard` for coplanar cutouts; without depth writes
+  it does not prevent early depth tests.
+- Both half-resolution targets, the three `*_indirect` shaders and the
+  bilateral subtraction in composite are gone.
+
+The visible result differs in three ways. Indirect light under AO is exact
+instead of upsampled. Bloom, exposure and water refraction see occluded
+radiance. AO ignores the water surface, and applies to ground seen through it.
+Without AO, the images match except where two faces share an edge at equal
+depth: the last one drawn now wins (at most 0.021% of pixels above 8/255).
+
+Median p50 in ms of three alternating runs per build, RTX 4070 Ti, tiers Low /
+Medium / High / Cinematic. "Geometry" sums Depth prepass, SSAO, Opaque and Mobs.
+
+| Extent | Scene | Geometry before | Geometry after | GPU Frame change |
+|---|---|---|---|---|
+| 1080p | `forest` | 0.442 / 0.608 / 0.670 / 0.696 | 0.379 / 0.461 / 0.507 / 0.534 | −8 / −15 / −14 / −13% |
+| 1080p | `dry` | 0.273 / 0.454 / 0.497 / 0.513 | 0.293 / 0.378 / 0.424 / 0.444 | +2 / −12 / −9 / −9% |
+| 1080p | `midnight` | 0.083 / 0.181 / 0.234 / 0.260 | 0.069 / 0.151 / 0.203 / 0.228 | −5 / −9 / −8 / −8% |
+| 1080p | `water_cave_lava` | 0.116 / 0.289 / 0.401 / 0.476 | 0.114 / 0.261 / 0.373 / 0.445 | −1 / −8 / −6 / −6% |
+| 3440×1440 | `forest` | 0.842 / 1.178 / 1.306 / 1.406 | 0.682 / 0.863 / 0.976 / 1.055 | −9 / −17 / −15 / −15% |
+| 3440×1440 | `dry` | 0.546 / 0.825 / 0.935 / 1.008 | 0.523 / 0.696 / 0.799 / 0.868 | −2 / −11 / −10 / −17% |
+| 3440×1440 | `midnight` | 0.195 / 0.434 / 0.574 / 0.654 | 0.163 / 0.369 / 0.509 / 0.581 | −6 / −9 / −8 / −8% |
+| 3440×1440 | `water_cave_lava` | 0.258 / 0.717 / 1.039 / 1.241 | 0.250 / 0.652 / 0.967 / 1.171 | −1 / −7 / −6 / −6% |
+
+Composite falls by 21–37% on Medium and above. CPU Record rises by at most
+0.011 ms. Device-local memory falls by 7.0 MiB at 1080p and 15.1 MiB at
+3440×1440. Other GPUs and MoltenVK were not measured. Tile-based GPUs already
+reject hidden fragments, so their gain may differ.
+
+Skipping the fragment shader's `discard` for solid terrain without a prepass
+was measured first (#574) and rejected. The median Opaque time changed by
+−5% to −3% in `mountains`, but by +6% to +7% in `plains` and +8% to +9% in
+`forest`, because of the extra commands and pipeline changes.
+
 ### Half-resolution follow-up (#385)
+
+Superseded by [#575](#depth-prepass-and-ao-before-lighting-575). Kept as the
+measurement record of that design.
 
 Measured on Windows 11 x64, NVIDIA GeForce RTX 4070 Ti, Vulkan 1.4.357, MSVC
 14.52 Release (`FT_VOX_GPU_PROFILING=1`, `FT_VOX_VALIDATION=0`), across **3
