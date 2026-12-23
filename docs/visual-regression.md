@@ -256,6 +256,22 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issues #481 and #485 (stale references)** refreshed only `water_shore`,
+  `river_lake`, `cave_emissive`, `water_cave_lava`, `cave_submerged_lava`,
+  `deep_cave_lake` and `cave_basin`. These changes were intended, but their
+  references were not refreshed when they landed. Rendering the scenes commit
+  by commit on one machine and driver gives the cause:
+  - #481 (`5706fa7`) breaks `water_shore` and `river_lake`. The sides of grass
+    blocks show dirt with a grass fringe instead of the top texture.
+  - #485 (`dc551b8`) breaks the five cave scenes. Block light now fades from
+    its first step and no longer crosses solid blocks. In `cave_basin`, the red
+    glow on the left wall came from a redstone ore buried behind it, so it is
+    gone.
+  - The refresh also takes in later intended changes: shadows (#565, the
+    largest part of the `river_lake` difference), AO (#566), corner sky light
+    (#567), output dither (#568) and bloom (#570).
+
+  Tolerances are unchanged.
 - **Issue #572 (LOD side faces)** added `lod_relief`, the first scene with LOD
   meshes. No other reference changed.
 - **Issue #571 (reflections behind a sky gap)** added `water_sky_gap`.
