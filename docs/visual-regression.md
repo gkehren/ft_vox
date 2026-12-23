@@ -253,6 +253,11 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issue #565 (shadow bias and penumbra)** refreshed only `river_confluence`,
+  `river_steps`, `river_mouth` and `water_shallow_top`. Tree and bank shadows
+  now reach the water and ground next to their casters, and distant shadows are
+  narrower and darker. `water_shallow_top` also gains a thin contact shadow at
+  the foot of its underwater step. Tolerances are unchanged.
 - **Phase H (#357)** refreshed only `sunset`, `item_entities`, `item_population`,
   `water_shallow_top` and `river_steps`. See the [previous, new and amplified
   difference sheet](images/rendering-post/references.png) in that order.
