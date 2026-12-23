@@ -398,6 +398,22 @@ void VisualHarness::remeshEditedChunks()
 	}
 }
 
+void VisualHarness::simplifyDistantChunks(float distance)
+{
+	const glm::vec3 eye = m_camera.getPosition() - glm::vec3(CHUNK_SIZE * 0.5f);
+	for (Chunk *chunk : m_chunkManager->getActiveChunks())
+	{
+		const glm::vec3 offset = chunk->getPosition() - eye;
+		if (glm::length(glm::vec2(offset.x, offset.z)) <= distance)
+			continue;
+		m_world->ensureShellPopulated(chunk->worldChunk());
+		chunk->setState(ChunkState::GENERATED);
+		if (!chunk->generateLODMesh())
+			throw std::runtime_error("visual harness: generateLODMesh failed");
+		chunk->uploadToGPU(m_context.getAllocator(), m_imm, m_renderer.arenas());
+	}
+}
+
 ShaderParameters VisualHarness::effectiveShader() const
 {
 	auto shader = m_shader;

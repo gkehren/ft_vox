@@ -684,6 +684,8 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			// a cross-chunk light halo so the cache includes neighbor emitters.
 			// If halo allocation fails, halo stays null and buildLODMesh leaves
 			// the cache absent for updateEntityLightCaches() to fill later.
+			// Side faces read the neighbor columns (issue #572).
+			m_world->ensureShellPopulated(chunk->worldChunk());
 			ChunkLightHalo *halo = nullptr;
 			if (chunk->localLightCacheWanted())
 			{
