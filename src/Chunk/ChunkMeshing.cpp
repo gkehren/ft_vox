@@ -132,6 +132,18 @@ inline constexpr bool faceAoFlatAlongV(uint8_t ao)
   return faceAoCorner(ao, 0) == faceAoCorner(ao, 3) && faceAoCorner(ao, 1) == faceAoCorner(ao, 2);
 }
 
+// Issue #567: sky light at the corners of one unit face, one byte per corner
+// in quad vertex order. Spare bits in each byte let the merge test compare
+// four corners at once.
+inline constexpr uint32_t packCornerSky(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3)
+{
+  return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+}
+inline constexpr uint32_t cornerSky(uint32_t corners, int corner)
+{
+  return (corners >> (8 * corner)) & 0xFFu;
+}
+
 void Chunk::buildMesh(MeshBuildResult &out, uint64_t generation, uint64_t revision)
 {
   buildMesh(out, generation, revision, kAllSectionMask);
@@ -308,12 +320,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
     return lighting::packLightBits(sky, blockLightR[h], blockLightG[h], blockLightB[h]);
   };
 
-  // Keep the full signal in shadow, where gradients mark cave entrances.
-  // Near-daylight levels can share large exterior quads.
-  auto mergeLight = [](uint32_t light) {
-    constexpr uint32_t kBrightSky = 11;
-    return (light & ~15u) | std::min(light & 15u, kBrightSky);
-  };
+  // Distance between neighboring cells of the light field, per axis.
+  constexpr ptrdiff_t skyStride[3] = {1, ChunkLightHalo::kExtent,
+                                      ptrdiff_t(ChunkLightHalo::kExtent) * CHUNK_HEIGHT};
 
   auto &workspace = chunk_detail::s_meshWorkspace;
   workspace.cutoutIndices.clear();
@@ -339,8 +348,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   // sequence with micro-variations, so a lighting fix had to be applied
   // twice. The passes differ only in their LIGHT policy and payload, which
   // they supply per quad: packedDataBase (normal/texture/tint bits),
-  // packedColor, lightBits, faceAo. The water shaders never read vertex AO,
-  // so the fluid pass sends kFaceAoOpen and merges without an AO rule.
+  // packedColor, lightBits, faceAo, quadSky. The water shaders never read
+  // vertex AO, so the fluid pass sends kFaceAoOpen and merges without an AO
+  // rule. It ignores quadSky and averages the four cells around each corner.
   // countAo keeps the historical telemetry split (only the block pass
   // reported aoVertices).
   struct GreedyQuadTarget
@@ -352,7 +362,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   auto emitGreedyQuad = [&](GreedyQuadTarget target, const glm::vec3 quadVerts[4],
                             const glm::vec2 tc[4], const glm::vec3 &normalDir, int d, int u,
                             int v, uint32_t packedDataBase, uint32_t packedColor,
-                            uint32_t lightBits, uint8_t faceAo, uint16_t emission,
+                            uint32_t lightBits, uint8_t faceAo, uint32_t quadSky,
+                            uint16_t emission,
                             bool countAo)
   {
     uint8_t emR, emG, emB;
@@ -379,6 +390,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       Vertex vert;
       vert.packedPos = Vertex::packPosition(localPos);
       uint32_t vertexLight = lightBits;
+      if (countAo)
+        vertexLight = (lightBits & ~(0xFu << 14)) | (cornerSky(quadSky, i) << 14);
       if (!countAo || (lightBits >> 18) != 0 || emission != 0) {
         // Adjacent faces share these four air-side samples at each corner.
         // Interpolate the coloured halo across stone and its water reflection.
@@ -390,7 +403,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             sum += glm::uvec4(r, g, b, sky);
           }
         sum = (sum + 2u) / 4u;
-        const uint8_t sky = countAo ? uint8_t(lightBits >> 14) : uint8_t(sum.w);
+        const uint8_t sky = countAo ? uint8_t(cornerSky(quadSky, i)) : uint8_t(sum.w);
         vertexLight = lighting::packLightBits(sky,
             std::max(uint8_t(sum.r), emR), std::max(uint8_t(sum.g), emG),
             std::max(uint8_t(sum.b), emB));
@@ -403,13 +416,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       target.vertices.push_back(vert);
       vert_indices[i] = target.indexCounter++;
     }
-    // Split along the brighter diagonal (issue #566), so a dark corner looks
-    // the same whichever quad vertex it lands on. Equal sums mean a planar
-    // gradient: both splits interpolate the same values.
-    const int k = faceAoCorner(faceAo, 0) + faceAoCorner(faceAo, 2) <
-                          faceAoCorner(faceAo, 1) + faceAoCorner(faceAo, 3)
-                      ? 1
-                      : 0;
+    // Split along the brighter diagonal (issues #566 and #567), so a dark
+    // corner looks the same whichever quad vertex it lands on. The weight
+    // follows the terrain shader: AO scales the ambient term between 0.58
+    // and 1, and sky light scales it almost linearly. The split does not
+    // matter for merged quads, whose AO and sky light are both planar.
+    const auto brightness = [&](int corner) {
+      return (58u + 14u * faceAoCorner(faceAo, corner)) * (1u + cornerSky(quadSky, corner));
+    };
+    const int k = brightness(0) + brightness(2) < brightness(1) + brightness(3) ? 1 : 0;
     const uint32_t a = vert_indices[k], b = vert_indices[k + 1], c = vert_indices[k + 2],
                    e = vert_indices[(k + 3) % 4];
     // Winding order based on the normal direction along the main axis 'd'.
@@ -692,16 +707,87 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             return static_cast<uint16_t>(faceKeyHi[index] >> lightShift);
           };
           const uint16_t originLight = faceLight(cell);
-          const uint32_t originLightKey = mergeLight(originLight);
+          const uint32_t originBlockLight = originLight >> 4; // drop the sky nibble
 
           const uint32_t *aoRows = occluderRows[ownerAtX ? 0 : 1];
-          const auto faceAo = [&](int cu, int cv) {
+          const auto faceOccluders = [&](int cu, int cv) -> uint32_t {
             const uint32_t *row = aoRows + (cu - uStart);
             const int shift = cv - vStart;
-            return kFaceAoTable[((row[0] >> shift) & 7u) | (((row[1] >> shift) & 7u) << 3) |
-                                (((row[2] >> shift) & 7u) << 6)];
+            return ((row[0] >> shift) & 7u) | (((row[1] >> shift) & 7u) << 3) |
+                   (((row[2] >> shift) & 7u) << 6);
           };
-          const uint8_t originAo = faceAo(x[u], x[v]);
+          const uint32_t originOccluders = faceOccluders(x[u], x[v]);
+          const uint8_t originAo = kFaceAoTable[originOccluders];
+
+          // Issue #567: each corner averages the open cells that share it on
+          // the open side of the face. AO occluders are also the blocks that
+          // stop sky light, so the same bits say which cells to skip. The
+          // diagonal cell counts only if a side cell connects it to the
+          // face: light must not leak through a closed corner.
+          const int openLayer = x[d] + (ownerAtX ? 1 : 0);
+          const auto faceCornerSky = [&](int cu, int cv, uint32_t occluders) -> uint32_t {
+            const int y = d == 1 ? openLayer : (u == 1 ? cu : cv);
+            glm::ivec3 center;
+            center[d] = openLayer;
+            center[u] = cu;
+            center[v] = cv;
+            // Only the top and bottom layers can sample outside the world:
+            // full sky above, and no air below, so those cells must not count.
+            const bool inside = y > 0 && y < CHUNK_HEIGHT - 1;
+            const uint8_t *cells =
+                inside ? skyLight.data() + ChunkLightHalo::hidx(center.x, center.y, center.z) : nullptr;
+            const auto skyAt = [&](int du, int dv) -> uint32_t {
+              if (inside)
+                return cells[du * skyStride[u] + dv * skyStride[v]];
+              glm::ivec3 p = center;
+              p[u] += du;
+              p[v] += dv;
+              if (p.y < 0 || p.y >= CHUNK_HEIGHT)
+                return p.y < 0 ? 0u : 15u;
+              return skyLight[ChunkLightHalo::hidx(p.x, p.y, p.z)];
+            };
+            const auto open = [&](int du, int dv) {
+              return ((occluders >> ((du + 1) * 3 + dv + 1)) & 1u) == 0 &&
+                     (inside || y + (u == 1 ? du : v == 1 ? dv : 0) >= 0);
+            };
+            // Most exterior faces see uniform light.
+            if (inside && occluders == 0)
+            {
+              const uint32_t light = cells[0];
+              uint32_t different = 0;
+              for (int du = -1; du <= 1; ++du)
+              {
+                const uint8_t *row = cells + du * skyStride[u];
+                different |= (row[-skyStride[v]] ^ light) | (row[0] ^ light) | (row[skyStride[v]] ^ light);
+              }
+              if (different == 0)
+                return light * 0x01010101u;
+            }
+            const uint32_t own = skyAt(0, 0);
+            const auto corner = [&](int du, int dv) -> uint32_t {
+              const bool openU = open(du, 0), openV = open(0, dv);
+              uint32_t sum = own, count = 1;
+              if (openU) { sum += skyAt(du, 0); ++count; }
+              if (openV) { sum += skyAt(0, dv); ++count; }
+              if ((openU || openV) && open(du, dv)) { sum += skyAt(du, dv); ++count; }
+              return (2 * sum + count) / (2 * count);
+            };
+            return packCornerSky(corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1));
+          };
+          const uint32_t originSky = faceCornerSky(x[u], x[v], originOccluders);
+          // Faces merge while their corners continue the gradient of the
+          // origin face, so one quad interpolates the same values. Unsigned
+          // wrap-around is fine: a value outside 0..15 matches no corner.
+          const uint32_t skyStepU = (cornerSky(originSky, 1) - cornerSky(originSky, 0)) * 0x01010101u;
+          const uint32_t skyStepV = (cornerSky(originSky, 3) - cornerSky(originSky, 0)) * 0x01010101u;
+          const bool skyPlanar = cornerSky(originSky, 0) + cornerSky(originSky, 2) ==
+                                 cornerSky(originSky, 1) + cornerSky(originSky, 3);
+          const auto sameShading = [&](int du, int dv) {
+            const uint32_t occluders = faceOccluders(x[u] + du, x[v] + dv);
+            return kFaceAoTable[occluders] == originAo &&
+                   faceCornerSky(x[u] + du, x[v] + dv, occluders) ==
+                       originSky + uint32_t(du) * skyStepU + uint32_t(dv) * skyStepV;
+          };
 
           auto isMergeableFace = [&](uint8_t ownerType, uint8_t backingType) -> bool
           {
@@ -714,14 +800,13 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           };
 
           // Calculate width (w) of the quad along dimension u
-          const int uLimit = faceAoFlatAlongU(originAo) ? uEnd : x[u] + 1;
-          const int vLimit = faceAoFlatAlongV(originAo) ? vEnd : x[v] + 1;
+          const int uLimit = skyPlanar && faceAoFlatAlongU(originAo) ? uEnd : x[u] + 1;
+          const int vLimit = skyPlanar && faceAoFlatAlongV(originAo) ? vEnd : x[v] + 1;
           int w;
           for (w = 1; x[u] + w < uLimit; ++w)
           {
             const size_t probe = static_cast<size_t>(x[u] + w) * dims[v] + x[v];
-            if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey ||
-                faceAo(x[u] + w, x[v]) != originAo)
+            if (workspace.mask[probe] || uint32_t(faceLight(probe) >> 4) != originBlockLight)
               break;
             const uint64_t key = faceKeyLo[probe];
             if (ownerAtX)
@@ -740,6 +825,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                   static_cast<uint32_t>(faceKeyHi[probe]) != originColor)
                 break; // Adjacent cell is not the same mergeable face
             }
+            if (!sameShading(w, 0))
+              break;
           }
 
           // Calculate height (h) of the quad along dimension v
@@ -752,8 +839,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             { // Check all cells in the current row of width w
               const size_t probe =
                   static_cast<size_t>(x[u] + k) * dims[v] + (x[v] + h);
-              if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey ||
-                  faceAo(x[u] + k, x[v] + h) != originAo)
+              if (workspace.mask[probe] || uint32_t(faceLight(probe) >> 4) != originBlockLight)
               {
                 h_break = true;
                 break;
@@ -780,6 +866,11 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                   h_break = true;
                   break;
                 }
+              }
+              if (!sameShading(k, h))
+              {
+                h_break = true;
+                break;
               }
             }
             if (h_break)
@@ -884,9 +975,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             auto &targetIndices = blockUsesAlphaCutout(quad_type)
                                       ? workspace.cutoutIndices
                                       : indices;
+            const uint32_t spanU = uint32_t(w - 1) * skyStepU;
+            const uint32_t spanV = uint32_t(h - 1) * skyStepV;
+            const uint32_t quadSky = packCornerSky(cornerSky(originSky, 0),
+                                                   cornerSky(originSky + spanU, 1),
+                                                   cornerSky(originSky + spanU + spanV, 2),
+                                                   cornerSky(originSky + spanV, 3));
             emitGreedyQuad({vertices, targetIndices, indexCounter}, quad_vertices_local, tc,
                            quad_normal_dir, d, u, v, packedData, packedColor, lightBits, originAo,
-                           emission,
+                           quadSky, emission,
                            /*countAo=*/true);
           } // !isWater: water quads are emitted by the dedicated fluid pass
 
@@ -1133,7 +1230,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
                 emitGreedyQuad({waterVertices, waterIndices, waterIndexCounter},
                                quad_vertices_local, tc, normalDir, d, u, v, packedData,
-                               WATER_COLOR, lightBits, kFaceAoOpen, /*emission=*/0, /*countAo=*/false);
+                               WATER_COLOR, lightBits, kFaceAoOpen, /*quadSky=*/0,
+                               /*emission=*/0, /*countAo=*/false);
               }
           }
         }

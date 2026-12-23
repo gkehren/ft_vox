@@ -1578,6 +1578,34 @@ std::vector<SceneSpec> buildSceneTable()
 		return errors;
 	};
 
+	// Skylight falls off from every open edge of a roof on posts, so the floor
+	// shows one-block steps if the corners stop interpolating (issue #567).
+	scenes.push_back({});
+	auto &overhang = scenes.back();
+	overhang.name = "skylight_overhang";
+	overhang.seed = 1337;
+	overhang.dayTime = 0.5f;
+	overhang.areaRadiusChunks = 5;
+	overhang.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({8.5f, 185.5f, 30.5f});
+		run.harness.camera().setYawPitch(-90.f, -9.f);
+	};
+	overhang.fixture = [](SceneRun &run) {
+		run.worldEdited = true;
+		auto &chunks = run.harness.chunks();
+		for (int z = -12; z <= 26; ++z)
+			for (int x = -10; x <= 26; ++x)
+			{
+				chunks.placeVoxel(glm::vec3(x, 180, z), STONE);
+				if (x < -6 || x > 22 || z < -8 || z > 18)
+					continue;
+				chunks.placeVoxel(glm::vec3(x, 187, z), STONE);
+				if ((x == -6 || x == 8 || x == 22) && (z == -8 || z == 5 || z == 18))
+					for (int y = 181; y < 187; ++y)
+						chunks.placeVoxel(glm::vec3(x, y, z), STONE);
+			}
+	};
+
 	// Natural v7 hydrology reaches replacing the obsolete v3 coordinates on seed 1337
 	// (P2-01): each fixture asserts its geographic preconditions before rendering so
 	// future terrain changes surface stale coordinates immediately.
@@ -6974,7 +7002,7 @@ int main(int argc, char **argv)
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
 					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
-					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
+					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance, skylight_overhang,"
 					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
