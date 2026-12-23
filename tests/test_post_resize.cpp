@@ -718,11 +718,22 @@ int main(int argc, char **argv)
 		// 5. Re-enter legacy after a production frame. The mask has not
 		// been initialized yet, so discard and seed the synthetic scene.
 		// Reuse its shader-read layout once, then return to production.
+		if (post.godSource().image != VK_NULL_HANDLE)
+			failTest("the legacy ray mask must not be allocated by default");
 		settings.legacyRadialRays = true;
+		post.setLegacyRays(true);
+		// A resize with the mode on must recreate the mask (issue #576).
+		post.resize(kW, kH, pairA.format, pairA.colorSpace);
+		post.resize(kBigW, kBigH, pairA.format, pairA.colorSpace);
+		if (post.godSource().width != kBigW || post.godSource().height != kBigH)
+			failTest("the legacy ray mask must follow the scene size");
 		sceneFresh = true;
 		recordFrame(imgBig, {kBigW, kBigH});
 		recordFrame(imgBig, {kBigW, kBigH});
 		settings.legacyRadialRays = false;
+		post.setLegacyRays(false);
+		if (post.godSource().image != VK_NULL_HANDLE)
+			failTest("the legacy ray mask must be released with its mode");
 		recordFrame(imgBig, {kBigW, kBigH});
 
 		// 5b. Internal render resolution scaling (sceneExtent < outputExtent):
