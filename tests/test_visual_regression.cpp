@@ -1304,6 +1304,56 @@ std::vector<SceneSpec> buildSceneTable()
 		run.harness.remeshEditedChunks();
 	};
 
+	// water_sky_gap: a wall floats over a pool, with open sky between it and the
+	// far shore. Its reflection must survive that gap (issue #571).
+	scenes.push_back({});
+	SceneSpec &skyGap = scenes.back();
+	skyGap.name = "water_sky_gap";
+	skyGap.seed = 1337;
+	skyGap.dayTime = 0.4f;
+	skyGap.time = 11.0f;
+	skyGap.areaRadiusChunks = 4;
+	skyGap.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({8.5f, 182.4f, 30.5f});
+		run.harness.camera().setYawPitch(-90.f, -2.f);
+		run.harness.post().qualityPreset = GraphicsQualityPreset::High; // Medium does not march
+		run.harness.shader().waterWaveStrength = 0.f; // calm water, whole reflection
+		run.harness.shader().fogStart = 300.f;
+		run.harness.shader().fogEnd = 900.f;
+	};
+	skyGap.fixture = [](SceneRun &run) {
+		run.worldEdited = true;
+		auto &chunks = run.harness.chunks();
+		for (int z = -16; z <= 34; ++z)
+			for (int x = -20; x <= 37; ++x)
+			{
+				const bool shore = x == -20 || x == 37 || z == -16 || z == 34;
+				chunks.placeVoxel(glm::vec3(x, 178, z), STONE);
+				chunks.placeVoxel(glm::vec3(x, 179, z), shore ? STONE : WATER);
+				chunks.placeVoxel(glm::vec3(x, 180, z), shore ? STONE : WATER);
+				if (x >= 0 && x <= 16 && z == 10)
+					for (int y = 184; y <= 190; ++y)
+						chunks.placeVoxel(glm::vec3(x, y, z), RED_SANDSTONE);
+			}
+	};
+
+	skyGap.invariants = [](const RgbaImage &actual, const RgbaImage &) {
+		std::vector<std::string> errors;
+		// The orange wall removes green from the water below it only.
+		const auto green = [&](int from, int to) {
+			double sum = 0.0;
+			int count = 0;
+			for (int y = actual.height * 62 / 100; y < actual.height * 70 / 100; ++y)
+				for (int x = actual.width * from / 100; x < actual.width * to / 100; ++x, ++count)
+					sum += actual.pixels[(size_t(y) * actual.width + x) * 4 + 1];
+			return sum / std::max(count, 1);
+		};
+		const double wall = green(40, 60), open = green(5, 20);
+		need(wall < open - 15.0, errors, "the wall behind the sky gap is not reflected (green " +
+											 std::to_string(wall) + " vs " + std::to_string(open) + ")");
+		return errors;
+	};
+
 	// water_cave_pool: sealed cave room, water puddle on the floor, glowstone
 	// strip in the ceiling: the surface must reflect the DARK cave (no fake
 	// bright sky) while the floor stays readable from the local light.
@@ -7001,7 +7051,7 @@ int main(int argc, char **argv)
 					 " auto_exposure_noon, auto_exposure_cave, auto_exposure_adaptation,"
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
-					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
+					 " water_deep_horizon, water_flight, water_reflect_edge, water_sky_gap, water_cave_pool, water_cave_lava,"
 					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance, skylight_overhang,"
 					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
