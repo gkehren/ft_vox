@@ -69,6 +69,53 @@ Include seam edits during remeshing, negative coordinates, and both camera
 projections. Check draw and index counts, CPU Visibility/Record, GPU Opaque
 and total frame percentiles before considering a default change.
 
+## Hidden-section culling (#577)
+
+Hidden share of the sections inside the camera frustum, measured with one
+occlusion query per draw:
+
+| View | Sections | Hidden sections | Hidden triangles |
+|---|---:|---:|---:|
+| Live, plains at eye level | 3,548 | 75% | 74% |
+| Live, mountains | 3,709 | 72% | 69% |
+| Live, cave | 3,320 | 99% | 99% |
+| Harness `plains` | 908 | 73% | 72% |
+| Harness `mountains` | 1,041 | 87% | 84% |
+| Harness `water_cave_lava` | 107 | 95% | 91% |
+
+Live views use the High preset at a view distance of 512 blocks. Two designs
+were built:
+
+- **Section connectivity.** A flood fill through air links the faces of each
+  section, and a CPU sweep outward from the camera keeps what a line of sight
+  can reach. It was rejected: it saved 0.06 to 0.41 ms of GPU time for 0.06 to
+  0.12 ms of CPU time, because open caves connect most of the underground.
+- **Box test in the depth prepass**, adopted. The first pass draws the sections
+  seen a few frames ago. The box of every candidate is then tested against that
+  depth, and the visible ones are drawn before AO and lighting. A box encloses
+  its geometry, so the test can only keep too much.
+
+Medians of a fixed live view that alternates the culling every 40 frames,
+RTX 4070 Ti, High preset, default window, no VSync. Times in ms:
+
+| Live view | Depth prepass | Opaque | GPU Frame | CPU draw collection |
+|---|---|---|---|---|
+| Plains | 0.340 → 0.179 | 0.639 → 0.228 | 2.369 → 1.906 (−20%) | 0.046 → 0.094 |
+| Mountains | 0.337 → 0.185 | 0.604 → 0.202 | 2.361 → 1.935 (−18%) | 0.056 → 0.107 |
+| Cave | 0.454 → 0.091 | 0.437 → 0.094 | 2.382 → 1.724 (−28%) | 0.054 → 0.104 |
+| Ground, seed 42 | 0.416 → 0.233 | 0.593 → 0.286 | 3.231 → 2.399 (−26%) | 0.059 → 0.118 |
+
+The harness has four to thirty times fewer sections. At 1080p on Medium,
+median GPU Frame p50 of three alternating runs changes from 0.988 to 0.889 ms
+in `mountains`, 0.949 to 0.907 in `plains` and 0.547 to 0.544 in
+`water_cave_lava`. CPU Record rises by 0.012 to 0.028 ms. Device-local memory
+rises by 3.6 MiB.
+
+All 576 images of the rendering baseline (16 scenes, four tiers, nine frames)
+are identical to `main`. The `hidden_sections` check of the visual harness
+compares culled and complete frames after sharp turns, teleports and an edit
+that opens a cave to the sky.
+
 ## Reproduce the comparison
 
 Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.

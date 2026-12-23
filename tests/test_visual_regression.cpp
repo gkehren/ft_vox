@@ -6040,6 +6040,69 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 	return 0;
 }
 
+// Hidden-section culling (#577) must never change a pixel. Each pose renders
+// first with the results of the previous pose, the worst case for a section
+// that appears, then without culling.
+void checkHiddenSections(VisualHarness &h)
+{
+	h.beginScene(863251);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 3.f;
+	h.shader().dayTime = 0.37f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	const glm::vec3 cave(-1633.5f, 36.1f, -1080.5f);
+	h.buildArea(cave, 6);
+
+	OpaquePass &opaque = h.renderer().opaquePass();
+	opaque.setHiddenSectionCulling(true);
+	uint32_t slot = 0, hidden = 0;
+	const auto compare = [&](const std::string &label) {
+		// Two frame slots, so the results are as old as in the live renderer.
+		h.setFrameSlot(slot ^= 1u);
+		const auto culled = h.renderFrame(11.f, {});
+		hidden = std::max(hidden, opaque.hiddenSections());
+		opaque.setHiddenSectionCulling(false);
+		const auto complete = h.renderFrame(11.f, {});
+		opaque.setHiddenSectionCulling(true);
+		if (!culled.valid() || culled.pixels != complete.pixels)
+			throw std::runtime_error("culling hidden sections changed the image: " + label);
+	};
+	const auto pose = [&](const glm::vec3 &eye, float yaw, float pitch, const std::string &label) {
+		h.camera().setPosition(eye);
+		h.camera().setYawPitch(yaw, pitch);
+		compare(label);
+	};
+	const glm::vec3 surface(cave.x, 140.f, cave.z);
+	for (int i = 0; i < 12; ++i)
+	{
+		const float yaw = 137.f * static_cast<float>(i);
+		const auto turn = std::to_string(i);
+		pose(cave, yaw, i % 2 ? -30.f : 20.f, "cave turn " + turn);
+		pose(surface, yaw, i % 2 ? -50.f : -5.f, "surface teleport " + turn);
+	}
+	// Settle in the cave, then dig a shaft to the sky in one edit.
+	h.camera().setPosition(cave);
+	h.camera().setYawPitch(0.f, 70.f);
+	for (int i = 0; i < 4; ++i)
+		compare("cave settled");
+	const glm::ivec3 above(glm::floor(cave));
+	for (int y = above.y + 1; y < 200; ++y)
+		for (int x = 0; x < 8; ++x)
+			for (int z = -2; z <= 2; ++z)
+				h.chunks().placeVoxel(glm::vec3(float(above.x + x), float(y), float(above.z + z)), AIR);
+	h.remeshEditedChunks();
+	compare("shaft opened");
+	h.setFrameSlot(0);
+	std::cout << "[hidden-sections] up to " << hidden << " sections hidden" << std::endl;
+	if (hidden == 0)
+		throw std::runtime_error("no hidden section was culled");
+}
+
 // Production passes, deterministic voxel geometry and fixed exposure. Run last
 // so resizing the offscreen output cannot affect golden-image comparisons.
 void checkScreenSpace(VisualHarness &h, const fs::path &out)
@@ -6696,7 +6759,7 @@ int main(int argc, char **argv)
 					"weather_depth_order", "shadow_stability", "resize_check",
 					"auto_exposure_adaptation", "auto_exposure_meter", "underwater_optics",
 					"underwater_exposure", "water_surface_terms", "godray_alignment",
-					"screen_space", "render_scale_perf", "material_surface", "item_rendering_checks",
+					"screen_space", "hidden_sections", "render_scale_perf", "material_surface", "item_rendering_checks",
 					"integration_motion", "post_review", "post_motion"};
 				for (const char *special : kSpecialScenes)
 					if (name == special)
@@ -7033,6 +7096,8 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "water_surface_terms") != onlyScenes.end();
 	const bool godrayAlignmentRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
+	const bool hiddenSectionsRequested =
+		std::find(onlyScenes.begin(), onlyScenes.end(), "hidden_sections") != onlyScenes.end();
 	const bool screenRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
 	const bool renderScalePerfRequested =
@@ -7052,7 +7117,7 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested &&
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !hiddenSectionsRequested &&
 		!renderScalePerfRequested && !materialChecksRequested)
 	{
 		std::cerr << "FAIL: --scene";
@@ -7256,6 +7321,16 @@ int main(int argc, char **argv)
 		catch (const std::exception &e)
 		{
 			std::cerr << "  FAIL water-surface-terms: exception: " << e.what() << std::endl;
+			++failures;
+		}
+	}
+
+	if (onlyScenes.empty() || hiddenSectionsRequested)
+	{
+		try { checkHiddenSections(harness); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "FAIL hidden-sections: " << e.what() << std::endl;
 			++failures;
 		}
 	}

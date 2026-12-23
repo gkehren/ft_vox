@@ -98,6 +98,7 @@ public:
 
 	void setMobs(const std::vector<entities::MobRenderState> &states) { m_mobStates = states; }
 	uint32_t terrainShadowCommands() const { return m_shadow.lastCommands(); }
+	OpaquePass &opaquePass() { return m_opaque; }
 	uint32_t mobShadowCommands(uint32_t frame) const
 	{
 		uint32_t draws = 0;

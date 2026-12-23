@@ -211,6 +211,8 @@ ft_vox_compile_shader(frag smoke.frag.glsl smoke.frag.spv)
 ft_vox_compile_shader(vert terrain.vert.glsl terrain.vert.spv)
 ft_vox_compile_shader(frag terrain.frag.glsl terrain.frag.spv)
 ft_vox_compile_shader(frag terrain_depth.frag.glsl terrain_depth.frag.spv)
+ft_vox_compile_shader(vert occlusion_box.vert.glsl occlusion_box.vert.spv)
+ft_vox_compile_shader(frag occlusion_box.frag.glsl occlusion_box.frag.spv)
 ft_vox_compile_shader(vert water.vert.glsl water.vert.spv)
 ft_vox_compile_shader(frag water.frag.glsl water.frag.spv)
 ft_vox_compile_shader(vert shadow.vert.glsl shadow.vert.spv)
@@ -325,6 +327,7 @@ set(FT_VOX_RENDERER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/Renderer/OverlayRenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/ShadowPass.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/OpaquePass.cpp
+    ${CMAKE_SOURCE_DIR}/src/Renderer/SectionOcclusion.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/WaterPass.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/SkyPass.cpp
 )

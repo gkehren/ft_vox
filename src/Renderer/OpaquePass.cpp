@@ -33,6 +33,9 @@ void OpaquePass::init(VkContext &context)
 	const char *cull = std::getenv("FT_VOX_CULL_OPAQUE_SECTIONS");
 	m_cullSections = !(cull && std::strcmp(cull, "0") == 0);
 	createIndirectBuffers();
+	const char *occlusion = std::getenv("FT_VOX_CULL_HIDDEN_SECTIONS");
+	m_testOcclusion = !(occlusion && std::strcmp(occlusion, "0") == 0) && !m_drawDirect &&
+					  m_occlusion.init(context, kMaxIndirectCommands);
 }
 
 void OpaquePass::createIndirectBuffers()
@@ -41,7 +44,7 @@ void OpaquePass::createIndirectBuffers()
 	{
 		b.buf = createBuffer(m_context->getAllocator(),
 							 static_cast<VkDeviceSize>(kMaxIndirectCommands) * sizeof(VkDrawIndexedIndirectCommand),
-							 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
+							 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
 							 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
 								 VMA_ALLOCATION_CREATE_MAPPED_BIT);
 		b.mapped = b.buf.info.pMappedData;
@@ -65,12 +68,13 @@ void OpaquePass::destroyIndirectBuffers()
 void OpaquePass::shutdown()
 {
 	destroyPipeline();
+	m_occlusion.shutdown();
 	destroyIndirectBuffers();
 	m_context = nullptr;
 }
 
-void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo &vertexInput,
-								VkFormat colorFmt, VkFormat depthFmt)
+void OpaquePass::createPipeline(VkPipelineLayout layout, VkDescriptorSetLayout frameSet,
+								const VkPipelineVertexInputStateCreateInfo &vertexInput, VkFormat colorFmt, VkFormat depthFmt)
 {
 	VkDevice device = m_context->getDevice();
 	ScopedShaderModule vert = loadScopedShaderModule(device, resolveSpvPath("terrain.vert.spv"));
@@ -139,6 +143,8 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 	m_pipeline = built[0];
 	m_solidDepthPipeline = built[1];
 	m_cutoutDepthPipeline = built[2];
+	if (m_testOcclusion)
+		m_occlusion.createPipeline(frameSet, depthFmt);
 }
 
 void OpaquePass::destroyPipeline()
@@ -186,20 +192,28 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 		if (opaque::validClip(clip))
 			cameraCull.emplace(clip, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 	}
+	// The box test needs an eye: the overview camera draws everything.
+	const bool testOcclusion = m_testOcclusion && frame.projection[3][3] == 0.f;
+	const glm::vec3 eye(frame.viewPos);
+	if (m_testOcclusion)
+		m_occlusion.beginFrame(frameIndex);
 	size_t demandedCount = 0; // after section culling, before capacity truncation
-	m_solidScratch.clear();
-	m_cutoutScratch.clear();
-	const auto append = [&](std::vector<Chunk::IndirectDraw> &stream, const Chunk::IndirectDraw &draw,
-							uint32_t firstIndex, uint32_t indexCount) {
+	for (DrawStream &stream : m_streams)
+		stream.draws.clear();
+	// Returns the index of the command in its stream.
+	const auto append = [&](Stream stream, const Chunk::IndirectDraw &draw, uint32_t firstIndex,
+							uint32_t indexCount) -> uint32_t {
 		if (indexCount == 0)
-			return;
-		++demandedCount;
-		if (m_solidScratch.size() + m_cutoutScratch.size() < kMaxIndirectCommands)
+			return SectionOcclusion::kNoCommand;
+		auto &draws = m_streams[stream].draws;
+		if (demandedCount++ < kMaxIndirectCommands)
 		{
-			stream.push_back(draw);
-			stream.back().cmd.firstIndex += firstIndex;
-			stream.back().cmd.indexCount = indexCount;
-			return;
+			draws.push_back(draw);
+			draws.back().cmd.firstIndex += firstIndex;
+			draws.back().cmd.indexCount = indexCount;
+			if (stream >= TestedSolid)
+				draws.back().cmd.instanceCount = 0;
+			return static_cast<uint32_t>(draws.size() - 1);
 		}
 		static bool warned = false;
 		if (!warned)
@@ -208,6 +222,7 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 			std::cerr << "[indirect] opaque command capacity exceeded: capacity=" << kMaxIndirectCommands
 					  << " - draw skipped" << std::endl;
 		}
+		return SectionOcclusion::kNoCommand;
 	};
 	for (const auto &bucket : m_opaqueBuckets)
 	{
@@ -226,28 +241,74 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 				const float dz = p.z - camOffsetZ;
 				omitDetails = (dx * dx + dz * dz) > detailMaxDistSq;
 			}
+			const glm::ivec3 origin = retained.front().chunkOrigin;
+			SectionOcclusion::Column *column = testOcclusion ? &m_occlusion.column(origin) : nullptr;
+			// The near plane can cut the boxes around the eye: draw those first.
+			const glm::vec3 toEye = eye - glm::vec3(origin);
+			const bool eyeColumn = toEye.x > -1.f && toEye.x < CHUNK_SIZE + 1.f && toEye.z > -1.f && toEye.z < CHUNK_SIZE + 1.f;
 			for (const Chunk::IndirectDraw &d : retained)
 			{
 				const uint32_t total =
 					d.cmd.indexCount - (omitDetails ? std::min(d.detailIndexCount, d.cmd.indexCount) : 0u);
 				const uint32_t solid = solidOpaqueFastPath ? std::min(d.solidIndexCount, total) : 0u;
-				append(m_solidScratch, d, 0u, solid);
-				append(m_cutoutScratch, d, solid, total - solid);
+				const uint32_t cutout = total - solid;
+				if (!column || total == 0 || m_occlusion.full())
+				{
+					append(RecentSolid, d, 0u, solid);
+					append(RecentCutout, d, solid, cutout);
+					continue;
+				}
+				// A LOD range covers the full height and uses the first bit.
+				const bool lod = d.opaqueSection >= Chunk::kOccupancySections;
+				const uint32_t bit = lod ? 0u : d.opaqueSection;
+				SectionOcclusion::Candidate box;
+				box.origin = origin + glm::ivec3(0, lod ? 0 : int(bit) * Chunk::kOccupancySectionSize, 0);
+				box.height = float(lod ? CHUNK_HEIGHT : Chunk::kOccupancySectionSize);
+				// Only cutout faces sway, by less than 0.2 block (FoliageBounds.hpp).
+				box.margin = cutout ? 0.25f : 1.f / 64.f;
+				const float eyeHeight = eye.y - static_cast<float>(box.origin.y);
+				const bool around = eyeColumn && eyeHeight > -1.f && eyeHeight < box.height + 1.f;
+				const bool first = around || ((column->recent >> bit) & 1u);
+				const uint32_t solidIndex = append(first ? RecentSolid : TestedSolid, d, 0u, solid);
+				const uint32_t cutoutIndex = append(first ? RecentCutout : TestedCutout, d, solid, cutout);
+				if (around)
+				{
+					column->recent |= static_cast<uint16_t>(1u << bit);
+					continue;
+				}
+				if (!first)
+				{
+					box.solidCommand = solidIndex;
+					box.cutoutCommand = cutoutIndex;
+				}
+				m_occlusion.add(box, *column, bit);
 			}
 		}
 	}
 	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
-	const size_t count = m_solidScratch.size() + m_cutoutScratch.size();
+	size_t count = 0;
+	for (size_t i = 0; i < kStreamCount; ++i)
+	{
+		m_streams[i].first = static_cast<uint32_t>(count);
+		m_streams[i].commands = i < TestedSolid ? m_indirect[frameIndex].buf.buffer : m_occlusion.commands();
+		count += m_streams[i].draws.size();
+	}
 	assert(voxel_draw::kOpaqueBase + count <= voxel_draw::kEntryCount);
-	m_solid = {&m_solidScratch, 0};
-	m_cutout = {&m_cutoutScratch, static_cast<uint32_t>(m_solidScratch.size())};
+	if (testOcclusion)
+		for (auto &box : m_occlusion.candidates())
+		{
+			if (box.solidCommand != SectionOcclusion::kNoCommand)
+				box.solidCommand += m_streams[TestedSolid].first;
+			if (box.cutoutCommand != SectionOcclusion::kNoCommand)
+				box.cutoutCommand += m_streams[TestedCutout].first;
+		}
 	if (count == 0)
 		return;
 	auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
-	for (DrawStream *stream : {&m_solid, &m_cutout})
-		stream->grouped = emitGroupedIndirectDraws(stream->draws->data(), stream->draws->size(),
-												   voxel_draw::kOpaqueBase + stream->first, commands + stream->first,
-												   drawDataOut, stream->batches);
+	for (DrawStream &stream : m_streams)
+		stream.grouped = emitGroupedIndirectDraws(stream.draws.data(), stream.draws.size(),
+												  voxel_draw::kOpaqueBase + stream.first, commands + stream.first,
+												  drawDataOut, stream.batches);
 	vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
 					   count * sizeof(VkDrawIndexedIndirectCommand));
 	if (drawDataOut)
@@ -255,10 +316,10 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 						   voxel_draw::kOpaqueBase * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
 }
 
-void OpaquePass::drawStream(VkCommandBuffer cmd, const DrawStream &stream, uint32_t frameIndex,
-							const MeshArenas &arenas, bool recordTelemetry) const
+void OpaquePass::drawStream(VkCommandBuffer cmd, Stream id, const MeshArenas &arenas, bool recordTelemetry) const
 {
-	const auto &draws = *stream.draws;
+	const DrawStream &stream = m_streams[id];
+	const auto &draws = stream.draws;
 	const auto bindPages = [&](uint32_t vertexPage, uint32_t indexPage) {
 		VkBuffer vb = arenas.opaqueVertex.pageBuffer(vertexPage);
 		const VkDeviceSize offset = 0;
@@ -280,7 +341,7 @@ void OpaquePass::drawStream(VkCommandBuffer cmd, const DrawStream &stream, uint3
 	const uint32_t batchLimit = indirectBatchLimit(m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
 	const auto issueRun = [&](uint32_t vertexPage, uint32_t indexPage, size_t first, size_t runCount) {
 		bindPages(vertexPage, indexPage);
-		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, stream.first + first, runCount, batchLimit);
+		issueIndirectRange(cmd, stream.commands, stream.first + first, runCount, batchLimit);
 		if (recordTelemetry)
 			telemetry::registry().add(telemetry::ArenaBinds);
 	};
@@ -308,12 +369,13 @@ void OpaquePass::drawStream(VkCommandBuffer cmd, const DrawStream &stream, uint3
 }
 
 void OpaquePass::beginScene(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-							VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth)
+							VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth,
+							bool clearDepth)
 {
 	VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	depthAtt.imageView = depth.view;
 	depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-	depthAtt.loadOp = color ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+	depthAtt.loadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 	depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	depthAtt.clearValue.depthStencil = {1.0f, 0};
 
@@ -348,14 +410,39 @@ void OpaquePass::recordDepth(VkCommandBuffer cmd, VkExtent2D extent, VkDescripto
 							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
 							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
-	beginScene(cmd, extent, set0, set1, layout, nullptr, depth);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_solidDepthPipeline);
-	drawStream(cmd, m_solid, frameIndex, arenas, false);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cutoutDepthPipeline);
-	drawStream(cmd, m_cutout, frameIndex, arenas, false);
+	const bool testOcclusion = m_testOcclusion && !m_occlusion.candidates().empty();
+	const uint32_t tested = m_streams[TestedSolid].first;
+	const auto testedCount =
+		static_cast<uint32_t>(m_streams[TestedSolid].draws.size() + m_streams[TestedCutout].draws.size());
+	if (testOcclusion)
+		m_occlusion.upload(cmd, m_indirect[frameIndex].buf.buffer, tested, testedCount);
+	const auto drawTerrain = [&](Stream solid, Stream cutout) {
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_solidDepthPipeline);
+		drawStream(cmd, solid, arenas, false);
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cutoutDepthPipeline);
+		drawStream(cmd, cutout, arenas, false);
+	};
+	beginScene(cmd, extent, set0, set1, layout, nullptr, depth, true);
+	drawTerrain(RecentSolid, RecentCutout);
 	if (mobs) mobs->recordDepth(cmd, frameIndex, set0);
 	if (items) items->recordDepth(cmd, frameIndex, set0, set1);
+	if (testOcclusion)
+		m_occlusion.drawBoxes(cmd, set0);
 	endR()(cmd);
+	if (testOcclusion)
+		m_occlusion.finish(cmd);
+	if (testedCount != 0)
+	{
+		vkbar::cmdTransitionDepth(cmd, depth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+								  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+								  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+								  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+								  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+								  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+		beginScene(cmd, extent, set0, set1, layout, nullptr, depth, false);
+		drawTerrain(TestedSolid, TestedCutout);
+		endR()(cmd);
+	}
 	if (gpu) gpu->endPass(cmd, GpuPass::DepthPrepass);
 }
 
@@ -377,10 +464,10 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	colorAtt.clearValue.color = clearColor;
 	colorAtt.clearValue.color.float32[3] = 0.f;
 
-	beginScene(cmd, extent, set0, set1, layout, &colorAtt, depth);
+	beginScene(cmd, extent, set0, set1, layout, &colorAtt, depth, false);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-	drawStream(cmd, m_solid, frameIndex, arenas, true);
-	drawStream(cmd, m_cutout, frameIndex, arenas, true);
+	for (const Stream stream : {RecentSolid, TestedSolid, RecentCutout, TestedCutout})
+		drawStream(cmd, stream, arenas, true);
 	if (gpu) gpu->endPass(cmd, GpuPass::Opaque);
 	if (gpu) gpu->beginPass(cmd, GpuPass::Mobs);
 	if (mobs) mobs->record(cmd, frameIndex, set0);

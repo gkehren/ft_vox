@@ -352,7 +352,7 @@ void WorldRenderer::createPipelines()
 	waterInput.vertexAttributeDescriptionCount = 2; // position and data
 	const VkFormat colorFmt = m_post.hdrFormat();
 	const VkFormat depthFmt = m_post.depthFormat();
-	m_opaque.createPipeline(m_pipelineLayout, opaqueInput, colorFmt, depthFmt);
+	m_opaque.createPipeline(m_pipelineLayout, m_setLayout0, opaqueInput, colorFmt, depthFmt);
 	m_shadow.createPipeline(m_shadowPipelineLayout, shadowInput);
 	m_water.createPipeline(m_waterPipelineLayout, waterInput, colorFmt, depthFmt);
 }
