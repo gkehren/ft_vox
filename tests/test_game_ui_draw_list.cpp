@@ -33,14 +33,24 @@ int main()
 	CHECK(quads.size() == 4 && quads[0].layer == -1 && quads[1].layer == -2 && quads[2].layer == 7 &&
 		quads[3].layer == -1, "primitive order is stable");
 
+	// Icons index the block atlas: the last layer draws, anything past it is
+	// refused without using capacity.
+	constexpr uint32_t kLayers = static_cast<uint32_t>(TextureType::COUNT);
+	draws.reset({100, 100}, 2);
+	draws.icon(area, {2, kLayers - 1}, white, full);
+	draws.icon(area, {2, kLayers}, white, full);
+	draws.icon(area, {2, UINT32_MAX}, white, full);
+	CHECK(draws.quads().size() == 1 && draws.quads()[0].layer == int32_t(kLayers - 1) && draws.dropped() == 0,
+		"icons outside the block atlas are refused");
+
 	draws.reset({100, 100}, 2);
 	for (uint32_t i = 0; i < DrawList::kMaxQuads; ++i)
-		draws.icon(area, {2, i}, white, full);
+		draws.icon(area, {2, i % kLayers}, white, full);
 	draws.panel(area, white, full);
 	CHECK(draws.quads().size() == DrawList::kMaxQuads && draws.dropped() == 1 &&
 		draws.batches().size() == 1 && draws.batches()[0].count == DrawList::kMaxQuads,
 		"quad overflow counts only the rejected submission");
-	CHECK(!draws.quads().empty() && draws.quads().back().layer == int32_t(DrawList::kMaxQuads - 1),
+	CHECK(!draws.quads().empty() && draws.quads().back().layer == int32_t((DrawList::kMaxQuads - 1) % kLayers),
 		"quad overflow preserves the last accepted primitive");
 
 	draws.reset({100, 100}, 2);
