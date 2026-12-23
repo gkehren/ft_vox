@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <new>
@@ -1334,8 +1335,8 @@ bool Chunk::generateMesh()
   return publishMeshResult(result);
 }
 
-// K: Simplified LOD mesh — one top-face quad per non-empty XZ column.
-// Max 256 opaque + 256 water quads vs thousands for a full greedy mesh.
+// Simplified LOD mesh (issue #572): a watertight heightfield, plus the real
+// voxels of thin floating parts. See LodColumn below.
 void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t revision)
 {
   sim::ChunkIdentity buildId = chunkIdentity();
@@ -1371,6 +1372,99 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
   buildLODMeshRanged(out, occMaxY);
 }
 
+namespace
+{
+// Column masks of the LOD mesh (issue #572), one bit per voxel layer.
+struct LodMask
+{
+  std::array<uint64_t, CHUNK_HEIGHT / 64> w{};
+  static_assert(CHUNK_HEIGHT % 64 == 0);
+
+  void set(int y) { w[size_t(y) >> 6] |= 1ull << (y & 63); }
+  bool test(int y) const { return (w[size_t(y) >> 6] >> (y & 63)) & 1ull; }
+  // Bits first..last, empty when last < first.
+  void setRange(int first, int last)
+  {
+    for (int y = std::max(first, 0); y <= last; ++y)
+      set(y);
+  }
+  int highest() const
+  {
+    for (int i = int(w.size()) - 1; i >= 0; --i)
+      if (w[size_t(i)])
+        return i * 64 + 63 - std::countl_zero(w[size_t(i)]);
+    return -1;
+  }
+};
+
+// What the LOD keeps of a voxel column. A run of blocks is "floating" when it
+// ends above air or water and holds at most kLodFloatingBlocks blocks other
+// than foliage: canopies, bridges and thin ledges keep their real shape. The
+// first other run is the ground, filled down to the bottom of the world, so
+// caves and thick overhangs become solid.
+struct LodColumn
+{
+  LodMask opaque;  // floating blocks and filled ground
+  LodMask cutout;  // the part of `opaque` that is alpha tested
+  LodMask water;   // only the topmost body of water
+  int top{-1};     // highest opaque layer
+  int ground{-1};  // top of the filled part, -1 without any
+};
+
+constexpr int kLodFloatingBlocks = 8;
+// Depth of the border faces that hide the seam with a full mesh, or with a
+// neighbor that is not known yet.
+constexpr int kLodSkirt = 16;
+
+// sample(y) returns the block of the column at layer y.
+template <typename Sample>
+LodColumn classifyLodColumn(const Sample &sample, int scanTopY)
+{
+  LodColumn column;
+  bool waterDone = false;
+  int y = scanTopY;
+  while (y >= 0)
+  {
+    const TextureType type = sample(y);
+    if (blockContainsWater(type))
+    {
+      if (!waterDone)
+        column.water.set(y);
+      --y;
+      continue;
+    }
+    waterDone = waterDone || column.water.highest() >= 0;
+    if (type == AIR || blockIsSmallDetail(type))
+    {
+      --y;
+      continue;
+    }
+    // One run of cubes.
+    const int runTop = y;
+    int blocks = 0;
+    for (; y >= 0; --y)
+    {
+      const TextureType t = sample(y);
+      if (t == AIR || blockContainsWater(t) || blockIsSmallDetail(t))
+        break;
+      column.opaque.set(y);
+      if (blockUsesAlphaCutout(t))
+        column.cutout.set(y);
+      if (!blockIsFoliage(t))
+        ++blocks;
+    }
+    column.top = std::max(column.top, runTop);
+    if (y < 0 || blocks > kLodFloatingBlocks)
+    {
+      column.ground = runTop;
+      column.opaque.setRange(0, y);
+      break;
+    }
+  }
+  return column;
+}
+} // namespace
+
 void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
 {
   // Production callers pass the top of the last occupied section; the probe
@@ -1385,108 +1479,226 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
   auto &cutoutIndices = chunk_detail::s_meshWorkspace.cutoutIndices;
   cutoutIndices.clear();
 
+  // Columns with a one-cell ring, so both sides of a chunk border classify a
+  // column the same way.
+  constexpr int kStride = CHUNK_SIZE + 2;
+  static thread_local std::vector<LodColumn> columns;
+  static thread_local std::vector<LodMask> openRing; // real openness of the ring
+  columns.assign(size_t(kStride) * kStride, LodColumn{});
+  openRing.assign(size_t(kStride) * kStride, LodMask{});
+  const auto columnIndex = [](int x, int z) { return size_t(z + 1) * kStride + size_t(x + 1); };
+
+  for (int z = 0; z < CHUNK_SIZE; ++z)
+    for (int x = 0; x < CHUNK_SIZE; ++x)
+      columns[columnIndex(x, z)] = classifyLodColumn(
+          [&](int y) { return static_cast<TextureType>(getVoxel(x, y, z).type); }, scanTopY);
+  if (m_active && m_active->hasBorderStorage())
+  {
+    const ChunkNeighborBorders &borders = *m_active->borders();
+    const auto ring = [&](int x, int z) {
+      const auto sample = [&](int y) { return static_cast<TextureType>(borders.at(x, y, z)); };
+      LodColumn &column = columns[columnIndex(x, z)];
+      column = classifyLodColumn(sample, CHUNK_HEIGHT - 1);
+      LodMask &open = openRing[columnIndex(x, z)];
+      for (int y = std::max(0, column.ground - kLodSkirt); y <= column.ground; ++y)
+      {
+        const TextureType t = sample(y);
+        if (t == AIR || blockIsSmallDetail(t) || blockContainsWater(t))
+          open.set(y);
+      }
+    };
+    for (int i = 0; i < CHUNK_SIZE; ++i)
+    {
+      ring(-1, i);
+      ring(CHUNK_SIZE, i);
+      ring(i, -1);
+      ring(i, CHUNK_SIZE);
+    }
+  }
+
+  // Block that textures a LOD cell. Filled cells take the block above them.
+  const auto blockAt = [&](int x, int y, int z) {
+    for (; y < CHUNK_HEIGHT; ++y)
+    {
+      const TextureType t = static_cast<TextureType>(getVoxel(x, y, z).type);
+      if (t != AIR && !blockContainsWater(t) && !blockIsSmallDetail(t))
+        return t;
+    }
+    return AIR;
+  };
+
   uint32_t indexCounter = 0;
   uint32_t waterIndexCounter = 0;
 
-  for (int cx = 0; cx < CHUNK_SIZE; ++cx)
+  // A face is block + 1, a covered flag, and the biome color. 0 is no face.
+  static thread_local std::vector<uint64_t> faces;
+  constexpr uint64_t kCovered = 1ull << 9;
+
+  // Greedy merge of one slice. Axes follow the full mesher: u = d+1, v = d+2.
+  const auto emitSlice = [&](int d, bool positive, int layer, int u0, int u1, int v0, int v1, auto &&at) {
+    const int u = (d + 1) % 3, v = (d + 2) % 3;
+    for (int pv = v0; pv <= v1; ++pv)
+      for (int pu = u0; pu <= u1;)
+      {
+        const uint64_t face = at(pu, pv);
+        if (face == 0)
+        {
+          ++pu;
+          continue;
+        }
+        int w = 1, h = 1;
+        while (pu + w <= u1 && at(pu + w, pv) == face)
+          ++w;
+        for (bool fits = true; pv + h <= v1; ++h)
+        {
+          for (int k = 0; k < w && fits; ++k)
+            fits = at(pu + k, pv + h) == face;
+          if (!fits)
+            break;
+        }
+        for (int dv = 0; dv < h; ++dv)
+          for (int du = 0; du < w; ++du)
+            at(pu + du, pv + dv) = 0;
+
+        const TextureType type = static_cast<TextureType>((face & 0x1FFu) - 1u);
+        const bool isWater = type == WATER;
+        const bool tinted = type == GRASS_TOP || type == GRASS_SIDE || blockIsFoliage(type) || isWater;
+        const TextureType texture = blockFaceTexture(type, d == 1 ? (positive ? 1.f : -1.f) : 0.f);
+        // No occlusion. Faces below a floating part get less sky light.
+        const uint32_t packedData = uint32_t(d * 2 + (positive ? 0 : 1)) |
+                                    ((static_cast<uint32_t>(texture) & 0xFFu) << 3) |
+                                    (tinted ? (1u << 11) : 0u) | (3u << 12) |
+                                    lighting::packLightBitsRGB4((face & kCovered) ? 10 : 15, 0);
+        const uint32_t color = static_cast<uint32_t>(face >> 32);
+
+        auto &tVerts = isWater ? waterVertices : vertices;
+        auto &tIndices = isWater ? waterIndices : (blockUsesAlphaCutout(type) ? cutoutIndices : indices);
+        auto &counter = isWater ? waterIndexCounter : indexCounter;
+        const int du[4] = {0, w, w, 0}, dv[4] = {0, 0, h, h};
+        for (int corner = 0; corner < 4; ++corner)
+        {
+          glm::vec3 p;
+          p[d] = float(layer + (positive ? 1 : 0));
+          p[u] = float(pu + du[corner]);
+          p[v] = float(pv + dv[corner]);
+          Vertex vertex;
+          vertex.packedPos = Vertex::packPosition(p);
+          // Same texture orientation as the full mesher.
+          vertex.texCoordU = static_cast<uint16_t>(d == 2 ? du[corner] : dv[corner]);
+          vertex.texCoordV = static_cast<uint16_t>(d == 2 ? dv[corner] : du[corner]);
+          vertex.packedData = packedData;
+          vertex.packedBiomeColor = color;
+          tVerts.push_back(vertex);
+        }
+        for (const uint32_t k : positive ? std::array<uint32_t, 6>{0, 1, 2, 0, 2, 3}
+                                         : std::array<uint32_t, 6>{0, 2, 1, 0, 3, 2})
+          tIndices.push_back(counter + k);
+        counter += 4;
+        pu += w;
+      }
+  };
+
+  const auto faceOf = [&](TextureType type, int x, int z, bool covered) {
+    const size_t column = size_t(z) * CHUNK_SIZE + size_t(x);
+    uint32_t color = 0;
+    if (type == WATER)
+      color = WATER_COLOR;
+    else if (type == GRASS_TOP || type == GRASS_SIDE)
+      color = m_active->biomeGrassColors[column];
+    else if (blockIsFoliage(type))
+      color = m_active->biomeFoliageColors[column];
+    return (uint64_t(color) << 32) | (covered ? kCovered : 0u) | (uint64_t(type) + 1u);
+  };
+
+  // Sides, one slice per plane and direction.
+  faces.assign(size_t(CHUNK_SIZE) * CHUNK_HEIGHT, 0);
+  for (const int d : {0, 2})
+    for (const int step : {1, -1})
+      for (int layer = 0; layer < CHUNK_SIZE; ++layer)
+      {
+        const auto cell = [&](int t, int y) -> uint64_t & { return faces[size_t(y) * CHUNK_SIZE + size_t(t)]; };
+        int low = CHUNK_HEIGHT, high = -1;
+        for (int t = 0; t < CHUNK_SIZE; ++t)
+        {
+          const int x = d == 0 ? layer : t, z = d == 0 ? t : layer;
+          const size_t neighborIndex = d == 0 ? columnIndex(x + step, z) : columnIndex(x, z + step);
+          const LodColumn &own = columns[columnIndex(x, z)];
+          const LodColumn &next = columns[neighborIndex];
+          const LodMask &open = openRing[neighborIndex];
+          const bool known = next.top >= 0;
+          for (size_t i = 0; i < own.opaque.w.size(); ++i)
+          {
+            // A solid face shows through an alpha-tested neighbor.
+            const uint64_t solid = own.opaque.w[i] & ~own.cutout.w[i];
+            uint64_t side = (own.opaque.w[i] & ~next.opaque.w[i]) | (solid & next.cutout.w[i]) |
+                            (own.opaque.w[i] & open.w[i]);
+            uint64_t water = known ? own.water.w[i] & ~next.opaque.w[i] & ~next.water.w[i] : 0;
+            for (uint64_t bits = side | water; bits != 0; bits &= bits - 1)
+            {
+              const int bit = std::countr_zero(bits);
+              const int y = int(i) * 64 + bit;
+              const bool isWater = (water >> bit) & 1ull;
+              if (!known && y <= own.ground - kLodSkirt)
+                continue;
+              cell(t, y) = faceOf(isWater ? WATER : blockAt(x, y, z), x, z, y < next.top);
+              low = std::min(low, y);
+              high = std::max(high, y);
+            }
+          }
+        }
+        if (high < 0)
+          continue;
+        if (d == 0) // u = y, v = z
+          emitSlice(0, step > 0, layer, low, high, 0, CHUNK_SIZE - 1,
+                    [&](int y, int z) -> uint64_t & { return cell(z, y); });
+        else // u = x, v = y
+          emitSlice(2, step > 0, layer, 0, CHUNK_SIZE - 1, low, high,
+                    [&](int x, int y) -> uint64_t & { return cell(x, y); });
+      }
+
+  // Tops and undersides. Only layers that hold a face are merged.
+  for (const bool up : {true, false})
   {
-    for (int cz = 0; cz < CHUNK_SIZE; ++cz)
+    LodMask layers;
+    static thread_local std::array<LodMask, CHUNK_SIZE * CHUNK_SIZE> opaqueFaces, waterFaces;
+    for (int z = 0; z < CHUNK_SIZE; ++z)
+      for (int x = 0; x < CHUNK_SIZE; ++x)
+      {
+        const LodColumn &own = columns[columnIndex(x, z)];
+        LodMask &opaque = opaqueFaces[size_t(z) * CHUNK_SIZE + size_t(x)];
+        LodMask &water = waterFaces[size_t(z) * CHUNK_SIZE + size_t(x)];
+        constexpr size_t kWords = CHUNK_HEIGHT / 64;
+        // Mask moved one layer, so that bit y holds the cell the face opens to.
+        const auto beyond = [&](const LodMask &m, size_t i) {
+          return up ? (m.w[i] >> 1) | (i + 1 < kWords ? m.w[i + 1] << 63 : 0ull)
+                    : (m.w[i] << 1) | (i > 0 ? m.w[i - 1] >> 63 : 1ull);
+        };
+        for (size_t i = 0; i < kWords; ++i)
+        {
+          const uint64_t solid = own.opaque.w[i] & ~own.cutout.w[i];
+          // The bottom of the world has no underside: `beyond` reads it as closed.
+          const uint64_t closed = beyond(own.opaque, i);
+          opaque.w[i] = (own.opaque.w[i] & ~closed) | (solid & beyond(own.cutout, i) & (up || i > 0 ? ~0ull : ~1ull));
+          water.w[i] = up ? own.water.w[i] & ~closed & ~beyond(own.water, i) : 0;
+          layers.w[i] |= opaque.w[i] | water.w[i];
+        }
+      }
+    for (int y = 0; y < CHUNK_HEIGHT; ++y)
     {
-      // Find topmost non-AIR voxel in this column
-      int topY = -1;
-      TextureType topType = AIR;
-      for (int cy = scanTopY; cy >= 0; --cy)
-      {
-        TextureType t = static_cast<TextureType>(getVoxel(cx, cy, cz).type);
-        // Fluid occupancy is evaluated BEFORE the geometry view (issue #120
-        // review): a water-containing detail — cross or a future waterlogged
-        // cube — preserves the water column even when its geometry is
-        // omitted from the LOD.
-        if (blockContainsWater(t))
+      if (!layers.test(y))
+        continue;
+      const auto cell = [&](int z, int x) -> uint64_t & { return faces[size_t(x) * CHUNK_SIZE + size_t(z)]; };
+      for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int x = 0; x < CHUNK_SIZE; ++x)
         {
-          topY = cy;
-          topType = WATER;
-          break;
+          const size_t column = size_t(z) * CHUNK_SIZE + size_t(x);
+          const bool covered = !up || y < columns[columnIndex(x, z)].top;
+          if (opaqueFaces[column].test(y))
+            cell(z, x) = faceOf(blockAt(x, y, z), x, z, covered);
+          else if (waterFaces[column].test(y))
+            cell(z, x) = faceOf(WATER, x, z, covered);
         }
-        if (t != AIR)
-        {
-          if (blockIsSmallDetail(t))
-            continue;
-          topY = cy;
-          topType = t;
-          break;
-        }
-      }
-      if (topY < 0)
-        continue; // Empty column
-
-      bool isWater = (topType == WATER);
-
-      // Remap block type to its top-face texture
-      const TextureType texType = blockTopFace(topType);
-
-      const bool needsBiomeColoring = (topType == GRASS_TOP || topType == GRASS_SIDE ||
-                                       blockIsFoliage(topType) || topType == WATER);
-      int colIdx = cz * CHUNK_SIZE + cx;
-      uint32_t packedColor = 0;
-      if (needsBiomeColoring)
-      {
-        if (topType == GRASS_TOP || topType == GRASS_SIDE)
-          packedColor = m_active->biomeGrassColors[colIdx];
-        else if (blockIsFoliage(topType))
-          packedColor = m_active->biomeFoliageColors[colIdx];
-        else
-          packedColor = WATER_COLOR;
-      }
-
-      // normalIdx=2 (+Y), ao=3 (no occlusion — skip expensive AO for LOD)
-      // Full sky light for distant LOD columns (block light 0)
-      uint32_t packedData = (2u & 0x7u) |
-                            ((static_cast<uint32_t>(texType) & 0xFFu) << 3) |
-                            (needsBiomeColoring ? (1u << 11) : 0u) |
-                            (3u << 12) |
-                            lighting::packLightBitsRGB4(15, 0);
-
-      // Top face vertices in world space; axis mapping: d=1(Y), u=2(Z), v=0(X)
-      float fy = float(topY + 1);
-      float fx = float(cx);
-      float fz = float(cz);
-
-      Vertex v0, v1, v2, v3;
-      v0.packedPos = Vertex::packPosition(glm::vec3(fx, fy, fz));
-      v1.packedPos = Vertex::packPosition(glm::vec3(fx, fy, fz + 1.f));
-      v2.packedPos = Vertex::packPosition(glm::vec3(fx + 1.f, fy, fz + 1.f));
-      v3.packedPos = Vertex::packPosition(glm::vec3(fx + 1.f, fy, fz));
-
-      // swapUV=true (d=1), w=1, h=1 -> tc_u=1, tc_v=1
-      v0.texCoordU = 0; v0.texCoordV = 0;
-      v1.texCoordU = 0; v1.texCoordV = 1;
-      v2.texCoordU = 1; v2.texCoordV = 1;
-      v3.texCoordU = 1; v3.texCoordV = 0;
-
-      v0.packedData = v1.packedData = v2.packedData = v3.packedData = packedData;
-      v0.packedBiomeColor = v1.packedBiomeColor =
-          v2.packedBiomeColor = v3.packedBiomeColor = packedColor;
-
-      auto &tVerts = isWater ? waterVertices : vertices;
-      auto &tIndices = isWater ? waterIndices
-                               : (blockUsesAlphaCutout(topType) ? cutoutIndices : indices);
-      auto &cnt = isWater ? waterIndexCounter : indexCounter;
-
-      uint32_t base = cnt;
-      tVerts.push_back(v0);
-      tVerts.push_back(v1);
-      tVerts.push_back(v2);
-      tVerts.push_back(v3);
-      cnt += 4;
-
-      // Winding for +Y normal (quad_normal_dir[d] > 0)
-      tIndices.push_back(base + 0);
-      tIndices.push_back(base + 1);
-      tIndices.push_back(base + 2);
-      tIndices.push_back(base + 0);
-      tIndices.push_back(base + 2);
-      tIndices.push_back(base + 3);
+      emitSlice(1, up, y, 0, CHUNK_SIZE - 1, 0, CHUNK_SIZE - 1, cell);
     }
   }
 

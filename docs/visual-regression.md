@@ -89,6 +89,7 @@ toggle described in §4.)
 | `water_deep_horizon` | Open water to the horizon from just above the surface: far field stays water (never overwritten sky) and the field is continuous toward the horizon (water surface rework) |
 | `water_flight` | Night flight above the ocean on seed 863251. Checks distant seabed continuity, screen edges and the transition to surface-only water. The optical diagnostic also compares a fixed lake column from 40 and 120 blocks above it. |
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
+| `lod_relief` | Wooded slope with LOD meshes from 48 blocks on: trunks, canopies and steps have no holes |
 | `water_sky_gap` | A wall floating over a pool on High: its reflection survives the open sky below it |
 | `deep_cave_lake` | Natural v2 cavern in seed 863251 with an elevated lake, ore-lit terraces and a dry lower gallery at fixed exposure 4 |
 | `cave_basin` | Generated pool and moss bank near (504, 36, 14) on seed 863251 at fixed exposure 6, without fixture edits |
@@ -255,6 +256,8 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issue #572 (LOD side faces)** added `lod_relief`, the first scene with LOD
+  meshes. No other reference changed.
 - **Issue #571 (reflections behind a sky gap)** added `water_sky_gap`.
 - **Issue #568 (output dither)** refreshed only `midnight`, whose sky no
   longer shows bands.

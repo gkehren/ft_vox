@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -1504,6 +1505,161 @@ static int runHashCorpus(int argc, char **argv)
 	return testmain::exitCode();
 }
 
+// ---------------------------------------------------------------------------
+// LOD side faces (issue #572).
+// ---------------------------------------------------------------------------
+
+// Unit faces of one stream, keyed by (axis * 2 + negative, cell). Also checks
+// that every triangle winds toward its normal.
+static std::map<std::array<int, 4>, uint32_t> lodUnitFaces(const std::vector<Vertex> &vertices,
+														   const std::vector<uint32_t> &indices)
+{
+	std::map<std::array<int, 4>, uint32_t> faces;
+	CHECK(indices.size() == vertices.size() / 4 * 6, "LOD quads own four vertices and six indices");
+	for (size_t i = 0; i + 5 < indices.size(); i += 6)
+	{
+		const Vertex &first = vertices[indices[i]];
+		const int normal = int(vNormal(first)), axis = normal / 2;
+		glm::vec3 mn(1e9f), mx(-1e9f);
+		for (size_t k = i; k < i + 6; ++k)
+		{
+			const glm::vec3 p = vertices[indices[k]].decodePosition();
+			mn = glm::min(mn, p);
+			mx = glm::max(mx, p);
+		}
+		for (size_t t = i; t < i + 6; t += 3)
+		{
+			const glm::vec3 a = vertices[indices[t]].decodePosition(), b = vertices[indices[t + 1]].decodePosition(),
+							c = vertices[indices[t + 2]].decodePosition();
+			CHECK(glm::cross(b - a, c - a)[axis] * (normal & 1 ? -1.f : 1.f) > 0.f, "LOD winding matches its normal");
+		}
+		CHECK(mn[axis] == mx[axis], "LOD quads are flat");
+		glm::ivec3 lo(mn), hi(mx);
+		if (!(normal & 1))
+			--lo[axis];
+		hi[axis] = lo[axis] + 1;
+		for (int x = lo.x; x < hi.x; ++x)
+			for (int y = lo.y; y < hi.y; ++y)
+				for (int z = lo.z; z < hi.z; ++z)
+					CHECK(faces.emplace(std::array<int, 4>{normal, x, y, z}, vTexture(first)).second,
+						  "LOD faces do not overlap");
+	}
+	return faces;
+}
+
+struct LodFaces
+{
+	std::map<std::array<int, 4>, uint32_t> opaque, water;
+};
+
+static LodFaces buildLodFaces(Scene &s)
+{
+	MeshBuildResult *r = s.pool.acquire();
+	s.chunk.buildLODMesh(*r, s.chunk.meshGeneration(), s.chunk.meshRevision());
+	s.pool.finishBuild(r);
+	LodFaces f{lodUnitFaces(r->opaqueVertices, r->opaqueIndices), lodUnitFaces(r->waterVertices, r->waterIndices)};
+	s.pool.release(r);
+	return f;
+}
+
+// Ground at `height` everywhere, neighbors included unless `borders` is false.
+static void fillLodGround(Scene &s, int height, bool borders = true)
+{
+	const int lo = borders ? -1 : 0, hi = borders ? CHUNK_SIZE : CHUNK_SIZE - 1;
+	for (int x = lo; x <= hi; ++x)
+		for (int z = lo; z <= hi; ++z)
+			for (int y = 0; y < height; ++y)
+				s.chunk.setVoxel(x, y, z, STONE);
+}
+
+static void testLodSideFaces()
+{
+	using Key = std::array<int, 4>;
+	const auto count = [](const auto &faces, auto &&match) {
+		return std::count_if(faces.begin(), faces.end(), [&](const auto &f) { return match(f.first); });
+	};
+	{
+		// Flat ground with known neighbors: tops only.
+		Scene s;
+		fillLodGround(s, 20);
+		CHECK(buildLodFaces(s).opaque.size() == 256, "flat LOD ground has only top faces");
+
+		// A cliff closes down to the lower columns, with side textures.
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int y = 20; y < 40; ++y)
+				s.chunk.setVoxel(5, y, z, y == 39 ? GRASS_TOP : DIRT);
+		const LodFaces f = buildLodFaces(s);
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int y = 20; y < 40; ++y)
+				for (int normal : {0, 1})
+				{
+					const auto it = f.opaque.find(Key{normal, 5, y, z});
+					CHECK(it != f.opaque.end() && it->second == uint32_t(y == 39 ? GRASS_SIDE : DIRT),
+						  "LOD cliffs have textured sides");
+				}
+		CHECK(!f.opaque.count(Key{0, 5, 19, 3}), "LOD sides stop at the neighbor's top");
+		// The ends of the ridge face lower neighbor chunks.
+		CHECK(f.opaque.count(Key{5, 5, 30, 0}) && f.opaque.count(Key{4, 5, 30, 15}), "LOD sides cover chunk borders");
+	}
+	{
+		// A cave is filled: no face below the surface.
+		Scene s;
+		fillLodGround(s, 40);
+		for (int y = 10; y < 20; ++y)
+			s.chunk.setVoxel(8, y, 8, AIR);
+		CHECK(buildLodFaces(s).opaque.size() == 256, "LOD fills caves");
+	}
+	{
+		// Unknown neighbors: a skirt of 16 blocks.
+		Scene s;
+		fillLodGround(s, 40, false);
+		s.chunk.setVoxel(0, 39, 0, STONE);
+		const LodFaces f = buildLodFaces(s);
+		CHECK(f.opaque.size() == 256 + 4 * 16 * 16, "a missing neighbor gets a bounded skirt");
+		CHECK(f.opaque.count(Key{1, 0, 24, 4}) && !f.opaque.count(Key{1, 0, 23, 4}), "the skirt is 16 blocks deep");
+	}
+	{
+		// Canopy: real shape, open below, ground kept.
+		Scene s;
+		fillLodGround(s, 20);
+		for (int x = 4; x <= 8; ++x)
+			for (int z = 4; z <= 8; ++z)
+				for (int y = 26; y < 28; ++y)
+					s.chunk.setVoxel(x, y, z, OAK_LEAVES);
+		for (int y = 20; y < 26; ++y)
+			s.chunk.setVoxel(6, y, 6, OAK_LOG);
+		const LodFaces f = buildLodFaces(s);
+		CHECK(f.opaque.count(Key{1, 4, 26, 6}) && f.opaque.count(Key{3, 4, 26, 6}), "a LOD canopy has sides and an underside");
+		CHECK(!f.opaque.count(Key{1, 4, 25, 6}), "a LOD canopy is not a pillar");
+		CHECK(f.opaque.count(Key{2, 4, 19, 6}), "the ground below a LOD canopy is kept");
+		CHECK(f.opaque.count(Key{0, 6, 22, 6}) && f.opaque.at(Key{0, 6, 22, 6}) == uint32_t(OAK_LOG), "LOD trunks have sides");
+	}
+	{
+		// Water: surface, bed, and a side only above a lower known neighbor.
+		Scene s;
+		fillLodGround(s, 10);
+		for (int x = -1; x <= CHUNK_SIZE; ++x)
+			for (int z = -1; z <= CHUNK_SIZE; ++z)
+				for (int y = 10; y < 14; ++y)
+					s.chunk.setVoxel(x, y, z, WATER);
+		LodFaces f = buildLodFaces(s);
+		CHECK(f.water.size() == 256 && f.opaque.size() == 256, "LOD water has a surface and a bed, and no walls");
+		for (int y = 10; y < 14; ++y)
+			s.chunk.setVoxel(7, y, 7, AIR);
+		f = buildLodFaces(s);
+		CHECK(count(f.water, [](const Key &k) { return k[0] != 2; }) == 4 * 4, "LOD water has sides next to a dry column");
+	}
+	{
+		// A full mesh next door can have an opening the LOD fills: the border
+		// face behind it is kept.
+		Scene s;
+		fillLodGround(s, 40);
+		for (int y = 26; y < 30; ++y)
+			s.chunk.setVoxel(-1, y, 5, AIR);
+		CHECK(buildLodFaces(s).opaque.count(Key{1, 0, 27, 5}), "LOD closes behind openings of a full neighbor");
+	}
+}
+
 static double percentile(std::vector<double> &v, double p)
 {
 	if (v.empty())
@@ -1523,7 +1679,8 @@ static int runBenchCorpus(int argc, char **argv)
 
 	telemetry::registry().beginCapture();
 	MeshResultPool pool;
-	std::vector<double> meshMs;
+	std::vector<double> meshMs, lodMs;
+	size_t lodIndices = 0;
 	for (const int seed : kSeeds)
 	{
 		TerrainGenerator gen(seed);
@@ -1559,6 +1716,15 @@ static int runBenchCorpus(int argc, char **argv)
 				chunkMs.push_back(ms);
 				perSeed.push_back(ms);
 				meshMs.push_back(ms);
+
+				r = pool.acquire();
+				const auto lod0 = std::chrono::steady_clock::now();
+				cc.center->buildLODMesh(*r, cc.center->meshGeneration(), cc.center->meshRevision());
+				lodMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lod0).count());
+				if (repeat == 0)
+					lodIndices += r->opaqueIndices.size() + r->waterIndices.size();
+				pool.finishBuild(r);
+				pool.release(r);
 			}
 			std::cout << "MESHCHUNK seed=" << seed << " x=" << gx * stride << " z=" << gz * stride
 			          << " undergroundAir=" << undergroundAir << " vertices=" << vertices
@@ -1568,6 +1734,8 @@ static int runBenchCorpus(int argc, char **argv)
 				  << " ms p95=" << percentile(perSeed, 0.95) << " ms\n";
 	}
 
+	std::cout << "LOD median=" << percentile(lodMs, 0.5) << " ms p95=" << percentile(lodMs, 0.95)
+			  << " ms triangles/chunk=" << lodIndices / 3 / (size_t(chunks) * std::size(kSeeds)) << "\n";
 	const telemetry::Snapshot snap = telemetry::registry().snapshot();
 	std::cout << "STAGES";
 	for (size_t s = 0; s < telemetry::StageCount; ++s)
@@ -1893,11 +2061,12 @@ static void testSmallPlantGeometry()
         if (blockContainedMedium(type) == BlockMedium::None)
         {
             for (const auto &v : r->opaqueVertices)
-                CHECK(vTexture(v) == STONE && v.decodePosition().y == 16.f, "LOD omits the plant and preserves its support");
+                CHECK(vTexture(v) == STONE && v.decodePosition().y <= 16.f, "LOD omits the plant and preserves its support");
         }
         else
         {
-            CHECK(r->opaqueVertices.empty(), "LOD omits detail geometry for underwater plant");
+            for (const auto &v : r->opaqueVertices)
+                CHECK(vTexture(v) == STONE, "LOD omits detail geometry for underwater plant");
             CHECK(!r->waterVertices.empty(), "LOD preserves water volume for underwater plant");
             for (const auto &v : r->waterVertices)
                 CHECK(vTexture(v) == WATER && v.decodePosition().y == 17.f, "LOD water top quad sits at top of water cell");
@@ -2021,7 +2190,7 @@ static void testWaterWithEmbeddedDetails()
           "LOD water vertices match between pure water and water+seagrass");
     CHECK(rLodA->waterIndices.size() == rLodB->waterIndices.size(),
           "LOD water indices match between pure water and water+seagrass");
-    CHECK(rLodB->opaqueVertices.empty(), "LOD omits small detail geometry");
+    CHECK(rLodA->opaqueVertices == rLodB->opaqueVertices, "LOD omits small detail geometry");
 
     // Clean up acquired results
     sA.pool.release(rA);
@@ -2167,7 +2336,7 @@ static void testWaterFilledKelpVariants()
 		CHECK(lodRef->waterVertices == lodTop->waterVertices &&
 				  lodRef->waterIndices == lodTop->waterIndices,
 			  "water-filled variants: LOD keeps the exact water surface under KELP_TOP");
-		CHECK(lodTop->opaqueVertices.empty(),
+		CHECK(lodRef->opaqueVertices == lodTop->opaqueVertices,
 			  "water-filled variants: LOD omits the KELP_TOP detail geometry");
 		sRef->pool.release(lodRef);
 		sTop->pool.release(lodTop);
@@ -2296,6 +2465,7 @@ int main(int argc, char **argv)
 	testCaveBorderSkylight();
 	testEmissiveVertexLightFloor();
 	testSectionSeamOwnership();
+	testLodSideFaces();
 
 	// Every scene must also build identically through the forced full-range
 	// path (exercises the clamped classification rect of the key mesher).

@@ -445,6 +445,21 @@ std::vector<SceneSpec> buildSceneTable()
 {
 	std::vector<SceneSpec> scenes;
 
+	// --- lod_relief ---------------------------------------------------------
+	// LOD meshes from 48 blocks on, over a wooded slope (issue #572). Without
+	// side faces, trunks, canopies and steps show the sky through them.
+	scenes.push_back({});
+	SceneSpec &lod = scenes.back();
+	lod.name = "lod_relief";
+	lod.seed = -54321;
+	lod.dayTime = 0.37f;
+	lod.time = 11.0f;
+	lod.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({496.f, 116.f, -116.f});
+		run.harness.camera().setYawPitch(90.f, -30.f);
+	};
+	lod.fixture = [](SceneRun &run) { run.harness.simplifyDistantChunks(48.f); };
+
 	// --- noon_terrain -------------------------------------------------------
 	// Grass/stone/sand/foliage in direct sun with visible shadows: color
 	// space, mips/filtering, fog, CSM and the base post stack.
@@ -7046,7 +7061,7 @@ int main(int argc, char **argv)
 		std::cerr << "FAIL: --scene";
 		for (const std::string &name : onlyScenes)
 			std::cerr << " " << name;
-		std::cerr << " matched no scene (valid names: noon_terrain, cascade_transition, cave_emissive,"
+		std::cerr << " matched no scene (valid names: lod_relief, noon_terrain, cascade_transition, cave_emissive,"
 					 " water_shore, sunset, midnight, mob_lighting, underwater, underwater_deep,"
 					 " auto_exposure_noon, auto_exposure_cave, auto_exposure_adaptation,"
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"

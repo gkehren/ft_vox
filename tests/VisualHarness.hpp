@@ -103,6 +103,10 @@ public:
 	/// GENERATED after placeVoxel/deleteVoxel). Synchronous.
 	void remeshEditedChunks();
 
+	/// Replace the mesh of every chunk farther than `distance` blocks from the
+	/// camera with its LOD mesh. buildArea() only builds full meshes.
+	void simplifyDistantChunks(float distance);
+
 	/// Record one frame with the pinned animation time and read the composite
 	/// target back as RGBA8 (BGRA readback is swizzled). The frame UBO uses
 	/// slot 0 — submitAndWait guarantees the GPU is idle between frames.
