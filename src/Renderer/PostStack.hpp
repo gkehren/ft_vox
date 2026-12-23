@@ -145,7 +145,8 @@ private:
 	void fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout,
 				VkDescriptorSet set, VkImageView outView, VkExtent2D outExt,
 				const void *pc, uint32_t pcSize, VkDescriptorSet set1 = VK_NULL_HANDLE,
-				VkDescriptorSet set2 = VK_NULL_HANDLE);
+				VkDescriptorSet set2 = VK_NULL_HANDLE,
+				VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_DONT_CARE);
 	void writeEffectDescriptors();
 	void writeCompositeDescriptors(const PostCompositeSources &src,
 								   uint32_t frameIndex);
@@ -163,7 +164,9 @@ private:
 	AllocatedImage m_godSource{};
 	bool m_legacyRays{false};
 	AllocatedImage m_sceneDepth{};
-	AllocatedImage m_bloom[2]{};
+	/// Half, quarter, ... 1/64 of the scene size (issue #570).
+	static constexpr int kBloomLevels = 6;
+	std::array<AllocatedImage, kBloomLevels> m_bloom{};
 	AllocatedImage m_godRays{};
 	AllocatedImage m_ssao{};	  ///< Half-res RGBA8: r = raw AO, gb = encoded view normal.
 	AllocatedImage m_ssaoUp{};	 ///< Full-res R8: bilateral-upsampled final AO.
@@ -206,7 +209,7 @@ private:
 	VkDescriptorSetLayout m_exposureSetLayout{VK_NULL_HANDLE}; ///< exposure_adapt: b0 4x4 log-lum, b1 history SSBO, b2 snapshot SSBO.
 	VkDescriptorPool m_postPool{VK_NULL_HANDLE};
 	VkDescriptorSet m_setExtract{VK_NULL_HANDLE};
-	VkDescriptorSet m_setBlur[2]{};
+	std::array<VkDescriptorSet, kBloomLevels> m_setBlur{};
 	VkDescriptorSet m_setGodRays{VK_NULL_HANDLE};
 	VkDescriptorSet m_setSsao{VK_NULL_HANDLE};
 	VkDescriptorSet m_setSsaoUp{VK_NULL_HANDLE};
@@ -232,6 +235,7 @@ private:
 
 	VkPipeline m_extractPipe{VK_NULL_HANDLE};
 	VkPipeline m_blurPipe{VK_NULL_HANDLE};
+	VkPipeline m_bloomUpPipe{VK_NULL_HANDLE};
 	VkPipeline m_godRaysPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoUpPipe{VK_NULL_HANDLE};

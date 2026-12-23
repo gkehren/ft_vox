@@ -30,7 +30,7 @@ struct ExtractPC
 };
 struct BlurPC
 {
-	glm::vec4 data; // xy=source texel size, z=halo radius, w=upsample
+	glm::vec4 data; // xy=source texel size, z unused, w=upsample
 };
 struct GodPC
 {
@@ -161,8 +161,8 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 								 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
 									 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
 								 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
-	m_bloom[0] = makeColor(hw, hh, m_hdrFormat);
-	m_bloom[1] = makeColor(std::max(1u, hw / 2), std::max(1u, hh / 2), m_hdrFormat);
+	for (int level = 0; level < kBloomLevels; ++level)
+		m_bloom[size_t(level)] = makeColor(std::max(1u, hw >> level), std::max(1u, hh >> level), m_hdrFormat);
 	m_godRays = makeColor(hw, hh, m_hdrFormat);
 	m_ssao = makeColor(hw, hh, VK_FORMAT_R8G8B8A8_UNORM); // r = AO, gb = encoded normal
 	m_ssaoUp = makeColor(w, h, VK_FORMAT_R8_UNORM);		  // bilateral-upsampled final AO
@@ -181,8 +181,8 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 		vkUpdateDescriptorSets(m_context->getDevice(), 1, &w, 0, nullptr);
 	};
 	write1(m_setExtract, m_hdr.view);
-	write1(m_setBlur[0], m_bloom[0].view);
-	write1(m_setBlur[1], m_bloom[1].view);
+	for (size_t level = 0; level < m_bloom.size(); ++level)
+		write1(m_setBlur[level], m_bloom[level].view);
 	write1(m_setSsao, m_sceneDepth.view, m_nearestSampler);
 	write1(m_setFxaa, m_ldr.view);
 
@@ -310,8 +310,8 @@ void PostStack::destroyTargets()
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDepth);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godSource);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_sceneDepth);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_bloom[0]);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_bloom[1]);
+	for (auto &level : m_bloom)
+		destroyImage(m_context->getAllocator(), m_context->getDevice(), level);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godRays);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssao);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssaoUp);
@@ -382,12 +382,12 @@ void PostStack::createLayoutsAndDescriptors()
 	check(vkCreateDescriptorSetLayout(m_context->getDevice(), &li, nullptr, &m_ssaoUpLayout),
 		  "create SSAO-up descriptor set layout");
 
-	std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 34},
+	std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 38},
 											{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}}};
 	VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
 	pi.poolSizeCount = static_cast<uint32_t>(ps.size());
 	pi.pPoolSizes = ps.data();
-	pi.maxSets = 20;
+	pi.maxSets = 24;
 	check(vkCreateDescriptorPool(m_context->getDevice(), &pi, nullptr, &m_postPool),
 		  "create post descriptor pool");
 
@@ -400,8 +400,8 @@ void PostStack::createLayoutsAndDescriptors()
 			  "allocate post descriptor set");
 	};
 	alloc(m_postSetLayout, m_setExtract);
-	alloc(m_postSetLayout, m_setBlur[0]);
-	alloc(m_postSetLayout, m_setBlur[1]);
+	for (auto &set : m_setBlur)
+		alloc(m_postSetLayout, set);
 	alloc(m_postSetLayout, m_setSsao);
 	alloc(m_ssaoUpLayout, m_setSsaoUp);
 	alloc(m_postSetLayout, m_setLumSrc[0]);
@@ -484,7 +484,8 @@ void PostStack::destroyLayoutsAndDescriptors()
 	dsl(m_exposureSetLayout);
 	dsl(m_ssaoUpLayout);
 	m_setExtract = m_setSsao = m_setSsaoUp = m_setGodRays = m_setFxaa = VK_NULL_HANDLE;
-	m_setBlur[0] = m_setBlur[1] = m_setLumSrc[0] = m_setLumSrc[1] = VK_NULL_HANDLE;
+	m_setBlur.fill(VK_NULL_HANDLE);
+	m_setLumSrc[0] = m_setLumSrc[1] = VK_NULL_HANDLE;
 	for (VkDescriptorSet &set : m_setComposite)
 		set = VK_NULL_HANDLE;
 	for (VkDescriptorSet &set : m_exposureSets)
@@ -613,6 +614,16 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 
 		makeFS(extractF, m_postLayout1, m_hdrFormat, m_extractPipe);
 		makeFS(blurF, m_postLayout1, m_hdrFormat, m_blurPipe);
+		{
+			// Weighted average of the kept level and the wider one: energy stays
+			// constant whatever the level count.
+			const VkPipelineColorBlendAttachmentState plain = ba;
+			ba.blendEnable = VK_TRUE;
+			ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+			ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+			makeFS(blurF, m_postLayout1, m_hdrFormat, m_bloomUpPipe);
+			ba = plain;
+		}
 		if (shafts) makeFS(shafts, m_shaftLayout, m_hdrFormat, m_shaftPipe);
 		makeFS(godF, m_godLayout, m_hdrFormat, m_godRaysPipe);
 		makeFS(ssaoF, m_ssaoLayout, ssaoFmt, m_ssaoPipe);
@@ -644,7 +655,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	// Postcondition (issue #156): every enabled post pipeline was created.
 	// Layout non-nullness is already guaranteed by the precondition above,
 	// so this only verifies the vkCreateGraphicsPipelines results.
-	for (VkPipeline pipe : {m_extractPipe, m_blurPipe, m_godRaysPipe, m_ssaoPipe,
+	for (VkPipeline pipe : {m_extractPipe, m_blurPipe, m_bloomUpPipe, m_godRaysPipe, m_ssaoPipe,
 							m_ssaoUpPipe, m_compositePipe, m_compositeLdrPipe,
 							m_fxaaPipe, m_upscalePipe, m_downsamplePipe})
 	{
@@ -666,6 +677,7 @@ void PostStack::destroyPipelines()
 	};
 	d(m_extractPipe);
 	d(m_blurPipe);
+	d(m_bloomUpPipe);
 	d(m_shaftPipe);
 	d(m_godRaysPipe);
 	d(m_ssaoPipe);
@@ -892,24 +904,29 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
-		// Half -> quarter -> half. Both descriptors are fixed at resize.
-		const VkExtent2D quarter{std::max(1u, hw / 2), std::max(1u, hh / 2)};
-		auto filter = [&](int source, VkExtent2D from, VkExtent2D to) {
-			auto &dst = m_bloom[1 - source];
-			// The upsample reuses the extraction target after the downsample read.
-			vkbar::cmdTransitionColor(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-				0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		// Down the chain, then back up (issue #570). Each upsample blends into
+		// the level kept from the way down. Descriptors are fixed at resize.
+		const int levels = std::clamp(settings.bloomBlurIterations, 1, kBloomLevels - 1);
+		const auto filter = [&](int source, int target, VkPipeline pipe) {
+			const auto &src = m_bloom[size_t(source)];
+			auto &dst = m_bloom[size_t(target)];
+			const bool up = target < source;
+			vkbar::cmdTransitionColor(cmd, dst.image, up ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+				VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 			BlurPC bpc{};
-			bpc.data = glm::vec4(1.f / float(from.width), 1.f / float(from.height),
-				float(std::clamp(settings.bloomBlurIterations, 1, 5)), float(source));
-			fsDraw(cmd, m_blurPipe, m_postLayout1, m_setBlur[source], dst.view, to, &bpc, sizeof(bpc));
+			bpc.data = glm::vec4(1.f / float(src.width), 1.f / float(src.height), 0.f, up ? 1.f : 0.f);
+			fsDraw(cmd, pipe, m_postLayout1, m_setBlur[size_t(source)], dst.view, {dst.width, dst.height}, &bpc, sizeof(bpc),
+				   VK_NULL_HANDLE, VK_NULL_HANDLE, up ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
 			vkbar::cmdTransitionColor(cmd, dst.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 		};
-		filter(0, half, quarter);
-		filter(1, quarter, half);
+		for (int level = 0; level < levels; ++level)
+			filter(level, level + 1, m_blurPipe);
+		for (int level = levels; level > 0; --level)
+			filter(level, level - 1, m_bloomUpPipe);
 	}
 
 	// Depth-aware god rays — composite samples only when this pass actually ran
@@ -1160,7 +1177,8 @@ void PostStack::writeExposureDescriptors()
 
 void PostStack::fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout,
 					   VkDescriptorSet set, VkImageView outView, VkExtent2D outExt,
-					   const void *pc, uint32_t pcSize, VkDescriptorSet set1, VkDescriptorSet set2)
+					   const void *pc, uint32_t pcSize, VkDescriptorSet set1, VkDescriptorSet set2,
+					   VkAttachmentLoadOp load)
 {
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
@@ -1169,8 +1187,8 @@ void PostStack::fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout la
 	ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	// DONT_CARE (review §4.6): every fullscreen pass writes every pixel of
 	// its render area, so the old CLEAR paid a redundant clear pass per
-	// post-pass (~10/frame).
-	ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	// post-pass (~10/frame). The bloom upsample blends, so it loads.
+	ca.loadOp = load;
 	ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	ca.clearValue.color = {{0, 0, 0, 0}};
 	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};

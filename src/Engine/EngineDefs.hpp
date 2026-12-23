@@ -275,10 +275,10 @@ struct PostProcessSettings
 {
 	bool bloomEnabled{true};
 	/// Higher default: bloomExtract soft-knee keeps sun/emissive peaks, not soft midtones.
-	float bloomThreshold{1.45f};
-	float bloomIntensity{0.12f};
-	/// Legacy field, now selects halo radius (1..5) at fixed pass count.
-	int bloomBlurIterations{3};
+	float bloomThreshold{1.10f};
+	float bloomIntensity{0.35f};
+	/// Halo width: how many times the half-size bloom is halved again (1..5).
+	int bloomBlurIterations{4};
 	/// Spatial anti-aliasing (issue #143): full FXAA 3.11 (quality preset 12)
 	/// in a dedicated post pass, running on the tone-mapped sRGB-encoded LDR
 	/// image instead of the former in-composite linear-HDR approximation.
@@ -452,9 +452,9 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 		pp.shadowMapSize = 1024;
 		pp.fxaaEnabled = false; // issue #143 policy: Low drops post AA entirely
 		pp.bloomEnabled = true;
-		pp.bloomThreshold = 1.65f;
-		pp.bloomIntensity = 0.06f;
-		pp.bloomBlurIterations = 1;
+		pp.bloomThreshold = 1.30f;
+		pp.bloomIntensity = 0.15f;
+		pp.bloomBlurIterations = 3;
 		pp.ssaoEnabled = false;
 		pp.ssaoRadius = 0.4f;
 		pp.ssaoIntensity = 0.25f;
@@ -474,9 +474,9 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 		// Match constructor defaults (current balanced path)
 		pp.shadowMapSize = 1024;
 		pp.bloomEnabled = true;
-		pp.bloomThreshold = 1.45f;
-		pp.bloomIntensity = 0.12f;
-		pp.bloomBlurIterations = 3;
+		pp.bloomThreshold = 1.10f;
+		pp.bloomIntensity = 0.35f;
+		pp.bloomBlurIterations = 4;
 		pp.ssaoEnabled = true;
 		pp.ssaoRadius = 0.6f;
 		pp.ssaoIntensity = 0.40f;
@@ -495,9 +495,9 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 	case GraphicsQualityPreset::High:
 		pp.shadowMapSize = 2048; // higher near-cascade resolution tier
 		pp.bloomEnabled = true;
-		pp.bloomThreshold = 1.30f;
-		pp.bloomIntensity = 0.16f;
-		pp.bloomBlurIterations = 4;
+		pp.bloomThreshold = 1.10f;
+		pp.bloomIntensity = 0.45f;
+		pp.bloomBlurIterations = 5;
 		pp.ssaoEnabled = true;
 		pp.ssaoRadius = 0.8f;
 		pp.ssaoIntensity = 0.55f;
@@ -516,8 +516,8 @@ inline void applyPresetBody(PostProcessSettings &pp, GraphicsQualityPreset prese
 	case GraphicsQualityPreset::Cinematic:
 		pp.shadowMapSize = 2048;
 		pp.bloomEnabled = true;
-		pp.bloomThreshold = 1.35f; // sun/emissive peaks only — no midtone wash
-		pp.bloomIntensity = 0.20f;
+		pp.bloomThreshold = 1.10f; // sun/emissive peaks only — no midtone wash
+		pp.bloomIntensity = 0.55f;
 		pp.bloomBlurIterations = 5;
 		pp.ssaoEnabled = true;
 		pp.ssaoRadius = 1.0f;
