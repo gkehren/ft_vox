@@ -471,15 +471,50 @@ int main()
 
 	// --- Bias / blend pure helpers (shader contract) ---
 	{
-		const float b0 = shadow::shadowDepthBias(1.0f);
-		const float b1 = shadow::shadowDepthBias(0.0f);
-		if (!(b1 > b0 && b0 >= 0.003f))
-			ok = fail("shadowDepthBias must increase as N·L drops, floor ~0.0035");
+		// Issue #565: a tilted plane must clear the whole filter disk, and a
+		// one-block caster must stay taller than the bias on near cascades.
+		for (const float texel : {0.03f, 0.0625f, 0.125f, 0.25f, 1.f})
+		{
+			const float radius = shadow::receiverFilterTexels(texel);
+			if (radius < shadow::kMinFilterTexels || radius > shadow::kMaxFilterTexels)
+				ok = fail("receiverFilterTexels must stay inside its texel clamp");
+			for (const float ndl : {0.02f, 0.3f, 0.7f, 1.f})
+			{
+				const float sinLight = std::sqrt(1.f - ndl * ndl);
+				if (shadow::receiverNormalOffset(texel, radius, ndl) < texel * radius * sinLight)
+					ok = fail("normal offset must clear the PCF disk on a tilted plane");
+			}
+			if (shadow::receiverNormalOffset(texel, radius, 1.f) > 1e-6f)
+				ok = fail("a surface facing the light needs no normal offset");
+			if (texel <= 0.125f && shadow::kReceiverBiasTexels * texel +
+										   shadow::receiverNormalOffset(texel, radius, 0.f) > 0.5f)
+				ok = fail("near-cascade bias must stay below half a block");
+		}
+		// Medium and High cascade 0 texels must give the same world penumbra.
+		if (std::abs(shadow::receiverFilterTexels(0.0625f) * 0.0625f -
+					 shadow::receiverFilterTexels(0.125f) * 0.125f) > 1e-4f)
+			ok = fail("near-cascade penumbra must not depend on shadow resolution");
 
-		// Issue #137 receiver-bias contract: dimensionless factors applied to
-		// FrameUBO::cascadeBiasScales (normalized depth per world texel).
-		if (!(shadow::kReceiverBiasSlope > shadow::kReceiverBiasBase && shadow::kReceiverBiasBase > 0.f))
-			ok = fail("kReceiverBiasSlope/Base must be positive with slope > base");
+		// The GLSL mirror must carry the same constants.
+		{
+			std::ifstream in(std::filesystem::path(FT_VOX_SOURCE_DIR) / "ressources/shaders/vulkan/csm.inc.glsl");
+			const std::string csm{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+			const std::pair<const char *, float> mirrored[] = {
+				{"CSM_BIAS_TEXELS", shadow::kReceiverBiasTexels},
+				{"CSM_NORMAL_OFFSET_PAD", shadow::kNormalOffsetPadTexels},
+				{"CSM_PENUMBRA_RADIUS", shadow::kPenumbraRadius},
+				{"CSM_MIN_FILTER_TEXELS", shadow::kMinFilterTexels},
+				{"CSM_MAX_FILTER_TEXELS", shadow::kMaxFilterTexels},
+				{"CSM_TRANSMISSION_DEPTH", shadow::kTransmissionDepth}};
+			for (const auto &[name, value] : mirrored)
+			{
+				const std::string prefix = std::string("const float ") + name + " = ";
+				const auto at = csm.find(prefix);
+				if (at == std::string::npos ||
+					std::abs(std::strtof(csm.c_str() + at + prefix.size(), nullptr) - value) > 1e-6f)
+					ok = fail(std::string("csm.inc.glsl out of sync with ShadowCascades.hpp: ") + name);
+			}
+		}
 
 		const float wFull = shadow::cascadeBlendWeight(10.f, 50.f, 0.1f, 0.12f);
 		const float wEdge = shadow::cascadeBlendWeight(48.f, 50.f, 0.1f, 0.12f);
