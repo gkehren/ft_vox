@@ -75,6 +75,7 @@ toggle described in §4.)
 | `sunset` | Low sun angle, god rays, fog/horizon gradient |
 | `fog_frost_dawn` | Cold morning haze over snowy terrain at 128 blocks of view distance |
 | `fog_cave_entrance` | Outdoor view into a 22-block tunnel, checking that the unlit back wall receives distance fog |
+| `skylight_overhang` | Roof on posts across chunk borders: skylight falls off smoothly toward the center of the floor |
 | `fog_dry_sunset` | Warm forward scattering toward sunset in a dry biome at the same distance |
 | `midnight` | Moon/stars, night exposure |
 | `mob_lighting` | Entity vs terrain lighting consistency |
@@ -253,6 +254,12 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issue #567 (corner sky light)** added `skylight_overhang` and refreshed
+  only `sunset` and `water_cave_pool`. Cave walls lose their one-block light
+  steps. In `sunset`, a leaf face seen edge-on bends differently in the wind
+  because it merges differently; without wind the two meshers match. The
+  harness now remeshes edited chunks with the light of all eight neighbors,
+  as the game does.
 - **Issue #566 (AO on merged quads)** refreshed only `aa_silhouette_off`,
   `aa_closeup`, `aa_closeup_off` and `water_shallow_top`. AO no longer
   stretches over merged quads, which removes false gradients on the wall and

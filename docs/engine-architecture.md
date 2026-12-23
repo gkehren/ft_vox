@@ -431,7 +431,7 @@ array lookups per probe. The key carries the raw pair (not just the cell's
 classified face) because the merge rules accept a candidate whose own
 visible face is the opposite face of a different transparent block, and they
 merge faces fronting air with faces fronting transparent blocks; a pure
-"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces can merge across daylight levels when they share the same RGB block light and sky exposure (zero or nonzero). Each lit vertex averages the four adjacent open-side RGB samples. The
+"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces merge only when they share the same RGB block light and continue the same sky light gradient (see below). Each lit vertex averages the four adjacent open-side RGB samples. The
 merge semantics are pinned byte-exact by `tests/test_mesh_facekey.cpp`
 (deterministic scenes plus the `--hash-corpus` dev tool).
 
@@ -456,9 +456,36 @@ Measured on an RTX 4070 Ti at 1080p with 361 chunks, before → after:
 | `mountains` | 1.82 M → 2.64 M | 80 → 115 MB | 0.275 → 0.389 ms | 0.304 → 0.373 ms |
 | `plains` | 2.81 M → 3.96 M | 120 → 171 MB | 0.227 → 0.319 ms | 0.330 → 0.383 ms |
 
-This exceeds the [review margins](rendering-v2.md#measurement-contract-and-review-budgets)
+The AO change exceeds the [review margins](rendering-v2.md#measurement-contract-and-review-budgets)
 for GPU time and allocation growth. The mesh build median stayed within the
 noise between runs (about 1.55 ms per chunk).
+
+**Corner sky light (issue #567).** Each corner of a block face averages the
+sky light of the open cells that share it on the open side. Cells that block
+sky light do not count, so walls do not darken a floor. The diagonal cell
+counts only if a side cell connects it to the face, so light does not leak
+through a closed corner. Cells below the world do not count either. The AO
+occluder bits identify the blocked cells, and `testSkyLightOccluders` pins
+that equivalence.
+
+Faces merge while their corners continue the linear gradient of the first
+face, so a merged quad again interpolates like its unit faces. The quad
+diagonal weighs AO and sky light together. Fluid quads still average all four
+cells, and detail plants and LOD columns keep one value per face or column.
+
+Foliage wind moves vertices only, so a different merge can bend a leaf quad
+differently. This is visible only on faces seen edge-on.
+
+Measured with the setup above, before → after:
+
+| View | Opaque triangles | Opaque arena bytes |
+|---|---|---|
+| `forest` | 4,698,812 → 4,694,872 | 204.6 → 204.4 MB |
+| `mountains` | 2,638,290 → 2,639,870 | 115.4 → 115.5 MB |
+| `plains` | 3,960,696 → 3,946,844 | 170.7 → 170.1 MB |
+
+GPU pass times stayed within the noise between runs. The mesh build median
+rose from about 1.67 to 1.79 ms per chunk (75 chunks, 675 builds).
 
 ### Sectioned meshes (issue #107)
 

@@ -377,12 +377,22 @@ void VisualHarness::buildArea(const glm::vec3 &center, int radiusChunks)
 
 void VisualHarness::remeshEditedChunks()
 {
+	const auto halo = std::make_unique<ChunkLightHalo>();
 	for (Chunk *chunk : m_chunkManager->getActiveChunks())
 	{
 		if (chunk->getState() != ChunkState::GENERATED)
 			continue;
 		m_world->ensureShellPopulated(chunk->worldChunk());
-		if (!chunk->generateMesh())
+		// The game meshes with the light of all eight neighbors. Without it,
+		// chunk borders under a roof would show false light steps.
+		const glm::ivec3 at = glm::ivec3(glm::floor(chunk->getPosition() / float(CHUNK_SIZE)));
+		const auto neighbor = [&](int dx, int dz) { return m_chunkManager->getChunk(at + glm::ivec3(dx, 0, dz)); };
+		fillLightHaloFromNeighbors(*halo, chunk, neighbor(-1, 0), neighbor(1, 0), neighbor(0, -1), neighbor(0, 1),
+			neighbor(-1, -1), neighbor(1, -1), neighbor(-1, 1), neighbor(1, 1));
+		chunk->setLightHalo(halo.get());
+		const bool meshed = chunk->generateMesh();
+		chunk->setLightHalo(nullptr);
+		if (!meshed)
 			throw std::runtime_error("visual harness: generateMesh failed during remesh");
 		chunk->uploadToGPU(m_context.getAllocator(), m_imm, m_renderer.arenas());
 	}
