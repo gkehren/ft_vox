@@ -221,7 +221,8 @@ switching view distance `512 → 768` at 25% of measurement; see
     attachment, `mob.frag.glsl` `outColor`) and `recordIndirect()` (half-res
     indirect-diffuse attachment, `mob_indirect.frag.glsl` `outIndirect`)
     passes, and the fixture renders the color path with
-    `colorAttachmentCount = 1`.
+    `colorAttachmentCount = 1`. Since #575 `recordDepth()` replaces
+    `recordIndirect()`.
   * [test_worldgen_analyzer.cpp](../tests/test_worldgen_analyzer.cpp):
     qualified `worldgen::DrainageSample` where `TerrainGenerator.hpp` includes
     `DrainageSamples.hpp` (#356).

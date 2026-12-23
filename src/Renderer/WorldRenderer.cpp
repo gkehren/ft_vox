@@ -126,14 +126,15 @@ void WorldRenderer::shutdown()
 
 void WorldRenderer::createDescriptors()
 {
-	// set0: FrameUBO + MaterialTable + DrawDataTable
-	std::array<VkDescriptorSetLayoutBinding, 3> set0{};
+	// set0: FrameUBO + MaterialTable + DrawDataTable + screen-space AO
+	std::array<VkDescriptorSetLayoutBinding, 4> set0{};
 	set0[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
 			   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	set0[1] = {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
 			   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	set0[2] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
 			   VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+	set0[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	VkDescriptorSetLayoutCreateInfo layout0{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	layout0.bindingCount = static_cast<uint32_t>(set0.size());
 	layout0.pBindings = set0.data();
@@ -161,7 +162,7 @@ void WorldRenderer::createDescriptors()
 
 	std::array<VkDescriptorPoolSize, 3> poolSizes{};
 	poolSizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxFramesInFlight * 2 + 2};
-	poolSizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+	poolSizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxFramesInFlight + 8};
 	poolSizes[2] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight + 2};
 	VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
 	poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
@@ -282,6 +283,22 @@ void WorldRenderer::destroyFrameUbos()
 	}
 }
 
+void WorldRenderer::writeAmbientOcclusionDescriptors()
+{
+	const VkDescriptorImageInfo info{m_post.nearestSampler(), m_post.ambientOcclusion().view,
+									 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	for (const auto &frame : m_frameUbos)
+	{
+		VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+		write.dstSet = frame.descriptorSet0;
+		write.dstBinding = 3;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		write.descriptorCount = 1;
+		write.pImageInfo = &info;
+		vkUpdateDescriptorSets(m_context->getDevice(), 1, &write, 0, nullptr);
+	}
+}
+
 void WorldRenderer::writeSet1Descriptors()
 {
 	VkDescriptorImageInfo texInfo{};
@@ -388,6 +405,7 @@ void WorldRenderer::applyRenderScale(float scale)
 		return;
 	m_context->waitIdle();
 	m_post.resize(sceneExt.width, sceneExt.height, m_post.swapchainFormat(), m_post.swapchainColorSpace());
+	writeAmbientOcclusionDescriptors();
 	m_water.resize(sceneExt.width, sceneExt.height, m_post.depthFormat());
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
 }
@@ -468,6 +486,7 @@ void WorldRenderer::initResources(VkContext &context, VkSwapchain &swapchain, Im
 	m_builtSceneKey = scenePipelineKey();
 	++m_scenePipelineGeneration;
 	createFrameUbos();
+	writeAmbientOcclusionDescriptors();
 	writeSet1Descriptors();
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
 	std::cout << "WorldRenderer ready (Shadow/Opaque/Water/Sky + post)\n";
@@ -489,6 +508,7 @@ void WorldRenderer::resizeOutput(VkExtent2D extent, VkFormat format, VkColorSpac
 	m_outputExtent = extent;
 	const VkExtent2D sceneExt = scaledSceneExtent(extent, m_appliedRenderScale);
 	m_post.resize(sceneExt.width, sceneExt.height, format, colorSpace);
+	writeAmbientOcclusionDescriptors();
 	m_water.resize(sceneExt.width, sceneExt.height, m_post.depthFormat());
 	m_water.writeSceneDescriptors(m_set2Water, m_water.sceneSampler());
 	// Always refresh the images and water bindings above. Compare with the
@@ -560,7 +580,10 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	ubo.visualParams.z = params.materialDebug;
 	ubo.visualParams.w = params.shadowDebug; // shadow debug channel (issue #137)
 	ubo.sunDir = glm::vec4(sunDir, params.automaticAtmosphere ? params.cloudMoisture : 0.5f);
-	ubo.moonDir = glm::vec4(moonDir, 0.0f);
+	// Diagnostic views and the parallel overview show surfaces without AO.
+	const bool ambientOcclusion = m_postSettings.ssaoEnabled && ubo.projection[3][3] != 1.f &&
+								  params.materialDebug < 0.5f && params.shadowDebug < 0.5f;
+	ubo.moonDir = glm::vec4(moonDir, ambientOcclusion ? lighting::clampSsaoIntensity(m_postSettings.ssaoIntensity) : 0.f);
 	ubo.skyParams = glm::vec4(time, params.dayFactor, params.sunsetFactor, params.nightFactor);
 	ubo.cascadeSplits = splits;
 	// Receiver bias scales (issue #137): normalized-depth units per world
@@ -633,10 +656,6 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	const float detailMaxDistSq = perfMode ? (64.f * 64.f) : 0.f;
 	const VkExtent2D sceneExt{m_post.width() ? m_post.width() : extent.width,
 							  m_post.height() ? m_post.height() : extent.height};
-	const bool drawIndirect = m_postSettings.ssaoEnabled && ubo->projection[3][3] != 1.f &&
-							  effectiveSsaoDebugView(m_postSettings) == 0 &&
-							  m_postSettings.atmosphereDebug == 0 &&
-							  ubo->visualParams.z < 0.5f && ubo->visualParams.w < 0.5f;
 	{
 		PROFILE_SCOPE("Shadow");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Shadow);
@@ -647,11 +666,14 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	}
 	{
 		PROFILE_SCOPE("Scene");
-		m_opaque.record(cmd, sceneExt, set0, m_set1, m_pipelineLayout,
-						m_post.hdrColor(), m_post.indirectDiffuse(), m_post.indirectDepth(),
-						m_post.sceneDepth(), chunks, *ubo,
-						m_overlays, clearColor, frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs,
-						&m_items, drawIndirect, detailMaxDistSq);
+		m_opaque.recordDepth(cmd, sceneExt, set0, m_set1, m_pipelineLayout, m_post.sceneDepth(), chunks, *ubo,
+							 frameIndex, m_arenas, drawDataMapped, drawDataBuffer, gpu, &m_mobs, &m_items,
+							 detailMaxDistSq, solidOpaqueFastPath);
+		auto ssao = m_postSettings;
+		ssao.ssaoEnabled = ssao.ssaoEnabled && ubo->projection[3][3] != 1.f;
+		m_post.recordSsao(cmd, ssao, ubo->projection, gpu);
+		m_opaque.record(cmd, sceneExt, set0, m_set1, m_pipelineLayout, m_post.hdrColor(), m_post.sceneDepth(),
+						chunks, m_overlays, clearColor, frameIndex, m_arenas, gpu, &m_mobs, &m_items);
 	}
 	{
 		PROFILE_SCOPE("Water");
@@ -709,7 +731,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		}
 		m_post.recordPost(cmd, targetImage, targetView, extent,
 						  frameIndex, set0, effectivePost, sunScreen,
-						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget, drawIndirect);
+						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget);
 		if (gpu) gpu->endPass(cmd, GpuPass::Post);
 	}
 }

@@ -75,14 +75,10 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 	VkDevice device = m_context->getDevice();
 	ScopedShaderModule vert = loadScopedShaderModule(device, resolveSpvPath("terrain.vert.spv"));
 	ScopedShaderModule frag = loadScopedShaderModule(device, resolveSpvPath("terrain.frag.spv"));
-	ScopedShaderModule indirectFrag = loadScopedShaderModule(device, resolveSpvPath("terrain_indirect.frag.spv"));
+	ScopedShaderModule depthFrag = loadScopedShaderModule(device, resolveSpvPath("terrain_depth.frag.spv"));
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
 		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
-	};
-	VkPipelineShaderStageCreateInfo indirectStages[2] = {
-		stages[0],
-		{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, indirectFrag, "main", nullptr},
 	};
 	VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
 	raster.polygonMode = VK_POLYGON_MODE_FILL;
@@ -98,90 +94,71 @@ void OpaquePass::createPipeline(VkPipelineLayout layout, const VkPipelineVertexI
 	VkPipelineColorBlendAttachmentState blendAtt{};
 	blendAtt.colorWriteMask = 0xF;
 
-	VkPipeline newPipe = GraphicsPipelineBuilder()
-							 .setLayout(layout)
-							 .setShaderStages(stages, 2)
-							 .setVertexInput(&vertexInput)
-							 .setRaster(raster)
-							 .setDepth(depth)
-							 .setColorBlendAttachments(&blendAtt, 1)
-							 .setRenderingFormats(&colorFmt, 1, depthFmt)
-							 .build(device);
-
-	VkPipeline newIndirect = VK_NULL_HANDLE;
+	std::array<VkPipeline, 3> built{}; // lit, solid depth, cutout depth
 	try
 	{
-		newIndirect = GraphicsPipelineBuilder()
-						  .setLayout(layout)
-						  .setShaderStages(indirectStages, 2)
-						  .setVertexInput(&vertexInput)
-						  .setRaster(raster)
-						  .setDepth(depth)
-						  .setColorBlendAttachments(&blendAtt, 1)
-						  .setRenderingFormats(&colorFmt, 1, depthFmt)
-						  .build(device);
+		const auto depthOnly = [&](uint32_t stageCount) {
+			return GraphicsPipelineBuilder()
+				.setLayout(layout)
+				.setShaderStages(stages, stageCount)
+				.setVertexInput(&vertexInput)
+				.setRaster(raster)
+				.setDepth(depth)
+				.setNoColorAttachments()
+				.setRenderingFormats(nullptr, 0, depthFmt)
+				.build(device);
+		};
+		built[1] = depthOnly(1); // no fragment shader: nothing to discard
+		stages[1].module = depthFrag;
+		built[2] = depthOnly(2);
+
+		// The prepass owns visibility. The lit pass shades the surface that
+		// matches its depth, once, and tests before the fragment shader.
+		stages[1].module = frag;
+		depth.depthWriteEnable = VK_FALSE;
+		depth.depthCompareOp = VK_COMPARE_OP_EQUAL;
+		built[0] = GraphicsPipelineBuilder()
+					   .setLayout(layout)
+					   .setShaderStages(stages, 2)
+					   .setVertexInput(&vertexInput)
+					   .setRaster(raster)
+					   .setDepth(depth)
+					   .setColorBlendAttachments(&blendAtt, 1)
+					   .setRenderingFormats(&colorFmt, 1, depthFmt)
+					   .build(device);
 	}
 	catch (...)
 	{
-		vkDestroyPipeline(device, newPipe, nullptr);
+		for (VkPipeline pipeline : built)
+			if (pipeline != VK_NULL_HANDLE)
+				vkDestroyPipeline(device, pipeline, nullptr);
 		throw;
 	}
 
 	destroyPipeline();
-	m_pipeline = newPipe;
-	m_indirectPipeline = newIndirect;
+	m_pipeline = built[0];
+	m_solidDepthPipeline = built[1];
+	m_cutoutDepthPipeline = built[2];
 }
 
 void OpaquePass::destroyPipeline()
 {
-	if (m_context && m_pipeline != VK_NULL_HANDLE)
-		vkDestroyPipeline(m_context->getDevice(), m_pipeline, nullptr);
-	if (m_context && m_indirectPipeline != VK_NULL_HANDLE)
-		vkDestroyPipeline(m_context->getDevice(), m_indirectPipeline, nullptr);
-	m_pipeline = m_indirectPipeline = VK_NULL_HANDLE;
+	for (VkPipeline *pipeline : {&m_pipeline, &m_solidDepthPipeline, &m_cutoutDepthPipeline})
+	{
+		if (m_context && *pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(m_context->getDevice(), *pipeline, nullptr);
+		*pipeline = VK_NULL_HANDLE;
+	}
 }
 
-void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-						VkPipelineLayout layout, AllocatedImage &hdr,
-						AllocatedImage &indirect, AllocatedImage &indirectDepth, AllocatedImage &depth,
-						const std::vector<Chunk *> &chunks, const FrameUBO &frame, OverlayRenderer &overlays,
-						const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
-						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-						VkGpuProfiler *gpu, MobRenderer *mobs, ItemEntityRenderer *items, bool drawIndirect,
-						float detailMaxDistSq)
+void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO &frame, uint32_t frameIndex,
+							  VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer, float detailMaxDistSq,
+							  bool solidOpaqueFastPath)
 {
-	if (gpu) gpu->beginPass(cmd, GpuPass::Opaque);
-	const auto beginRendering = beginR();
-	const auto endRendering = endR();
-
-	if (drawIndirect)
-	{
-		vkbar::cmdTransitionColor(cmd, indirect.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-								  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		vkbar::cmdTransitionDepth(cmd, indirectDepth.image, VK_IMAGE_LAYOUT_UNDEFINED,
-								  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
-								  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-								  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
-	}
-	vkbar::cmdTransitionColor(cmd, hdr.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-	vkbar::cmdTransitionDepth(cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED,
-							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
-							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
-
-	VkViewport viewport{0.f, static_cast<float>(extent.height), static_cast<float>(extent.width),
-						-static_cast<float>(extent.height), 0.f, 1.f};
-	VkRect2D scissor{{0, 0}, extent};
-
 	// Coarse near-to-far chunk bucketing (32 buckets, 16 m wide, preserving
 	// residency order inside each bucket) lets Early-Z / HSR reject distant
 	// terrain and vegetation behind foreground trees/hills with O(N) CPU cost.
-	// Pass 1 (indirect diffuse) and Pass 2 (HDR opaque) consume this exact
-	// same command list, so coplanar depth-test winners stay consistent across
-	// both passes.
+	// The depth prepass and the lit pass consume this same command list.
 	for (auto &bucket : m_opaqueBuckets)
 		bucket.clear();
 	const float camOffsetX = frame.viewPos.x - CHUNK_SIZE * 0.5f;
@@ -199,9 +176,9 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 		m_opaqueBuckets[bucket].push_back(chunk);
 	}
 
-	// Issue #109: one indirect command per live section, grouped by arena
-	// page pair - collected once and shared between the half-res indirect
-	// diffuse pass (#385) and the full-res HDR opaque pass.
+	// Issue #109: one indirect command per live section, grouped by arena page
+	// pair. A section with both solid and cutout faces gives two commands, so
+	// that the prepass draws the solid ones without a fragment shader.
 	std::optional<shadow::CascadeCasterCull<Chunk::kOccupancySections>> cameraCull;
 	if (m_cullSections)
 	{
@@ -210,10 +187,28 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 			cameraCull.emplace(clip, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 	}
 	size_t demandedCount = 0; // after section culling, before capacity truncation
-	size_t count = 0;         // commands actually emitted this frame
-	if (m_scratch.size() < kMaxIndirectCommands)
-		m_scratch.resize(kMaxIndirectCommands);
-	Chunk::IndirectDraw *outPtr = m_scratch.data();
+	m_solidScratch.clear();
+	m_cutoutScratch.clear();
+	const auto append = [&](std::vector<Chunk::IndirectDraw> &stream, const Chunk::IndirectDraw &draw,
+							uint32_t firstIndex, uint32_t indexCount) {
+		if (indexCount == 0)
+			return;
+		++demandedCount;
+		if (m_solidScratch.size() + m_cutoutScratch.size() < kMaxIndirectCommands)
+		{
+			stream.push_back(draw);
+			stream.back().cmd.firstIndex += firstIndex;
+			stream.back().cmd.indexCount = indexCount;
+			return;
+		}
+		static bool warned = false;
+		if (!warned)
+		{
+			warned = true;
+			std::cerr << "[indirect] opaque command capacity exceeded: capacity=" << kMaxIndirectCommands
+					  << " - draw skipped" << std::endl;
+		}
+	};
 	for (const auto &bucket : m_opaqueBuckets)
 	{
 		for (Chunk *chunk : bucket)
@@ -231,198 +226,149 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 				const float dz = p.z - camOffsetZ;
 				omitDetails = (dx * dx + dz * dz) > detailMaxDistSq;
 			}
-			if (!omitDetails)
+			for (const Chunk::IndirectDraw &d : retained)
 			{
-				const size_t n = retained.size();
-				demandedCount += n;
-				if (count + n <= kMaxIndirectCommands)
-				{
-					std::memcpy(outPtr + count, retained.data(), retained.size_bytes());
-					count += n;
-				}
-				else
-				{
-					static bool warned = false;
-					if (!warned)
-					{
-						warned = true;
-						std::cerr << "[indirect] opaque command capacity exceeded: demanded=" << demandedCount
-								  << " emitted=" << count << " capacity=" << kMaxIndirectCommands
-								  << " chunkCommands=" << n << " - chunk skipped" << std::endl;
-					}
-				}
-			}
-			else
-			{
-				for (const Chunk::IndirectDraw &d : retained)
-				{
-					const uint32_t detailSkip = std::min(d.detailIndexCount, d.cmd.indexCount);
-					const uint32_t effectiveCount = d.cmd.indexCount - detailSkip;
-					if (effectiveCount == 0)
-						continue;
-					++demandedCount;
-					if (count < kMaxIndirectCommands)
-					{
-						Chunk::IndirectDraw trimmed = d;
-						trimmed.cmd.indexCount = effectiveCount;
-						outPtr[count++] = trimmed;
-					}
-				}
+				const uint32_t total =
+					d.cmd.indexCount - (omitDetails ? std::min(d.detailIndexCount, d.cmd.indexCount) : 0u);
+				const uint32_t solid = solidOpaqueFastPath ? std::min(d.solidIndexCount, total) : 0u;
+				append(m_solidScratch, d, 0u, solid);
+				append(m_cutoutScratch, d, solid, total - solid);
 			}
 		}
 	}
 	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
-	const uint32_t baseInstance = voxel_draw::kOpaqueBase;
-	std::array<PageBatch, 128> batches{};
-	GroupedDraws grouped{};
-	uint32_t batchLimit = 1;
+	const size_t count = m_solidScratch.size() + m_cutoutScratch.size();
+	assert(voxel_draw::kOpaqueBase + count <= voxel_draw::kEntryCount);
+	m_solid = {&m_solidScratch, 0};
+	m_cutout = {&m_cutoutScratch, static_cast<uint32_t>(m_solidScratch.size())};
+	if (count == 0)
+		return;
+	auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
+	for (DrawStream *stream : {&m_solid, &m_cutout})
+		stream->grouped = emitGroupedIndirectDraws(stream->draws->data(), stream->draws->size(),
+												   voxel_draw::kOpaqueBase + stream->first, commands + stream->first,
+												   drawDataOut, stream->batches);
+	vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
+					   count * sizeof(VkDrawIndexedIndirectCommand));
+	if (drawDataOut)
+		vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
+						   voxel_draw::kOpaqueBase * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
+}
+
+void OpaquePass::drawStream(VkCommandBuffer cmd, const DrawStream &stream, uint32_t frameIndex,
+							const MeshArenas &arenas, bool recordTelemetry) const
+{
+	const auto &draws = *stream.draws;
+	const auto bindPages = [&](uint32_t vertexPage, uint32_t indexPage) {
+		VkBuffer vb = arenas.opaqueVertex.pageBuffer(vertexPage);
+		const VkDeviceSize offset = 0;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
+		vkCmdBindIndexBuffer(cmd, arenas.opaqueIndex.pageBuffer(indexPage), 0, VK_INDEX_TYPE_UINT32);
+	};
 	if (m_drawDirect)
 	{
-		assert(count <= kMaxIndirectCommands);
-		assert(baseInstance + count <= voxel_draw::kEntryCount);
-		if (drawDataOut && count > 0)
+		for (size_t i = 0; i < draws.size(); ++i)
 		{
-			for (size_t i = 0; i < count; ++i)
-			{
-				drawDataOut[baseInstance + i].worldOrigin = m_scratch[i].chunkOrigin;
-				drawDataOut[baseInstance + i].flags = 0;
-			}
-			vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
-							   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
+			const Chunk::IndirectDraw &d = draws[i];
+			if (i == 0 || d.vertexPage != draws[i - 1].vertexPage || d.indexPage != draws[i - 1].indexPage)
+				bindPages(d.vertexPage, d.indexPage);
+			vkCmdDrawIndexed(cmd, d.cmd.indexCount, 1, d.cmd.firstIndex, d.cmd.vertexOffset,
+							 static_cast<uint32_t>(voxel_draw::kOpaqueBase + stream.first + i));
 		}
+		return;
 	}
-	else if (count > 0)
-	{
-		assert(count <= kMaxIndirectCommands && "OpaquePass: indirect command capacity exceeded");
-		assert(baseInstance + count <= voxel_draw::kEntryCount);
-		batchLimit = indirectBatchLimit(
-			m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
-		auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
-		grouped = emitGroupedIndirectDraws(
-			m_scratch.data(), count, baseInstance, dst, drawDataOut, batches);
-		vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
-						   count * sizeof(VkDrawIndexedIndirectCommand));
-		if (drawDataOut)
-			vmaFlushAllocation(m_context->getAllocator(), drawDataBuffer.allocation,
-							   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
-	}
-
-	auto issueTerrainDraws = [&](bool recordTelemetry) {
-		if (m_drawDirect)
-		{
-			VkBuffer curV = VK_NULL_HANDLE, curI = VK_NULL_HANDLE;
-			for (size_t i = 0; i < count; ++i)
-			{
-				const Chunk::IndirectDraw &d = m_scratch[i];
-				VkBuffer vb = arenas.opaqueVertex.pageBuffer(d.vertexPage);
-				VkBuffer ib = arenas.opaqueIndex.pageBuffer(d.indexPage);
-				if (vb != curV || ib != curI)
-				{
-					VkDeviceSize voff = 0;
-					vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-					vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-					curV = vb;
-					curI = ib;
-				}
-				vkCmdDrawIndexed(cmd, d.cmd.indexCount, 1, d.cmd.firstIndex,
-				                 d.cmd.vertexOffset, static_cast<uint32_t>(baseInstance + i));
-			}
-		}
-		else if (count > 0)
-		{
-			if (!grouped.usedFallback)
-			{
-				for (size_t b = 0; b < grouped.batchCount; ++b)
-				{
-					const uint64_t key = batches[b].key;
-					VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-					VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-					VkDeviceSize voff = 0;
-					vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-					vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-					issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, batches[b].first,
-									   batches[b].count, batchLimit);
-					if (recordTelemetry)
-						telemetry::registry().add(telemetry::ArenaBinds);
-				}
-			}
-			else
-			{
-				size_t i = 0;
-				uint32_t first = 0;
-				while (i < count)
-				{
-					const uint64_t key = (uint64_t(m_scratch[i].vertexPage) << 32) | m_scratch[i].indexPage;
-					size_t j = i;
-					while (j < count &&
-						   ((uint64_t(m_scratch[j].vertexPage) << 32) | m_scratch[j].indexPage) == key)
-						++j;
-					VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-					VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-					VkDeviceSize voff = 0;
-					vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-					vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-					issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, j - i, batchLimit);
-					if (recordTelemetry)
-						telemetry::registry().add(telemetry::ArenaBinds);
-					first += static_cast<uint32_t>(j - i);
-					i = j;
-				}
-			}
-			if (recordTelemetry)
-				telemetry::registry().add(telemetry::OpaqueDraws, count);
-		}
+	const uint32_t batchLimit = indirectBatchLimit(m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
+	const auto issueRun = [&](uint32_t vertexPage, uint32_t indexPage, size_t first, size_t runCount) {
+		bindPages(vertexPage, indexPage);
+		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, stream.first + first, runCount, batchLimit);
+		if (recordTelemetry)
+			telemetry::registry().add(telemetry::ArenaBinds);
 	};
-
-	// Pass 1: half-res indirect-diffuse + vertex-visibility ROP pass (issue #385).
-	// Uses the same near-to-far bucketed command list as Pass 2 (residency order
-	// preserved within each 16 m bucket) so ROP ordering stays deterministic and
-	// identical between Pass 1 and Pass 2. Skipped completely (no clear, no
-	// store, no render pass) when SSAO/composite does not consume it.
-	if (drawIndirect)
+	if (!stream.grouped.usedFallback)
 	{
-		const VkExtent2D halfExtent{indirect.width, indirect.height};
-		VkRenderingAttachmentInfo indirectAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-		indirectAtt.imageView = indirect.view;
-		indirectAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-		indirectAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-		indirectAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		indirectAtt.clearValue.color = {{0.f, 0.f, 0.f, 0.f}};
-
-		VkRenderingAttachmentInfo indirectDepthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-		indirectDepthAtt.imageView = indirectDepth.view;
-		indirectDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-		indirectDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-		indirectDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-		indirectDepthAtt.clearValue.depthStencil = {1.0f, 0};
-
-		VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-		ri.renderArea = {{0, 0}, halfExtent};
-		ri.layerCount = 1;
-		ri.colorAttachmentCount = 1;
-		ri.pColorAttachments = &indirectAtt;
-		ri.pDepthAttachment = &indirectDepthAtt;
-		beginRendering(cmd, &ri);
-
-		const VkViewport halfVp{-0.25f, static_cast<float>(extent.height) * 0.5f - 0.25f,
-								static_cast<float>(extent.width) * 0.5f,
-								-static_cast<float>(extent.height) * 0.5f, 0.f, 1.f};
-		const VkRect2D halfSc{{0, 0}, halfExtent};
-		vkCmdSetViewport(cmd, 0, 1, &halfVp);
-		vkCmdSetScissor(cmd, 0, 1, &halfSc);
-
-		VkDescriptorSet sets[2] = {set0, set1};
-		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirectPipeline);
-		issueTerrainDraws(false);
-		if (mobs)
-			mobs->recordIndirect(cmd, frameIndex, set0);
-		if (items)
-			items->recordIndirect(cmd, frameIndex, set0, set1);
-		endRendering(cmd);
+		for (size_t b = 0; b < stream.grouped.batchCount; ++b)
+		{
+			const PageBatch &batch = stream.batches[b];
+			issueRun(static_cast<uint32_t>(batch.key >> 32), static_cast<uint32_t>(batch.key & 0xffffffffu),
+					 batch.first, batch.count);
+		}
 	}
+	else
+	{
+		for (size_t i = 0, j = 0; i < draws.size(); i = j)
+		{
+			while (j < draws.size() && draws[j].vertexPage == draws[i].vertexPage &&
+				   draws[j].indexPage == draws[i].indexPage)
+				++j;
+			issueRun(draws[i].vertexPage, draws[i].indexPage, i, j - i);
+		}
+	}
+	if (recordTelemetry && !draws.empty())
+		telemetry::registry().add(telemetry::OpaqueDraws, draws.size());
+}
 
-	// Pass 2: single full-res HDR color attachment + live scene depth.
+void OpaquePass::beginScene(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
+							VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth)
+{
+	VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+	depthAtt.imageView = depth.view;
+	depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	depthAtt.loadOp = color ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+	depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	depthAtt.clearValue.depthStencil = {1.0f, 0};
+
+	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+	ri.renderArea = {{0, 0}, extent};
+	ri.layerCount = 1;
+	ri.colorAttachmentCount = color ? 1u : 0u;
+	ri.pColorAttachments = color;
+	ri.pDepthAttachment = &depthAtt;
+	beginR()(cmd, &ri);
+
+	const VkViewport viewport{0.f, static_cast<float>(extent.height), static_cast<float>(extent.width),
+							  -static_cast<float>(extent.height), 0.f, 1.f};
+	const VkRect2D scissor{{0, 0}, extent};
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+	const VkDescriptorSet sets[2] = {set0, set1};
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
+}
+
+void OpaquePass::recordDepth(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
+							 VkPipelineLayout layout, AllocatedImage &depth, const std::vector<Chunk *> &chunks,
+							 const FrameUBO &frame, uint32_t frameIndex, const MeshArenas &arenas,
+							 VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer, VkGpuProfiler *gpu,
+							 MobRenderer *mobs, ItemEntityRenderer *items, float detailMaxDistSq,
+							 bool solidOpaqueFastPath)
+{
+	collectDraws(chunks, frame, frameIndex, drawDataOut, drawDataBuffer, detailMaxDistSq, solidOpaqueFastPath);
+
+	if (gpu) gpu->beginPass(cmd, GpuPass::DepthPrepass);
+	vkbar::cmdTransitionDepth(cmd, depth.image, VK_IMAGE_LAYOUT_UNDEFINED,
+							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+							  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+							  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+	beginScene(cmd, extent, set0, set1, layout, nullptr, depth);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_solidDepthPipeline);
+	drawStream(cmd, m_solid, frameIndex, arenas, false);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cutoutDepthPipeline);
+	drawStream(cmd, m_cutout, frameIndex, arenas, false);
+	if (mobs) mobs->recordDepth(cmd, frameIndex, set0);
+	if (items) items->recordDepth(cmd, frameIndex, set0, set1);
+	endR()(cmd);
+	if (gpu) gpu->endPass(cmd, GpuPass::DepthPrepass);
+}
+
+void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
+						VkPipelineLayout layout, AllocatedImage &hdr, AllocatedImage &depth,
+						const std::vector<Chunk *> &chunks, OverlayRenderer &overlays,
+						const VkClearColorValue &clearColor, uint32_t frameIndex, const MeshArenas &arenas,
+						VkGpuProfiler *gpu, MobRenderer *mobs, ItemEntityRenderer *items)
+{
+	if (gpu) gpu->beginPass(cmd, GpuPass::Opaque);
+	vkbar::cmdTransitionColor(cmd, hdr.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 	VkRenderingAttachmentInfo colorAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	colorAtt.imageView = hdr.view;
 	colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -431,28 +377,10 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	colorAtt.clearValue.color = clearColor;
 	colorAtt.clearValue.color.float32[3] = 0.f;
 
-	VkRenderingAttachmentInfo depthAtt{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-	depthAtt.imageView = depth.view;
-	depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-	depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	depthAtt.clearValue.depthStencil = {1.0f, 0};
-
-	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-	ri.renderArea = {{0, 0}, extent};
-	ri.layerCount = 1;
-	ri.colorAttachmentCount = 1;
-	ri.pColorAttachments = &colorAtt;
-	ri.pDepthAttachment = &depthAtt;
-	beginRendering(cmd, &ri);
-
-	vkCmdSetViewport(cmd, 0, 1, &viewport);
-	vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-	VkDescriptorSet sets[2] = {set0, set1};
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
+	beginScene(cmd, extent, set0, set1, layout, &colorAtt, depth);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
-	issueTerrainDraws(true);
+	drawStream(cmd, m_solid, frameIndex, arenas, true);
+	drawStream(cmd, m_cutout, frameIndex, arenas, true);
 	if (gpu) gpu->endPass(cmd, GpuPass::Opaque);
 	if (gpu) gpu->beginPass(cmd, GpuPass::Mobs);
 	if (mobs) mobs->record(cmd, frameIndex, set0);
@@ -461,5 +389,5 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 	if (gpu) gpu->beginPass(cmd, GpuPass::Overlays);
 	overlays.record(cmd, set0, chunks);
 	if (gpu) gpu->endPass(cmd, GpuPass::Overlays);
-	endRendering(cmd);
+	endR()(cmd);
 }

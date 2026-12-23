@@ -4,6 +4,10 @@
 #include "surface_ambient.inc.glsl"
 #include "surface_tags.inc.glsl"
 
+// Full-resolution screen-space AO of this frame, computed from the depth
+// prepass. Unused, and possibly undefined, while frame.moonDir.w is zero.
+layout(set = 0, binding = 3) uniform sampler2D screenAo;
+
 struct SurfaceLight {
     vec3 direction;
     vec3 tint;
@@ -56,11 +60,20 @@ vec3 nightAdapt(vec3 radiance)
     return mix(radiance, dot(radiance, kRec709Luma) * vec3(0.62, 0.74, 1.05), frame.skyParams.w * 0.38);
 }
 
-void composeSurface(vec3 position, float sky, vec3 indirect, vec3 other, float vertexVisibility, float tag,
-                    out vec4 hdr, out vec4 aoDiffuse)
+float screenVisibility()
 {
+    float intensity = frame.moonDir.w;
+    if (intensity <= 0.0)
+        return 1.0;
+    // Safety-only floor. Must match lighting::kSsaoAoFloor (Lighting.hpp).
+    return max(mix(1.0, texelFetch(screenAo, ivec2(gl_FragCoord.xy), 0).r, intensity), 0.10);
+}
+
+vec4 composeSurface(float sky, vec3 indirect, vec3 other, float vertexVisibility, float tag)
+{
+    // The strongest visibility constraint wins on indirect diffuse. Applying
+    // both masks multiplicatively would double-darken it.
+    float visibility = min(vertexVisibility, screenVisibility());
     // Keep camera air out of the history sampled by water.
-    vec3 visibleDiffuse = indirect * vertexVisibility;
-    hdr = vec4(visibleDiffuse + other, packSurface(tag, smoothstep(0.05, 0.45, sky)));
-    aoDiffuse = vec4(visibleDiffuse, vertexVisibility);
+    return vec4(indirect * visibility + other, packSurface(tag, smoothstep(0.05, 0.45, sky)));
 }

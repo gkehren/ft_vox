@@ -92,7 +92,7 @@ inline void start(std::ostream &o, VisualHarness &h, uint32_t width, uint32_t he
 	const auto &device = h.deviceProperties();
 	const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
 	o << std::setprecision(9) << std::boolalpha
-	  << R"({"schema":2,"intervals":1,"matrix":2,"campaign":")" << stamp << '-' << std::random_device{}()
+	  << R"({"schema":2,"intervals":2,"matrix":2,"campaign":")" << stamp << '-' << std::random_device{}()
 	  << R"(","engine":")" << FT_VOX_GIT_HASH << R"(","harness":")" << FT_VOX_GIT_HASH
 	  << R"(","dirty":)" << bool(FT_VOX_GIT_DIRTY) << R"(,"built":")" << FT_VOX_BUILD_UTC
 	  << R"(","build":")" << FT_CAPTURE_CONFIG << R"(","os":)" << std::quoted(SDL_GetPlatform())

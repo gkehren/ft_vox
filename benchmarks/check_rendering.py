@@ -16,6 +16,8 @@ COMMON = ("GPU Frame", "Uploads", "Shadow", "Opaque", "Overlays", "Water", "Sky"
           "Post", "Exposure", "Mobs", "Mob shadow 0", "Mob shadow 1", "Mob shadow 2",
           "Composite", "CPU Record")
 INTERVALS = {1: {tier: COMMON + (("SSAO", "AA (FXAA)") if tier else ()) for tier in range(4)}}
+# 2: depth prepass before SSAO and the lit pass (issue #575).
+INTERVALS[2] = {tier: names + ("Depth prepass",) for tier, names in INTERVALS[1].items()}
 HEADER = "width,height,scene,tier,local_bytes,metric,n,p50,p95,p99".split(",")
 PCTS = ("p50", "p95", "p99")
 MARGINS = (0.10, 0.15, 0.25)

@@ -253,11 +253,11 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     const auto device = m_context->getDevice();
     if (m_color)
         vkDestroyPipeline(device, m_color, nullptr);
-    if (m_indirect)
-        vkDestroyPipeline(device, m_indirect, nullptr);
+    if (m_depth)
+        vkDestroyPipeline(device, m_depth, nullptr);
     if (m_shadow)
         vkDestroyPipeline(device, m_shadow, nullptr);
-    m_color = m_indirect = m_shadow = VK_NULL_HANDLE;
+    m_color = m_depth = m_shadow = VK_NULL_HANDLE;
     std::array<VkVertexInputBindingDescription, 2> vb{
         {{0, sizeof(entities::MobVertex), VK_VERTEX_INPUT_RATE_VERTEX},
          {1, sizeof(Instance), VK_VERTEX_INPUT_RATE_INSTANCE}}};
@@ -280,10 +280,9 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
         for (int kind = 0; kind < 3; ++kind)
         {
             const bool shadowPass = (kind == 1);
-            const bool indirectPass = (kind == 2);
-            const char *fragSpv = shadowPass ? "mob_shadow.frag.spv"
-                                             : (indirectPass ? "mob_indirect.frag.spv" : "mob.frag.spv");
-            auto frag = loadShaderModule(device, resolveSpvPath(fragSpv));
+            // The depth prepass (kind 2) and the shadow casters share the alpha test.
+            const bool depthOnly = kind != 0;
+            auto frag = loadShaderModule(device, resolveSpvPath(depthOnly ? "mob_shadow.frag.spv" : "mob.frag.spv"));
             try
             {
                 VkPipelineShaderStageCreateInfo stages[2] = {
@@ -312,11 +311,11 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
                     .setVertexInput(&vi)
                     .setRaster(rs)
                     .setDepth(ds);
-                if (shadowPass)
+                if (depthOnly)
                     builder.setNoColorAttachments().setRenderingFormats(nullptr, 0, depth);
                 else
                     builder.setColorBlendAttachments(&blend, 1).setRenderingFormats(&color, 1, depth);
-                VkPipeline &target = kind == 0 ? m_color : (kind == 1 ? m_shadow : m_indirect);
+                VkPipeline &target = kind == 0 ? m_color : (kind == 1 ? m_shadow : m_depth);
                 target = builder.build(device);
             }
             catch (...)
@@ -343,8 +342,8 @@ void MobRenderer::shutdown()
     m_textures.reset();
     if (m_color)
         vkDestroyPipeline(device, m_color, nullptr);
-    if (m_indirect)
-        vkDestroyPipeline(device, m_indirect, nullptr);
+    if (m_depth)
+        vkDestroyPipeline(device, m_depth, nullptr);
     if (m_shadow)
         vkDestroyPipeline(device, m_shadow, nullptr);
     if (m_layout)
@@ -356,7 +355,7 @@ void MobRenderer::shutdown()
     for (auto &b : m_instances)
         if (b.buffer)
             destroyBuffer(m_context->getAllocator(), b);
-    m_color = m_indirect = m_shadow = VK_NULL_HANDLE;
+    m_color = m_depth = m_shadow = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_textureLayout = VK_NULL_HANDLE;
     m_context = nullptr;
@@ -512,14 +511,14 @@ MobRenderer::BatchInfo MobRenderer::batchInfo(uint32_t batch) const
     throw std::runtime_error("Mob batch table is inconsistent");
 }
 
-void MobRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet)
+void MobRenderer::recordDepth(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet)
 {
     if (frame >= m_draws.size() || !m_textures)
         return;
     const auto &draws = m_draws[frame][0];
     if (draws.empty())
         return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirect);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_depth);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &frameSet, 0, nullptr);
     vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
                        &m_matrices[frame][0]);

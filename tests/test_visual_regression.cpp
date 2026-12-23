@@ -2111,9 +2111,9 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
 
     // Issue #385 probes:
     // (1) Tag-boundary non-leak across terrain (1), lava (2) and water (3) silhouettes
-    //     for the half-resolution indirect-diffuse bilateral upsampler.
+    //     for screen-space AO.
     // (2) Low-sky lava fixture where cave ambient makes indirect non-zero so the
-    //     composite kSurfaceLava SSAO branch is exercised at runtime.
+    //     AO of kSurfaceLava is exercised at runtime.
     {
         const float savedAmbient = h.shader().ambientStrength;
         const float savedMoonAmbient = h.shader().moonAmbientStrength;
@@ -2257,19 +2257,20 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
                 }
             }
         }
-        std::cout << "[indirect-half-res] tag-boundary: water border " << waterBorderCount
+        std::cout << "[ambient-occlusion] tag-boundary: water border " << waterBorderCount
                   << " max delta " << waterBorderMaxDelta
                   << ", lava border " << lavaBorderCount << " max drop " << lavaBorderMaxDrop
                   << " vs interior " << lavaInteriorCount << " max drop " << lavaInteriorMaxDrop
                   << ", diffuse max drop " << diffuseMaxDrop << '\n';
-        need(boundOk && waterBorderCount > 20 && waterBorderMaxDelta == 0,
-             errors, "half-res diffuse upsample does not leak SSAO onto adjacent water silhouettes");
+        // Water refracts the occluded floor below it, which can move one step.
+        need(boundOk && waterBorderCount > 20 && waterBorderMaxDelta <= 1,
+             errors, "SSAO does not leak onto adjacent water silhouettes");
         need(boundOk && lavaBorderCount > 20 && lavaInteriorCount > 20 &&
-                 diffuseMaxDrop >= 10 && lavaBorderMaxDrop <= lavaInteriorMaxDrop + 4,
-             errors, "half-res diffuse upsample does not leak terrain diffuse onto adjacent lava silhouettes");
+                 diffuseMaxDrop >= 7 && lavaBorderMaxDrop <= lavaInteriorMaxDrop + 4,
+             errors, "SSAO of terrain does not leak onto adjacent lava silhouettes");
 
         // Probe 2: sealed low-sky lava room so skylight = 0 leaves non-zero cave
-        // ambient in indirect; composite must darken kSurfaceLava under SSAO.
+        // ambient in indirect; SSAO must darken kSurfaceLava.
         // Clear first because VoxelWorld::placeVoxel refuses to overwrite non-AIR.
         for (int x = -24; x <= -10; ++x)
             for (int z = -24; z <= -10; ++z)
@@ -2330,10 +2331,10 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
                         lowLavaMaxRise = std::max(lowLavaMaxRise, -d);
                     }
                 }
-        std::cout << "[indirect-half-res] low-sky lava: pixels " << lowLavaPixels
+        std::cout << "[ambient-occlusion] low-sky lava: pixels " << lowLavaPixels
                   << " max drop " << lowLavaMaxDrop << " max rise " << lowLavaMaxRise << '\n';
         need(lowOk && lowLavaPixels > 100 && lowLavaMaxDrop >= 4 && lowLavaMaxRise <= 1,
-             errors, "composite kSurfaceLava branch darkens low-sky lava under SSAO");
+             errors, "SSAO darkens the indirect light of low-sky lava");
 
         h.shader().ambientStrength = savedAmbient;
         h.shader().moonAmbientStrength = savedMoonAmbient;
@@ -6475,11 +6476,8 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 		throw std::runtime_error("Performance preset failed to cull >64 m small detail plants (diff=" +
 								 std::to_string(perfDetailDiff) + ")");
 
-	// 3. Stale indirect-diffuse guard in diagnostic debug views:
-	//    render a normal Medium frame with SSAO on so m_indirectDiffuse holds
-	//    non-zero values, then enable materialDebug / shadowDebug while leaving
-	//    ssaoEnabled=true (Pass 1 skipped) and assert bit-identical output vs
-	//    ssaoEnabled=false.
+	// 3. Diagnostic views show surfaces without AO: with materialDebug or
+	//    shadowDebug, SSAO on and off must give identical pixels.
 	cam.setPosition({0.f, 205.f, 0.f});
 	cam.setYawPitch(0.f, -14.f);
 	h.post().applyPreset(GraphicsQualityPreset::Medium);
@@ -6489,7 +6487,6 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 	h.post().fxaaEnabled = false;
 	h.renderer().applyRenderScale(1.0f);
 	h.renderer().applyShadowMapSize(1024);
-	(void)renderChecked("prime-indirect-diffuse");
 
 	for (int dbgMode : {1, 2})
 	{
@@ -6500,7 +6497,7 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 		h.post().ssaoEnabled = false;
 		const auto withoutSsaoFlag = renderChecked("debug-without-ssao-flag");
 		if (withSsaoFlag.pixels != withoutSsaoFlag.pixels)
-			throw std::runtime_error("debug view sampled stale m_indirectDiffuse while Pass 1 was skipped");
+			throw std::runtime_error("debug view was darkened by SSAO");
 	}
 	h.shader().materialDebug = 0.f;
 	h.shader().shadowDebug = 0.f;

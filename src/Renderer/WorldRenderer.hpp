@@ -195,6 +195,7 @@ private:
 	void destroyPipelines();
 	void createFrameUbos();
 	void destroyFrameUbos();
+	void writeAmbientOcclusionDescriptors();
 	void writeSet1Descriptors();
 	void writeMaterialDescriptors();
 

@@ -150,11 +150,6 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	};
 
 	m_hdr = makeColor(w, h, m_hdrFormat, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-	m_indirectDiffuse = makeColor(hw, hh, m_hdrFormat);
-	m_indirectDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), hw, hh, m_depthFormat,
-									VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-									VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT,
-									VK_IMAGE_ASPECT_DEPTH_BIT);
 	if (m_legacyRays)
 		createGodSource();
 	m_sceneDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), w, h, m_depthFormat,
@@ -210,7 +205,7 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	// Every frame-in-flight owns its composite set, so descriptor writes occur
 	// only after that frame's fence has been waited.
 	for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
-		writeCompositeDescriptors(postCompositeSources(false, false, false, false),
+		writeCompositeDescriptors(postCompositeSources(false, false, false),
 								  frame);
 }
 
@@ -306,8 +301,6 @@ void PostStack::destroyTargets()
 	if (!m_context)
 		return;
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_hdr);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDiffuse);
-	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_indirectDepth);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godSource);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_sceneDepth);
 	for (auto &level : m_bloom)
@@ -351,11 +344,10 @@ void PostStack::createLayoutsAndDescriptors()
 	// and read the day-cycle terms (issue #144). Binding 5 is the live
 	// scene depth for that transport; binding 6 the auto-exposure history
 	// SSBO (issue #140, same single shared buffer the adapt pass writes).
-	std::array<VkDescriptorSetLayoutBinding, 8> cb{};
+	std::array<VkDescriptorSetLayoutBinding, 7> cb{};
 	for (int i = 0; i < 6; ++i)
 		cb[i] = {static_cast<uint32_t>(i), VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	cb[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // auto-exposure history (issue #140)
-	cb[7] = {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	li.bindingCount = static_cast<uint32_t>(cb.size());
 	li.pBindings = cb.data();
 	check(vkCreateDescriptorSetLayout(m_context->getDevice(), &li, nullptr, &m_compositeSetLayout),
@@ -778,7 +770,7 @@ void PostStack::createDefaultImages(ImmediateCommands &imm)
 								  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 	});
 	for (PostCompositeSources &sources : m_lastCompositeSrc)
-		sources = {true, true, true, true}; // force rewrite per frame
+		sources = {true, true, true}; // force rewrite per frame
 }
 
 void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
@@ -791,22 +783,20 @@ void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
 	VkImageView godView = src.godRaysUseDefault ? m_defaultBlack.view : m_godRays.view;
 	VkImageView ssaoView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssaoUp.view; // final AO
 	VkImageView ssaoRawView = src.ssaoUseDefault ? m_defaultWhiteR8.view : m_ssao.view; // raw AO+normals
-	VkImageView indirectView = src.indirectUseDefault ? m_defaultBlack.view : m_indirectDiffuse.view;
-	VkDescriptorImageInfo imgs[7] = {
+	VkDescriptorImageInfo imgs[6] = {
 		{m_linearSampler, m_hdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, bloomView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, godView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, ssaoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_linearSampler, ssaoRawView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 		{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {m_nearestSampler, indirectView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 	};
-	std::array<VkWriteDescriptorSet, 7> ws{};
+	std::array<VkWriteDescriptorSet, 6> ws{};
 	for (size_t i = 0; i < ws.size(); ++i)
 	{
 		ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		ws[i].dstSet = m_setComposite[frameIndex];
-		ws[i].dstBinding = i == 6 ? 7u : static_cast<uint32_t>(i);
+		ws[i].dstBinding = static_cast<uint32_t>(i);
 		ws[i].descriptorCount = 1;
 		ws[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		ws[i].pImageInfo = &imgs[i];
@@ -816,12 +806,72 @@ void PostStack::writeCompositeDescriptors(const PostCompositeSources &src,
 }
 
 
+void PostStack::recordSsao(VkCommandBuffer cmd, const PostProcessSettings &settings, const glm::mat4 &projection,
+						   VkGpuProfiler *profiler)
+{
+	constexpr VkPipelineStageFlags depthStages =
+		VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	constexpr VkAccessFlags depthAccess =
+		VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	if (!settings.ssaoEnabled)
+	{
+		vkbar::cmdTransitionDepth(cmd, m_sceneDepth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+								  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+								  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthAccess, depthStages, depthStages);
+		// The lit shaders reference this image but do not read it.
+		vkbar::cmdTransitionColor(cmd, m_ssaoUp.image, VK_IMAGE_LAYOUT_UNDEFINED,
+								  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+								  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+		return;
+	}
+
+	if (profiler)
+		profiler->beginPass(cmd, GpuPass::Ssao);
+	vkbar::cmdTransitionDepth(cmd, m_sceneDepth.image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+							  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+							  VK_ACCESS_SHADER_READ_BIT, depthStages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+	const auto pass = [&](AllocatedImage &target, auto &&draw) {
+		// The previous frame may still read the target.
+		vkbar::cmdTransitionColor(cmd, target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+								  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+								  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+		draw();
+		vkbar::cmdTransitionColor(cmd, target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+								  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+								  VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+								  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+	};
+	const VkExtent2D full{m_width, m_height};
+	const VkExtent2D half{std::max(1u, m_width / 2), std::max(1u, m_height / 2)};
+	const glm::vec2 texel(1.f / static_cast<float>(m_width), 1.f / static_cast<float>(m_height));
+	const glm::mat4 invProj = glm::inverse(projection);
+	pass(m_ssao, [&] {
+		SsaoPC pc{};
+		pc.p0 = glm::vec4(texel, settings.ssaoRadius, 0.f); // w unused (shader reserves it)
+		pc.p1 = glm::vec4(float(settings.ssaoDirections), float(settings.ssaoSteps), 0.f, 0.f);
+		pc.invProj = invProj;
+		fsDraw(cmd, m_ssaoPipe, m_ssaoLayout, m_setSsao, m_ssao.view, half, &pc, sizeof(pc));
+	});
+	// Depth-aware bilateral upsample to scene resolution.
+	pass(m_ssaoUp, [&] {
+		UpsamplePC pc{};
+		pc.p0 = glm::vec4(texel, 0.f, 0.f);
+		pc.invProj = invProj;
+		fsDraw(cmd, m_ssaoUpPipe, m_ssaoUpPipeLayout, m_setSsaoUp, m_ssaoUp.view, full, &pc, sizeof(pc));
+	});
+	vkbar::cmdTransitionDepth(cmd, m_sceneDepth.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+							  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0, depthAccess,
+							  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, depthStages);
+	if (profiler)
+		profiler->endPass(cmd, GpuPass::Ssao);
+}
+
 void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageView swapchainView,
 						   VkExtent2D extent, uint32_t frameIndex,
 						   VkDescriptorSet frameSet0,
 						   const PostProcessSettings &settings, const glm::vec2 &sunScreen,
 						   float sunVisibility, float time, const glm::mat4 &projection,
-						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget, bool indirectDrawn)
+						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget)
 {
 	// Scene/post internal targets live at sceneExt (may be scaled below the
 	// display outputExt when renderScale < 1). Composite always renders 1:1
@@ -832,12 +882,6 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	const uint32_t hw = std::max(1u, sceneExt.width / 2);
 	const uint32_t hh = std::max(1u, sceneExt.height / 2);
 	const VkExtent2D half{hw, hh};
-
-	if (indirectDrawn)
-		vkbar::cmdTransitionColor(cmd, m_indirectDiffuse.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 
 	// HDR + depth (and the legacy comparison mask when produced) → shader read
 	vkbar::cmdTransitionColor(cmd, m_hdr.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -859,38 +903,6 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	recordExposure(cmd, frameIndex, settings, frameDt);
 	if (profiler)
 		profiler->endPass(cmd, GpuPass::Exposure);
-
-	// --- SSAO half-res + bilateral upsample (skip both when disabled — composite
-	// treats ao=1 via flag); timed as its own GpuPass inside the Post scope ---
-	if (settings.ssaoEnabled)
-	{
-		if (profiler)
-			profiler->beginPass(cmd, GpuPass::Ssao);
-		vkbar::cmdTransitionColor(cmd, m_ssao.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		SsaoPC spc{};
-		spc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width), 1.f / static_cast<float>(sceneExt.height),
-						   settings.ssaoRadius, 0.f); // w unused (shader reserves it)
-		spc.p1 = glm::vec4(float(settings.ssaoDirections), float(settings.ssaoSteps), 0.f, 0.f);
-		spc.invProj = glm::inverse(projection);
-		fsDraw(cmd, m_ssaoPipe, m_ssaoLayout, m_setSsao, m_ssao.view, half, &spc, sizeof(spc));
-		vkbar::cmdTransitionColor(cmd, m_ssao.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-
-		// Depth-aware bilateral upsample → scene-res final AO
-		vkbar::cmdTransitionColor(cmd, m_ssaoUp.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-						0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-		UpsamplePC upc{};
-		upc.p0 = glm::vec4(1.f / static_cast<float>(sceneExt.width), 1.f / static_cast<float>(sceneExt.height), 0.f, 0.f);
-		upc.invProj = spc.invProj;
-		fsDraw(cmd, m_ssaoUpPipe, m_ssaoUpPipeLayout, m_setSsaoUp, m_ssaoUp.view, sceneExt, &upc, sizeof(upc));
-		vkbar::cmdTransitionColor(cmd, m_ssaoUp.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-						VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-		if (profiler)
-			profiler->endPass(cmd, GpuPass::Ssao);
-	}
 
 	// Bloom (skip when disabled)
 	if (bloomActive(settings))
@@ -967,7 +979,7 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 
 	// Composite — bind 1×1 defaults for skipped effects (no clear of half-res targets)
 	const PostCompositeSources compositeSources =
-		postCompositeSources(settings, godRaysProduced, indirectDrawn);
+		postCompositeSources(settings, godRaysProduced);
 	if (frameIndex < kFramesInFlight &&
 		compositeSources != m_lastCompositeSrc[frameIndex])
 		writeCompositeDescriptors(compositeSources, frameIndex);
@@ -997,15 +1009,11 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 					   0.f, // former in-composite FXAA flag (issue #143) — AA has its own pass
 					   godRaysProduced ? 1.f : 0.f,
 					   settings.postSaturation);
-	// Gate composite's indirect-diffuse SSAO subtraction on indirectDrawn:
-	// when Pass 1 was skipped (e.g. material/shadow/atmosphere debug views
-	// while ssaoEnabled stays true), m_indirectDiffuse holds stale data from
-	// an earlier frame. SSAO debug views (pc.p4.w) exit before this branch.
 	cpc.p2 = glm::vec4(1.f / static_cast<float>(sceneExt.width),
 					   1.f / static_cast<float>(sceneExt.height),
 					   settings.postContrast,
-					   (settings.ssaoEnabled && indirectDrawn) ? 1.f : 0.f);
-	cpc.p3 = glm::vec4(lighting::clampSsaoIntensity(settings.ssaoIntensity),
+					   0.f);
+	cpc.p3 = glm::vec4(0.f,
 					   settings.underwater ? 1.f : 0.f,
 					   settings.underwaterStrength,
 					   time);

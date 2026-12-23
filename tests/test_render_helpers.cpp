@@ -1048,7 +1048,7 @@ int main()
 		// Horizon-AO estimator: composite uses a safety-only floor (0.62 was
 		// compensating the old depth-difference estimator — no longer needed).
 		if (std::abs(lighting::kSsaoAoFloor - 0.10f) > 1e-5f)
-			ok = fail("kSsaoAoFloor must be 0.10 (safety-only clamp, must match composite.frag)");
+			ok = fail("kSsaoAoFloor must be 0.10 (safety-only clamp, must match surface_lighting.inc)");
 		// Edge-aware SSAO normal axis selection (mirrors ssao.frag.glsl):
 		// both valid -> smaller |dz| (tie -> A); single valid side wins;
 		// none valid -> no delta (safe fallback). Guards the regression where
@@ -1293,15 +1293,17 @@ int main()
                     if (surfaceLighting.find("applyAtmosphereFog") != std::string::npos ||
                         surfaceLighting.find("packSurface(tag") == std::string::npos)
                         ok = fail("water history must contain untransported surface radiance");
-                    // The composite applies SSAO through the surface tag. Lava contributes a
-                    // reduced diffuse term, so the gate must list it. The material probe cannot
-                    // reach that branch: with outdoor ambient disabled lava has no diffuse left
-                    // to subtract, so a removed lava tag would pass it silently.
+                    // AO belongs to the lit pass, on indirect diffuse only (issue #575).
                     const std::string composite = readSource("composite.frag.glsl");
                     if (composite.find("applyAtmosphereFog(hdrColor, fog)") == std::string::npos ||
-                        composite.find("surfaceTag == kSurfaceDiffuse") == std::string::npos ||
-                        composite.find("surfaceTag == kSurfaceLava") == std::string::npos)
-                        ok = fail("composite must apply SSAO to diffuse and lava surface tags");
+                        surfaceLighting.find("min(vertexVisibility, screenVisibility())") == std::string::npos ||
+                        surfaceLighting.find("indirect * visibility + other") == std::string::npos ||
+                        surfaceLighting.find("intensity), 0.10)") == std::string::npos)
+                        ok = fail("the lit pass must apply AO to indirect diffuse, with the shared floor");
+                    // The lit pass tests EQUAL against the prepass depth.
+                    for (const char *vertex : {"terrain.vert.glsl", "mob.vert.glsl", "item.vert.glsl"})
+                        if (readSource(vertex).find("invariant gl_Position;") == std::string::npos)
+                            ok = fail(std::string(vertex) + " must keep an invariant position");
                     for (const char *family : {"terrain", "water", "mob", "item"})
                     {
                         const std::string filename = std::string(family) + ".frag.glsl";
@@ -1387,16 +1389,6 @@ int main()
 		pp.ssaoDebugView = 1;
 		if (bloomActive(pp))
 			ok = fail("raw AO diagnostics should skip bloom");
-		// Issue #488: skipped Pass 1 must select default black at binding 7 and
-		// participate in PostCompositeSources equality/cache invalidation.
-		const auto indirectSkipped = postCompositeSources(true, true, true, false);
-		if (!indirectSkipped.indirectUseDefault)
-			ok = fail("skipped Pass 1 must set indirectUseDefault");
-		if (indirectSkipped == allOn)
-			ok = fail("indirectUseDefault must participate in descriptor cache key");
-		const auto allOff4 = postCompositeSources(false, false, false, false);
-		if (!allOff4.indirectUseDefault)
-			ok = fail("postCompositeSources with indirectDrawn=false must bind default black");
 		pp.ssaoEnabled = false;
 		if (!bloomActive(pp))
 			ok = fail("inactive AO diagnostics must not suppress bloom");
@@ -1632,8 +1624,7 @@ int main()
 				const std::string name = shaderPath.filename().string();
 				const std::string shaderSrc{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 				const bool gradePolicy = name == "material_grade.inc.glsl";
-                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl" ||
-                                              name == "terrain_indirect.frag.glsl" || name == "mob_indirect.frag.glsl";
+                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl";
                 const bool includesGradePolicy = shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos;
                 const bool callsGradeSurfaceAlbedo = !gradePolicy && shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos;
                 if (includesGradePolicy != expectedConsumer)

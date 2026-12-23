@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "depth.inc.glsl"
 // Joint bilateral upsample of the half-res SSAO target (raw AO + encoded
-// normal) to the full-res AO buffer consumed by composite.frag.
+// normal) to the full-res AO buffer consumed by the lit pass.
 //
 // The four TRUE half-res texels straddling the output pixel are combined
 // (texelFetch — no sampler filtering, so each tap is exactly one texel)
