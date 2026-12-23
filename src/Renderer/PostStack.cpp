@@ -1,4 +1,5 @@
 #include "Renderer/PostStack.hpp"
+#include "Renderer/TaaProto.hpp"
 #include "Renderer/PostDefaults.hpp"
 #include "Renderer/Lighting.hpp"
 #include "Renderer/ColorSpace.hpp"
@@ -164,6 +165,27 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	// LDR AA source (issue #143): full-res, sRGB-encoded composite output the
 	// FXAA 3.11 pass samples. Written only when spatial AA is enabled.
 	m_ldr = makeColor(w, h, kLdrFormat);
+	{
+		VkDevice dev = m_context->getDevice();
+		for (auto &t : m_taa) t = makeColor(w, h, kLdrFormat);
+		m_taaFresh = true;
+		for (int i = 0; i < 2; ++i) // set i writes image i and reads image 1-i
+		{
+			const VkDescriptorImageInfo ii[4] = {
+				{m_nearestSampler, m_ldr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+				{m_linearSampler, m_taa[1 - i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+				{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+				{m_linearSampler, m_taa[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+			for (uint32_t k = 0; k < 4; ++k)
+			{
+				VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+				wr.dstSet = k < 3 ? m_taaSets[i] : m_taaOut[i];
+				wr.dstBinding = k < 3 ? k : 0; wr.descriptorCount = 1;
+				wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii[k];
+				vkUpdateDescriptorSets(dev, 1, &wr, 0, nullptr);
+			}
+		}
+	}
 
 	auto write1 = [&](VkDescriptorSet set, VkImageView view, VkSampler samp = VK_NULL_HANDLE) {
 		VkDescriptorImageInfo ii{samp ? samp : m_linearSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -309,6 +331,7 @@ void PostStack::destroyTargets()
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssao);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ssaoUp);
 	destroyImage(m_context->getAllocator(), m_context->getDevice(), m_ldr);
+	for (auto &t : m_taa) destroyImage(m_context->getAllocator(), m_context->getDevice(), t);
 }
 
 // Issue #156: descriptor set layouts, the pool + sets and the pipeline
@@ -496,6 +519,31 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	m_swapchainRequiresSrgbEncode =
 		colorspace::outputTransferRequiresShaderEncode(m_outputTransfer);
 
+	{
+		VkDevice dev = m_context->getDevice();
+		if (!m_taaPool)
+		{
+			std::array<VkDescriptorSetLayoutBinding, 3> b{};
+			for (uint32_t i = 0; i < 3; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+			VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+			li.bindingCount = 3; li.pBindings = b.data();
+			vkCreateDescriptorSetLayout(dev, &li, nullptr, &m_taaSetLayout);
+			VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+			VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+			pi.maxSets = 4; pi.poolSizeCount = 1; pi.pPoolSizes = &ps;
+			vkCreateDescriptorPool(dev, &pi, nullptr, &m_taaPool);
+			const VkDescriptorSetLayout ls[4] = {m_taaSetLayout, m_taaSetLayout, m_postSetLayout, m_postSetLayout};
+			VkDescriptorSet sets[4];
+			VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+			ai.descriptorPool = m_taaPool; ai.descriptorSetCount = 4; ai.pSetLayouts = ls;
+			if (vkAllocateDescriptorSets(dev, &ai, sets) != VK_SUCCESS) throw std::runtime_error("taa sets");
+			m_taaSets[0] = sets[0]; m_taaSets[1] = sets[1]; m_taaOut[0] = sets[2]; m_taaOut[1] = sets[3];
+			const VkPushConstantRange r{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
+			VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+			pl.setLayoutCount = 1; pl.pSetLayouts = &m_taaSetLayout; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &r;
+			vkCreatePipelineLayout(dev, &pl, nullptr, &m_taaLayout);
+		}
+	}
 	auto load = [&](const char *n) { return loadScopedShaderModule(m_context->getDevice(), spvPath(n)); };
 	ScopedShaderModule fsVert = load("fullscreen.vert.spv");
 	ScopedShaderModule extractF = load("bloomExtract.frag.spv");
@@ -627,6 +675,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		makeFS(compF, m_compositeLayout, kLdrFormat, m_compositeLdrPipe);
 		makeFS(fxaaF, m_postLayout1, swapchainFormat, m_fxaaPipe);
 		makeFS(upscaleF, m_postLayout1, swapchainFormat, m_upscalePipe);
+		makeFS(load("taa_proto.frag.spv"), m_taaLayout, kLdrFormat, m_taaPipe);
 		if (m_swapchainRequiresSrgbEncode)
 		{
 			makeFS(compF, m_compositeLayout, gameui::kLinearTargetFormat, m_compositeUiPipe);
@@ -1059,7 +1108,28 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 		vkbar::cmdTransitionColor(cmd, swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 							0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, outputStage, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 		const float decodeSrgbOut = (m_swapchainRequiresSrgbEncode && !linearUiTarget) ? 0.0f : 1.0f;
-		if (aaEnabled)
+		if (aaEnabled && taaproto::g.taa && !needsUpscale)
+		{
+			if (profiler) profiler->beginPass(cmd, GpuPass::SpatialAA);
+			const uint32_t i = m_taaIndex ^= 1u;
+			if (m_taaFresh)
+				vkbar::cmdTransitionColor(cmd, m_taa[1 - i].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+					0, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+			vkbar::cmdTransitionColor(cmd, m_taa[i].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			struct { glm::mat4 m; glm::vec4 size, jitter; } tpc{taaproto::g.reproject,
+				glm::vec4(1.f / float(sceneExt.width), 1.f / float(sceneExt.height), float(sceneExt.width), float(sceneExt.height)),
+				glm::vec4(taaproto::g.jitter, (m_taaFresh || taaproto::g.reset) ? 1.f : 0.f, taaproto::g.alpha)};
+			m_taaFresh = taaproto::g.reset = false;
+			fsDraw(cmd, m_taaPipe, m_taaLayout, m_taaSets[i], m_taa[i].view, sceneExt, &tpc, sizeof(tpc));
+			vkbar::cmdTransitionColor(cmd, m_taa[i].image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+			FxaaPC upc{};
+			upc.p0 = glm::vec4(1.f / float(sceneExt.width), 1.f / float(sceneExt.height), decodeSrgbOut, taaproto::g.sharpen);
+			fsDraw(cmd, linearUiTarget ? m_upscaleUiPipe : m_upscalePipe, m_postLayout1, m_taaOut[i], swapchainView, outputExt, &upc, sizeof(upc));
+			if (profiler) profiler->endPass(cmd, GpuPass::SpatialAA);
+		}
+		else if (aaEnabled)
 		{
 			// FXAA 3.11 spatial AA (issue #143), timed as its own GpuPass. When
 			// sceneExt < outputExt, FXAA's linear sampling performs smooth

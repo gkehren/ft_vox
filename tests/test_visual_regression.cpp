@@ -19,6 +19,7 @@
 /// Exit codes: 0 = pass, 1 = failure, 77 = environment skip (no Vulkan).
 /// Run from the repository root so ./ressources/ resolves (ctest does).
 
+#include "Renderer/TaaProto.hpp"
 #include "VisualHarness.hpp"
 #include "RenderingCapture.hpp"
 #include "VisualImage.hpp"
@@ -5336,6 +5337,87 @@ void capturePostMotion(VisualHarness &h, const fs::path &out, bool legacyKernel,
 	manifest << "\n]}\n";
 }
 
+void captureTaaProto(VisualHarness &h, const fs::path &out)
+{
+	h.resizeOutput({1280, 720});
+	auto &t = taaproto::g;
+	for (const auto &scene : buildSceneTable())
+	{
+		const std::string name(scene.name);
+		if (!isPostMotionScene(name) && name != "mob_lighting") continue;
+		h.beginScene(scene.seed);
+		h.camera().setMode(CameraMode::PERSPECTIVE);
+		h.shader() = ShaderParameters{};
+		h.renderSettings() = RenderSettings{};
+		h.post() = PostProcessSettings{};
+		h.post().applyPreset(GraphicsQualityPreset::High);
+		h.post().autoExposureEnabled = false;
+		h.post().filmGrain = 0.f;
+		h.renderer().applyShadowMapSize(h.post().shadowMapSize);
+		h.shader().dayTime = scene.dayTime;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		SceneRun run{h, {}, false};
+		scene.spot(run);
+		h.buildArea(h.camera().getPosition(), scene.areaRadiusChunks);
+		if (scene.fixture) scene.fixture(run);
+		if (run.worldEdited) h.remeshEditedChunks();
+		const float yaw = h.camera().getYaw(), pitch = h.camera().getPitch();
+		const auto p = h.camera().getPosition();
+		const bool mobs = name == "mob_lighting";
+		const glm::vec3 right = glm::normalize(glm::cross(h.camera().renderFront(), glm::vec3(0, 1, 0)));
+		const glm::vec3 strafe = name == "water_shore" ? 0.024f * right : glm::vec3(0.f);
+		const glm::ivec3 wall(glm::floor(p + 6.f * h.camera().renderFront()));
+		const auto setWall = [&](TextureType type) {
+			for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x)
+				h.chunks().placeVoxel(glm::vec3(glm::floor(glm::vec3(wall) + float(x) * right)) + glm::vec3(0.f, float(y), 0.f), type);
+			h.remeshEditedChunks();
+		};
+		for (const bool edit : {false, true})
+		{
+			if (edit && name != "cascade_transition") continue;
+			for (const std::string mode : {"off", "fxaa", "taa", "taasharp", "ss2", "ss4", "ref"})
+			{
+				const auto dir = out / mode / (edit ? "block_edit" : name);
+				fs::create_directories(dir);
+				t.taa = mode == "taa" || mode == "taasharp";
+				t.sharpen = mode == "taasharp" ? 0.35f : 0.f;
+				t.reset = true; t.index = 0; t.fixedJitter = -1;
+				h.post().fxaaEnabled = mode == "fxaa" || t.taa;
+				if (edit) setWall(STONE);
+				for (int step = t.taa ? -24 : 0; step < 16; ++step)
+				{
+					if (edit && step == 8) setWall(AIR);
+					h.camera().setPosition(p + float(step) * strafe);
+					h.camera().setYawPitch(yaw + (mobs || edit ? 0.f : float(step) * 0.035f), pitch);
+					auto states = run.mobs;
+					if (mobs) for (auto &m : states) { m.position += 0.05f * float(step) * right; m.gait += 0.2f * float(step); }
+					const float time = scene.time + float(step + 24) / 60.f;
+					RgbaImage image;
+					const int count = mode == "ref" ? 16 : mode == "ss4" ? 4 : mode == "ss2" ? 2 : 1;
+					if (count > 1)
+					{
+						std::vector<float> sum;
+						for (int s = 0; s < count; ++s)
+						{
+							t.fixedJitter = s + (count == 4 ? 100 : count == 2 ? 200 : 0);
+							image = h.renderFrame(time, states, run.items);
+							sum.resize(image.pixels.size());
+							for (size_t i = 0; i < sum.size(); ++i) sum[i] += std::pow(float(image.pixels[i]) / 255.f, 2.2f);
+						}
+						for (size_t i = 0; i < sum.size(); ++i) image.pixels[i] = uint8_t(std::lround(255.f * std::pow(sum[i] / float(count), 1.f / 2.2f)));
+						t.fixedJitter = -1;
+					}
+					else image = h.renderFrame(time, states, run.items);
+					if (!image.valid()) throw std::runtime_error("invalid frame");
+					if (step >= 0) visual::writePng((dir / (std::to_string(step) + ".png")).string(), image);
+				}
+			}
+		}
+		std::cout << "[taa] " << name << std::endl;
+	}
+	t.taa = false;
+}
+
 void captureWaterMotion(VisualHarness &h, const fs::path &out)
 {
 	auto capture = [&](const std::string &name, glm::vec3 travel) {
@@ -5977,7 +6059,7 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 					if (!repeated.valid() || h.lastNonFiniteSamples() ||
 						repeated.width != width || repeated.height != height)
 						throw std::runtime_error("invalid repeated capture " + label);
-					if (image.pixels != repeated.pixels)
+					if (!taaproto::g.taa && image.pixels != repeated.pixels)
 						throw std::runtime_error("unstable still " + label);
 					if (index == 0)
 					{
@@ -6837,6 +6919,8 @@ int main(int argc, char **argv)
 				checkPostReview(harness);
 			else if (postMotion)
 				capturePostMotion(harness, outDir, legacyPostKernel, postSelection, postFrames);
+			else if (onlyScenes.front() == "water_motion" && std::getenv("FT_VOX_PROTO_CAPTURE"))
+				captureTaaProto(harness, outDir);
 			else if (onlyScenes.front() == "water_motion")
 				captureWaterMotion(harness, outDir);
 			else if (onlyScenes.front() == "weather_depth_order")
