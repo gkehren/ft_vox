@@ -24,8 +24,8 @@ are owned by the master preset table in
 `applyPresetBody`, `WorldRenderer::updateFrameUBO` and `PostStack`. This section
 keeps the integration context only.
 
-The old `bloomBlurIterations` field sets radius. All enabled tiers extract
-at half resolution, downsample to quarter and return to half. Per-tier water
+The `bloomBlurIterations` field sets how many times the half-size bloom is
+halved again, and so the halo width. Per-tier water
 shadow and caustics behavior is owned by
 [rendering-water.md](rendering-water.md#reflection-decisions)
 (Low drops water shadows and caustics; Medium lights the submerged floor; High

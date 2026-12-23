@@ -250,7 +250,7 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 | SSAO (half-res RGBA8) | `ssao.frag` | Skip; upsample + composite sample **1×1 white** AO |
 | AO bilateral upsample (full-res R8) | `ssaoUpsample.frag` | Skip; composite samples **1×1 white** AO |
 | Exposure metering (auto, issue #140) | `luminance_downsample.frag`, `exposure_adapt.frag` | Skip all metering passes; composite uses the exact manual exposure |
-| [Bloom extraction and half/quarter/half filtering](rendering-post.md) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
+| [Bloom extraction and mip chain](rendering-post.md#bloom-chain-issue-570) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
 | Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Upscale / Spatial AA (`outputExt`) | `fxaa.frag` or `upscale.frag` | When `PostProcessSettings::renderScale < 1.0` (CLI `--render-scale <0.5..1.0>`, Graphics ▸ General), scene + post targets render at `sceneExt` while `fxaa.frag` (AA on) or lightweight CAS-sharpened `upscale.frag` (AA off) resolves `m_ldr` to full native `outputExt`; Game UI and Developer UI always render at native resolution. |
 | Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`A2B10G10R10_UNORM`) when it is on |

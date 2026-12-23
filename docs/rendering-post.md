@@ -131,7 +131,27 @@ visible at high-contrast cutouts. [Reference review](images/rendering-post/refer
 shows previous, new and amplified differences for sunset, item entities,
 item population, shallow water and river steps, in order.
 
+## Bloom chain (issue #570)
+
+Bloom halves the extracted light 3 to 5 times below half size, depending on
+the preset, then comes back up. Each upsample is a 3x3 tent, averaged with the
+level kept on the way down (60% for the wider level). All filters are
+normalized, so the level count changes the width of a halo, not its energy.
+
+The extraction averages four samples and gives bright ones less weight, to
+limit flicker from emitters smaller than a pixel. The knee is unchanged, but
+the threshold is now 1.10 on Medium and above (1.30 on Low), and intensity went
+from 0.06 / 0.12 / 0.16 / 0.20 to 0.15 / 0.35 / 0.45 / 0.55. With the old values
+the wider halos were too faint to see. A threshold of 1.0 or less brightened
+snow at noon. The moon stays below any usable threshold: its glow comes from
+the sky shader.
+
+This adds about 0.02 ms to the Post pass at 1080p (RTX 4070 Ti), 0.6 MiB at
+1080p and 1.1 MiB at 3440x1440.
+
 ## GPU measurements from the initial Phase H build
+
+This section describes the earlier three-draw bloom.
 
 The continuous quadratic knee now thresholds the maximum channel. One
 scalar gain preserves channel ratios. A normalized half-to-quarter tent
