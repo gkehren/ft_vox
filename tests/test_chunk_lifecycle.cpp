@@ -72,7 +72,9 @@ struct RenderBridgeProbe
 	// Test hook for the cross-chunk light arrival path (issue #141 review
 	// round 2, section 26): inject a completed generation chunk as a worker
 	// would, so processFinishedJobs() runs dirtyNeighborsForArrivedLight()
-	// under its lock without the async machinery.
+	// under its lock without the async machinery. The record must have been
+	// registered while still UNLOADED, as production does: the world refuses a
+	// completion for terrain that is already published.
 	static void injectCompletedGenChunk(RenderWorldBridge &m, Chunk *c)
 	{
 		VoxelWorld &w = m.world();
@@ -1970,8 +1972,7 @@ int main(int argc, char **argv)
 		// #115 blocker).
 		for (Chunk *c : {origin, east, west, south, north})
 		{
-			CHECK(c->prepareVoxelStorageForGeneration(), "13e synchronous prepare");
-			c->generateTerrain(mgen);
+			CHECK(c && manager.prepareAndGenerateChunk(c, mgen), "13e synchronous generation");
 		}
 		if (origin && east && west && south && north)
 		{
@@ -2685,9 +2686,8 @@ int main(int argc, char **argv)
 
 			// (d) Generation is not short-circuited: the terrain lands in
 			// full, then the queued edits apply on top of it.
-			CHECK(waiting->prepareVoxelStorageForGeneration(),
-				  "prepare before synchronous generation");
-			waiting->generateTerrain(wgen);
+			CHECK(manager.prepareAndGenerateChunk(waiting, wgen),
+				  "synchronous generation with queued edits");
 			CHECK(waiting->getState() == ChunkState::GENERATED,
 				  "terrain generation completes with queued edits pending");
 			manager.processFinishedJobs();
@@ -2731,9 +2731,8 @@ int main(int argc, char **argv)
 				  "exactly the neighbor mirror stays queued");
 
 			const uint64_t revAfterGen = eastAgain->meshRevision();
-			CHECK(eastAgain->prepareVoxelStorageForGeneration(),
-				  "neighbor prepare before its generation");
-			eastAgain->generateTerrain(wgen);
+			CHECK(manager.prepareAndGenerateChunk(eastAgain, wgen),
+				  "neighbor generation with a queued mirror");
 			CHECK(eastAgain->getState() == ChunkState::GENERATED,
 				  "neighbor generation completes");
 			manager.processFinishedJobs();
@@ -3211,8 +3210,7 @@ int main(int argc, char **argv)
 		CHECK(chunk != nullptr, "superseded: chunk registered");
 		if (chunk)
 		{
-			CHECK(chunk->prepareVoxelStorageForGeneration(), "superseded: prepare");
-			chunk->generateTerrain(mgen);
+			CHECK(manager.prepareAndGenerateChunk(chunk, mgen), "superseded: generate");
 			chunk->takeDirtySections();
 
 			// A worker-style section build for section 2 completes while a
@@ -4166,12 +4164,12 @@ int main(int argc, char **argv)
 
 				// Generate D out-of-band, land it through the completion
 				// queue (the real arrival path).
+				RenderBridgeProbe::registerChunk(manager, glm::ivec3(1, 0, 1), dc);
 				CHECK(dc->prepareVoxelStorageForGeneration(), "rgb diag: prepare D");
 				dc->generateTerrain(gen);
 				carveCorner(*dc, 0, 2, 0, 2, 0, 1, 0, 1); // pocket around the lava
 				dc->setVoxel(1, 40, 1, LAVA); // corner nearest C (world 17,40,17)
 				CHECK(!dc->isInTransit(), "rgb diag: D not in transit at the arrival");
-				RenderBridgeProbe::registerChunk(manager, glm::ivec3(1, 0, 1), dc);
 				cc->takeDirtySections(); // arrival must own the dirty mask
 				RenderBridgeProbe::injectCompletedGenChunk(manager, dc);
 				manager.processFinishedJobs();
@@ -4257,13 +4255,13 @@ int main(int argc, char **argv)
 				pool.release(pre);
 
 				// D: generated terrain + stone corner band, NO emitters.
+				RenderBridgeProbe::registerChunk(manager, glm::ivec3(1, 0, 1), dc);
 				CHECK(dc->prepareVoxelStorageForGeneration(), "rgb block: prepare D");
 				dc->generateTerrain(gen);
 				for (int x = 0; x <= 3; ++x)
 					for (int z = 0; z <= 3; ++z)
 						for (int y = 38; y <= 42; ++y)
 							dc->setVoxel(x, y, z, STONE);
-				RenderBridgeProbe::registerChunk(manager, glm::ivec3(1, 0, 1), dc);
 				CHECK(!dc->isInTransit(), "rgb block: D not in transit at the arrival");
 				cc->takeDirtySections();
 				RenderBridgeProbe::injectCompletedGenChunk(manager, dc);
@@ -4310,14 +4308,17 @@ int main(int argc, char **argv)
 						for (int y = floorY - 1; y <= floorY + 1; ++y)
 							(x < CHUNK_SIZE ? receiver : shaft)->setVoxel(x % CHUNK_SIZE, y, z,
 							    x > 13 && x < 20 && y == floorY && z == 8 ? AIR : STONE);
-				for (int y = floorY + 1; y <= capY; ++y)
-				{
-					shaft->setVoxel(2, y, 8, STONE);
-					shaft->setVoxel(4, y, 8, STONE);
-					shaft->setVoxel(3, y, 7, STONE);
-					shaft->setVoxel(3, y, 9, STONE);
-				}
-				shaft->setVoxel(3, floorY + 1, 8, AIR);
+				auto buildShaftWalls = [&] {
+					for (int y = floorY + 1; y <= capY; ++y)
+					{
+						shaft->setVoxel(2, y, 8, STONE);
+						shaft->setVoxel(4, y, 8, STONE);
+						shaft->setVoxel(3, y, 7, STONE);
+						shaft->setVoxel(3, y, 9, STONE);
+					}
+					shaft->setVoxel(3, floorY + 1, 8, AIR);
+				};
+				buildShaftWalls();
 				receiver->setState(ChunkState::MESHED);
 				shaft->setState(ChunkState::GENERATED);
 				RenderBridgeProbe::registerChunk(manager, {0, 0, 0}, receiver);
@@ -4363,7 +4364,17 @@ int main(int argc, char **argv)
 
 				receiver->takeDirtySections();
 				receiver->setState(ChunkState::MESHED);
+				// The shaft returns as a new incarnation: registered UNLOADED,
+				// filled as a worker would, then published by its completion.
+				shaft->reset(shaft->getPosition());
 				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, shaft);
+				for (int x = 0; x <= 4; ++x)
+					for (int z = 7; z <= 9; ++z)
+						for (int y = floorY - 1; y <= floorY + 1; ++y)
+							shaft->setVoxel(x, y, z, x < 4 && y == floorY && z == 8 ? AIR : STONE);
+				buildShaftWalls();
+				shaft->setVoxel(3, capY, 8, STONE);
+				shaft->setState(ChunkState::GENERATED);
 				RenderBridgeProbe::injectCompletedGenChunk(manager, shaft);
 				manager.processFinishedJobs();
 				CHECK((receiver->dirtySections() & lowSection) != 0 && receiver->getState() == ChunkState::GENERATED,
@@ -4385,10 +4396,10 @@ int main(int argc, char **argv)
 				receiver->setVoxel(15, 20, 8, STONE);
 				receiver->setState(ChunkState::MESHED);
 				receiver->takeDirtySections();
-				roof->setVoxel(3, 100, 8, STONE);
-				roof->setState(ChunkState::GENERATED);
 				RenderBridgeProbe::registerChunk(manager, {0, 0, 0}, receiver);
 				RenderBridgeProbe::registerChunk(manager, {1, 0, 0}, roof);
+				roof->setVoxel(3, 100, 8, STONE);
+				roof->setState(ChunkState::GENERATED);
 				RenderBridgeProbe::injectCompletedGenChunk(manager, roof);
 				manager.processFinishedJobs();
 				constexpr uint16_t lowSection = 1u << (20 / Chunk::kOccupancySectionSize);
@@ -4857,7 +4868,14 @@ int main(int argc, char **argv)
 				CHECK(!sample.available || sample.solid, "generation never exposes stale bedrock bytes");
 			}
 			generation.join();
-			chunk->setInTransit(false);
+			CHECK(chunk->getState() == ChunkState::GENERATED, "worker finished generating");
+			{
+				WorldCollisionView view(managerWorld);
+				CHECK(!view.sample({4, 0, 4}).available, "generated terrain stays unknown until the owner publishes it");
+			}
+			RenderBridgeProbe::injectCompletedGenChunk(manager, chunk);
+			manager.processFinishedJobs();
+			CHECK(!chunk->isInTransit(), "publication releases the chunk");
 			CHECK(manager.prepareAndGenerateChunk(west, generator), "generate negative-coordinate chunk");
 			chunk->setVoxel(4, 220, 4, AIR);
 			west->setVoxel(15, 220, 4, GLASS);
@@ -4894,8 +4912,7 @@ int main(int argc, char **argv)
 			CHECK(manager.placeVoxel({4.f, 220.f, 4.f}, STONE), "queue before recycle");
 			chunk->setInTransit(false);
 			chunk->reset(chunk->getPosition(), Chunk::ResetMode::ForGeneration);
-			CHECK(chunk->prepareVoxelStorageForGeneration(), "prepare new incarnation");
-			chunk->generateTerrain(generator);
+			CHECK(manager.prepareAndGenerateChunk(chunk, generator), "generate new incarnation");
 			chunk->setVoxel(4, 220, 4, AIR);
 			{
 				WorldCollisionView view(managerWorld);

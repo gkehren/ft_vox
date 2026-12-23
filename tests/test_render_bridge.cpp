@@ -363,21 +363,35 @@ int main()
 			ThreadPool tp(1);
 			ChunkPool pool(256);
 			VoxelWorld world(&gen, &tp);
+			std::atomic<bool> blockerStarted{false};
+			std::atomic<bool> releaseBlocker{false};
 			std::atomic<bool> blockerFinished{false};
+			std::thread releaser;
 			{
 				RenderWorldBridge bridge(&world, &tp, &pool);
 				populate(bridge, {0.f, 100.f, 0.f});
-				// Block the sole worker for 60ms, then queue a mesh job behind it
-				// and immediately destroy the bridge while the worker is busy.
-				tp.submit(TaskPriority::High, [&blockerFinished]() {
-					std::this_thread::sleep_for(std::chrono::milliseconds(60));
+				// Occupy the sole worker, queue a mesh job behind it and destroy
+				// the bridge while the worker is busy. The pool pops the newest
+				// task first, so the blocker must be running before the mesh job
+				// is queued. It is released 60ms after that job is counted.
+				tp.submit(TaskPriority::High, [&]() {
+					blockerStarted.store(true, std::memory_order_release);
+					while (!releaseBlocker.load(std::memory_order_acquire))
+						std::this_thread::sleep_for(std::chrono::milliseconds(1));
 					blockerFinished.store(true, std::memory_order_release);
 				});
+				while (!blockerStarted.load(std::memory_order_acquire))
+					std::this_thread::yield();
 				Camera cam({0.f, 100.f, 0.f});
 				bridge.meshPendingChunks(cam, streamSettings(), 1);
 				CHECK(bridge.pendingMeshJobs() == 1,
 					  "486 teardown: mesh job queued behind delayed worker");
+				releaser = std::thread([&releaseBlocker] {
+					std::this_thread::sleep_for(std::chrono::milliseconds(60));
+					releaseBlocker.store(true, std::memory_order_release);
+				});
 			} // ~RenderWorldBridge must block until worker finishes & releases chunks.
+			releaser.join();
 			CHECK(blockerFinished.load(std::memory_order_acquire),
 				  "486 teardown: bridge waited for delayed worker before destroying state");
 			CHECK(pool.acquiredCount() == 0,

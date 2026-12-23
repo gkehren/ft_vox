@@ -894,9 +894,13 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 			return info;
 		}
 		// Best-effort orphan/retention cleanup at open (ADR §2.4/§2.8): never
-		// invalidates the recovered generation.
+		// invalidates the recovered generation. After a fallback to
+		// manifest.prev, the newer generation may be committed data behind a
+		// damaged manifest, and the host may still refuse this open. Keep it
+		// until the next successful commit.
 		std::string cleanupNote;
-		m_checkpoints->cleanup(cleanupNote);
+		if (!m_checkpoints->recoveredFromPrevious())
+			m_checkpoints->cleanup(cleanupNote);
 		if (!cleanupNote.empty())
 		{
 			if (!checkpointNote.empty())

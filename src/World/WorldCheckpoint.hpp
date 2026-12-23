@@ -151,6 +151,9 @@ namespace worldsave
 		uint64_t activeGeneration() const { return m_activeGeneration; }
 		bool activePlayerPresent() const { return m_activePlayerPresent; }
 		uint64_t activeWorldId() const { return m_activeWorldId; }
+		/// The last recover() could not use the current manifest and selected
+		/// manifest.prev. A newer committed generation may still be on disk.
+		bool recoveredFromPrevious() const { return m_recoveredFromPrevious; }
 		/// The published v2 manifest can still require the registry when recovery
 		/// selects a v1 fallback. A present zero means its identity is unreadable.
 		std::optional<uint64_t> publishedMultiplayerWorldId() const { return m_publishedMultiplayerWorldId; }
@@ -178,6 +181,7 @@ namespace worldsave
 		uint64_t m_fallbackGeneration{0};
 		bool m_activePlayerPresent{false};
 		uint64_t m_activeWorldId{0};
+		bool m_recoveredFromPrevious{false};
 		std::optional<uint64_t> m_publishedMultiplayerWorldId;
 		std::vector<uint8_t> m_activeManifest;
 		uint64_t m_nextGeneration{1};

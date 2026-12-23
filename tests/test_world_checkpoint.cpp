@@ -974,6 +974,49 @@ static void testHardeningRegressions479()
 		CHECK(!fs::exists(orphan), "orphan staging dir removed at open");
 		reopened.shutdown();
 	}
+
+	// 4. A fallback to manifest.prev keeps the newer generation until the next
+	// commit: repairing the damaged manifest must still find its data.
+	{
+		TempRoot temp("cp_open_fallback");
+		CheckpointPayloads p;
+		p.inventory = worldsave::encodeInventoryState(worldsave::InventoryPersistState{});
+		p.items = worldsave::encodeItemsState(worldsave::ItemsPersistState{});
+		{
+			WorldPersistence wp;
+			CHECK(wp.openOrCreate(temp.path, "fallback", 42, 1).ok, "open world for fallback test");
+			CHECK(wp.commitCheckpoint(p) && wp.commitCheckpoint(p), "commit two generations");
+			wp.shutdown();
+		}
+		const fs::path world = temp.path / "fallback";
+		const fs::path manifest = worldsave::checkpointManifestPath(world);
+		const fs::path newer = worldsave::checkpointGenerationDir(world, 2);
+		const fs::path intact = temp.path / "manifest.intact";
+		fs::copy_file(manifest, intact);
+		fs::resize_file(manifest, 8);
+		{
+			WorldPersistence wp;
+			CHECK(wp.openOrCreate(temp.path, "fallback", 42, 1).ok, "damaged manifest falls back");
+			CHECK(wp.checkpointGeneration() == 1, "manifest.prev selects generation 1");
+			CHECK(fs::exists(newer), "open keeps the newer generation behind a damaged manifest");
+			wp.shutdown();
+		}
+		fs::copy_file(intact, manifest, fs::copy_options::overwrite_existing);
+		{
+			WorldPersistence wp;
+			CHECK(wp.openOrCreate(temp.path, "fallback", 42, 1).ok, "repaired manifest opens");
+			CHECK(wp.checkpointGeneration() == 2, "repaired manifest selects generation 2 again");
+			wp.shutdown();
+		}
+		fs::resize_file(manifest, 8);
+		{
+			WorldPersistence wp;
+			CHECK(wp.openOrCreate(temp.path, "fallback", 42, 1).ok, "second fallback opens");
+			CHECK(wp.commitCheckpoint(p), "commit after the fallback");
+			CHECK(!fs::exists(newer), "the next commit applies retention to the abandoned generation");
+			wp.shutdown();
+		}
+	}
 }
 
 } // namespace
