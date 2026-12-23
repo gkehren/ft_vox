@@ -254,6 +254,8 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issue #568 (output dither)** refreshed only `midnight`, whose sky no
+  longer shows bands.
 - **Issue #567 (corner sky light)** added `skylight_overhang` and refreshed
   only `sunset` and `water_cave_pool`. Cave walls lose their one-block light
   steps. In `sunset`, a leaf face seen edge-on bends differently in the wind

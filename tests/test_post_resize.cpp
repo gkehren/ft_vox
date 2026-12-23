@@ -32,7 +32,9 @@
 #include <SDL3/SDL.h>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -309,6 +311,8 @@ int main(int argc, char **argv)
 {
 	// Keep the resize regression on the retail shader; #406 runs separately.
 	const bool finiteProbe = argc == 2 && std::strcmp(argv[1], "--finite-probe") == 0;
+	// Issue #568: checks pixels, so it also runs without the validation layer.
+	const bool ditherCheck = argc == 2 && std::strcmp(argv[1], "--output-dither") == 0;
 	// Single failure ledger: every FAIL: message increments it, so the exit
 	// code always reflects what was printed (a FAIL: can never coexist with
 	// an OK).
@@ -394,7 +398,7 @@ int main(int argc, char **argv)
 	// destroy/recreate path — without the layer it loses its value, so skip
 	// instead of reporting a hollow "pass" (FT_VOX_VALIDATION=1 requests the
 	// layer, but does not guarantee it is installed).
-	if (!context.isValidationEnabled())
+	if (!context.isValidationEnabled() && !ditherCheck)
 		return skip("PostResizeFormats requires the Khronos validation layer");
 
 	try
@@ -600,6 +604,70 @@ int main(int argc, char **argv)
 				throw std::runtime_error(
 					std::string("metering lum1 handle changed ") + phase);
 		};
+
+		if (ditherCheck)
+		{
+			// A flat dark field brightened by less than one 8-bit step at a
+			// time. Rounding alone would give plateaus; with the dither the
+			// mean follows every step, and equally on every output path.
+			settings.autoExposureEnabled = settings.ssaoEnabled = settings.bloomEnabled = false;
+			settings.godRaysEnabled = false;
+			settings.filmGrain = settings.vignette = 0.f;
+			struct Path { const char *name; bool pairB, fxaa, scaled; };
+			constexpr int kSteps = 24;
+			std::array<double, kSteps> reference{};
+			bool haveReference = false;
+			for (const Path path : {Path{"A direct", false, false, false}, Path{"A FXAA", false, true, false},
+									Path{"A upscale", false, false, true}, Path{"A FXAA upscale", false, true, true},
+									Path{"B direct", true, false, false}, Path{"B FXAA", true, true, false},
+									Path{"B upscale", true, false, true}, Path{"B FXAA upscale", true, true, true}})
+			{
+				const VkSurfaceFormatKHR pair = path.pairB ? pairB : pairA;
+				AllocatedImage &target = path.pairB ? imgB : imgA;
+				post.resize(path.scaled ? kW / 2 : kW, path.scaled ? kH / 2 : kH, pair.format, pair.colorSpace);
+				sceneFresh = true;
+				settings.fxaaEnabled = path.fxaa;
+				double previous = 0.0;
+				for (int i = 0; i < kSteps; ++i)
+				{
+					settings.exposure = 0.03f * std::pow(1.01f, float(i));
+					recordFrame(target, {kW, kH});
+					const double mean = 255.0 * meanBrightness(context, imm, target, kW, kH, readback);
+					const auto *px = static_cast<const uint8_t *>(readback.info.pMappedData);
+					for (int c = 0; c < 3; ++c)
+					{
+						int lo = 255, hi = 0;
+						for (size_t p = 0; p < size_t(kW) * kH; ++p)
+						{
+							lo = std::min(lo, int(px[p * 4 + c]));
+							hi = std::max(hi, int(px[p * 4 + c]));
+						}
+						if (hi - lo > 3 || hi == lo) // noise of one step each way
+							failTest(std::string("output dither ") + path.name + ": flat field spans " +
+									 std::to_string(hi - lo) + " steps");
+					}
+					if (i == 0)
+						std::cout << "Output dither " << path.name << ": starts at " << mean << "/255\n";
+					else if (mean - previous < 0.01 || mean - previous > 0.6) // 10-bit input step
+						failTest(std::string("output dither ") + path.name + ": step " + std::to_string(i) +
+								 " changed the mean by " + std::to_string(mean - previous));
+					previous = mean;
+					if (!haveReference)
+						reference[size_t(i)] = mean;
+					else if (std::abs(mean - reference[size_t(i)]) > 0.3)
+						failTest(std::string("output dither ") + path.name + ": mean " + std::to_string(mean) +
+								 " differs from the direct path " + std::to_string(reference[size_t(i)]));
+				}
+				haveReference = true;
+				settings.exposure = 0.f;
+				recordFrame(target, {kW, kH});
+				if (meanBrightness(context, imm, target, kW, kH, readback) != 0.0)
+					failTest(std::string("output dither ") + path.name + ": black is not clean");
+			}
+			teardown();
+			std::cout << (failures ? "FAILED\n" : "OK: output dither\n");
+			return failures ? 1 : 0;
+		}
 
 		// 1. Two frames on the initial pair A.
 		recordFrame(imgA, {kW, kH});

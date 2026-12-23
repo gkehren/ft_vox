@@ -36,6 +36,18 @@ from 60 to 24 frames per second.
    composite targets the destination directly. SSAO and atmosphere diagnostics
    skip bloom, tone, grade and AA but retain the destination transfer.
    Both UI layers enter after world AA. See [output policy](vulkan-graphics.md).
+5. The pass that writes the final image (composite, FXAA or upscale) adds a
+   static dither of one 8-bit step, on every preset and independently of film
+   grain (issue #568). It works on sRGB-encoded values and decodes afterwards
+   for linear destinations, so the step size does not depend on brightness.
+   Black and white stay clean, and the UI is drawn after it. The LDR
+   intermediate has 10 bits per channel, in the same memory as 8, because an
+   8-bit one would create steps that a later dither cannot remove.
+   On a sky region of `midnight` at 1080p, the median longest run of identical
+   pixels fell from 53–125 to 2–3 across the four tiers. On `sunset` it fell
+   from 21–33 to 2–4. The cost is about 0.01 ms on tier 0 and within the noise
+   elsewhere. `PostOutputDither` checks the sRGB and UNORM outputs, with and
+   without FXAA, at native and half scale.
 
 ![Old, selected and Reinhard comparison](images/rendering-post/look.jpg)
 

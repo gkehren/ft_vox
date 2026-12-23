@@ -18,6 +18,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 #include "colorspace.inc.glsl"
+#include "output_dither.inc.glsl"
 
 void main()
 {
@@ -42,6 +43,8 @@ void main()
         float peak = mix(-0.08, -0.18, clamp(pc.p0.w, 0.0, 1.0));
         vec3 w3 = amp * peak;
         result = clamp((c + (n + s + w + e) * w3) / (1.0 + 4.0 * w3), 0.0, 1.0);
+        // Diagnostic views disable sharpening and keep their exact values.
+        result = ditherOutput(result);
     }
 
     if (pc.p0.z > 0.5)
