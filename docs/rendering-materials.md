@@ -99,7 +99,9 @@ the live descriptors.
 The visible block layer carries the geology and vegetation selected by world
 generation. Rocks use slanted strata and sheltered patina. Wood uses separate
 bark and end-grain response. Ores have higher reflectance, and ice, soil, sand
-and snow have separate roughness and relief. A dampness field darkens and
+and snow have separate roughness and relief. Snow reflects 80% of its texture
+color (issue #573): the texture is nearly pure white, so sunlit slopes sat on
+the shoulder of the tone curve and their steps merged. A dampness field darkens and
 smooths moisture-sensitive materials. Stable block tone uses the world-space
 owning voxel and fades with footprint. Foliage uses the existing biome tint and
 the undisplaced world position for surface variation.
