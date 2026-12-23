@@ -41,7 +41,7 @@
 //------------------------------------------------------------------------------
 //
 // Color-space contract (issue #143): the input is the composite pass's
-// tone-mapped, graded LDR output, sRGB-ENCODED into the R8G8B8A8_UNORM
+// tone-mapped, graded LDR output, sRGB-ENCODED into the 10-bit UNORM
 // `ldrColor` target. Edge detection, the span search and the final blend all
 // run on those perceptual (display-encoded) values — the space FXAA 3.11 was
 // designed for. Thresholds are therefore never evaluated on raw linear HDR
@@ -64,6 +64,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 #include "colorspace.inc.glsl"
+#include "output_dither.inc.glsl"
 
 // FXAA reference luma: Rec. 601 weights on perceptual (encoded) values —
 // deliberately NOT the Rec. 709 display luma in kRec709Luma.
@@ -276,6 +277,8 @@ void main()
             result = mix(result, crossMean, weight);
         }
     }
+
+    result = ditherOutput(clamp(result, 0.0, 1.0));
 
     // Output transfer: for a hardware-sRGB swapchain the blend result is
     // decoded back to display-linear so the attachment's fixed-function

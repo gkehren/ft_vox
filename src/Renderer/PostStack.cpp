@@ -63,6 +63,11 @@ struct CompPC
 	glm::vec4 p5; // x=useAutoExposure, yzw unused (issue #140)
 	glm::vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier, zw unused (issue #144)
 };
+/// Encoded LDR between composite and the final pass (issue #568). 10 bits per
+/// channel take the same memory as 8 and leave no visible steps to dither.
+/// Vulkan requires color-attachment and linear-filter support for it.
+constexpr VkFormat kLdrFormat = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
 struct FxaaPC
 {
 	glm::vec4 p0; // xy=1/frameSize, z=decodeSrgbOut (1.0 = hardware-sRGB swapchain), w unused (issue #143)
@@ -162,7 +167,7 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 	m_ssaoUp = makeColor(w, h, VK_FORMAT_R8_UNORM);		  // bilateral-upsampled final AO
 	// LDR AA source (issue #143): full-res, sRGB-encoded composite output the
 	// FXAA 3.11 pass samples. Written only when spatial AA is enabled.
-	m_ldr = makeColor(w, h, VK_FORMAT_R8G8B8A8_UNORM);
+	m_ldr = makeColor(w, h, kLdrFormat);
 
 	auto write1 = [&](VkDescriptorSet set, VkImageView view, VkSampler samp = VK_NULL_HANDLE) {
 		VkDescriptorImageInfo ii{samp ? samp : m_linearSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -590,7 +595,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		// Issue #143: same composite shader aimed at the UNORM LDR AA-source
 		// target — a pipeline's rendering color format must match its
 		// attachment, so the AA-on path gets its own pipeline.
-		makeFS(compF, m_compositeLayout, VK_FORMAT_R8G8B8A8_UNORM, m_compositeLdrPipe);
+		makeFS(compF, m_compositeLayout, kLdrFormat, m_compositeLdrPipe);
 		makeFS(fxaaF, m_postLayout1, swapchainFormat, m_fxaaPipe);
 		makeFS(upscaleF, m_postLayout1, swapchainFormat, m_upscalePipe);
 		if (m_swapchainRequiresSrgbEncode)
@@ -967,7 +972,8 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	cpc.p4 = glm::vec4(settings.filmGrain, settings.vignette,
 					   ((m_swapchainRequiresSrgbEncode && !linearUiTarget) || useLdr) ? 1.0f : 0.0f,
 					   static_cast<float>(ssaoDebugView));
-	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f, 0.f);
+	cpc.p5 = glm::vec4(autoExposureActive(settings) ? 1.0f : 0.0f, float(settings.atmosphereDebug), 0.f,
+					   useLdr ? 0.f : 1.f); // w: this pass writes the final image, so it dithers
 #ifdef FT_VOX_POST_FINITE_TEST_SPV
 	if (m_injectNonFinitePost > 0)
 		cpc.p5.z = static_cast<float>(m_injectNonFinitePost);

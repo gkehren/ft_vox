@@ -253,7 +253,7 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 | [Bloom extraction and half/quarter/half filtering](rendering-post.md) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
 | Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Upscale / Spatial AA (`outputExt`) | `fxaa.frag` or `upscale.frag` | When `PostProcessSettings::renderScale < 1.0` (CLI `--render-scale <0.5..1.0>`, Graphics ▸ General), scene + post targets render at `sceneExt` while `fxaa.frag` (AA on) or lightweight CAS-sharpened `upscale.frag` (AA off) resolves `m_ldr` to full native `outputExt`; Game UI and Developer UI always render at native resolution. |
-| Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`R8G8B8A8_UNORM`) when it is on |
+| Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`A2B10G10R10_UNORM`) when it is on |
 | Spatial AA (issue #143) | `fxaa.frag` | Skip; composite renders straight to the swapchain (no LDR intermediate) |
 
 True **1×1 defaults** live on `PostStack` (`m_defaultBlack`, `m_defaultWhiteR8`). Selection is pure helper logic in `PostDefaults.hpp` (`postCompositeSources`) so composite never samples half-res targets that were not written this frame.
@@ -379,7 +379,7 @@ graded LDR (sRGB-encoded) in a full-res intermediate instead:
 
 ```text
 composite.frag (tonemap + grade + underwater medium, sRGB-encoded)
-  -> full-res ldrColor target (R8G8B8A8_UNORM, w·h·4 bytes ≈ 8.3 MB @1080p)
+  -> full-res ldrColor target (A2B10G10R10_UNORM, w·h·4 bytes ≈ 8.3 MB @1080p)
   -> fxaa.frag (FXAA 3.11 quality path) -> swapchain
 ```
 
@@ -734,7 +734,7 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `shafts.frag.glsl` | FS | Shadowed half-resolution air scattering |
 | `godRays.frag.glsl` | FS | Legacy radial comparison |
 | `composite.frag.glsl` | FS | PostStack (indirect-diffuse depth+sign-tag bilateral upsample gated by `ao < 0.999`, tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2/half-res indirect diffuse + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
-| `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `R8G8B8A8_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
+| `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `A2B10G10R10_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
 | `game_ui.vert.glsl` / `game_ui.frag.glsl` | VS/FS | GameUiRenderer (linear-RGB UI composition; see [Game UI renderer](game-ui-renderer.md)) |
 | `game_ui_encode.vert.glsl` / `game_ui_encode.frag.glsl` | VS/FS | GameUiRenderer (final sRGB encode pass for UNORM output) |
 | `smoke.vert.glsl` / `smoke.frag.glsl` | VS/FS | Particle / smoke path if enabled |

@@ -6,6 +6,7 @@ layout(location = 0) out vec4 outColor;
 #include "post_look.inc.glsl"
 #include "frame_ubo.inc.glsl"
 #include "depth.inc.glsl"
+#include "output_dither.inc.glsl"
 #include "water_optics.inc.glsl"
 #include "atmosphere_fog.inc.glsl"
 #include "cloud_volume.inc.glsl"
@@ -38,7 +39,7 @@ layout(push_constant) uniform PC {
     vec4 p2; // xy=texelSize, z=postContrast, w=ssaoOn
     vec4 p3; // x=ssaoIntensity, y=underwater, z=underwaterStrength, w=time
     vec4 p4; // x=filmGrain, y=vignette, z=encodeSrgb, w=ssaoDebugView (0=Off 1=FinalAO 2=RawAO 3=Normals)
-    vec4 p5; // x=useAutoExposure, yzw unused (issue #140)
+    vec4 p5; // x=useAutoExposure, y=atmosphereDebug, z=finite probe, w=final 8-bit pass: dither
     vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier (0=off 1=submerged 2=both sides 3=finer), zw unused (issue #144)
 } pc;
 
@@ -391,7 +392,17 @@ void main()
     // linear->sRGB conversion.
     // If the output is UNORM + SRGB_NONLINEAR without AA, or the AA source
     // intermediate with AA on (pc.p4.z > 0.5), encode explicitly.
-    if (pc.p4.z > 0.5)
+    // The LDR intermediate has 10 bits per channel, so only the pass that
+    // writes the final image dithers (issue #568).
+    mapped = clamp(mapped, 0.0, 1.0);
+    bool encodeOut = pc.p4.z > 0.5;
+    if (pc.p5.w > 0.5)
+    {
+        mapped = ditherOutput(linearToSrgb(mapped));
+        if (!encodeOut)
+            mapped = srgbToLinear(mapped);
+    }
+    else if (encodeOut)
         mapped = linearToSrgb(mapped);
 
 #ifdef FT_VOX_POST_FINITE_PROBE

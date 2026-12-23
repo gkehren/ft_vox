@@ -1519,6 +1519,8 @@ add_custom_command(TARGET test_post_resize POST_BUILD
             $<TARGET_FILE_DIR:test_post_resize>/ressources/shaders/spv)
 add_test(NAME PostResizeFormats COMMAND test_post_resize)
 add_test(NAME PostFiniteProbe COMMAND test_post_resize --finite-probe)
+add_test(NAME PostOutputDither COMMAND test_post_resize --output-dither)
+set_tests_properties(PostOutputDither PROPERTIES SKIP_RETURN_CODE 77)
 set_tests_properties(PostResizeFormats PostFiniteProbe PROPERTIES
     ENVIRONMENT "FT_VOX_VALIDATION=1"
     SKIP_RETURN_CODE 77)
