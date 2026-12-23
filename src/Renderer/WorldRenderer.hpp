@@ -45,6 +45,7 @@ public:
 	~WorldRenderer();
 
 	/// @param resourcePackRoot Optional Minecraft pack root (see TextureManager).
+	/// Releases everything it created before rethrowing a failure.
 	void init(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
 			  GpuResourceRetire &retire, const std::string &resourcePackRoot = {});
 	void shutdown();
@@ -177,6 +178,8 @@ public:
 	VmaAllocator getAllocator() const { return m_context->getAllocator(); }
 
 private:
+	void initResources(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
+					   GpuResourceRetire &retire, const std::string &resourcePackRoot);
 	struct FrameUboSlot
 	{
 		AllocatedBuffer ubo{};
