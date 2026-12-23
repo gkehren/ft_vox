@@ -155,7 +155,8 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 									VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
 									VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT,
 									VK_IMAGE_ASPECT_DEPTH_BIT);
-	m_godSource = makeColor(w, h, m_hdrFormat);
+	if (m_legacyRays)
+		createGodSource();
 	m_sceneDepth = createImage2D(m_context->getAllocator(), m_context->getDevice(), w, h, m_depthFormat,
 								 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
 									 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
@@ -204,29 +205,54 @@ void PostStack::createTargets(uint32_t w, uint32_t h)
 		vkUpdateDescriptorSets(m_context->getDevice(), 2, ws.data(), 0, nullptr);
 	}
 
-	{
-		VkDescriptorImageInfo imgs[2] = {
-			{m_linearSampler, m_godSource.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-			{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-		};
-		std::array<VkWriteDescriptorSet, 2> ws{};
-		for (int i = 0; i < 2; ++i)
-		{
-			ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			ws[i].dstSet = m_setGodRays;
-			ws[i].dstBinding = static_cast<uint32_t>(i);
-			ws[i].descriptorCount = 1;
-			ws[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			ws[i].pImageInfo = &imgs[i];
-		}
-		vkUpdateDescriptorSets(m_context->getDevice(), 2, ws.data(), 0, nullptr);
-	}
+	writeGodRaysDescriptors();
 
 	// Every frame-in-flight owns its composite set, so descriptor writes occur
 	// only after that frame's fence has been waited.
 	for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
 		writeCompositeDescriptors(postCompositeSources(false, false, false, false),
 								  frame);
+}
+
+void PostStack::createGodSource()
+{
+	m_godSource = createImage2D(m_context->getAllocator(), m_context->getDevice(), m_width, m_height, m_hdrFormat,
+								VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+								VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+}
+
+void PostStack::writeGodRaysDescriptors()
+{
+	// The shafts read only the depth; the mask slot must still be valid.
+	const VkImageView mask = m_legacyRays ? m_godSource.view : m_defaultBlack.view;
+	const VkDescriptorImageInfo imgs[2] = {
+		{m_linearSampler, mask, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+		{m_nearestSampler, m_sceneDepth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+	};
+	std::array<VkWriteDescriptorSet, 2> ws{};
+	for (int i = 0; i < 2; ++i)
+	{
+		ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		ws[i].dstSet = m_setGodRays;
+		ws[i].dstBinding = static_cast<uint32_t>(i);
+		ws[i].descriptorCount = 1;
+		ws[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		ws[i].pImageInfo = &imgs[i];
+	}
+	vkUpdateDescriptorSets(m_context->getDevice(), 2, ws.data(), 0, nullptr);
+}
+
+void PostStack::setLegacyRays(bool enabled)
+{
+	if (!m_context || enabled == m_legacyRays)
+		return;
+	m_context->waitIdle();
+	if (enabled)
+		createGodSource();
+	else
+		destroyImage(m_context->getAllocator(), m_context->getDevice(), m_godSource);
+	m_legacyRays = enabled;
+	writeGodRaysDescriptors();
 }
 
 // Fixed-size auto-exposure metering targets (issue #505): independent of

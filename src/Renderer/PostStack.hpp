@@ -35,7 +35,11 @@ public:
 	AllocatedImage &indirectDiffuse() { return m_indirectDiffuse; }
 	AllocatedImage &indirectDepth() { return m_indirectDepth; }
 	AllocatedImage &hdrColor() { return m_hdr; }
+	/// Sky mask of the legacy radial rays. Null unless that mode is enabled.
 	AllocatedImage &godSource() { return m_godSource; }
+	/// Create or release the mask when the mode changes (issue #576). Waits for
+	/// the device, so call it outside command recording.
+	void setLegacyRays(bool enabled);
 	AllocatedImage &sceneDepth() { return m_sceneDepth; }
 	VkFormat depthFormat() const { return m_depthFormat; }
 	VkFormat hdrFormat() const { return m_hdrFormat; }
@@ -108,6 +112,8 @@ private:
 #endif
 	void createTargets(uint32_t w, uint32_t h);
 	void destroyTargets();
+	void createGodSource();
+	void writeGodRaysDescriptors();
 	void createFixedTargets();
 	void destroyFixedTargets();
 	void createDefaultImages(ImmediateCommands &imm);
@@ -155,6 +161,7 @@ private:
 	AllocatedImage m_indirectDiffuse{}; ///< Half-res RGBA16F: rgb = visible indirect diffuse, a = vertex visibility.
 	AllocatedImage m_indirectDepth{};   ///< Half-res D32F depth exclusively for the indirect-diffuse pass.
 	AllocatedImage m_godSource{};
+	bool m_legacyRays{false};
 	AllocatedImage m_sceneDepth{};
 	AllocatedImage m_bloom[2]{};
 	AllocatedImage m_godRays{};

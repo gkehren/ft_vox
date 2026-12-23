@@ -517,6 +517,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 									 float shadowCascadeFar, bool underwater, float eyeSkylight, float seabedRange,
 						const std::array<glm::vec4, 289> &waterGrid)
 {
+	m_post.setLegacyRays(m_postSettings.legacyRadialRays);
 	m_time = time;
 	const bool directionalShadows = camera.getMode() == CameraMode::PERSPECTIVE;
 

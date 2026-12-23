@@ -49,7 +49,7 @@ scattering center at the mirrored sun. The convention is pinned by
 `godray_alignment` check (ray energy must converge on the projected sun, not
 its mirror).
 
-**Rendering model:** Forward-style world passes into **HDR + depth** (and god-ray source), then fullscreen post to the swapchain. No deferred G-buffer.
+**Rendering model:** Forward-style world passes into **HDR + depth**, then fullscreen post to the swapchain. No deferred G-buffer.
 
 ---
 
@@ -81,7 +81,7 @@ Supporting types:
 
 **Inter-submission dependency (review M1).** Vulkan does **not** guarantee
 that submissions on one queue execute in order. The render graph's global
-targets — HDR color, scene depth, god-ray source, shadow map, exposure and
+targets — HDR color, scene depth, shadow map, exposure and
 water history — are single copies shared by every frame slot, so
 `VkFrameContext` chains consecutive submissions with a binary semaphore
 (`m_prevFrameDone`): every submit signals it, the next submit waits on it at
@@ -156,7 +156,7 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 | 1 | **ShadowPass** | Cascaded depth array | Directional sun; leaf wind in shadow VS; per cascade, **`MobRenderer::record`** alpha-cuts mobs into the same depth attachment (`GpuPass::MobShadow0-2`) |
 | 2 | **OpaquePass** | Half-res indirect diffuse/visibility + transient depth (Pass 1), then HDR color + scene depth (Pass 2) | Pass 1 draws `terrain_indirect` / `mob_indirect` / `item_indirect` at half resolution with a sub-pixel viewport aligned to the half-res texel-center convention documented in `OpaquePass.cpp` (`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` — a documented formula, not a shared code helper) (skipped when SSAO/composite does not consume it). Pass 2 renders solid chunks (per-section `Chunk::collectOpaqueDraws` + indirect draws), **`MobRenderer::record`**, **`ItemEntityRenderer::record`**, and **`OverlayRenderer::record`** into a single HDR attachment |
 | 3 | **WaterPass** | HDR (opaque write, no blending) | History color/depth for refraction; set2 scene samples |
-| 4 | **SkyPass** | HDR + god-ray source MRT, depth test | Procedural sky, sun/moon/stars/clouds |
+| 4 | **SkyPass** | HDR (plus the god-ray source in the legacy comparison), depth test | Procedural sky, sun/moon/stars/clouds |
 | 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → SSAO (half-res) → AO bilateral upsample → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
 | 6 | **Game UI** (opt-in) | sRGB swapchain (load) or slot-local linear SDR target | Source-over in display-linear RGB. UNORM output uses a final encode pass. |
 | 7 | **Developer UI** callback | Swapchain (load) | Existing ImGui overlay after Game UI and any final encode. |
@@ -238,7 +238,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
-- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file.
+- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file. This full-size RGBA16F image exists only while the comparison is enabled (issue #576).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
 ### PostStack (`Renderer/PostStack.*`)
