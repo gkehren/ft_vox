@@ -202,6 +202,7 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 
 - Dynamic rendering in two scopes (#575): `recordDepth` clears and writes the full-res **D32** `sceneDepth`; `record` loads it and writes the **HDR** (`R16G16B16A16_SFLOAT`) attachment. Both are owned by `PostStack`, whose `recordSsao` runs in between and leaves the depth attachment ready for `record`. `record` requires the draws and the depth of the last `recordDepth`. See [the measurements](rendering-materials.md#depth-prepass-and-ao-before-lighting-575).
 - Submits opaque chunk geometry through **`vkCmdDrawIndexedIndirect`** from the shared mesh arenas (issue #109), bucketed near-to-far (32 distance buckets) so hardware Early-Z / HSR rejects hidden terrain behind nearer geometry and canopies. Each section's index range is partitioned in `ChunkMeshing` as `[solid | cutout | detail]`, allowing `ShadowPass` and the depth prepass to split solid and cutout faces, and `OpaquePass` to trim distant small foliage (`detailIndexCount`) in Performance mode without extra GPU buffers. Commands are grouped by arena page pair at submission time, so the arenas are bound once per pair per frame instead of two binds per chunk.
+- Hidden sections are culled inside the prepass (#577, `SectionOcclusion`). Sections seen a few frames ago are drawn first, then the bounding box of every candidate is tested against that depth, and a visible box enables its section's indirect commands in the same frame. History only chooses what is drawn first, so a section never appears late. Needs `fragmentStoresAndAtomics`; `FT_VOX_CULL_HIDDEN_SECTIONS=0` disables it, and `FT_VOX_DRAW_DIRECT` and the overview camera bypass it. Shadows, water and overlays are not affected. See [the measurements](rendering-pass-work.md#hidden-section-culling-577).
 - Then calls **`OverlayRenderer::record`** on the same command buffer before ending the rendering scope (block highlight, chunk borders, demo players).
 - Shaders: `terrain.vert` / `terrain.frag`, plus `terrain_depth.frag` for the cutout part of the prepass (also used by items) — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, screen-space AO on indirect diffuse, scotopic night grade, material wind/emissive/ice.
 
@@ -720,6 +721,7 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `post_look.inc.glsl` | include | Canonical linear-light display mapping (ACES fit, tone/grade look; includes `colorspace.inc.glsl`) — `composite.frag.glsl` |
 | `terrain.vert.glsl` / `terrain.frag.glsl` | VS/FS | OpaquePass (lit pass; the vertex shader alone writes solid depth) |
 | `terrain_depth.frag.glsl` | FS | Alpha test of the depth prepass: cutout terrain and items |
+| `occlusion_box.vert.glsl` / `occlusion_box.frag.glsl` (+ `occlusion_box.inc.glsl`) | VS/FS | SectionOcclusion: section bounding boxes, enable the visible ones |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |

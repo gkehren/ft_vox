@@ -7,6 +7,7 @@
 #include "Chunk/Chunk.hpp"
 #include "Renderer/IndirectDrawEmit.hpp"
 #include "Renderer/OverlayRenderer.hpp"
+#include "Renderer/SectionOcclusion.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
 
 #include <volk.h>
@@ -26,8 +27,8 @@ public:
 	void init(VkContext &context);
 	void shutdown();
 
-	void createPipeline(VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo &vertexInput,
-						VkFormat colorFmt, VkFormat depthFmt);
+	void createPipeline(VkPipelineLayout layout, VkDescriptorSetLayout frameSet,
+						const VkPipelineVertexInputStateCreateInfo &vertexInput, VkFormat colorFmt, VkFormat depthFmt);
 	void destroyPipeline();
 
 	/// Collect this frame's draws and write the scene depth. `solidOpaqueFastPath`:
@@ -47,6 +48,11 @@ public:
 	// Indirect commands demanded by the last record (pre-truncation);
 	// WorldRenderer aggregates the passes for the benchmark's peak.
 	uint32_t lastCommands() const { return m_lastCommands; }
+	/// Terrain sections found hidden in the last results read back.
+	uint32_t hiddenSections() const { return m_occlusion.lastHidden(); }
+	/// Skip the draws of sections hidden by nearer terrain. On unless the
+	/// device or FT_VOX_CULL_HIDDEN_SECTIONS=0 prevents it.
+	void setHiddenSectionCulling(bool enabled) { m_testOcclusion = enabled && m_occlusion.ready(); }
 
 private:
 	void createIndirectBuffers();
@@ -60,10 +66,13 @@ private:
 				  "OpaquePass command budget must match VoxelDrawDataLayout");
 	static constexpr uint32_t kOpaqueBucketCount = 32;
 	static constexpr float kOpaqueBucketWidth = 16.f;
-	/// Commands of one kind, at `first` in this frame's indirect buffer.
+	/// Commands of one kind, at `first` in this frame's indirect buffer. The
+	/// occlusion test enables the ones that were not visible recently.
+	enum Stream { RecentSolid, RecentCutout, TestedSolid, TestedCutout, kStreamCount };
 	struct DrawStream
 	{
-		std::vector<Chunk::IndirectDraw> *draws{nullptr};
+		std::vector<Chunk::IndirectDraw> draws;
+		VkBuffer commands{VK_NULL_HANDLE};
 		uint32_t first{0};
 		GroupedDraws grouped{};
 		std::array<PageBatch, 128> batches{};
@@ -71,11 +80,11 @@ private:
 	void collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO &frame, uint32_t frameIndex,
 					  VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer, float detailMaxDistSq,
 					  bool solidOpaqueFastPath);
-	void drawStream(VkCommandBuffer cmd, const DrawStream &stream, uint32_t frameIndex, const MeshArenas &arenas,
-					bool recordTelemetry) const;
-	/// Begin a pass over the scene depth: cleared without color, else loaded.
+	void drawStream(VkCommandBuffer cmd, Stream stream, const MeshArenas &arenas, bool recordTelemetry) const;
+	/// Begin a pass over the scene depth.
 	static void beginScene(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
-						   VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth);
+						   VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth,
+						   bool clearDepth);
 	struct IndirectBatch
 	{
 		AllocatedBuffer buf{};
@@ -89,11 +98,12 @@ private:
 	// run in the per-frame record hot path (2+ calls/frame).
 	bool m_drawDirect{false};
 	bool m_cullSections{true};
+	bool m_testOcclusion{true};
 	std::array<IndirectBatch, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 	// Reused per-frame scratch: collecting ~15k commands must not
 	// reallocate every frame (issue #109).
 	std::array<std::vector<Chunk *>, kOpaqueBucketCount> m_opaqueBuckets;
-	std::vector<Chunk::IndirectDraw> m_solidScratch, m_cutoutScratch;
-	DrawStream m_solid{}, m_cutout{};
+	std::array<DrawStream, kStreamCount> m_streams;
+	SectionOcclusion m_occlusion;
 	uint32_t m_lastCommands{0};
 };
