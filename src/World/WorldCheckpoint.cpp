@@ -584,6 +584,7 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 	m_fallbackGeneration = 0;
 	m_activePlayerPresent = false;
 	m_activeWorldId = 0;
+	m_recoveredFromPrevious = false;
 	m_publishedMultiplayerWorldId.reset();
 	m_activeManifest.clear();
 
@@ -704,6 +705,7 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 		// generation. Restaging that ID could accidentally validate it
 		// before publication. Skip both the named ID and any existing dirs.
 		m_nextGeneration = std::max({m_nextGeneration, unusedGeneration, currentGeneration + 1});
+		m_recoveredFromPrevious = true;
 		outError = "recovered via manifest.prev (" + firstError + ")";
 		return RecoveryStatus::Recovered;
 	}

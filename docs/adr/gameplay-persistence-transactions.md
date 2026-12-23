@@ -171,7 +171,9 @@ attempt or at open.
    generations (it may be ahead of the last commit). The user is told to
    restore a backup; nothing is deleted.
 6. Orphaned staging directories (not referenced by the winning manifest)
-   are removed after selection. A missing `player.state` inside a valid
+   are removed after selection, except when `manifest.prev` won: the newer
+   directory may be a committed generation behind a damaged manifest, and the
+   host can still refuse the open, so it stays until the next commit. A missing `player.state` inside a valid
    generation (playerPresent = 0) is the normal "no explicit save yet" case:
    quiet fresh-spawn, exactly the legacy missing-file policy.
 
@@ -242,7 +244,8 @@ by the worker. Therefore:
 ### 2.8 Retention, disk-space amplification, memory
 
 - Retention: **current + previous** committed generation (2). Cleanup after
-  commit and at open removes older ones (best-effort, logged).
+  commit and at open removes older ones (best-effort, logged). An open that
+  fell back to `manifest.prev` skips this cleanup (§2.4, step 6).
 - Disk: ≤ 2 × (total sparse override bytes + ≤ 70 KiB items + 218 B
   player/inventory) + one staging generation during a commit + the live
   working set. Override files are sparse (5 bytes/edited voxel + 28 B
