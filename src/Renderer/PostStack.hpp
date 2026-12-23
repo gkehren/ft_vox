@@ -180,14 +180,6 @@ private:
 	/// reallocation), but only rendered into / sampled when spatial AA is
 	/// enabled.
 	AllocatedImage m_ldr{};
-	AllocatedImage m_taa[2]{};
-	VkDescriptorSetLayout m_taaSetLayout{VK_NULL_HANDLE};
-	VkDescriptorPool m_taaPool{VK_NULL_HANDLE};
-	VkDescriptorSet m_taaSets[2]{}, m_taaOut[2]{};
-	VkPipelineLayout m_taaLayout{VK_NULL_HANDLE};
-	VkPipeline m_taaPipe{VK_NULL_HANDLE};
-	uint32_t m_taaIndex{0};
-	bool m_taaFresh{true};
 
 	/// Auto-exposure metering chain (issue #140): 64x64 / 16x16 / 4x4 R32F
 	/// log-luminance reduction + 1x1 adapted-exposure debug target.

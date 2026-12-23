@@ -1,5 +1,4 @@
 #include "Renderer/WorldRenderer.hpp"
-#include "Renderer/TaaProto.hpp"
 #include "Renderer/GameUiRenderer.hpp"
 #include "Renderer/MaterialTable.hpp"
 #include "Renderer/ScreenSpace.hpp"
@@ -569,7 +568,6 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	std::copy(waterGrid.begin(), waterGrid.end(), ubo.waterGrid);
 	ubo.view = camera.getViewMatrix();
 	ubo.projection = camera.getProjectionMatrix(aspectW, aspectH, farPlane);
-	taaproto::prepare(ubo.view, ubo.projection, float(m_post.width()), float(m_post.height()));
 	ubo.cascadeMatrix0 = m_cascadeMatrices[0];
 	ubo.cascadeMatrix1 = m_cascadeMatrices[1];
 	ubo.cascadeMatrix2 = m_cascadeMatrices[2];
