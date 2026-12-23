@@ -128,6 +128,11 @@ shafts. The legacy radial comparison replaces the volume exclusively for A/B
 inspection and the #158 projection test. Its boost controls apply only in
 that mode.
 
+Where the four half-resolution samples around a pixel stop at clearly different
+distances, composite keeps those whose ray length (stored in alpha) matches the
+pixel (issue #578). Light no longer crosses silhouettes. Everywhere else the
+plain linear filter still averages the Bayer phases.
+
 ## Evidence on Windows
 
 The [paired measurements](../benchmarks/results/rendering-phase-e.csv)

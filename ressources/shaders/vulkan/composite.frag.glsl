@@ -119,6 +119,42 @@ void injectProbe(inout float value, int stage)
 }
 #endif
 
+// Shafts are half-size and store their ray length in alpha. Where the four
+// samples around this pixel stop at different distances, keep those that
+// match its own ray, so light cannot cross a silhouette (issue #578).
+vec3 sampleShafts(vec2 uv)
+{
+    vec4 linearShaft = texture(godRaysBuffer, uv);
+    vec4 paths = textureGather(godRaysBuffer, uv, 3);
+    float nearest = min(min(paths.x, paths.y), min(paths.z, paths.w));
+    float farthest = max(max(paths.x, paths.y), max(paths.z, paths.w));
+    // Same surface: the linear filter also averages the 2x2 jitter.
+    if (farthest - nearest < 0.5 + 0.1 * nearest)
+        return linearShaft.rgb;
+
+    float raw = texelFetch(sceneDepthBuffer, ivec2(gl_FragCoord.xy), 0).r;
+    vec3 ray = normalize(viewPosAt(uv, 1.0, frame.projection));
+    float limit = min(96.0, frame.cascadeSplits.z); // as in shafts.frag
+    float path = isSkyDepth(raw) ? limit : min(limit, viewDepth(raw, frame.projection) / -ray.z);
+
+    ivec2 size = textureSize(godRaysBuffer, 0);
+    vec2 texel = uv * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(texel));
+    vec2 f = texel - vec2(base);
+    vec4 similar = max(1.0 - abs(paths - path) / (0.5 + 0.25 * path), 0.0);
+    // textureGather order: (0,1), (1,1), (1,0), (0,0).
+    vec4 weights = similar * vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    float sum = dot(weights, vec4(1.0));
+    if (sum < 0.02)
+        return linearShaft.rgb;
+    ivec2 last = size - 1;
+    vec3 shaft = texelFetch(godRaysBuffer, clamp(base + ivec2(0, 1), ivec2(0), last), 0).rgb * weights.x
+               + texelFetch(godRaysBuffer, clamp(base + ivec2(1, 1), ivec2(0), last), 0).rgb * weights.y
+               + texelFetch(godRaysBuffer, clamp(base + ivec2(1, 0), ivec2(0), last), 0).rgb * weights.z
+               + texelFetch(godRaysBuffer, clamp(base, ivec2(0), last), 0).rgb * weights.w;
+    return shaft / sum;
+}
+
 void main()
 {
     float exposure = resolveExposure();
@@ -230,7 +266,7 @@ void main()
         haze = unpackSurfaceFactor(surface.a); // air is already part of water radiance
     if (pc.p5.y > 0.5)
     {
-        vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : texture(godRaysBuffer, vUV).rgb * 4.0;
+        vec3 diagnostic = pc.p5.y < 1.5 ? vec3(haze) : sampleShafts(vUV) * 4.0;
 #ifdef FT_VOX_POST_FINITE_PROBE
         CHECK_POST(diagnostic);
         if (invalidPost) { outColor = vec4(0.0); return; }
@@ -267,13 +303,13 @@ void main()
     if (godRaysEnabled)
 #ifdef FT_VOX_POST_FINITE_PROBE
     {
-        vec3 shaft = texture(godRaysBuffer, vUV).rgb;
+        vec3 shaft = sampleShafts(vUV);
         injectProbe(shaft.r, 2);
         CHECK_POST(shaft);
         hdrColor += shaft * 0.85;
     }
 #else
-        hdrColor += texture(godRaysBuffer, vUV).rgb * 0.85;
+        hdrColor += sampleShafts(vUV) * 0.85;
 #endif
 
     // Camera-underwater medium transport (issue #144): depth-aware
