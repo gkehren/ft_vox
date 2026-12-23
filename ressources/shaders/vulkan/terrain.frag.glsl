@@ -233,7 +233,7 @@ void main()
         light.indirect += vec3(0.075, 0.094, 0.032) * surface.w * sky * dayFactor;
     }
 
-    vec3 albedo = gradeSurfaceAlbedo(color);
+    vec3 albedo = gradeSurfaceAlbedo(snowAlbedo(color, mat.w));
     vec3 rebound = mix(vec3(1.0), mix(vec3(1.0), color, 0.35), variation.w * sky);
     vec3 indirect = nightAdapt(albedo * light.indirect * rebound);
     // Vertex AO limits indirect diffuse and local bounce. The post pass

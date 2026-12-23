@@ -20,6 +20,7 @@ enum Flags : uint32_t
 	IceSpec = 1u << 2,
 	RootedWind = 1u << 3,
 	LavaSurface = 1u << 4,
+	SnowAlbedo = 1u << 5, // see snowAlbedo() in material_table.inc.glsl
 };
 
 struct MaterialInfo
@@ -51,6 +52,8 @@ inline MaterialInfo infoFor(TextureType t)
 		m.flags |= FoliageWind | RootedWind;
 		m.windStrength = 0.08f;
 	}
+	if (t == SNOW)
+		m.flags |= SnowAlbedo;
 	if (t == SNOW || blockIsIce(t))
 	{
 		m.flags |= IceSpec;
