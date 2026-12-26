@@ -276,8 +276,40 @@ void Engine::cleanup()
 	}
 }
 
+void Engine::resetCameraFeel()
+{
+	m_cameraFeel.reset();
+	m_cameraFeelWorldOffset = glm::vec3(0.f);
+	m_lastSprinting = false;
+	camera.setRollDegrees(0.f);
+	camera.setFovYDegrees(m_cameraFeel.settings.baseFovDegrees);
+}
+
+void Engine::applyCameraFeel(glm::dvec3 baseEye, double dt, const CameraFeelInput &feelIn)
+{
+	const bool active = feelIn.active && m_cameraEffectsEnabled &&
+		camera.getMode() == CameraMode::PERSPECTIVE && !m_inspectionView && !m_benchmark.isActive();
+	if (!active)
+	{
+		resetCameraFeel();
+		camera.setPosition(glm::vec3(baseEye));
+		return;
+	}
+	CameraFeelInput step = feelIn;
+	step.dt = static_cast<float>(dt);
+	step.active = true;
+	const CameraFeelOutput out = m_cameraFeel.update(step);
+	const float yawRad = glm::radians(camera.getYaw());
+	const glm::vec3 horizRight(-std::sin(yawRad), 0.f, std::cos(yawRad));
+	m_cameraFeelWorldOffset = horizRight * out.localOffset.x + glm::vec3(0.f, out.localOffset.y, 0.f);
+	camera.setPosition(glm::vec3(baseEye) + m_cameraFeelWorldOffset);
+	camera.setRollDegrees(out.rollDegrees);
+	camera.setFovYDegrees(m_cameraFeel.settings.baseFovDegrees + out.fovOffsetDegrees);
+}
+
 void Engine::resetWorldProjection()
 {
+	resetCameraFeel();
 	// World-generation epoch barrier (issue #209, Epic #204 Phase E). Runs
 	// on every authoritative world transition BEFORE the old bridge is
 	// detached: the derived lists below reference its handles, and every
@@ -538,6 +570,7 @@ void Engine::setInspectionView(glm::vec3 position, float yaw, float pitch, float
 {
     m_inspectionView = true;
     m_inspectionSeconds = seconds;
+    resetCameraFeel();
     camera.setPosition(position);
     camera.setYawPitch(yaw, pitch);
     sim->setPlayerFlight(true, glm::dvec3(camera.getPosition()) -
@@ -578,20 +611,24 @@ void Engine::placeCameraOnSurface()
 
 void Engine::resetPlayerAtCamera()
 {
-	sim->setPlayerPosition(glm::dvec3(camera.getPosition()) -
-						   glm::dvec3(0, sim->playerSettings().eyeHeight, 0));
+	const glm::dvec3 baseEye = glm::dvec3(camera.getPosition() - m_cameraFeelWorldOffset);
+	sim->setPlayerPosition(baseEye - glm::dvec3(0, sim->playerSettings().eyeHeight, 0));
 	jumpPressed = false;
 }
 
 void Engine::setPlayerFlight(bool enabled)
 {
 	if (!sim || m_benchmark.isActive()) return;
-	const glm::dvec3 feet = glm::dvec3(camera.getPosition()) -
-							glm::dvec3(0, sim->playerSettings().eyeHeight, 0);
+	const double eyeH = sim->playerFlight() ? sim->playerSettings().eyeHeight
+	                                        : sim->playerSnapshot().eyeHeight;
+	const glm::dvec3 baseEye = glm::dvec3(camera.getPosition() - m_cameraFeelWorldOffset);
+	const glm::dvec3 feet = baseEye - glm::dvec3(0, eyeH, 0);
 	// Disabling flight validates clearance at the camera feet and refuses
 	// when blocked (the simulation sets the status message).
 	if (!sim->setPlayerFlight(enabled, feet))
 		return;
+	resetCameraFeel();
+	camera.setPosition(glm::vec3(baseEye));
 	if (!enabled)
 		camera.setMode(CameraMode::PERSPECTIVE);
 	jumpPressed = false;
@@ -893,7 +930,7 @@ void Engine::tickStreaming(double dt)
 		const auto observer = player ? glm::vec3(net::udp::playerFeet(*player)) : camera.getPosition();
 		m_remote->projection->reconcile(m_remote->transport.chunks(), observer);
 		renderBridge->publishReplicaChanges();
-		updateRemoteCamera();
+		updateRemoteCamera(frameDt);
 	}
 
 	const int loadBudget = budgetFromRate(renderSettings.loadPerSec, frameDt, streamAccum);
@@ -1345,6 +1382,7 @@ void Engine::processInput(double dt)
 	if (!m_remote && simulationSuspended())
 	{
 		sim->suspendPlayer();
+		resetCameraFeel();
 		jumpPressed = false;
 		return;
 	}
@@ -1358,11 +1396,12 @@ void Engine::processInput(double dt)
 	{
 		const bool *physical = SDL_GetKeyboardState(nullptr);
 		for (const auto key : {SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D,
-			SDL_SCANCODE_SPACE, SDL_SCANCODE_LSHIFT})
+			SDL_SCANCODE_SPACE, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LCTRL})
 			keys[key] = physical[key] && m_inputRouter.gameplayKey(size_t(key));
 	}
 	if (sim && sim->playerFlight())
 	{
+		resetCameraFeel();
 		if (!captured) camera.processKeyboard(std::min(dt, 0.05), keys.data());
 		resetPlayerAtCamera();
 		return;
@@ -1375,11 +1414,15 @@ void Engine::processInput(double dt)
 		const glm::dvec2 right(-forward.y, forward.x);
 		input.move = forward * double(int(keys[SDL_SCANCODE_W]) - int(keys[SDL_SCANCODE_S])) +
 			right * double(int(keys[SDL_SCANCODE_D]) - int(keys[SDL_SCANCODE_A]));
-		input.sprint = keys[SDL_SCANCODE_LSHIFT];
+		input.crouch = keys[SDL_SCANCODE_LCTRL];
+		const bool movingForward = keys[SDL_SCANCODE_W] && !keys[SDL_SCANCODE_S];
+		input.sprint = keys[SDL_SCANCODE_LSHIFT] && movingForward && !input.crouch;
 		input.jumpPressed = jumpPressed;
+		input.jumpHeld = keys[SDL_SCANCODE_SPACE];
 		input.swimUp = keys[SDL_SCANCODE_SPACE];
 		input.swimDown = keys[SDL_SCANCODE_LSHIFT];
 	}
+	m_lastSprinting = input.sprint;
 	if (m_remote)
 	{
 		if (captured || !m_remote->ready())
@@ -1393,7 +1436,16 @@ void Engine::processInput(double dt)
 	{
 		PROFILE_SCOPE("Physics");
 		sim->advancePlayer(dt, input, false);
-		camera.setPosition(glm::vec3(sim->playerRenderEye()));
+		const sim::PlayerSnapshot snap = sim->playerSnapshot();
+		CameraFeelInput feel{};
+		feel.horizontalSpeed = static_cast<float>(glm::length(glm::dvec2(snap.velocity.x, snap.velocity.z)));
+		feel.verticalVelocity = static_cast<float>(snap.velocity.y);
+		feel.grounded = snap.grounded;
+		feel.crouching = snap.crouching;
+		feel.sprinting = input.sprint;
+		feel.submerged = (snap.submerged.water + snap.submerged.lava) > 0.0;
+		feel.active = !snap.waitingForTerrain && !snap.flight;
+		applyCameraFeel(snap.renderEye, dt, feel);
 	}
 }
 
@@ -1477,6 +1529,7 @@ void Engine::tickBenchmark(double dt)
 		benchmarkOwnedCamera = true;
 		flightBeforeBenchmark = sim->playerFlight();
 		sim->suspendPlayer();
+		resetCameraFeel();
 		jumpPressed = false;
 	}
 	if (m_benchmark.phase() == BenchmarkPhase::Reloading)
@@ -1771,6 +1824,7 @@ void Engine::drawUi()
 	}
 	f.player.flight = playerView.flight;
 	f.player.grounded = playerView.grounded;
+	f.player.crouching = playerView.crouching;
 	f.player.swimming = playerView.submerged.water + playerView.submerged.lava > 0;
 	f.player.waitingForTerrain = playerView.waitingForTerrain;
 	f.player.speed = static_cast<float>(glm::length(playerView.velocity));
@@ -1822,6 +1876,7 @@ void Engine::drawUi()
 	{
 		f.highlight = &highlight;
 		f.mouseCaptured = &presentedCapture;
+		f.cameraEffectsEnabled = &m_cameraEffectsEnabled;
 		f.showChunkBorders = &showChunkBorders;
 	}
 	f.mobCount = mobStates.size();
@@ -1833,6 +1888,7 @@ void Engine::drawUi()
 		if (const auto *player = m_remote->localPlayer())
 		{
 			f.player.grounded = (player->flags & net::wire::PlayerState::grounded) != 0;
+			f.player.crouching = (player->flags & net::wire::PlayerState::crouching) != 0;
 			f.player.waitingForTerrain = (player->flags & net::wire::PlayerState::waitingForTerrain) != 0;
 			f.player.speed = glm::length(glm::vec3(player->velocity[0], player->velocity[1], player->velocity[2]));
 		}

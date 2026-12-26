@@ -23,8 +23,6 @@ using Clock = net::udp::ClientTransport::Clock;
 using namespace std::chrono_literals;
 using net::udp::playerFeet;
 
-constexpr glm::dvec3 kEyeOffset(0.0, physics::PlayerSettings{}.eyeHeight, 0.0);
-
 glm::vec3 position(const wire::EntityMotion &motion)
 {
 	return glm::vec3(motion.position[0], motion.position[1], motion.position[2]) /
@@ -375,6 +373,7 @@ void Engine::sendRemoteInput(const physics::PlayerInput &input)
 	sample.moveZ = float(move.y);
 	sample.flags = (input.sprint ? wire::Input::sprint : 0) |
 		(input.swimUp ? wire::Input::swimUp : 0) | (input.swimDown ? wire::Input::swimDown : 0) |
+		(input.crouch ? wire::Input::crouch : 0) | (input.jumpHeld ? wire::Input::jumpHeld : 0) |
 		(input.jumpPressed && jumpPressed ? wire::Input::jump : 0);
 	if (remote.motionTrace)
 		remote.motionTrace->controls = sample;
@@ -400,7 +399,7 @@ void Engine::sendRemoteInput(const physics::PlayerInput &input)
 		jumpPressed = false;
 }
 
-void Engine::updateRemoteCamera()
+void Engine::updateRemoteCamera(double frameDt)
 {
 	auto &remote = *m_remote;
 	const net::udp::ClientWorld::CollisionView collision(*remote.projection, remote.transport.chunks(), &remote.terrain);
@@ -411,7 +410,23 @@ void Engine::updateRemoteCamera()
 		remote.motionTrace->cameraAt = now;
 	remote.hasCameraPose = body.has_value();
 	if (body)
-		camera.setPosition(glm::vec3(*body + kEyeOffset));
+	{
+		const glm::dvec3 baseEye = *body + glm::dvec3(0.0, remote.prediction.eyeHeight(), 0.0);
+		const glm::dvec3 vel = remote.prediction.velocity();
+		CameraFeelInput feel{};
+		feel.horizontalSpeed = static_cast<float>(glm::length(glm::dvec2(vel.x, vel.z)));
+		feel.verticalVelocity = static_cast<float>(vel.y);
+		feel.grounded = remote.prediction.grounded();
+		feel.crouching = remote.prediction.crouching();
+		feel.sprinting = m_lastSprinting;
+		feel.submerged = remote.prediction.submerged();
+		feel.active = !remote.prediction.waitingForTerrain();
+		applyCameraFeel(baseEye, frameDt, feel);
+	}
+	else
+	{
+		resetCameraFeel();
+	}
 }
 
 void Engine::traceRemoteMotion(double frameDt)

@@ -364,6 +364,9 @@ RunOutcome runHeadless(const RunnerOptions &options)
 		case ScriptOp::Sprint:
 			commands.at(actor).sprint = action.enabled;
 			break;
+		case ScriptOp::Crouch:
+			commands.at(actor).crouch = action.enabled;
+			break;
 		case ScriptOp::Jump:
 			commands.at(actor).jumpPressed = true;
 			break;

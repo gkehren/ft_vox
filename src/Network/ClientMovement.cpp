@@ -13,8 +13,9 @@ constexpr physics::PlayerSettings kSettings;
 bool canPredict(const physics::Body &body)
 {
 	// Wire velocity bounds are deliberately wider than walking physics.
-	// Keep speculative sweeps within normal walking distances.
-	return glm::length(glm::dvec2(body.velocity.x, body.velocity.z)) <= kSettings.sprintSpeed + 0.01 &&
+	// Keep speculative sweeps within normal walking distances (including sprint-jump boost).
+	return glm::length(glm::dvec2(body.velocity.x, body.velocity.z)) <=
+		kSettings.sprintSpeed + kSettings.sprintJumpBoost + 0.01 &&
 		body.velocity.y >= -kSettings.terminalSpeed && body.velocity.y <= kSettings.jumpSpeed + 0.01;
 }
 
@@ -39,7 +40,8 @@ glm::dvec3 playerFeet(const wire::PlayerState &player)
 
 void ClientPrediction::restore()
 {
-	m_controller.restoreTick(m_anchor->body, m_anchor->timers);
+	const bool isCrouching = (m_anchor->flags & wire::PlayerState::crouching) != 0;
+	m_controller.restoreTick(m_anchor->body, m_anchor->timers, isCrouching);
 	m_tick = m_anchor->tick;
 	auto &pose = m_poses[m_tick % m_poses.size()];
 	const auto feet = m_controller.body.position;
@@ -205,11 +207,13 @@ void ClientPrediction::observe(const wire::PlayerSnapshot &snapshot, const wire:
 	physics::Body body;
 	body.position = playerFeet(local);
 	body.velocity = glm::dvec3(local.velocity[0], local.velocity[1], local.velocity[2]);
+	const bool isCrouching = (local.flags & wire::PlayerState::crouching) != 0;
+	body.size.y = isCrouching ? kSettings.crouchHeight : kSettings.standingHeight;
 	body.grounded = (local.flags & wire::PlayerState::grounded) != 0;
 	body.waitingForTerrain = (local.flags & wire::PlayerState::waitingForTerrain) != 0;
 	const auto &timers = snapshot.localTimers;
 	m_anchor = Anchor{tick, ack, local.motionReset, local.flags, receivedAt, body,
-		{timers[0], timers[1], timers[2]}};
+		{timers[0], timers[1], timers[2], timers[3]}};
 	restore();
 	physics::QueryStats queries;
 	if (awaitingPublication || body.waitingForTerrain || !physics::clear(world, body.bounds(), queries))

@@ -18,7 +18,7 @@ namespace net::wire
 
 // The authoritative protocol, separate from the test-only UDP v1 prototype.
 // See docs/adr/authoritative-wire-protocol.md for byte layouts and delivery.
-inline constexpr uint16_t kVersion = 5;
+inline constexpr uint16_t kVersion = 6;
 inline constexpr int kTickRate = 60;
 inline constexpr uint64_t kPlayerSnapshotIntervalTicks = 3;
 inline constexpr uint64_t kInputLeadTicks = 6;
@@ -151,7 +151,7 @@ std::optional<RejectReason> rejectHello(const Hello &hello, Compatibility local)
 struct Input
 {
     static constexpr Kind kind = Kind::Input;
-    static constexpr uint8_t sprint = 1, jump = 2, swimUp = 4, swimDown = 8;
+    static constexpr uint8_t sprint = 1, jump = 2, swimUp = 4, swimDown = 8, crouch = 16, jumpHeld = 32;
     uint64_t intendedTick{};
     float moveX{}, moveZ{};
     uint8_t flags{};
@@ -162,7 +162,7 @@ bool validInput(const Input &input) noexcept;
 
 struct PlayerState
 {
-    static constexpr uint8_t grounded = 1, waitingForTerrain = 2, flight = 4;
+    static constexpr uint8_t grounded = 1, waitingForTerrain = 2, flight = 4, crouching = 8;
     sim::PlayerId player;
     std::array<double, 3> feet{};
     std::array<float, 3> velocity{};
@@ -177,7 +177,7 @@ struct PlayerSnapshot
     uint64_t tick{}, lastProcessedInput{};
     uint8_t count{};
     std::array<PlayerState, kMaxPlayersPerSnapshot> players{};
-    std::array<double, 3> localTimers{}; // buffered jump, coyote, swim jump
+    std::array<double, 4> localTimers{}; // buffered jump, coyote, swim jump, auto-jump cooldown
 
     // Only the active prefix represents player state on the wire.
     constexpr bool operator==(const PlayerSnapshot &other) const noexcept

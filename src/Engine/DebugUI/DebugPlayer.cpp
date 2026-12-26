@@ -53,6 +53,8 @@ void drawPlayerDiagnostics(UiState &s, DeveloperUiFrame &frame)
 		ImGui::TableNextColumn();
 		ImGui::BulletText("Grounded %s", p.grounded ? "yes" : "no");
 		ImGui::TableNextColumn();
+		ImGui::BulletText("Crouching %s", p.crouching ? "yes" : "no");
+		ImGui::TableNextColumn();
 		ImGui::BulletText("Swimming %s", p.swimming ? "yes" : "no");
 		ImGui::TableNextColumn();
 		ImGui::BulletText("Waiting terrain %s", p.waitingForTerrain ? "yes" : "no");

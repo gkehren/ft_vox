@@ -559,7 +559,7 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	if (directionalShadows)
 	{
 		shadow::buildCascadeUBOFromFront(camera.renderEye(), camera.renderFront(), glm::vec3(0.f, 1.f, 0.f), m_lightDir,
-									0.1f, cascadeFar, aspect, shadow::kDefaultFovYDegrees, m_cascadeMatrices, splits,
+									0.1f, cascadeFar, aspect, camera.getFovYDegrees(), m_cascadeMatrices, splits,
 									&halfExtents, m_shadow.mapSize(), &depthSpans, &gridOffsets, &m_shadowGridOrigins,
 									activeCascades);
 	}

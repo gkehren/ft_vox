@@ -49,7 +49,7 @@ public:
         return {true, false};
     }
 };
-static void ticks(PlayerController &p, const World &w, int n, PlayerInput input = {})
+static void ticks(PlayerController &p, const VoxelCollisionWorld &w, int n, PlayerInput input = {})
 {
     for (int i = 0; i < n; ++i)
     {
@@ -122,35 +122,86 @@ static void movement()
     p.reset({0, skin, 0});
     PlayerInput input; input.move = {1, 1};
     ticks(p, w, 120, input);
-    CHECK_EXPR(std::abs(glm::length(p.body.velocity) - 4.5) < 1e-6);
+    CHECK_EXPR(std::abs(glm::length(p.body.velocity) - p.settings.walkSpeed) < 1e-6);
     input.sprint = true; ticks(p, w, 120, input);
-    CHECK_EXPR(std::abs(glm::length(p.body.velocity) - 7) < 1e-6);
+    CHECK_EXPR(std::abs(glm::length(p.body.velocity) - p.settings.sprintSpeed) < 1e-6);
     ticks(p, w, 20);
     CHECK_EXPR(glm::length(p.body.velocity) < 1e-9);
 
+    // Asymmetric 3-zone jump: crisp ~1.28-block apex, faster descent than ascent.
     p.reset({0, skin, 0}); ticks(p, w, 2);
     input = {}; input.jumpPressed = input.swimUp = true;
     double highest = 0;
+    int riseTicks = 0, fallTicks = 0;
+    bool reachedApex = false;
     for (int i = 0; i < 200; ++i)
     {
+        const double prevY = p.body.position.y;
         ticks(p, w, 1, input); input.jumpPressed = false;
         highest = std::max(highest, p.body.position.y);
+        if (!p.body.grounded)
+        {
+            if (!reachedApex && p.body.position.y >= prevY) ++riseTicks;
+            else { reachedApex = true; ++fallTicks; }
+        }
     }
-    CHECK_EXPR(highest > 1.4 && highest < 1.6);
-    CHECK_EXPR(p.body.grounded); // holding Space did not repeat the jump
+    CHECK_EXPR(highest > 1.20 && highest < 1.38);
+    CHECK_EXPR(riseTicks > 0 && fallTicks > 0 && fallTicks < riseTicks);
+    CHECK_EXPR(p.body.grounded); // swimUp alone without jumpHeld does not repeat the jump
 
     // Coyote after deleting support, not after a genuine jump.
     w.floorY = 0; p.reset({0, skin, 0}); ticks(p, w, 2);
     w.floorY = -100; ticks(p, w, 6);
     input = {}; input.jumpPressed = true; ticks(p, w, 1, input);
-    CHECK_EXPR(p.body.velocity.y > 8);
+    CHECK_EXPR(p.body.velocity.y > 8.5);
     ticks(p, w, 2, input);
-    CHECK_EXPR(p.body.velocity.y < 8); // no second impulse
+    CHECK_EXPR(p.body.velocity.y < 8.5); // no second impulse
 
     // Buffered pre-landing press is consumed on the next supported tick.
     w.floorY = 0; p.reset({0, 0.12, 0}); p.body.velocity.y = -4;
     ticks(p, w, 10, input);
     CHECK_EXPR(p.body.position.y > 0.2 && p.body.velocity.y > 0);
+
+    // Held Space chains jumps after the short landing cadence, while fresh presses jump immediately.
+    p.reset({0, skin, 0}); ticks(p, w, 15);
+    input = {}; input.jumpHeld = true;
+    int jumpsObserved = 0;
+    bool wasGrounded = true;
+    for (int i = 0; i < 200; ++i)
+    {
+        ticks(p, w, 1, input);
+        if (wasGrounded && !p.body.grounded && p.body.velocity.y > 5.0) ++jumpsObserved;
+        wasGrounded = p.body.grounded;
+    }
+    CHECK_EXPR(jumpsObserved >= 2);
+
+    // Counter-strafing reverses faster than passive braking.
+    p.reset({0, skin, 0});
+    input = {}; input.move = {1, 0}; input.sprint = true;
+    ticks(p, w, 60, input);
+    const double sprintVel = p.body.velocity.x;
+    PlayerController passive = p, counter = p;
+    PlayerInput reverseInput{}; reverseInput.move = {-1, 0};
+    int passiveStopTicks = 0, counterStopTicks = 0;
+    for (int i = 1; i <= 40; ++i)
+    {
+        ticks(passive, w, 1, {});
+        if (passiveStopTicks == 0 && passive.body.velocity.x <= 1e-6) passiveStopTicks = i;
+        ticks(counter, w, 1, reverseInput);
+        if (counterStopTicks == 0 && counter.body.velocity.x <= 0.0) counterStopTicks = i;
+    }
+    CHECK_EXPR(sprintVel > 7.0 && counterStopTicks > 0 && passiveStopTicks > 0);
+    CHECK_EXPR(counterStopTicks <= passiveStopTicks);
+
+    // Air momentum preservation on release + sprint-jump horizontal boost.
+    p.reset({0, skin, 0});
+    input = {}; input.move = {1, 0}; input.sprint = true;
+    ticks(p, w, 60, input);
+    input.jumpPressed = true;
+    ticks(p, w, 1, input);
+    CHECK_EXPR(p.body.velocity.x > p.settings.sprintSpeed + 0.5);
+    ticks(p, w, 15, {}); // release keys in mid-air: momentum stays mostly intact
+    CHECK_EXPR(p.body.velocity.x > p.settings.walkSpeed);
 
     // A full block is an obstacle: no automatic step-up.
     w.blocks[0] = {1, 0, 0}; w.blockCount = 1;
@@ -159,6 +210,79 @@ static void movement()
     CHECK_EXPR(p.body.bounds().max.x <= 1);
     input.jumpPressed = true; ticks(p, w, 80, input);
     CHECK_EXPR(p.body.position.x > 2);
+}
+static void crouchAndEdgeClamping()
+{
+    World w;
+    PlayerController p;
+    p.reset({0.5, skin, 0.5});
+    ticks(p, w, 10);
+
+    // Crouching reduces speed, hitbox height, and smoothly lowers eye height.
+    PlayerInput input{};
+    input.crouch = true; input.sprint = true; input.move = {1, 0};
+    ticks(p, w, 40, input);
+    CHECK_EXPR(p.crouching);
+    CHECK_EXPR(std::abs(p.body.size.y - p.settings.crouchHeight) < 1e-9);
+    CHECK_EXPR(std::abs(p.currentEyeHeight() - p.settings.crouchEyeHeight) < 1e-6);
+    CHECK_EXPR(std::abs(p.body.velocity.x - p.settings.crouchSpeed) < 1e-6);
+
+    // Low ceiling blocks standing up until clear space is reached.
+    w = World{};
+    w.ceilingY = 2; // ceiling starts at y=2.0
+    PlayerController lowCeil;
+    lowCeil.settings.standingHeight = 2.1;
+    lowCeil.settings.crouchHeight = 1.5;
+    lowCeil.reset({0.5, skin, 0.5});
+    lowCeil.body.size.y = 1.5;
+    lowCeil.crouching = true;
+    ticks(lowCeil, w, 10, {}); // crouch released, but standingHeight (2.1) hits ceilingY=2
+    CHECK_EXPR(lowCeil.crouching);
+    CHECK_EXPR(std::abs(lowCeil.body.size.y - 1.5) < 1e-9);
+    w.ceilingY = 1000;
+    ticks(lowCeil, w, 20, {}); // ceiling gone -> stands up and eye height restores
+    CHECK_EXPR(!lowCeil.crouching);
+    CHECK_EXPR(std::abs(lowCeil.body.size.y - 2.1) < 1e-9);
+    CHECK_EXPR(std::abs(lowCeil.currentEyeHeight() - lowCeil.settings.eyeHeight) < 1e-6);
+
+    // Edge clamping: standing on a single pillar block [0,1]x[0,1], crouch-walking never falls off.
+    class PillarWorld final : public VoxelCollisionWorld
+    {
+    public:
+        bool hasPillar{true};
+        Cell sample(glm::ivec3 p) const override
+        {
+            if (hasPillar && p.x == 0 && p.y == 0 && p.z == 0)
+                return {true, true};
+            return {true, false};
+        }
+    } pillar;
+    p.reset({0.5, 1.0 + skin, 0.5});
+    ticks(p, pillar, 5, {.crouch = true});
+    CHECK_EXPR(p.body.grounded && p.crouching);
+    // Push +X, +Z, and diagonal toward the abyss while crouched.
+    ticks(p, pillar, 120, {.move = {1, 0}, .crouch = true});
+    CHECK_EXPR(p.body.grounded && p.body.position.y >= 1.0 && p.body.position.x < 1.31);
+    // Slide along Z while clamped on X.
+    ticks(p, pillar, 120, {.move = {1, 1}, .crouch = true});
+    CHECK_EXPR(p.body.grounded && p.body.position.y >= 1.0 && p.body.position.z > 0.9);
+    // Starting on a razor-thin edge whisker: stepping outward stays clamped, stepping inward succeeds.
+    p.reset({1.2995, 1.0 + skin, 0.5});
+    ticks(p, pillar, 5, {.crouch = true});
+    ticks(p, pillar, 30, {.move = {1, 0}, .crouch = true});
+    CHECK_EXPR(p.body.grounded && p.body.position.y >= 1.0);
+    ticks(p, pillar, 30, {.move = {-1, 0}, .crouch = true});
+    CHECK_EXPR(p.body.grounded && p.body.position.x < 1.1);
+    // Releasing crouch and walking off drops naturally.
+    ticks(p, pillar, 120, {.move = {1, 0}, .crouch = false});
+    CHECK_EXPR(!p.body.grounded && p.body.position.y < 0.8);
+
+    // Deleting the floor beneath a crouched player lets them fall (no floating).
+    p.reset({0.5, 1.0 + skin, 0.5});
+    ticks(p, pillar, 5, {.crouch = true});
+    pillar.hasPillar = false;
+    ticks(p, pillar, 30, {.move = {1, 0}, .crouch = true});
+    CHECK_EXPR(!p.body.grounded && p.body.position.y < 0.5);
 }
 static void streamingAndRecovery()
 {
@@ -213,13 +337,13 @@ static void water()
     PlayerInput input; input.move = {1, 0}; input.swimUp = true;
     ticks(p, w, 120, input);
     CHECK_EXPR(p.body.position.y > 1.5);
-    CHECK_EXPR(p.body.velocity.x <= 2.5 + 1e-6);
+    CHECK_EXPR(p.body.velocity.x <= p.settings.swimSpeed + 1e-6);
     CHECK_EXPR(p.submerged.water > 0);
     input.swimUp = false; input.swimDown = true; ticks(p, w, 120, input);
     CHECK_EXPR(p.body.position.y < 1.5);
     w.lava = true; p.reset({0, 1, 0}); input = {}; input.move = {1, 0};
     ticks(p, w, 80, input);
-    CHECK_EXPR(p.submerged.lava > 0 && p.body.velocity.x <= 1.25 + 1e-6);
+    CHECK_EXPR(p.submerged.lava > 0 && p.body.velocity.x <= p.settings.swimSpeed * 0.5 + 1e-6);
 
     // A distinct press near the surface allows a manual jump onto the bank.
     w = World{}; w.waterY = 3; w.blocks[0] = {1, 2, 0}; w.blockCount = 1;
@@ -261,7 +385,7 @@ static void cadence()
         CHECK_EXPR(glm::length(p.body.position - expected) < 1e-8);
         CHECK_EXPR(p.metrics.droppedSteps == 0);
         const auto eye = p.renderEye();
-        CHECK_EXPR(eye.x <= p.eye().x && p.eye().x - eye.x <= 4.5 / 120 + 1e-8);
+        CHECK_EXPR(eye.x <= p.eye().x && p.eye().x - eye.x <= p.settings.walkSpeed / 120 + 1e-8);
     }
     PlayerController p; p.reset({0, skin, 0});
     p.advance(0.503, {}, w);
@@ -422,7 +546,7 @@ static void zeroAndHugeDtBoundaries()
 int main(int argc, char **argv)
 {
     detailCollisionPolicy();
-    collisions(); movement(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
+    collisions(); movement(); crouchAndEdgeClamping(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
     zeroAndHugeDtBoundaries();
     if (argc > 1 && std::string_view(argv[1]) == "--profile") profile();
     if (!testmain::fails) std::cout << "PASS: voxel physics and player controller\n";

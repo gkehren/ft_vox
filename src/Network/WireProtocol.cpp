@@ -147,7 +147,7 @@ constexpr std::array kPolicies{
     Policy{Direction::ServerToClient, Lane::Handshake, 62, 2, 2},   // Welcome
     Policy{Direction::ServerToClient, Lane::Handshake, 13, 2, 2},   // Reject
     Policy{Direction::ClientToServer, Lane::Fresh, 17, 60, 8},      // Input
-    Policy{Direction::ServerToClient, Lane::Fresh, 41 + 45 * kMaxPlayersPerSnapshot, 20, 4},
+    Policy{Direction::ServerToClient, Lane::Fresh, 49 + 45 * kMaxPlayersPerSnapshot, 20, 4},
     Policy{Direction::ClientToServer, Lane::Reliable, 44, 16, 8},   // Action
     Policy{Direction::ServerToClient, Lane::Reliable, 34, 16, 8},   // ActionResult
     Policy{Direction::ServerToClient, Lane::Reliable, 17 + 4 * items::kInventorySize, 10, 4},
@@ -307,7 +307,7 @@ bool encodeFields(IO &io, T &p)
         {
             if (!io.fields(state.player.value, state.feet[0], state.feet[1], state.feet[2],
                            state.velocity[0], state.velocity[1], state.velocity[2], state.flags, state.motionReset) ||
-                !validPlayer(state.player) || state.player.value <= previousId || state.flags > 0x07)
+                !validPlayer(state.player) || state.player.value <= previousId || state.flags > 0x0f)
                 return false;
             for (double coordinate : state.feet)
                 if (coordinate < -kHorizontalLimit || coordinate >= kHorizontalLimit)
@@ -319,10 +319,11 @@ bool encodeFields(IO &io, T &p)
         }
         auto &timers = p.localTimers;
         constexpr physics::PlayerSettings settings;
-        return io.fields(timers[0], timers[1], timers[2]) &&
+        return io.fields(timers[0], timers[1], timers[2], timers[3]) &&
             timers[0] >= 0 && timers[0] <= settings.jumpBuffer &&
             timers[1] >= 0 && timers[1] <= settings.coyoteTime &&
-            timers[2] >= 0 && timers[2] <= physics::PlayerController::swimJumpDuration;
+            timers[2] >= 0 && timers[2] <= physics::PlayerController::swimJumpDuration &&
+            timers[3] >= 0 && timers[3] <= settings.autoJumpCooldown;
     }
     else if constexpr (std::is_same_v<P, Action>)
     {
@@ -512,7 +513,7 @@ std::array<double, 3> aimDirection(float yawTurns, float pitchTurns) noexcept
 
 bool validInput(const Input &input) noexcept
 {
-    return input.flags <= (Input::sprint | Input::jump | Input::swimUp | Input::swimDown) &&
+    return input.flags <= (Input::sprint | Input::jump | Input::swimUp | Input::swimDown | Input::crouch | Input::jumpHeld) &&
            double(input.moveX) * input.moveX + double(input.moveZ) * input.moveZ <= 1.0;
 }
 

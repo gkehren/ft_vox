@@ -38,6 +38,11 @@ public:
 	std::optional<glm::dvec3> present(Clock::time_point now, const physics::VoxelCollisionWorld &world);
 	bool waitingForTerrain() const { return m_waitForTerrain; }
 	glm::dvec3 feet() const { return m_controller.body.position; }
+	glm::dvec3 velocity() const { return m_controller.body.velocity; }
+	bool grounded() const { return m_controller.body.grounded; }
+	bool crouching() const { return m_controller.crouching; }
+	bool submerged() const { return m_controller.submerged.water + m_controller.submerged.lava > 0.0; }
+	double eyeHeight() const { return m_controller.currentEyeHeight(); }
 	size_t backlog() const { return m_count; }
 	const PredictionStats &stats() const { return m_stats; }
 
