@@ -19,35 +19,41 @@ Engine/PlayerUiGallery.*     -> gallery/HUD-mock layout (pure) + section table
 Engine/PlayerUiFonts.*       -> the audited face bake (graphics-scoped TU)
 ```
 
-## 1. One baseline theme
+## 1. One baseline theme (GameUI v2 — Carved Stone & Meadow)
 
-`gameui::style::baseline()` uses the approved Slate palette from the
-[visual direction](game-ui-visual-direction.md). Tokens are sRGB colors
-with linear alpha. The [Slate verification](game-ui-slate-verification.md)
-records paired native captures, runtime checks and performance.
+`gameui::style::baseline()` uses the **GameUI v2 ("Carved Stone & Meadow")**
+palette inspired by Minecraft Ore UI, Hytale and Factorio: warm basalt-stone
+surfaces with subtle procedural micro-grain, tactile meadow-emerald primary
+CTAs, warm parchment-sand selection rims, physical 3D block-button bevels,
+recessed carved wells and soft grounded drop shadows. Tokens are sRGB colors
+with linear alpha, and every foreground/surface and operative-edge pair exceeds
+WCAG AA contrast thresholds (`>= 4.5:1` text, `>= 3.0:1` operative cues,
+verified in `GameUiStyle`).
 
 | Token | Value | Application |
 | --- | --- | --- |
-| `ink`, `inkMuted`, `inkDisabled`, `inkOnAccent` | `#F4F6EF`, `#B7C7BD`, `#96A69C`, `#151B19` | Primary, secondary, disabled and filled-action text |
-| `canvas`, `surface`, `surfaceRaised`, `control`, `surfaceSunken` | `#141A18`, `#202625`, `#2D3531`, `#303A35`, `#151B19` | Backdrop, card, raised group, secondary control or hover, and well |
-| `border`, `divider` | `#70887D`, `#46594F` | Operative edge and decorative rule |
-| `accent`, `accentPressed`, `focus` | `#ABE5C8`, `#85BAA0`, `#FFFBEF` | Selection, primary fill, pressed fill and focus |
-| `scrim`, `hudScrim` | `#0C1310` at 78%, opaque `#151B19` | Modal dimming and HUD label plates |
-| `ok`, `warning`, `error`, `info`, `pending` | `#A4DAA8`, `#F3CE82`, `#FFAD9C`, `#A4CDEA`, `#C9BAED` | Feedback and semantic edges |
+| `ink`, `inkMuted`, `inkDisabled`, `inkOnAccent` | `#F3EFE6`, `#C2BBB0`, `#A69F93`, `#131712` | Warm linen primary, soft stone secondary, accessible disabled and deep moss-charcoal filled-action text |
+| `canvas`, `surface`, `surfaceRaised`, `control`, `surfaceSunken` | `#141311`, `#211F1C`, `#2C2925`, `#332F2A`, `#171513` | Deep basalt backdrop, carved stone card, elevated panel, tactile stone control and recessed inset well |
+| `border`, `borderStrong`, `divider` | `#827A6E`, `#E8D49E`, `#3F3A34` | Dressed stone edge, warm parchment-sand selection rim and carved seam rule |
+| `accent`, `accentPressed`, `focus` | `#63BD78`, `#499C5D`, `#FFFDF5` | Tactile meadow-emerald primary fill, pressed emerald fill and warm ivory focus ring |
+| `scrim`, `hudScrim` | `#0E0D0B` at 78%, opaque `#171513` | Modal dimming (34% on Main Menu so the voxel sky breathes) and HUD label plates |
+| `ok`, `warning`, `error`, `info`, `pending` | `#73CC87`, `#EBC670`, `#ED857E`, `#85C0E6`, `#C3B1ED` | Meadow green, wheat ochre, terracotta coral, sky blue and soft lavender feedback tokens |
 
 | Role | Size / line at 100% | Weight | Use |
 | --- | --- | --- | --- |
 | Caption | 13 / 16 | Regular | Tooltips, secondary labels and feedback |
 | Body | 15 / 20 | Regular | Labels, editor, list rows and HUD |
 | Heading | 18 / 23 | Semibold | Section headings and dialog titles |
-| Title | 24 / 30 | Semibold | Inventory and gallery screen titles |
-| Count | 14 / 17 | Semibold | Right-aligned stack count |
-| Action | 15 / 20 | Semibold | Text on filled actions |
+| Title | 24 / 30 | Semibold | Screen titles (1.42× hero scale on Main Menu with 3-block voxel crest) |
+| Count | 14 / 17 | Semibold | Right-aligned stack counts and keycap legends |
+| Action | 15 / 20 | Semibold | Text on filled actions, selected rows and HUD item pills |
 
 Spacing is 2, 4, 6, 8, 12 and 16 logical units. Square slots are 36 units
 with a 4-unit gap. Operative borders use 1 unit at rest, semantic borders
 use 2 units and the HUD hotbar uses a 14-unit bottom inset where space
-allows. Use zero corner radius for Slate frames.
+allows. Crisp architectural SDF corner radii are 2 (`radiusSmall`), 4
+(`radiusMedium`) and 6 (`radiusLarge`) logical units, rendered analytically in
+`game_ui.frag.glsl`.
 
 ### State precedence and contrast
 
@@ -58,9 +64,12 @@ focus ring. Form validation retains its border during focus. List
 selection keeps its separate leading mark.
 
 `style::slotTokens` selects the outer edge by rejected, pending, selected
-and rest. The selection tab, three-dot pending mark or rejection mark,
-interaction slash or tick, and complete inner focus ring occupy separate
-regions. The geometry resolver reserves a rail only for visible cues.
+and rest. Ordinary selected and hovered slots omit the left rail so 3D voxel
+icons remain dead-center; when a semantic mark (`Pending` or `Error`) owns the
+outer border on a selected slot, a centered lower-edge parchment selection tab
+keeps selection legible alongside the three-dot pending mark or rejection mark,
+interaction slash/tick, and complete inner focus ring in disjoint regions.
+The geometry resolver reserves lanes only for visible cues.
 Ordinary icons use 26 units in a 36-unit slot. The opaque quantity badge
 can cover the lower-right corner of the item. Status, interaction and
 focus cannot cover either. Progress and durability use a separate lower
@@ -196,9 +205,57 @@ gallery sample are indistinguishable by construction.
 | Confirmation | `confirmationLayout` + `confirmation` | centered panel, title and optional wrapped body, Cancel left and confirmation right; real controls keep safe initial focus and the danger variant |
 | Inventory slot / grid | `SlotView`, `SlotGrid`, `slot`, `slotGrid`, `slotCell`, `slotIndexAt`, `centeredSlotStrip` | see below |
 
-Corner treatment: `DrawList` only emits quads, so `Surface::fill` approximates
-the radius token with a two-step octagon and `ring` with four edge bands. A true
-rounded/SDF primitive is a renderer follow-up (recorded in §7).
+Corner & surface treatment (GameUI v2): `DrawList` submits single-quad GPU SDF
+primitives (`box`, `shadow`, `blockIcon`) so rounded corners, vertical
+gradients, raised bevels, sunken inset shadows, hollow focus rings, soft outer
+drop shadows and 3D isometric voxel block icons each render in a single
+instanced quad with automatic `fwidth` anti-aliasing across 1× and HiDPI
+displays.
+
+### GameUI v2 visual & UX upgrades
+
+- **Carved Stone & Meadow visual craft**: Analytical GPU SDF surfaces in
+  `game_ui.frag.glsl` render tactile physical 3D block-button bevels
+  (scale-proportional top catch-light + underside lip that compresses on press),
+  precision-clean matte sRGB dithering (`~0.5/255`) on panels, carved recessed
+  wells and soft outer drop shadows — eliminating glossy gradients and generic
+  web tropes.
+- **3D isometric voxel block icons**: Cube blocks in the HUD hotbar, Inventory,
+  Crafting preview and Main Menu 3-block voxel crest render analytically as lit
+  30° isometric cubes using the borrowed block atlas (`blockTopFace` + side
+  face + grayscale foliage/grass tinting + contact shadow), while cross/flat
+  plants remain crisp sprites.
+- **Title Screen & World Management UX**: The centered Main Menu floats over a
+  light `0.34` scrim so the live voxel sky and clouds breathe around the card
+  while preserving spatial continuity when navigating into sub-screens. Local
+  Worlds reads each world's stored seed via `WorldPersistence::peekStoredSeed()`
+  to display `"Seed <n>"` metadata, presents a recessed Selected World card with
+  a deterministic 3D isometric biome block icon, and supports double-clicking a
+  world row to open it. Create World provides an inline `Random` seed roller
+  beside the seed input and live contextual validation feedback.
+- **Non-scrolling two-column Settings, Multiplayer & keyboard ergonomics**: On
+  wide viewports, Settings (`Display` | `Graphics & Input`) and operational
+  Multiplayer screens (`Join server`, `Host server`, `Host options`,
+  `Local administration`) use a balanced two-column layout with a carved column
+  divider and clean 1-column compact fallback. `Window size`, `UI scale`, and
+  `Mouse sensitivity` support **Left / Right arrow** stepping in both directions
+  with a smoothly animated sensitivity gauge bar. Display preview includes a
+  live draining countdown progress bar.
+- **Tabular Controls & tactile widgets**: `Controls` aligns beveled keycaps in a
+  dedicated left column so every action description lines up cleanly; boolean
+  Settings rows and `Toggle` widgets use tactile rounded-square switches with
+  smooth slide interpolation; `Slider` uses a carved track with a rounded-square
+  stone handle; destructive multiplayer/hosting actions (`Disconnect`,
+  `Stop and save server...`, `Kick`, `Ban`) use `DangerOutline` for clear error
+  prevention.
+- **Uncluttered HUD, Keycap Inventory & Smooth Game Feel**: The live HUD frames
+  its nine slots in a warm carved-stone hotbar chassis with centered 3D voxel
+  blocks, `1`–`9` shortcut indices, a smoothly gliding parchment active
+  indicator, prominent item pill, and a whisper-quiet hint strip. Inventory
+  replaces double-bordered trays with quiet borderless recessed surfaces and a
+  beveled `[LMB] / [RMB] / [1-9] / [Q]` keycap footer. All micro-animations
+  (button hover illumination, toggle slide, sensitivity gauge, hotbar indicator)
+  respect `FT_VOX_UI_MOTION=0`.
 
 ### Player navigation
 
@@ -239,15 +296,17 @@ and presence. Ping describes the client's connection.
 
 ### Interaction feedback
 
-Native screen buttons show a fixed rail inside the existing left padding on
-pointer hover. It starts at 80% ink opacity and reaches full opacity over
-100 ms with quadratic ease-out. Pressing shows full ink immediately. Dragging
-off an armed button clears its pressed appearance. While the pointer is held,
-other buttons keep their resting appearance. Keyboard focus continues to use
-the existing focus outline.
+Native screen buttons smoothly illuminate their face and warm their border on
+pointer hover, starting at 80% intensity on entry and settling to full hover
+lighting over 100 ms with quadratic ease-out without adding extra quads.
+Pressing compresses the 3D bevel and sinks the label immediately. Dragging off
+an armed button clears its pressed appearance. While the pointer is held, other
+buttons keep their resting appearance. Keyboard focus uses a flush dark keyline
+and warm-ivory focus ring.
 
-Set `FT_VOX_UI_MOTION=0` before launch to show the rail at full opacity on
-entry and keep the indeterminate loading marker stationary. The selector is
+Set `FT_VOX_UI_MOTION=0` before launch to make hover illumination, toggle
+slides, sensitivity gauge updates, and the hotbar indicator snap immediately
+and keep the indeterminate loading marker stationary. The selector is
 process-local. Selection, focus, tooltips, dialogs and authority-driven
 notifications use immediate updates. See the
 [Phase E verification](game-ui-feedback-verification.md) for captures,
@@ -351,9 +410,38 @@ Screenshots (canonical physical GPU, Vulkan validation on):
 The gallery captures above were regenerated after the round-2 corrections
 (danger confirmation action, shared slider geometry, slot tokens).
 
-Not executed here: a physical cross-monitor DPI change, macOS/MoltenVK capture,
-an OS-driven IME session (still tracked in [#314](https://github.com/gkehren/ft_vox/issues/314))
-and hands-on multiplayer/save flows (unchanged by this issue).
+Not executed here: a physical cross-monitor DPI change, an OS-driven IME
+session (still tracked in [#314](https://github.com/gkehren/ft_vox/issues/314))
+and live multi-host network gameplay.
+
+### GameUI v2 verification (macOS Apple M1 Pro / MoltenVK)
+
+Executed on `feat/game-ui-v2` (Apple M1 Pro, AppleClang, Vulkan 1.2 / MoltenVK,
+both graphical and `-DFT_VOX_GRAPHICS=OFF` Release builds):
+
+- **SPIR-V**: `spirv-val --target-env vulkan1.2` passes on `game_ui.vert.spv`
+  and `game_ui.frag.spv`.
+- **Unit suites**: 13/13 graphical tests and 10/10 CPU-only tests passed
+  (`GameUiDrawList`, `GameUiInteraction`, `GameUiStyle`, `GameUiComponents`,
+  `CoreIncludeGuard`, `HeadlessDeps`, `HeadlessSmoke`, `InputRouting`,
+  `UiShell`, `DebugUiCore`, `EngineReload`, `MultiplayerUi`, `MultiplayerJoin`,
+  `MultiplayerIntents`).
+- **Vulkan GPU proofs**: `--game-ui-screenshot` (25 checks),
+  `--session-menu-proof` (1,461 checks, 0 validation errors),
+  `--player-hud-proof` (87 checks, 0 validation errors),
+  `--player-inventory-proof` (74 checks, 0 validation errors),
+  `--game-ui-feedback` (43 checks), plus visual inspection of live MoltenVK
+  captures across Main Menu, Local Worlds, Create World, Pause, Settings
+  (2-column), Display Preview, Join Server (2-column), Confirm Exit, Error,
+  Loading, Day/Night HUD, Inventory (16:9 / 21:9 / 200%), Gallery and Crafting.
+
+GameUI v2 reference captures (Apple M1 Pro / MoltenVK):
+[Design system gallery](images/game-ui-v2/gallery.webp),
+[Main menu](images/game-ui-v2/launch.webp),
+[Settings (2-column)](images/game-ui-v2/settings.webp),
+[Join server (2-column)](images/game-ui-v2/join-server.webp),
+[Inventory (16:9)](images/game-ui-v2/inventory.webp),
+[Live HUD (daylight)](images/game-ui-v2/hud-day.webp).
 
 ## 7. Review corrections
 
@@ -558,8 +646,6 @@ showcase**. Set **Player UI scale** in **Settings** before opening the showcase.
 
 ## 8. Limitations and follow-ups
 
-- Rounded corners are a stepped octagon; a rounded/SDF UI primitive is a
-  renderer follow-up, not a design-system one.
 - The coverage atlas bakes both weights at a shared base size. Display roles
   scale those masks using the same text metric as layout.
 - The #303 live HUD uses the same slot components. #304 wires inventory slot

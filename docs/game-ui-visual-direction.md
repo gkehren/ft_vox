@@ -2,7 +2,10 @@
 
 [Epic #325](https://github.com/gkehren/ft_vox/issues/325) · [Phase A #326](https://github.com/gkehren/ft_vox/issues/326) · [Epic #298 closure](game-ui-closure.md) · [Current design system](game-ui-design-system.md)
 
-**Slate is the approved direction.** The maintainer selected “Slate, the restrained
+> [!NOTE]
+> **Historical Phase A / Slate specification.** The live GameUI v2 baseline (**"Carved Stone & Meadow"**) — warm basalt surfaces, meadow-emerald CTAs, parchment selection rims, analytical GPU SDF bevels, 3D isometric voxel block icons and rail-free hover lighting — supersedes the Slate token values and interaction rail documented below. See [docs/game-ui-design-system.md](game-ui-design-system.md) for the authoritative current specification.
+
+**Slate was the approved Phase A direction.** The maintainer selected “Slate, the restrained
 graphite direction” in the Phase A review conversation on 2026-11-28.
 Slate guides Phase B (#327) and the later native screen passes. The design
 system documents the live tokens. The closure report collects the matching

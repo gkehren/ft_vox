@@ -21,12 +21,13 @@ HudHotbar makeHudHotbar(std::span<const items::ItemStack> stacks, int selected,
 	{
 		auto &slot = view.slots[size_t(i)];
 		slot = makeItemSlot(stacks[size_t(i)], atlasGeneration);
+		slot.hotkey = static_cast<int8_t>(i + 1);
 		if (i == selected)
 		{
 			slot.state |= style::State::Selected;
 			if (pending)
 				slot.state |= style::State::Pending;
-			view.selectedName = slot.empty() ? std::string(copy(CopyId::HudEmptySlot)) : slot.label;
+			view.selectedName = slot.empty() ? copy(CopyId::HudEmptySlot) : slot.label;
 			view.canPlace = slot.icon.has_value();
 		}
 	}
@@ -120,8 +121,8 @@ HudLayout hudLayout(Clip scene, Clip safeArea, const style::Theme &theme, float 
 		return layout;
 
 	layout.status = rectangle(top, {width, line});
-	// Selection and hints stack up from the bar, exactly as before.
-	const auto selection = glm::vec2{top.x, layout.hotbar.bounds.rect.y - gap - line};
+	// Selection and hints stack up from the hotbar chassis with crisp breathing room.
+	const auto selection = glm::vec2{top.x, layout.hotbar.bounds.rect.y - theme.space.sm * s - gap - line};
 	layout.selection = rectangle(selection, {width, line});
 	layout.hint = rectangle(selection - glm::vec2{0.f, line + gap}, {width, line});
 
@@ -206,66 +207,112 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 		return;
 	const HudPaint paint = resolveHud(layout, view);
 	const auto &theme = surface.theme();
-	const float insetX = surface.px(theme.space.sm);
-	// One contrast plate for every piece of copy (issue #303 F03): the hudScrim
-	// token keeps text readable against midday sky and dark caves instead of
-	// relying on the scene behind it.
-	const glm::vec4 plateFace = theme.palette.hudScrim;
-	const auto plate = [&](Clip band) {
-		if (!band.empty())
-			surface.fill(band, plateFace, surface.px(theme.size.radiusSmall));
+	const auto &p = theme.palette;
+	const float insetX = surface.px(theme.space.md);
+	const float pillR = surface.px(theme.size.radiusMedium);
+	const glm::vec4 plateFace = p.hudScrim;
+	const auto plate = [&](Clip band, glm::vec4 rimColor = {}, bool quiet = false) {
+		if (band.empty())
+			return;
+		const glm::vec4 border = rimColor.a > 0.f ? rimColor
+			: style::withAlpha(p.divider, quiet ? 0.38f : 0.80f);
+		if (!quiet)
+			surface.shadow(band, pillR, surface.px(5.f), 0.24f);
+		surface.box(band, plateFace, plateFace, border,
+			surface.px(theme.size.borderWidth), pillR, 0.0f);
 	};
-	// Horizontal padding only: the band already owns exactly the height its
-	// role's line (or reserved lines) needs, and a vertical inset would clip the
-	// glyphs instead of the backing.
 	const auto padded = [](Clip band, float amount) {
 		return Clip{{band.rect.x + amount, band.rect.y, band.rect.z - amount, band.rect.w}};
 	};
-	const auto caption = [&](Clip band, std::string_view text, style::TextRole role) {
+	const auto caption = [&](Clip band, std::string_view text, style::TextRole role,
+		glm::vec4 inkColor, glm::vec4 rimColor = {}, bool quiet = false) {
 		if (text.empty() || band.empty())
 			return;
+		const float padX = quiet ? surface.px(theme.space.sm + 2.f) : insetX;
 		const float width = std::min(size(band).x,
-			surface.font().forRole(role).measure(text, surface.glyphScale(role)) + 2.f * insetX);
-		const auto backing = anchor(band, {width, size(band).y}, {0.5f, 0.5f});
-		plate(backing);
-		surface.fittedLabel(padded(backing, insetX), text, role,
-			theme.palette.ink, 0.5f);
+			surface.font().forRole(role).measure(text, surface.glyphScale(role)) + 2.f * padX);
+		const float height = quiet
+			? std::min(size(band).y, surface.px(style::lineHeight(role) + 2.f * theme.space.xxs))
+			: size(band).y;
+		const auto backing = anchor(band, {width, height}, {0.5f, quiet ? 1.f : 0.5f});
+		plate(backing, rimColor, quiet);
+		surface.fittedLabel(padded(backing, padX), text, role, inkColor, 0.5f, !quiet);
 	};
 
 	if (paint.reticle)
-		surface.crosshair(layout.scene, theme.palette.focus, glm::vec4(style::rgb(theme.palette.scrim), 1.f));
+		surface.crosshair(layout.scene, p.focus, glm::vec4(style::rgb(p.scrim), 1.f));
 
 	if (paint.status && !layout.status.empty())
 	{
-		// The plate follows the headline, so a short status does not paint a wide
-		// bar over the scene; the marker and its gap are part of the budget, which
-		// leaves the fitted label exactly the text it measured.
-		const float marker = std::min(surface.px(theme.space.sm), size(layout.status).y);
+		const float marker = std::min(surface.px(theme.space.sm + 1.f), size(layout.status).y);
 		const float width = marker + surface.px(theme.space.sm) + 2.f * insetX +
 			surface.font().measure(view.status, surface.glyphScale(Body));
 		const auto band = anchor(layout.status, {width, size(layout.status).y}, {0.5f, 0.5f});
-		plate(band);
+		const glm::vec4 statusRim = style::mixColor(p.divider, style::statusColor(theme, view.statusKind), 0.50f);
+		plate(band, statusRim);
 		surface.statusIndicator(padded(band, insetX), view.statusKind, view.status);
 	}
 	if (paint.activity && !layout.activity.empty())
 	{
 		plate(layout.activity);
 		surface.wrappedLabel(padded(layout.activity, insetX), view.activity, Body,
-			theme.palette.ink, layout.detailLines);
+			p.ink, layout.detailLines);
 	}
 	if (paint.recovery)
-		caption(layout.recovery, view.recovery, Caption);
+		caption(layout.recovery, view.recovery, Caption, p.inkMuted);
 
 	if (!view.hotbar.available)
 		return;
 
+	// Tactile carved-stone hotbar chassis framing the nine slots.
+	const float trayPad = surface.px(theme.space.xs + 1.f);
+	const Clip tray = Clip{{layout.hotbar.bounds.rect.x - trayPad, layout.hotbar.bounds.rect.y - trayPad,
+		layout.hotbar.bounds.rect.z + trayPad, layout.hotbar.bounds.rect.w + trayPad}}.intersect(layout.view);
+	if (!tray.empty())
+	{
+		const float trayR = surface.px(theme.size.radiusLarge);
+		surface.shadow(tray, trayR, surface.px(10.f), 0.42f);
+		surface.box(tray, p.surface, style::scaleRgb(p.surface, 0.92f),
+			style::mixColor(p.border, p.divider, 0.45f), surface.px(theme.size.borderWidth), trayR, 0.72f);
+	}
 	surface.slotGrid(layout.hotbar, view.hotbar.slots);
+	// Smooth gliding warm-parchment indicator bar on the lower chassis rim beneath the selected slot.
+	int activeSlot = -1;
+	for (int i = 0; i < items::kHotbarSize; ++i)
+		if (style::has(view.hotbar.slots[size_t(i)].state, style::State::Selected))
+		{
+			activeSlot = i;
+			break;
+		}
+	if (activeSlot >= 0)
+	{
+		const float pos = view.visualSelectedSlot >= 0.f
+			? std::clamp(view.visualSelectedSlot, 0.f, float(items::kHotbarSize - 1))
+			: float(activeSlot);
+		const int lo = std::clamp(int(std::floor(pos)), 0, items::kHotbarSize - 1);
+		const int hi = std::clamp(lo + 1, 0, items::kHotbarSize - 1);
+		const float frac = pos - float(lo);
+		const Clip cLo = slotCell(layout.hotbar, lo, 0);
+		const Clip cHi = slotCell(layout.hotbar, hi, 0);
+		const float cellX = cLo.rect.x + (cHi.rect.x - cLo.rect.x) * frac;
+		const float cellW = size(cLo).x;
+		const float barH = std::max(2.f, surface.px(2.f));
+		const float barInset = cellW * 0.22f;
+		const float barY = std::min(tray.rect.w - barH - surface.px(1.f), cLo.rect.w + surface.px(1.5f));
+		if (barY >= cLo.rect.w && barY + barH <= tray.rect.w)
+			surface.fill({{cellX + barInset, barY, cellX + cellW - barInset, barY + barH}},
+				p.borderStrong, barH * 0.5f);
+	}
+
 	if (paint.selection && !layout.selection.empty())
 	{
 		char buffer[48];
 		const auto label = view.creative ? creativeLabel(view.creativeBlock, buffer)
 										 : view.hotbar.selectedName;
-		caption(layout.selection, label, Body);
+		const glm::vec4 ink = view.creative ? p.accent : p.ink;
+		const glm::vec4 rim = view.creative ? style::withAlpha(p.accent, 0.65f)
+			: (view.hotbar.canPlace ? style::withAlpha(p.borderStrong, 0.45f) : style::withAlpha(p.divider, 0.65f));
+		caption(layout.selection, label, Action, ink, rim, false);
 	}
 	if (paint.hint && !layout.hint.empty())
 	{
@@ -281,7 +328,7 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 			else
 				hint = "1-9 / wheel select  |  E inventory";
 		}
-		caption(layout.hint, hint, Caption);
+		caption(layout.hint, hint, Caption, p.inkMuted, {}, true);
 	}
 }
 } // namespace gameui

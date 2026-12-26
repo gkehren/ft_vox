@@ -273,23 +273,42 @@ void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 	if (screen == Screen::HudMock)
 	{
 		const auto &theme = gameui::style::baseline();
+		const auto &p = theme.palette;
 		auto paint = surface(m_draws.bounds());
-		paint.crosshair(m_hudMock.view, theme.palette.ink);
+		paint.crosshair(m_hudMock.view, p.focus, glm::vec4(style::rgb(p.scrim), 1.f));
+		const float trayPad = paint.px(theme.space.xs);
+		const Clip tray = Clip{{m_hudMock.hotbar.rect.x - trayPad, m_hudMock.hotbar.rect.y - trayPad,
+			m_hudMock.hotbar.rect.z + trayPad, m_hudMock.hotbar.rect.w + trayPad}}.intersect(m_hudMock.view);
+		if (!tray.empty())
+		{
+			const float trayR = paint.px(theme.size.radiusLarge);
+			paint.shadow(tray, trayR, paint.px(10.f), 0.42f);
+			paint.box(tray, p.surface, style::scaleRgb(p.surface, 0.92f),
+				style::mixColor(p.border, p.divider, 0.45f), paint.px(theme.size.borderWidth), trayR, 0.72f);
+		}
 		std::array<SlotView, 9> slots{};
 		for (size_t i = 0; i < slots.size(); ++i)
+		{
 			slots[i] = sampleSlot(kHudStacks[i], m_draws.atlasGeneration(),
 				i == size_t(m_gallerySlot) ? style::State::Selected : style::State::Rest);
+			slots[i].hotkey = static_cast<int8_t>(i + 1);
+		}
 		paint.slotGrid(slotGrid(m_hudMock.hotbar, m_hudMock.hotbarSlots, 1, m_hudMock.hotbarGap),
 			slots, -1);
-		// The tokens' readability contract: HUD text sits on the hudScrim
-		// backdrop, never directly on the scene (style::hudContrast pins it).
-		paint.backdrop(m_hudMock.status, theme.palette.hudScrim);
-		paint.statusIndicator(m_hudMock.status, style::Status::Ok, "60 fps - 12 ms");
+		const float pillR = paint.px(theme.size.radiusMedium);
+		paint.shadow(m_hudMock.status, pillR, paint.px(5.f), 0.28f);
+		paint.box(m_hudMock.status, p.hudScrim, p.hudScrim,
+			style::mixColor(p.divider, p.ok, 0.45f), paint.px(theme.size.borderWidth), pillR, 0.0f);
+		paint.statusIndicator(inset(m_hudMock.status, paint.px(theme.space.sm)), style::Status::Ok, "60 fps - 12 ms");
 		if (const auto *toast = m_toasts.newest())
 			paint.toast(m_hudMock.toast, *toast);
-		paint.backdrop(m_hudMock.target, theme.palette.hudScrim);
-		paint.label(m_hudMock.target, "Press E to open the inventory", style::TextRole::Body,
-			theme.palette.ink);
+		const Clip promptBox{{m_hudMock.target.rect.x, m_hudMock.target.rect.y - trayPad - paint.px(2.f),
+			m_hudMock.target.rect.z, m_hudMock.target.rect.w - trayPad - paint.px(2.f)}};
+		paint.shadow(promptBox, pillR, paint.px(5.f), 0.28f);
+		paint.box(promptBox, p.hudScrim, p.hudScrim,
+			style::withAlpha(p.divider, 0.85f), paint.px(theme.size.borderWidth), pillR, 0.0f);
+		paint.fittedLabel(inset(promptBox, paint.px(theme.space.xs)), "Press E to open the inventory",
+			style::TextRole::Body, p.ink, 0.5f, true);
 		m_widgets.paint(m_draws, font(), m_screenScale, m_screens.focus(), pointer, theme,
 			m_atlasLayers, m_fontScale);
 		return;
@@ -328,12 +347,16 @@ void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 		}};
 		const float gap = theme.space.sm * s;
 		const float width = (size(area).x - 5.f * gap) / 6.f;
+		const float labelHeight = style::lineHeight(style::TextRole::Caption) * s;
 		for (size_t i = 0; i < swatches.size(); ++i)
 		{
 			const auto cell = rectangle({area.rect.x + float(i) * (width + gap), area.rect.y},
 				{width, swatch});
-			paint.fill(cell, swatches[i].second, paint.px(theme.size.radiusSmall));
-			paint.label({{cell.rect.x, cell.rect.w, cell.rect.z, cell.rect.w + theme.space.md * s}},
+			paint.box(cell, swatches[i].second, style::scaleRgb(swatches[i].second, 0.88f),
+				style::withAlpha(theme.palette.border, 0.45f), paint.px(theme.size.borderWidth),
+				paint.px(theme.size.radiusSmall), 0.30f);
+			paint.label({{cell.rect.x, cell.rect.w + paint.px(2.f), cell.rect.z,
+				cell.rect.w + paint.px(2.f) + labelHeight}},
 				swatches[i].first, style::TextRole::Caption, theme.palette.inkMuted);
 		}
 	}
@@ -473,7 +496,7 @@ void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 	// own bounded snapshot and routes its actions through the session host.
 	{
 		const auto layout = craftingGalleryLayout(placed(kCraftingGallerySection), theme, s);
-		paint.confirmation(layout.modal, "Crafting table", "");
+		paint.confirmation(layout.modal, "Crafting table", "", 1, false);
 		std::array<SlotView, 9> inputs{};
 		inputs[0] = sampleSlot(kSampleStacks[0], m_draws.atlasGeneration(), style::State::Selected);
 		inputs[4] = sampleSlot(kSampleStacks[2], m_draws.atlasGeneration(), style::State::Rest);

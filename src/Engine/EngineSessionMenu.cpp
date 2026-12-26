@@ -85,10 +85,19 @@ gameui::WorldCatalog listLocalWorlds(const fs::path &root, const std::function<v
 			}
 		}
 		std::ranges::sort(catalog.names);
+		catalog.details.reserve(catalog.names.size());
+		for (const auto &name : catalog.names)
+		{
+			int seed = 0;
+			std::string err;
+			const bool ok = WorldPersistence::peekStoredSeed(root, name, seed, err);
+			catalog.details.push_back({seed, ok});
+		}
 	}
 	catch (const fs::filesystem_error &)
 	{
 		catalog.names.clear();
+		catalog.details.clear();
 		catalog.notice = "Check access to the saves folder, then refresh.";
 		catalog.state = gameui::WorldCatalog::State::Error;
 	}
@@ -228,7 +237,7 @@ void Engine::pumpPlayerSession()
 		case List:
 			if (!m_worldCatalog.valid())
 			{
-				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading});
+				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading, {}});
 				m_worldCatalog = std::async(std::launch::async, listLocalWorlds, m_savesRoot,
 					m_afterCatalogWorldFoundForTests);
 			}

@@ -87,6 +87,23 @@ void GameUiSample::advancePresentation()
 	m_lastFrame = now;
 	m_presentationStep = gameui::presentationStep(elapsed);
 	m_toasts.advance(m_presentationStep);
+	const auto easeBool = [&](float &visual, bool value) {
+		const float target = value ? 1.f : 0.f;
+		if (visual < 0.f || m_motion == gameui::style::Motion::Instant)
+			visual = target;
+		else
+		{
+			const float alpha = 1.f - std::exp(-m_presentationStep * 22.f);
+			visual += (target - visual) * alpha;
+			if (std::abs(target - visual) < 0.004f)
+				visual = target;
+		}
+	};
+	for (auto *toggle : {&m_hostLan, &m_autoJoin, &m_feature, &m_enableSecond, &m_galleryToggle})
+		easeBool(toggle->visual, toggle->value);
+	easeBool(m_vsyncVisual, m_settingsView.vsync);
+	easeBool(m_fxaaVisual, m_settingsView.fxaa);
+	easeBool(m_invertYVisual, m_settingsView.invertY);
 	if (m_motion == gameui::style::Motion::Instant)
 		m_uiPhase = 0.5f;
 	else
@@ -413,9 +430,34 @@ void GameUiSample::prepare(SDL_Window *window, uint32_t slot, VkExtent2D extent,
 			gameui::style::baseline(), resolvedScale);
 		if (hudGeometry.scale > 0.f)
 		{
+			gameui::HudView animatedHud = *hud;
+			if (animatedHud.hotbar.available)
+			{
+				int activeSlot = -1;
+				for (int i = 0; i < items::kHotbarSize; ++i)
+					if (gameui::style::has(animatedHud.hotbar.slots[size_t(i)].state, gameui::style::State::Selected))
+					{
+						activeSlot = i;
+						break;
+					}
+				if (activeSlot >= 0)
+				{
+					const float target = float(activeSlot);
+					if (m_hotbarVisualSlot < 0.f || m_motion == gameui::style::Motion::Instant)
+						m_hotbarVisualSlot = target;
+					else
+					{
+						const float alpha = 1.f - std::exp(-m_presentationStep * 24.f);
+						m_hotbarVisualSlot += (target - m_hotbarVisualSlot) * alpha;
+						if (std::abs(target - m_hotbarVisualSlot) < 0.005f)
+							m_hotbarVisualSlot = target;
+					}
+					animatedHud.visualSelectedSlot = m_hotbarVisualSlot;
+				}
+			}
 			const gameui::Surface paint(m_draws, font(), gameui::style::baseline(), hudGeometry.scale,
 				hudGeometry.view, m_atlasLayers, m_fontScale);
-			gameui::paintHud(paint, hudGeometry, *hud);
+			gameui::paintHud(paint, hudGeometry, animatedHud);
 		}
 	}
 	m_renderer.prepare(slot, extent, m_draws, atlas, atlasGeneration);

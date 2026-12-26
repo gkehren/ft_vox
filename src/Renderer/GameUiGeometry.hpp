@@ -70,6 +70,10 @@ public:
 		return result;
 	}
 
+	Clip bounds() const { return m_bounds; }
+	float cursor() const { return m_cursor; }
+	float spacing() const { return m_spacing; }
+
 private:
 	Clip m_bounds;
 	int m_axis;

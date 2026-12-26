@@ -384,7 +384,14 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 
 	paint.backdrop(scene, theme.palette.scrim);
 	paint.card(layout.panel);
-	paint.fittedLabel(layout.title, reading ? "Feedback" : "Inventory", Title, theme.palette.ink, 0.f);
+	paint.fittedLabel(layout.title, reading ? "Feedback" : "Inventory", Title, theme.palette.ink, 0.f, true);
+	if (!layout.compact)
+	{
+		const float ruleY = layout.title.rect.w + paint.px(theme.space.xs);
+		if (ruleY + paint.px(1.f) < layout.main.bounds.rect.y)
+			paint.fill({{layout.main.bounds.rect.x, ruleY, layout.main.bounds.rect.z,
+				ruleY + paint.px(theme.size.borderWidth)}}, style::withAlpha(theme.palette.divider, 0.85f), 0.f);
+	}
 	paint.button(layout.close, "Close", style::ButtonVariant::Secondary, controlState(kClose, true));
 	paint.button(layout.drop, dropLabel(paint, layout.drop, selected, bool(snapshot), pendingDrop, dropEnabled, drop),
 		style::ButtonVariant::DangerOutline, controlState(kDrop, dropEnabled));
@@ -395,8 +402,7 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 	const auto focused = controlSlot(focus);
 	if (reading)
 	{
-		paint.frame(layout.reader, theme.palette.surfaceSunken, theme.palette.divider,
-			paint.px(theme.size.borderWidth), 0.f);
+		paint.well(layout.reader, paint.px(theme.size.radiusMedium));
 		const auto body = inset(layout.reader, paint.px(theme.space.md));
 		const size_t offset = m_inventoryFeedbackOffsets.back();
 		const auto text = std::string_view(m_inventoryFeedbackText).substr(offset);
@@ -410,7 +416,19 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 	}
 	else
 	{
+		// Quiet borderless recessed trays group backpack vs hotbar without double-border clutter.
+		const float trayPadX = paint.px(layout.compact ? 2.f : 4.f);
+		const float trayPadY = paint.px(layout.compact ? 2.f : 3.f);
+		const Clip mainTray = Clip{{layout.main.bounds.rect.x - trayPadX, layout.main.bounds.rect.y - trayPadY,
+			layout.main.bounds.rect.z + trayPadX, layout.main.bounds.rect.w + trayPadY}}.intersect(layout.panel);
+		const float hotbarTop = std::max(layout.hotbar.bounds.rect.y - trayPadY,
+			layout.hotbarLabel.rect.w + paint.px(1.f));
+		const Clip hotbarTray = Clip{{layout.hotbar.bounds.rect.x - trayPadX, hotbarTop,
+			layout.hotbar.bounds.rect.z + trayPadX, layout.hotbar.bounds.rect.w + trayPadY}}.intersect(layout.panel);
+		paint.fill(mainTray, style::withAlpha(theme.palette.surfaceSunken, 0.62f), paint.px(theme.size.radiusMedium));
+		paint.fill(hotbarTray, style::withAlpha(theme.palette.surfaceSunken, 0.72f), paint.px(theme.size.radiusMedium));
 		paint.label(layout.hotbarLabel, "Hotbar", Caption, theme.palette.inkMuted);
+
 		std::array<SlotView, kSlotCount> slots{};
 		for (int cell = 0; cell < kSlotCount; ++cell)
 		{
@@ -419,6 +437,8 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 			auto &entry = slots[size_t(cell)];
 			if (snapshot)
 				entry = makeItemSlot(displayedSlotStack(id, drag, snapshot->slots), atlasGeneration);
+			if (cell >= kColumns * kMainRows)
+				entry.hotkey = static_cast<int8_t>(cell - kColumns * kMainRows + 1);
 			entry.state = inventorySlotState(view, id, control == hover, pressed(control), control == focus);
 		}
 		const std::span<const SlotView> grid{slots};
@@ -429,23 +449,60 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 		{
 			if (!view.feedback.empty())
 				paint.fill(rectangle(start + glm::vec2(0.f, gap), {marker, marker}),
-					style::statusColor(theme, view.feedbackKind), 0.f);
+					style::statusColor(theme, view.feedbackKind), marker * 0.5f);
 			paint.paintTextBlock(message, view.feedback, Caption, theme.palette.ink, summary);
 			paint.paintTextBlock(layout.recovery, view.recovery, Caption, theme.palette.inkMuted, recovery);
 		}
+		else if (!layout.compact && size(layout.instructions).x >= paint.px(310.f))
+		{
+			// Crisp beveled keycap control legend (Factorio/Hytale ergonomics).
+			struct HintPair { std::string_view key; std::string_view verb; };
+			constexpr std::array<HintPair, 4> kHints{{
+				{"LMB", "Move"}, {"RMB", "Split"}, {"1-9", "Select"}, {"Q", "Drop"}
+			}};
+			const auto keyFont = paint.font().forRole(Count);
+			const auto verbFont = paint.font().forRole(Caption);
+			const float keyScale = paint.glyphScale(Count);
+			const float verbScale = paint.glyphScale(Caption);
+			const float keyPad = paint.px(8.f);
+			const float keyH = std::min(size(layout.instructions).y, paint.px(17.f));
+			const float innerGap = paint.px(4.f);
+			const float pairGap = paint.px(11.f);
+			float totalW = 0.f;
+			std::array<float, 4> keyWidths{}, verbWidths{};
+			for (size_t i = 0; i < kHints.size(); ++i)
+			{
+				keyWidths[i] = std::max(paint.px(20.f), keyFont.measure(kHints[i].key, keyScale) + keyPad);
+				verbWidths[i] = verbFont.measure(kHints[i].verb, verbScale);
+				totalW += keyWidths[i] + innerGap + verbWidths[i] + (i + 1 < kHints.size() ? pairGap : 0.f);
+			}
+			float x = layout.instructions.rect.x + std::max(0.f, (size(layout.instructions).x - totalW) * 0.5f);
+			const float rowTop = layout.instructions.rect.y + std::max(0.f, (size(layout.instructions).y - keyH) * 0.5f);
+			for (size_t i = 0; i < kHints.size(); ++i)
+			{
+				const Clip keyRect = rectangle({x, rowTop}, {keyWidths[i], keyH}).intersect(layout.instructions);
+				paint.keycap(keyRect, kHints[i].key);
+				x += keyWidths[i] + innerGap;
+				const Clip verbRect = rectangle({x, rowTop}, {verbWidths[i] + paint.px(2.f), keyH}).intersect(layout.instructions);
+				paint.fittedLabel(verbRect, kHints[i].verb, Caption, theme.palette.inkMuted, 0.f);
+				x += verbWidths[i] + pairGap;
+			}
+		}
 		else
 			paint.wrappedLabel(layout.instructions,
-				"Click or Enter to move. Right-click or Shift+Enter for half. "
-				"Arrows / Tab focus. 1-9 / wheel select. Q drops one.",
+				"LMB / Enter: move  |  RMB / Shift+Enter: split  |  1-9: select  |  Q: drop",
 				Caption, theme.palette.inkMuted, 2);
 
 		if (snapshot && focused.valid() && (!layout.compact || !feedback))
 		{
+			paint.fill(layout.detail, style::withAlpha(theme.palette.surfaceSunken, 0.58f), paint.px(theme.size.radiusSmall));
 			char description[96];
 			const auto item = describeSlot(makeItemSlot(snapshot->slots[size_t(focused.index)], atlasGeneration), description);
 			char label[112];
 			std::snprintf(label, sizeof(label), "Focused: %.*s", int(item.size()), item.data());
-			paint.fittedLabel(layout.detail, label, Caption, theme.palette.ink, 0.f);
+			const Clip innerDetail = inset(layout.detail, paint.px(theme.space.xs));
+			paint.fittedLabel({{innerDetail.rect.x + paint.px(theme.space.xs), layout.detail.rect.y,
+				innerDetail.rect.z, layout.detail.rect.w}}, label, Caption, theme.palette.ink, 0.f);
 		}
 	}
 
@@ -456,8 +513,9 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 		const auto anchor = m_inventoryModality == InventoryModality::Keyboard
 			? glm::vec2(anchorRect.rect) + size(anchorRect) * 0.5f
 			: hit(scene, pointer) ? pointer : glm::vec2(anchorRect.rect);
-		paint.slot(heldStackPlacement(anchor, layout.main.cell, 10.f * layout.scale, scene),
-			makeItemSlot(cursorStack(drag, snapshot->slots), atlasGeneration));
+		const Clip heldRect = heldStackPlacement(anchor, layout.main.cell, 10.f * layout.scale, scene);
+		paint.shadow(heldRect, paint.px(theme.size.radiusSmall), paint.px(10.f), 0.55f);
+		paint.slot(heldRect, makeItemSlot(cursorStack(drag, snapshot->slots), atlasGeneration));
 		return;
 	}
 

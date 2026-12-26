@@ -150,7 +150,7 @@ struct Label
 	LabelStyle presentation{LabelStyle::Heading};
 	style::Status status{style::Status::Info};
 };
-struct Button { std::string_view value{}; };
+struct Button { std::string_view value{}; float toggleVisual{-1.f}; };
 struct PointerPresentation
 {
 	glm::vec2 position;
@@ -191,7 +191,7 @@ private:
 	std::optional<ButtonHoverTarget> m_target;
 	float m_age{};
 };
-struct Toggle { bool value{}; };
+struct Toggle { bool value{}; float visual{-1.f}; };
 struct Slider { float value{}; };
 struct ListBox
 {
@@ -204,6 +204,7 @@ struct ListBox
 	int visibleRows{3};
 	ListSelection selection{};
 	bool labelSelection{};
+	bool keycapDetails{}; // paint Detail::text as a styled keyboard keycap badge
 	std::span<const Detail> details{};
 };
 using Control = std::variant<Label, Button, TextField *, Toggle *, Slider *, ListBox *>;

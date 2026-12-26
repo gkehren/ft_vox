@@ -272,29 +272,48 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 	using enum style::ButtonVariant;
 	const auto &view = m_multiplayer;
 	const auto &theme = style::baseline();
-	const auto slot = [&](float units) { return column.next(units * m_screenScale); };
-	const auto text = [&](std::string value, Label presentation = {Paragraph}) {
+	const float s = m_screenScale;
+	m_settingsColumnDivider = {};
+	m_settingsFooterDivider = {};
+	m_settingsSensitivityBar = {};
+
+	const auto textIn = [&](StackLayout &col, std::string value, Label presentation = {Paragraph}) {
 		m_mpText.push_back(std::move(value));
-		addScreenLabel(column, m_mpText.back(), presentation);
+		addScreenLabel(col, m_mpText.back(), presentation);
+	};
+	const auto text = [&](std::string value, Label presentation = {Paragraph}) {
+		textIn(column, std::move(value), presentation);
+	};
+	const auto buttonIn = [&](StackLayout &col, ControlId id, std::string_view label, bool enabled = true,
+		style::ButtonVariant variant = Secondary) {
+		m_widgets.add({id, col.next(theme.size.buttonHeight * s), label, {}, Button{}, enabled, variant});
 	};
 	const auto button = [&](ControlId id, std::string_view label, bool enabled = true,
 		style::ButtonVariant variant = Secondary) {
-		m_widgets.add({id, slot(theme.size.buttonHeight), label, {}, Button{}, enabled, variant});
+		buttonIn(column, id, label, enabled, variant);
+	};
+	const auto pairIn = [&](StackLayout &col, ControlId left, std::string_view leftLabel, bool leftEnabled,
+		ControlId right, std::string_view rightLabel, bool rightEnabled,
+		style::ButtonVariant leftVariant = Secondary, style::ButtonVariant rightVariant = Secondary) {
+		const auto row = col.next(theme.size.buttonHeight * s);
+		const float gap = theme.space.md * s;
+		m_widgets.add({left, gridCell(row, 2, 1, 0, 0, gap), leftLabel, {}, Button{}, leftEnabled, leftVariant});
+		m_widgets.add({right, gridCell(row, 2, 1, 1, 0, gap), rightLabel, {}, Button{}, rightEnabled, rightVariant});
 	};
 	const auto pair = [&](ControlId left, std::string_view leftLabel, bool leftEnabled,
 		ControlId right, std::string_view rightLabel, bool rightEnabled, style::ButtonVariant rightVariant = Secondary) {
-		const auto row = slot(theme.size.buttonHeight);
-		const float gap = theme.space.md * m_screenScale;
-		m_widgets.add({left, gridCell(row, 2, 1, 0, 0, gap), leftLabel, {}, Button{}, leftEnabled});
-		m_widgets.add({right, gridCell(row, 2, 1, 1, 0, gap), rightLabel, {}, Button{}, rightEnabled, rightVariant});
+		pairIn(column, left, leftLabel, leftEnabled, right, rightLabel, rightEnabled, Secondary, rightVariant);
+	};
+	const auto fieldIn = [&](StackLayout &col, ControlId id, std::string_view label, TextField &editor) {
+		m_widgets.add({id, col.next(formFieldHeight(theme, s)), label, {}, &editor, !view.pending});
 	};
 	const auto field = [&](ControlId id, std::string_view label, TextField &editor) {
-		m_widgets.add({id, column.next(formFieldHeight(theme, m_screenScale)), label, {}, &editor, !view.pending});
+		fieldIn(column, id, label, editor);
 	};
-	const auto toggle = [&](ControlId id, std::string_view label, Toggle &value) {
-		m_widgets.add({id, slot(theme.size.controlHeight), label, {}, &value, !view.pending});
+	const auto toggleIn = [&](StackLayout &col, ControlId id, std::string_view label, Toggle &value) {
+		m_widgets.add({id, col.next(theme.size.controlHeight * s), label, {}, &value, !view.pending});
 	};
-	const auto list = [&](ControlId id, std::string_view label, ListBox &box,
+	const auto listIn = [&](StackLayout &col, ControlId id, std::string_view label, ListBox &box,
 		std::span<const std::string_view> labels, int rows, std::span<const ListBox::Detail> details = {}) {
 		box.visibleRows = std::clamp(static_cast<int>(labels.size()), 1, rows);
 		box.items = labels;
@@ -307,7 +326,11 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		// reveal the chosen row.
 		box.selection.reconcile(static_cast<int>(labels.size()), box.visibleRows);
 		const float header = style::lineHeight(style::TextRole::Caption) + theme.space.xxs;
-		m_widgets.add({id, slot(header + theme.size.rowHeight * box.visibleRows), label, {}, &box, !labels.empty()});
+		m_widgets.add({id, col.next((header + theme.size.rowHeight * box.visibleRows) * s), label, {}, &box, !labels.empty()});
+	};
+	const auto list = [&](ControlId id, std::string_view label, ListBox &box,
+		std::span<const std::string_view> labels, int rows, std::span<const ListBox::Detail> details = {}) {
+		listIn(column, id, label, box, labels, rows, details);
 	};
 	const auto refs = [](std::vector<std::string_view> &output, const auto &input) {
 		output.clear();
@@ -319,12 +342,15 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		for (const auto address : addresses)
 			rows.push_back(client::formatEndpoint(address));
 	};
-	const auto detail = [&](std::string_view message, style::Status tone = style::Status::Error) {
+	const auto detailIn = [&](StackLayout &col, std::string_view message, style::Status tone = style::Status::Error) {
 		if (!message.empty())
 		{
 			m_mpDetail.assign(message);
-			addScreenLabel(column, m_mpDetail, {Notice, tone});
+			addScreenLabel(col, m_mpDetail, {Notice, tone});
 		}
+	};
+	const auto detail = [&](std::string_view message, style::Status tone = style::Status::Error) {
+		detailIn(column, message, tone);
 	};
 	// Persistent status slot (correction F19): the live connection or
 	// supervisor state, painted BESIDE the transient operation feedback so an
@@ -337,11 +363,34 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			addScreenLabel(column, m_mpStatus, {Notice, tone});
 		}
 	};
-	const auto profile = [&] {
-		text(view.preferences.selectedProfile.empty() ? "Choose or create a profile" :
+	const auto profileIn = [&](StackLayout &col) {
+		textIn(col, view.preferences.selectedProfile.empty() ? "Choose or create a profile" :
 			"Local profile  /  " + view.preferences.selectedProfile);
-		button(ProfilesPage, "Profiles", true, Quiet);
+		buttonIn(col, ProfilesPage, "Profiles", true, Secondary);
 	};
+	const auto profile = [&] { profileIn(column); };
+	const auto runTwoColumns = [&](auto &&buildLeft, auto &&buildRight) {
+		const float totalW = size(column.bounds()).x;
+		const float colGap = theme.space.xl * s + theme.space.sm * s;
+		const float colTop = column.cursor();
+		const float halfW = (totalW - colGap) * 0.5f;
+		const float itemGap = column.spacing();
+		StackLayout leftCol({{column.bounds().rect.x, colTop,
+			column.bounds().rect.x + halfW, std::numeric_limits<float>::infinity()}}, true, itemGap);
+		StackLayout rightCol({{column.bounds().rect.x + halfW + colGap, colTop,
+			column.bounds().rect.z, std::numeric_limits<float>::infinity()}}, true, itemGap);
+		buildLeft(leftCol);
+		buildRight(rightCol);
+		const float leftBottom = std::max(colTop, leftCol.cursor() - itemGap);
+		const float rightBottom = std::max(colTop, rightCol.cursor() - itemGap);
+		const float gridBottom = std::max(leftBottom, rightBottom);
+		column.next(std::max(0.f, gridBottom - colTop));
+		const float divW = std::max(1.f, theme.size.borderWidth * s);
+		const float divX = column.bounds().rect.x + halfW + (colGap - divW) * 0.5f;
+		m_settingsColumnDivider = {{divX, colTop + 2.f * s, divX + divW, gridBottom - 2.f * s}};
+		m_settingsFooterDivider = column.next(divW);
+	};
+	const bool twoColumn = size(column.bounds()).x >= 600.f * s;
 	const auto connectionStatus = view.connection ? connectionTone(view.connection->state) : style::Status::Info;
 	const auto connection = [&] {
 		text(view.connection ? view.connection->label : "Disconnected", {Notice, connectionStatus});
@@ -383,11 +432,13 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		status(view.pending ? "Finishing the previous session..." :
 			(view.connection && view.connection->detail ? view.connection->detail : ""),
 			view.pending ? style::Status::Pending : connectionStatus);
-		button(Play, "Play", view.playable && available, Primary);
-		button(JoinPage, "Join server", true, view.playable ? Secondary : Primary);
-		button(HostPage, "Host server");
-		button(RosterPage, "Players");
-		button(DiagnosticsPage, "Connection details");
+		if (view.playable)
+			button(Play, "Play", available, Primary);
+		pair(JoinPage, "Join server", true, HostPage, "Host server", true);
+		pair(RosterPage, "Players", true, DiagnosticsPage, "Connection details", true);
+		if (!view.playable)
+			button(Play, "Play", false, Secondary);
+		m_settingsFooterDivider = column.next(std::max(1.f, theme.size.borderWidth * s));
 		break;
 	case Screen::JoinServer:
 	{
@@ -413,37 +464,64 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			detail(m_mpClipboard->message, m_mpClipboard->status);
 		else
 			detail(view.joinError);
-		button(Play, copy(CopyId::MultiplayerPlay), view.playable && available, view.playable ? Primary : Secondary);
-		if (view.disconnect)
-			button(Disconnect, view.playable ? copy(CopyId::MultiplayerDisconnect) : copy(CopyId::MultiplayerCancelConnection), available);
+		if (view.playable || view.disconnect)
+		{
+			if (view.disconnect)
+				pairIn(column, Play, copy(CopyId::MultiplayerPlay), view.playable && available,
+					Disconnect, view.playable ? copy(CopyId::MultiplayerDisconnect) : copy(CopyId::MultiplayerCancelConnection), available,
+					view.playable ? Primary : Secondary, view.playable ? DangerOutline : Secondary);
+			else
+				button(Play, copy(CopyId::MultiplayerPlay), view.playable && available, view.playable ? Primary : Secondary);
+		}
+		else
+			button(Play, copy(CopyId::MultiplayerPlay), false, Secondary);
 		if (view.reconnect && view.returnToSolo)
 			pair(Reconnect, copy(CopyId::MultiplayerReconnect), available, Solo, copy(CopyId::MultiplayerReturnToSolo), available, Quiet);
 		else if (view.reconnect)
 			button(Reconnect, copy(CopyId::MultiplayerReconnect), available);
 		else if (view.returnToSolo)
 			button(Solo, copy(CopyId::MultiplayerReturnToSolo), available);
-		text(std::string(copy(CopyId::MultiplayerConnectionSetup)), {Section});
-		text(std::string(copy(CopyId::MultiplayerLanHint)));
-		field(Endpoint, copy(CopyId::MultiplayerEndpointLabel), m_joinEndpoint);
-		field(Seed, copy(CopyId::MultiplayerSeedLabel), m_joinSeed);
-		profile();
-		button(Connect, view.disconnect ? copy(CopyId::MultiplayerSwitchServer) : copy(CopyId::MultiplayerConnect),
-			canJoin, style::ButtonVariant::Primary);
-		button(Favorite, copy(CopyId::MultiplayerToggleFavorite), available);
-		button(CopyEndpoint, copy(CopyId::MultiplayerCopyEndpoint), !view.endpoint.empty());
+
 		endpoints(m_mpRows, view.preferences.favorites);
 		endpoints(m_mpSecondRows, view.preferences.recent);
 		refs(m_mpLabels, m_mpRows);
 		refs(m_mpSecondLabels, m_mpSecondRows);
-		if (!m_mpRows.empty())
+
+		const auto buildJoinSetup = [&](StackLayout &col) {
+			textIn(col, std::string(copy(CopyId::MultiplayerConnectionSetup)), {Section});
+			textIn(col, std::string(copy(CopyId::MultiplayerLanHint)));
+			fieldIn(col, Endpoint, copy(CopyId::MultiplayerEndpointLabel), m_joinEndpoint);
+			fieldIn(col, Seed, copy(CopyId::MultiplayerSeedLabel), m_joinSeed);
+			profileIn(col);
+			buttonIn(col, Connect, view.disconnect ? copy(CopyId::MultiplayerSwitchServer) : copy(CopyId::MultiplayerConnect),
+				canJoin, style::ButtonVariant::Primary);
+			pairIn(col, Favorite, copy(CopyId::MultiplayerToggleFavorite), available,
+				CopyEndpoint, copy(CopyId::MultiplayerCopyEndpoint), !view.endpoint.empty());
+		};
+		const auto buildJoinSaved = [&](StackLayout &col, int maxRows) {
+			textIn(col, "Saved endpoints", {Section});
+			if (!m_mpRows.empty())
+			{
+				listIn(col, Favorites, copy(CopyId::MultiplayerFavorites), m_mpList, m_mpLabels, maxRows);
+				buttonIn(col, UseFavorite, copy(CopyId::MultiplayerUseFavorite));
+			}
+			else if (twoColumn)
+				textIn(col, "No favorites saved. Use Toggle favorite to pin an endpoint.");
+			if (!m_mpSecondRows.empty())
+			{
+				listIn(col, Recent, copy(CopyId::MultiplayerRecentEndpoints), m_mpSecondList, m_mpSecondLabels, maxRows);
+				buttonIn(col, UseRecent, copy(CopyId::MultiplayerUseRecent));
+			}
+			else if (twoColumn)
+				textIn(col, "Recent servers will appear here after you connect.");
+		};
+		if (twoColumn)
+			runTwoColumns(buildJoinSetup, [&](StackLayout &r) { buildJoinSaved(r, 4); });
+		else
 		{
-			list(Favorites, copy(CopyId::MultiplayerFavorites), m_mpList, m_mpLabels, 2);
-			button(UseFavorite, copy(CopyId::MultiplayerUseFavorite));
-		}
-		if (!m_mpSecondRows.empty())
-		{
-			list(Recent, copy(CopyId::MultiplayerRecentEndpoints), m_mpSecondList, m_mpSecondLabels, 2);
-			button(UseRecent, copy(CopyId::MultiplayerUseRecent));
+			buildJoinSetup(column);
+			if (!m_mpRows.empty() || !m_mpSecondRows.empty())
+				buildJoinSaved(column, 2);
 		}
 		break;
 	}
@@ -484,51 +562,89 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			if (view.connection)
 				connection();
 			profile();
-			button(JoinHost, "Join hosted server", canJoin, view.playable ? Secondary : Primary);
-			button(Play, "Play", view.playable && available);
-			button(RosterPage, "Players");
-			button(AdminPage, "Administration");
+			pairIn(column, JoinHost, "Join hosted server", canJoin, Play, "Play", view.playable && available,
+				view.playable ? Secondary : Primary, view.playable ? Primary : Secondary);
+			pair(RosterPage, "Players", true, AdminPage, "Administration", true);
 		}
 		if (view.hostState == hosting::State::Starting || view.hostState == hosting::State::Ready)
-			button(StopHost, "Stop and save server...", available);
+			button(StopHost, "Stop and save server...", available, DangerOutline);
 		if (view.hostState == hosting::State::Stopping && view.delayed)
 			button(ForceHost, "Force stop...", available, style::ButtonVariant::Danger);
 		if (!active(view.hostState))
 		{
-			text("Hosted world", {Section});
-			field(HostWorld, "New or existing server world", m_hostWorld);
 			m_mpRows = view.worlds;
 			refs(m_mpLabels, m_mpRows);
-			if (!view.worlds.empty())
+			const auto buildHostConfig = [&](StackLayout &col) {
+				textIn(col, "Hosted world", {Section});
+				fieldIn(col, HostWorld, "New or existing server world", m_hostWorld);
+				fieldIn(col, HostPort, "Port (0 assigns a free port)", m_hostPort);
+				profileIn(col);
+				toggleIn(col, AutoJoin, "Join automatically when ready", m_autoJoin);
+				buttonIn(col, OptionsPage, "Private network and streaming options");
+				buttonIn(col, Start, "Start server", available && !view.preferences.selectedProfile.empty(),
+					style::ButtonVariant::Primary);
+			};
+			const auto buildHostWorlds = [&](StackLayout &col, int maxRows) {
+				textIn(col, "Saved hosted worlds", {Section});
+				if (!view.worlds.empty())
+				{
+					listIn(col, SavedWorld, "Saved hosted worlds", m_mpList, m_mpLabels, maxRows);
+					buttonIn(col, UseWorld, "Use selected world");
+				}
+				else
+					textIn(col, "No saved server worlds yet. Enter a name on the left to start a new world.");
+			};
+			if (twoColumn)
+				runTwoColumns(buildHostConfig, [&](StackLayout &r) { buildHostWorlds(r, 6); });
+			else
 			{
-				list(SavedWorld, "Saved hosted worlds", m_mpList, m_mpLabels, 3);
-				button(UseWorld, "Use selected world");
+				text("Hosted world", {Section});
+				field(HostWorld, "New or existing server world", m_hostWorld);
+				if (!view.worlds.empty())
+				{
+					list(SavedWorld, "Saved hosted worlds", m_mpList, m_mpLabels, 3);
+					button(UseWorld, "Use selected world");
+				}
+				field(HostPort, "Port (0 assigns a free port)", m_hostPort);
+				profile();
+				toggleIn(column, AutoJoin, "Join automatically when ready", m_autoJoin);
+				button(OptionsPage, "Private network and streaming options");
+				button(Start, "Start server", available && !view.preferences.selectedProfile.empty(), style::ButtonVariant::Primary);
 			}
-			field(HostPort, "Port (0 assigns a free port)", m_hostPort);
-			profile();
-			toggle(AutoJoin, "Join automatically when ready", m_autoJoin);
-			button(OptionsPage, "Private network and streaming options");
-			button(Start, "Start server", available && !view.preferences.selectedProfile.empty(), style::ButtonVariant::Primary);
 		}
 		break;
 	case Screen::HostOptions:
+	{
 		text("Hosting options", {PageTitle});
-		toggle(HostLan, "Allow trusted LAN / VPN connections", m_hostLan);
 		m_mpSecondList.selection.selected = m_mpWorkerChoice;
 		m_mpThirdList.selection.selected = m_mpStreamingChoice;
-		if (m_hostLan.value)
-		{
-			detail("Anyone who can reach this address can connect. Use a trusted private LAN or VPN and an IPv4 address assigned to this machine.", style::Status::Warning);
-			field(HostBind, "Private bind IPv4 address", m_hostBind);
-		}
+		const auto buildNetLimits = [&](StackLayout &col) {
+			textIn(col, "Network and capacity", {Section});
+			toggleIn(col, HostLan, "Allow trusted LAN / VPN connections", m_hostLan);
+			if (m_hostLan.value)
+			{
+				detailIn(col, "Anyone who can reach this address can connect. Use a trusted private LAN or VPN and an IPv4 address assigned to this machine.", style::Status::Warning);
+				fieldIn(col, HostBind, "Private bind IPv4 address", m_hostBind);
+			}
+			else
+				textIn(col, "Loopback only (127.0.0.1)");
+			fieldIn(col, HostSlots, "Maximum player slots (1-255)", m_hostSlots);
+			fieldIn(col, HostRadius, "Interest radius (0-8 chunks)", m_hostRadius);
+		};
+		const auto buildStreaming = [&](StackLayout &col) {
+			textIn(col, "Terrain streaming", {Section});
+			listIn(col, Workers, "Terrain workers", m_mpSecondList, workerLabels, 4);
+			listIn(col, Streaming, "Streaming budget", m_mpThirdList, presets, 3);
+		};
+		if (twoColumn)
+			runTwoColumns(buildNetLimits, buildStreaming);
 		else
-			text("Loopback only (127.0.0.1)");
-		field(HostSlots, "Maximum player slots (1-255)", m_hostSlots);
-		field(HostRadius, "Interest radius (0-8 chunks)", m_hostRadius);
-		text("Terrain streaming", {Section});
-		list(Workers, "Terrain workers", m_mpSecondList, workerLabels, 4);
-		list(Streaming, "Streaming budget", m_mpThirdList, presets, 3);
+		{
+			buildNetLimits(column);
+			buildStreaming(column);
+		}
 		break;
+	}
 	case Screen::MultiplayerRoster:
 		text("Players", {PageTitle});
 		// The roster rows rebuild only when the supervisor published a new
@@ -665,38 +781,63 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			m_mpAdminTarget = {};
 		}
 		m_mpList.selection.selected = targetRow;
-		if (m_mpAdminLabels.empty())
-			text("No registered players.");
-		else
-			list(AdminPlayers, "Registered players", m_mpList, m_mpAdminLabels, 4, m_mpAdminDetails);
-		if (target != admin->players.end())
-		{
-			const auto &row = *target;
-			text("Selected player", {Section});
-			text(playerLabel(row.id) + "  /  " + m_mpAdminDetails[size_t(targetRow)].text);
-			const bool online = view.monitor && std::ranges::any_of(view.monitor->transport.roster(), [&](const auto &p) {
-				return p.id == row.id && p.state == monitoring::SessionState::Connected;
-			});
-			button(Kick, "Kick for 60 seconds...", canAct && online && localcontrol::permitted(admin->role, Operation::Kick, row.role));
-			button(Ban, row.banned ? "Unban..." : "Ban...", canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Ban, row.role));
-			button(Allow, row.allowed ? "Remove from allowlist..." : "Add to allowlist...",
-				canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Allow, row.role));
-			if (localcontrol::permitted(admin->role, Operation::GrantAdmin, row.role))
+		const auto buildAdminRoster = [&](StackLayout &col, int maxRows) {
+			if (m_mpAdminLabels.empty())
+				textIn(col, "No registered players.");
+			else
+				listIn(col, AdminPlayers, "Registered players", m_mpList, m_mpAdminLabels, maxRows, m_mpAdminDetails);
+			if (admin->role == localcontrol::Role::Owner)
 			{
-				button(Role, row.role == localcontrol::Role::Admin ? "Revoke admin..." : "Grant admin role...", canAct);
-				m_mpSecondRows = view.profiles;
-				refs(m_mpSecondLabels, m_mpSecondRows);
-				list(AdminProfile, "Local control profile", m_mpSecondList, m_mpSecondLabels, 3);
-				button(Delegate, "Authorize local control...", canAct && !view.profiles.empty());
+				textIn(col, "Server access", {Section});
+				buttonIn(col, Allowlist, admin->allowlist ? "Disable allowlist..." : "Enable allowlist...", canAct);
+				buttonIn(col, AdminStop, "Stop and save server...", canAct, DangerOutline);
 			}
-		}
-		else if (!m_mpAdminLabels.empty())
-			text("Select a player to moderate.");
-		if (admin->role == localcontrol::Role::Owner)
+		};
+		const auto buildAdminModeration = [&](StackLayout &col) {
+			if (target != admin->players.end())
+			{
+				const auto &row = *target;
+				textIn(col, "Selected player", {Section});
+				textIn(col, playerLabel(row.id) + "  /  " + m_mpAdminDetails[size_t(targetRow)].text);
+				const bool online = view.monitor && std::ranges::any_of(view.monitor->transport.roster(), [&](const auto &p) {
+					return p.id == row.id && p.state == monitoring::SessionState::Connected;
+				});
+				buttonIn(col, Kick, "Kick for 60 seconds...", canAct && online && localcontrol::permitted(admin->role, Operation::Kick, row.role),
+					DangerOutline);
+				buttonIn(col, Ban, row.banned ? "Unban..." : "Ban...", canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Ban, row.role),
+					row.banned ? Secondary : DangerOutline);
+				buttonIn(col, Allow, row.allowed ? "Remove from allowlist..." : "Add to allowlist...",
+					canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Allow, row.role));
+				if (localcontrol::permitted(admin->role, Operation::GrantAdmin, row.role))
+				{
+					buttonIn(col, Role, row.role == localcontrol::Role::Admin ? "Revoke admin..." : "Grant admin role...", canAct);
+					m_mpSecondRows = view.profiles;
+					refs(m_mpSecondLabels, m_mpSecondRows);
+					listIn(col, AdminProfile, "Local control profile", m_mpSecondList, m_mpSecondLabels, 3);
+					buttonIn(col, Delegate, "Authorize local control...", canAct && !view.profiles.empty());
+				}
+			}
+			else if (!m_mpAdminLabels.empty())
+			{
+				textIn(col, "Selected player", {Section});
+				textIn(col, "Select a player to moderate.");
+			}
+		};
+		if (twoColumn)
+			runTwoColumns([&](StackLayout &l) { buildAdminRoster(l, 6); }, buildAdminModeration);
+		else
 		{
-			text("Server access", {Section});
-			button(Allowlist, admin->allowlist ? "Disable allowlist..." : "Enable allowlist...", canAct);
-			button(AdminStop, "Stop and save server...", canAct);
+			if (m_mpAdminLabels.empty())
+				text("No registered players.");
+			else
+				list(AdminPlayers, "Registered players", m_mpList, m_mpAdminLabels, 4, m_mpAdminDetails);
+			buildAdminModeration(column);
+			if (admin->role == localcontrol::Role::Owner)
+			{
+				text("Server access", {Section});
+				button(Allowlist, admin->allowlist ? "Disable allowlist..." : "Enable allowlist...", canAct);
+				button(AdminStop, "Stop and save server...", canAct, DangerOutline);
+			}
 		}
 		break;
 	}

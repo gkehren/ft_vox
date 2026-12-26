@@ -176,7 +176,7 @@ size_t countColor(const DrawList &list, glm::vec4 color)
 {
 	size_t count = 0;
 	for (const auto &quad : list.quads())
-		if (quad.color == color)
+		if (quad.color == color || (quad.params.y > 0.f && quad.borderColor == color))
 			++count;
 	return count;
 }
@@ -541,7 +541,7 @@ void painting()
 	surface.sectionHeader({{36.f, 36.f, 344.f, 58.f}}, "Design tokens");
 	surface.button({{36.f, 80.f, 160.f, 108.f}}, "Primary", style::ButtonVariant::Primary,
 		style::State::Rest);
-	CHECK(countColor(draws, theme().palette.accent) >= 5,
+	CHECK(countColor(draws, theme().palette.accent) >= 1,
 		"a primary button is filled with the accent token");
 	const size_t beforeDisabled = draws.quads().size();
 	surface.button({{176.f, 80.f, 300.f, 108.f}}, "Off", style::ButtonVariant::Primary,
@@ -625,13 +625,7 @@ void buttonFeedbackPainting()
 	for (float scale : {1.f, 1.5f, 2.f})
 	{
 		const Clip box = rectangle({20.f, 20.f}, {180.f * scale, t.size.buttonHeight * scale});
-		const float railWidth = t.size.borderWidth * scale;
-		const float railInset = t.space.sm * scale;
-		const Clip rail = rectangle({box.rect.x + t.space.xs * scale + railWidth, box.rect.y + railInset},
-			{railWidth, size(box).y - 2.f * railInset});
-		// Clip through the top of the rail, while leaving focus edges and the
-		// label visible. The existing scissor must also apply to the new quad.
-		const Clip viewport{{0.f, rail.rect.y + 1.f, 480.f, 240.f}};
+		const Clip viewport{{0.f, box.rect.y + 2.f, 480.f, 240.f}};
 		for (auto variant : {Primary, Secondary, Quiet, Danger, DangerOutline})
 			for (auto state : {Rest, Hovered, Pressed, Focused, Hovered | Focused, Pressed | Focused,
 				Disabled, Disabled | Hovered | Pressed | Focused})
@@ -641,37 +635,30 @@ void buttonFeedbackPainting()
 				const bool focused = style::has(state, Focused) && !style::disabled(state);
 				const bool pressed = style::has(state, Pressed) && !style::disabled(state);
 				const bool hovered = style::has(state, Hovered) && !style::disabled(state);
-				const auto tokens = style::buttonTokens(t, variant, state);
-				auto expectedInk = tokens.text;
-				if (!pressed)
-					expectedInk.a *= (1.f + style::kButtonHoverEntryOpacity) * 0.5f;
-				size_t rails = 0, glyphs = 0, focusQuads = 0;
+				size_t faceQuads = 0, glyphs = 0, focusQuads = 0;
+				bool pressedBevel = false;
 				bool geometry = true;
 				for (const auto &quad : draws.quads())
 				{
 					const Clip bounds{quad.rect};
 					geometry = geometry && inside(bounds, box);
-					if (quad.layer == -1 && bounds == rail)
+					if (quad.layer == -1 && bounds == box && quad.color.a > 0.f)
 					{
-						++rails;
-						CHECK(quad.color == expectedInk, "the painted rail uses the expected hover or press opacity and ink");
+						++faceQuads;
+						pressedBevel = quad.params.z < 0.f;
 					}
 					if (quad.layer == -2)
-					{
 						++glyphs;
-						geometry = geometry && bounds.intersect(rail).empty();
-					}
-					if (quad.layer == -1 && quad.color == t.palette.focus)
-					{
+					if (quad.layer == -1 && (quad.color == t.palette.focus ||
+						(quad.params.y > 0.f && quad.borderColor == t.palette.focus)))
 						++focusQuads;
-						geometry = geometry && bounds.intersect(rail).empty();
-					}
 				}
-				CHECK(rails == (pressed || hovered ? 1u : 0u) && (focusQuads > 0) == focused,
-					"all variants paint exactly the interaction rail and focus outline allowed by their state");
+				const bool expectsFace = variant != Quiet || hovered || pressed || style::disabled(state);
+				CHECK((faceQuads > 0) == expectsFace && (focusQuads > 0) == focused && (!pressed || pressedBevel),
+					"all variants paint the expected face, pressed bevel and focus outline for their state");
 				CHECK(glyphs > 0 && geometry && draws.batches().size() == 1 &&
 					draws.batches().front().clip == viewport && draws.dropped() == 0,
-					"button, rail, focus and text geometry fit in the same clipped batch");
+					"button face, focus and text geometry fit in the same clipped batch");
 			}
 	}
 }
@@ -1063,21 +1050,24 @@ void slotPaintingAndFallbacks()
 	paint({.icon = AtlasIcon{9, 3}, .count = 42,
 		.state = style::State::Pending | style::State::Selected | style::State::Focused}, valid);
 	const auto &palette = theme().palette;
-	CHECK(countColor(valid, palette.focus) == 4 && countColor(valid, palette.accent) == 1 &&
-		countColor(valid, palette.pending) == 7,
-		"pending keeps a separate continuous four-edge focus ring and selection tab");
+	CHECK(countColor(valid, palette.focus) == 1 && countColor(valid, palette.borderStrong) == 1 &&
+		countColor(valid, palette.pending) == 4,
+		"pending keeps a separate continuous SDF focus ring and centered parchment selection tab");
 	for (const auto &edge : valid.quads())
-		if (edge.color == palette.focus)
+		if (edge.borderColor == palette.focus && edge.params.y > 0.f)
+		{
+			const Clip interior = inset(Clip{edge.rect}, edge.params.y);
 			for (const auto &ink : valid.quads())
-				if (ink.layer == -2 || ink.layer == 3 || ink.color == palette.accent)
-					CHECK(Clip{edge.rect}.intersect({ink.rect}).empty(),
-						"focus never overlaps the item, quantity or tab");
+				if (ink.layer == -2 || ink.layer == 3 || ink.color == palette.borderStrong)
+					CHECK(interior.intersect({ink.rect}) == Clip{ink.rect},
+						"focus ring stroke stays strictly outside the item, quantity and tab");
+		}
 	valid.reset({200.f, 200.f}, 9);
 	paint({.icon = AtlasIcon{9, 3}, .count = 42,
 		.state = style::State::Pressed | style::State::Error | style::State::Pending,
 		.progress = 0.5f}, valid);
-	CHECK(countColor(valid, palette.pending) == 0 && countColor(valid, palette.error) == 6,
-		"rejection owns the edge and marker when pending is also set");
+	CHECK(countColor(valid, palette.pending) == 0 && countColor(valid, palette.error) == 3,
+		"rejection owns the SDF border and exclamation marker when pending is also set");
 	for (const auto &ink : valid.quads())
 		if (ink.layer == -2)
 			CHECK(ink.rect.x >= resolveSlotGeometry({{0.f, 0.f, 36.f, 36.f}}, theme(),

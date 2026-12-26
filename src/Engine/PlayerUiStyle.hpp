@@ -76,6 +76,32 @@ inline glm::vec3 rgb(glm::vec4 color)
 	return {color.r, color.g, color.b};
 }
 
+/// Shift an sRGB color brighter/darker while preserving alpha (used for subtle
+/// vertical panel/button gradients and bevels).
+inline glm::vec4 scaleRgb(glm::vec4 color, float factor)
+{
+	return {std::clamp(color.r * factor, 0.f, 1.f),
+		std::clamp(color.g * factor, 0.f, 1.f),
+		std::clamp(color.b * factor, 0.f, 1.f), color.a};
+}
+
+inline glm::vec4 mixColor(glm::vec4 a, glm::vec4 b, float t)
+{
+	t = std::clamp(t, 0.f, 1.f);
+	return a * (1.f - t) + b * t;
+}
+
+inline glm::vec4 withAlpha(glm::vec4 color, float alpha)
+{
+	return {color.r, color.g, color.b, std::clamp(alpha, 0.f, 1.f)};
+}
+
+/// Grounded warm basalt shadow tint in sRGB with caller-provided opacity.
+inline constexpr glm::vec4 shadowColor(float alpha)
+{
+	return {0.030f, 0.026f, 0.022f, alpha};
+}
+
 /// WCAG AA floors used by the tests and the design-system gallery.
 inline constexpr float kMinBodyContrast = 4.5f;
 inline constexpr float kMinSecondaryContrast = kMinBodyContrast;
@@ -84,9 +110,10 @@ inline constexpr float kMinIndicatorContrast = 3.f;
 
 // --- Palette ---------------------------------------------------------------
 
-/// Foreground/background/status tokens. One accent (cool mint) separates the
-/// player interface from the blue developer chrome (Engine/UiTheme.hpp) while
-/// keeping the same cool-dark base.
+/// Foreground/background/status tokens for Carved Stone & Meadow: warm basalt
+/// surfaces, meadow-emerald primary actions and parchment-sand selection cues
+/// separate the player interface from the cool-blue developer chrome
+/// (Engine/UiTheme.hpp).
 struct Palette
 {
 	glm::vec4 ink;          // primary text on player surfaces
@@ -217,8 +244,10 @@ struct SlotArt
 	static constexpr float detailThreshold = 16.f;
 };
 
-/// The single baseline theme. Authored at 100%; the player UI scale is applied
-/// by the callers (see PlayerUiScale.hpp) so tokens stay resolution-free.
+/// GameUI v2 baseline theme ("Carved Stone & Meadow"): warm basalt-stone
+/// architectural surfaces, physical block-button bevels, meadow emerald primary
+/// actions and warm parchment selection cues (Minecraft Ore UI / Hytale /
+/// Factorio). Authored at 100%; callers multiply by player UI scale.
 inline const Theme &baseline()
 {
 	static const Theme theme = [] {
@@ -227,28 +256,28 @@ inline const Theme &baseline()
 			return {float((hex >> 16) & 255) / 255.f, float((hex >> 8) & 255) / 255.f,
 				float(hex & 255) / 255.f, alpha};
 		};
-		t.palette.ink = srgb(0xF4F6EF);
-		t.palette.inkMuted = srgb(0xB7C7BD);
-		t.palette.inkDisabled = srgb(0x96A69C);
-		t.palette.inkOnAccent = srgb(0x151B19);
-		t.palette.canvas = srgb(0x141A18);
-		t.palette.surface = srgb(0x202625);
-		t.palette.surfaceRaised = srgb(0x2D3531);
-		t.palette.control = srgb(0x303A35);
-		t.palette.divider = srgb(0x46594F);
-		t.palette.surfaceSunken = srgb(0x151B19);
-		t.palette.border = srgb(0x70887D);
-		t.palette.borderStrong = srgb(0xABE5C8);
-		t.palette.accent = srgb(0xABE5C8);
-		t.palette.accentPressed = srgb(0x85BAA0);
-		t.palette.focus = srgb(0xFFFBEF);
-		t.palette.scrim = srgb(0x0C1310, 0.78f);
+		t.palette.ink = srgb(0xF3EFE6);          // warm linen primary text (14.3:1 on surface)
+		t.palette.inkMuted = srgb(0xC2BBB0);     // warm light stone secondary text
+		t.palette.inkDisabled = srgb(0xA69F93);  // accessible muted stone (>= 5.0:1)
+		t.palette.inkOnAccent = srgb(0x131712);  // deep forest charcoal on filled actions
+		t.palette.canvas = srgb(0x141311);       // warm basalt backdrop
+		t.palette.surface = srgb(0x211F1C);      // carved stone card base
+		t.palette.surfaceRaised = srgb(0x2C2925);// elevated stone header / hover face
+		t.palette.control = srgb(0x332F2A);      // tactile stone-iron button face
+		t.palette.divider = srgb(0x3F3A34);      // subtle carved stone seam
+		t.palette.surfaceSunken = srgb(0x171513);// recessed slots, inputs, tracks
+		t.palette.border = srgb(0x827A6E);       // warm pewter-stone edge (>= 3.1:1)
+		t.palette.borderStrong = srgb(0xE8D49E); // warm parchment-sand active rim
+		t.palette.accent = srgb(0x63BD78);       // tactile meadow emerald CTA (Ore UI inspired)
+		t.palette.accentPressed = srgb(0x499C5D);// compressed deep meadow emerald
+		t.palette.focus = srgb(0xFFFDF5);        // crisp warm ivory focus ring
+		t.palette.scrim = srgb(0x0E0D0B, 0.78f); // warm obsidian modal scrim
 		t.palette.hudScrim = t.palette.surfaceSunken;
-		t.palette.ok = srgb(0xA4DAA8);
-		t.palette.warning = srgb(0xF3CE82);
-		t.palette.error = srgb(0xFFAD9C);
-		t.palette.info = srgb(0xA4CDEA);
-		t.palette.pending = srgb(0xC9BAED);
+		t.palette.ok = srgb(0x73CC87);           // meadow green
+		t.palette.warning = srgb(0xEBC670);      // warm wheat ochre
+		t.palette.error = srgb(0xED857E);        // warm terracotta coral
+		t.palette.info = srgb(0x85C0E6);         // clear sky blue
+		t.palette.pending = srgb(0xC3B1ED);      // soft lavender
 
 		t.space = {2.f, 4.f, 6.f, 8.f, 12.f, 16.f};
 		t.size = {
@@ -263,12 +292,12 @@ inline const Theme &baseline()
 			.borderWidth = 1.f,
 			.borderStrongWidth = 2.f,
 			.focusRing = 2.f,
-			.radiusSmall = 0.f,
-			.radiusMedium = 0.f,
-			.radiusLarge = 0.f,
+			.radiusSmall = 2.f,
+			.radiusMedium = 4.f,
+			.radiusLarge = 6.f,
 		};
 		t.overlay = {.card = 1.f, .raised = 1.f, .scrim = t.palette.scrim.a,
-			.hudScrim = t.palette.hudScrim.a, .toast = 1.f, .textSelection = 0.12f};
+			.hudScrim = t.palette.hudScrim.a, .toast = 1.f, .textSelection = 0.22f};
 		return t;
 	}();
 	return theme;
