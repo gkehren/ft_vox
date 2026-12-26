@@ -213,14 +213,14 @@ displays.
   30° isometric cubes using the borrowed block atlas (`blockTopFace` + side
   face + grayscale foliage/grass tinting + contact shadow), while cross/flat
   plants remain crisp sprites.
-- **Editorial Title Screen & World Management UX**: On wide viewports, the Main
-  Menu anchors to the left third over a light `0.34` scrim so the live voxel sky
-  and clouds breathe across the viewport. Local Worlds reads each world's stored
-  seed via `WorldPersistence::peekStoredSeed()` to display `"Seed <n>"` metadata,
-  presents a recessed Selected World card with a deterministic 3D isometric
-  biome block icon, and supports double-clicking a world row to open it. Create
-  World provides an inline `Random` seed roller beside the seed input and live
-  contextual validation feedback.
+- **Title Screen & World Management UX**: The centered Main Menu floats over a
+  light `0.34` scrim so the live voxel sky and clouds breathe around the card
+  while preserving spatial continuity when navigating into sub-screens. Local
+  Worlds reads each world's stored seed via `WorldPersistence::peekStoredSeed()`
+  to display `"Seed <n>"` metadata, presents a recessed Selected World card with
+  a deterministic 3D isometric biome block icon, and supports double-clicking a
+  world row to open it. Create World provides an inline `Random` seed roller
+  beside the seed input and live contextual validation feedback.
 - **Non-scrolling two-column Settings, Multiplayer & keyboard ergonomics**: On
   wide viewports, Settings (`Display` | `Graphics & Input`) and operational
   Multiplayer screens (`Join server`, `Host server`, `Host options`,

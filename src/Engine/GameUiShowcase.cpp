@@ -1009,11 +1009,7 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	default: break;
 	}
 
-	// Anchor the Main Menu to the left third on wide viewports so the live voxel sky
-	// breathes across the screen (Hytale / Valheim title composition).
-	const bool editorialMain = screen == Screen::MainMenu && size(bounds).x >= px(640.f) && !compact;
-	const glm::vec2 panelAlign = editorialMain ? glm::vec2{0.08f, 0.50f} : glm::vec2{0.5f, 0.5f};
-	m_panel = anchor(bounds, {width, contentHeight + 2.f * padding}, panelAlign);
+	m_panel = anchor(bounds, {width, contentHeight + 2.f * padding}, {0.5f, 0.5f});
 	const Clip viewport = inset(m_panel, padding);
 	const glm::vec2 origin(viewport.rect);
 	const auto translate = [&](Clip &rect) { rect.rect += glm::vec4(origin, origin); };
