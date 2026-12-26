@@ -237,7 +237,7 @@ void Engine::pumpPlayerSession()
 		case List:
 			if (!m_worldCatalog.valid())
 			{
-				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading});
+				m_playerUi->setWorldCatalog({{}, "Reading saved worlds...", gameui::WorldCatalog::State::Loading, {}});
 				m_worldCatalog = std::async(std::launch::async, listLocalWorlds, m_savesRoot,
 					m_afterCatalogWorldFoundForTests);
 			}
