@@ -51,6 +51,7 @@ struct SlotView
 	std::string_view label{};        // tooltip/accessibility text, never painted inside
 	std::optional<float> durability; // 0..1 — future tool metadata, presentation only
 	std::optional<float> progress;   // 0..1 — pending command feedback
+	int8_t hotkey{};                 // optional 1..9 hotbar shortcut badge
 
 	bool empty() const { return count == 0; }
 };
@@ -253,11 +254,17 @@ public:
 
 	// Containers
 	void backdrop(Clip bounds, glm::vec4 color) const;
-	void card(Clip rect, bool raised = false) const;
+	void card(Clip rect, bool raised = false, bool accentTop = true) const;
+	void well(Clip rect, float radius = -1.f) const;
+	void shadow(Clip rect, float radius, float spread, float alpha = 0.48f) const;
 	Clip cardContent(Clip rect) const;
 	void sectionHeader(Clip rect, std::string_view title,
 		style::TextRole role = style::TextRole::Heading) const;
 	void divider(Clip rect) const;
+	void pill(Clip rect, glm::vec4 face, glm::vec4 border, std::string_view text,
+		style::TextRole role, glm::vec4 textColor) const;
+	void keycap(Clip rect, std::string_view keyText) const;
+	void toggleSwitch(Clip rect, bool on, style::State state, bool focused = false) const;
 
 	// Controls
 	void button(Clip rect, std::string_view label, style::ButtonVariant variant, style::State state,
@@ -280,7 +287,7 @@ public:
 	/// controls the screen places at `layout.cancel` / `layout.confirm`, so the
 	/// focus ring and activation come from the one input owner.
 	void confirmation(const ConfirmationLayout &layout, std::string_view title,
-					  std::string_view body, int bodyLines = 1) const;
+					  std::string_view body, int bodyLines = 1, bool destructive = true) const;
 
 	// Inventory
 	void slot(Clip rect, const SlotView &slot) const;
@@ -293,6 +300,8 @@ public:
 	void fill(Clip rect, glm::vec4 color, float radius) const;
 	void ring(Clip rect, glm::vec4 color, float width, float radius) const;
 	void frame(Clip rect, glm::vec4 face, glm::vec4 border, float width, float radius) const;
+	void box(Clip rect, glm::vec4 topColor, glm::vec4 bottomColor, glm::vec4 border,
+		float borderWidth, float radius, float bevel) const;
 
 	// Text
 	void label(Clip rect, std::string_view text, style::TextRole role, glm::vec4 color) const;
@@ -300,7 +309,7 @@ public:
 					  float alignX) const;
 	/// Label fitted into `rect` (ellipsis when needed).
 	void fittedLabel(Clip rect, std::string_view text, style::TextRole role, glm::vec4 color,
-					 float alignX) const;
+					 float alignX, bool dropShadow = false) const;
 	/// Bounded multiline label (issue #303 F03): greedy word wrap measured with
 	/// the same glyph table as painting, capped at `maxLines` lines of the role's
 	/// own leading inside `rect`, with the last line elided when text remains.

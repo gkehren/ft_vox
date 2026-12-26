@@ -48,7 +48,10 @@ VkPipeline createPipeline(VkDevice device, VkFormat format, VkPipelineLayout lay
 		{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, rect)},
 		{1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, uv)},
 		{2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, color)},
-		{3, 0, VK_FORMAT_R32_SINT, offsetof(Quad, layer)},
+		{3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, color2)},
+		{4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, borderColor)},
+		{5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Quad, params)},
+		{6, 0, VK_FORMAT_R32_SINT, offsetof(Quad, layer)},
 	};
 	VkPipelineVertexInputStateCreateInfo input{};
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;

@@ -633,7 +633,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 			if (focused)
 			{
 				const auto caret = rectangle({layout.caretX, layout.origin.y},
-					{std::max(1.f, s), layout.lineHeight}).intersect(editorClip);
+					{std::max(1.5f, 1.5f * s), layout.lineHeight}).intersect(editorClip);
 				if (!caret.empty())
 					surface.fill(caret, p.accent, 0.f);
 			}
@@ -641,24 +641,21 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		}
 		if (const auto *toggle = binding<Toggle>(widget))
 		{
-			// S02: the indicator is clamped to the widget, so an undersized toggle
-			// paints a smaller switch instead of one outside its own row.
-			const float box = std::min({theme.size.rowHeight * s * 0.55f, size(rect).x * 0.5f,
-				size(rect).y});
-			const float left = std::max(rect.rect.x,
-				rect.rect.z - box - theme.space.md * s);
-			const auto indicator = rectangle({left, rect.rect.y + (size(rect).y - box) * 0.5f},
-				{box, box});
-			if (box > 0.f)
-			{
-				surface.fill(indicator, style::toggleFace(theme, state, toggle->value),
-					theme.size.radiusSmall * s);
-				surface.ring(indicator, focused ? p.focus : p.border,
-					theme.size.borderWidth * s, theme.size.radiusSmall * s);
-			}
-			const float labelRight = std::max(rect.rect.x,
+			// Tactile pill switch row with subtle hover backing (clamped cleanly to rect).
+			if (widget.enabled && (hover == &widget || focused))
+				surface.fill(rect, style::withAlpha(p.surfaceRaised, 0.55f), theme.size.radiusSmall * s);
+			const float switchH = std::min(16.f * s, size(rect).y);
+			const float switchW = std::min(switchH * 1.85f, size(rect).x * 0.45f);
+			const float rightInset = std::min(theme.space.md * s, size(rect).x * 0.15f);
+			const float left = std::max(rect.rect.x, rect.rect.z - switchW - rightInset);
+			const auto indicator = rectangle({left, rect.rect.y + (size(rect).y - switchH) * 0.5f},
+				{switchW, switchH});
+			if (switchH > 0.f && switchW > 0.f)
+				surface.toggleSwitch(indicator, toggle->value, state, focused);
+			const float labelLeft = std::min(rect.rect.z, rect.rect.x + theme.space.xs * s);
+			const float labelRight = std::max(labelLeft,
 				std::min(indicator.rect.x, rect.rect.z) - theme.space.sm * s);
-			surface.fittedLabel({{rect.rect.x, rect.rect.y, labelRight, rect.rect.w}}, widget.label,
+			surface.fittedLabel({{labelLeft, rect.rect.y, labelRight, rect.rect.w}}, widget.label,
 				style::TextRole::Body, widget.enabled ? p.ink : p.inkDisabled, 0.f);
 			continue;
 		}
@@ -666,16 +663,41 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 		{
 			// One track geometry for painting and for pointer->value (F13).
 			const auto geometry = sliderGeometry(rect, theme, s);
+			const float clamped = std::clamp(slider->value, 0.f, 1.f);
 			char value[12];
-			std::snprintf(value, sizeof(value), "%.0f%%",
-				std::clamp(slider->value, 0.f, 1.f) * 100.f);
+			std::snprintf(value, sizeof(value), "%.0f%%", clamped * 100.f);
 			surface.fittedLabel(geometry.label, widget.label, style::TextRole::Body,
 				widget.enabled ? p.ink : p.inkDisabled, 0.f);
-			surface.fittedLabel(geometry.value, value, style::TextRole::Body, p.inkMuted, 1.f);
-			surface.fill(geometry.track, style::sliderTrackFace(theme, state),
-				theme.size.radiusSmall * s);
-			surface.fill(progressFill(geometry.track, slider->value),
-				style::sliderFill(theme, state), theme.size.radiusSmall * s);
+			surface.fittedLabel(geometry.value, value, style::TextRole::Action,
+				widget.enabled ? p.accent : p.inkDisabled, 1.f);
+			const float trackR = std::min(theme.size.radiusSmall * s, size(geometry.track).y * 0.5f);
+			const glm::vec4 trackBase = style::sliderTrackFace(theme, state);
+			surface.box(geometry.track, style::scaleRgb(trackBase, 0.90f), style::scaleRgb(trackBase, 1.12f),
+				p.divider, theme.size.borderWidth * s, trackR, -0.65f);
+			const auto filled = progressFill(geometry.track, clamped);
+			if (!filled.empty())
+			{
+				const glm::vec4 fillBase = style::sliderFill(theme, state);
+				surface.box(filled, style::scaleRgb(fillBase, 1.08f), style::scaleRgb(fillBase, 0.86f),
+					{}, 0.f, trackR, 0.50f);
+			}
+			// Tactile thumb knob clamped inside the widget bounds.
+			const float trackW = size(geometry.track).x;
+			const float trackH = size(geometry.track).y;
+			if (trackW >= 8.f && trackH >= 2.f)
+			{
+				const float knobSize = std::min({std::max(trackH + 4.f * s, 9.f * s), size(rect).y, trackW});
+				const float centerX = std::clamp(geometry.track.rect.x + trackW * clamped,
+					geometry.track.rect.x + knobSize * 0.5f,
+					geometry.track.rect.z - knobSize * 0.5f);
+				const float centerY = std::clamp((geometry.track.rect.y + geometry.track.rect.w) * 0.5f,
+					rect.rect.y + knobSize * 0.5f, rect.rect.w - knobSize * 0.5f);
+				const Clip knob = rectangle({centerX - knobSize * 0.5f, centerY - knobSize * 0.5f},
+					{knobSize, knobSize});
+				const glm::vec4 knobFace = widget.enabled ? p.ink : p.inkDisabled;
+				surface.box(knob, knobFace, style::scaleRgb(knobFace, 0.84f),
+					focused ? p.focus : p.surfaceSunken, theme.size.borderWidth * s, knobSize * 0.5f, 0.70f);
+			}
 			if (focused)
 				surface.ring(rect, p.focus, theme.size.borderWidth * s, theme.size.radiusSmall * s);
 			continue;
@@ -689,25 +711,77 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 			const auto geometry = listGeometry(rect, *list, theme, s);
 			const auto rowsClip = geometry.viewport.intersect(m_viewport.clip);
 			surface.label(geometry.label, widget.label, style::TextRole::Caption, p.inkMuted);
+			if (!rowsClip.empty())
+				surface.well(rowsClip, theme.size.radiusSmall * s);
+			const int total = listSize(*list);
 			const int first = std::clamp(list->selection.first, 0,
-				std::max(0, listSize(*list) - geometry.rows));
-			for (int i = 0; i < geometry.rows && first + i < listSize(*list); ++i)
+				std::max(0, total - geometry.rows));
+			const bool hasScroll = total > geometry.rows && size(rowsClip).x > 16.f * s;
+			const float scrollReserve = hasScroll ? 7.f * s : 0.f;
+			for (int i = 0; i < geometry.rows && first + i < total; ++i)
 			{
-				const auto row = listRowRect(geometry, i);
-				if (row.intersect(rowsClip).empty())
+				auto row = listRowRect(geometry, i);
+				row.rect.z = std::max(row.rect.x, row.rect.z - scrollReserve);
+				const auto clippedRow = row.intersect(rowsClip);
+				if (clippedRow.empty())
 					continue;
 				const bool selected = first + i == list->selection.selected;
-				const bool rowHovered = hit(row.intersect(rowsClip), pointer.position);
+				const bool rowHovered = hit(clippedRow, pointer.position);
 				const auto index = size_t(first + i);
 				const auto *detail = index < list->details.size() ? &list->details[index] : nullptr;
-				const std::string_view trailing = detail ? std::string_view(detail->text) :
-					(list->labelSelection && selected ? "Selected" : "");
-				surface.listRow(row.intersect(rowsClip), list->items[index], trailing,
-					style::interactiveState(widget.enabled, rowHovered, false, false, selected),
-					detail ? detail->status : std::nullopt);
+				if (list->keycapDetails && detail && !detail->text.empty())
+				{
+					const auto rowState = style::interactiveState(widget.enabled, rowHovered, false, false, selected);
+					const auto tokens = style::rowTokens(theme, rowState);
+					if (tokens.face.a > 0.f)
+						surface.fill(clippedRow, tokens.face, theme.size.radiusSmall * s);
+					if (selected)
+						surface.fill({{clippedRow.rect.x + s, clippedRow.rect.y + 3.f * s,
+							clippedRow.rect.x + 3.f * s, clippedRow.rect.w - 3.f * s}}, p.accent, s);
+					const float keyTextW = font.forRole(style::TextRole::Count).measure(
+						detail->text, surface.glyphScale(style::TextRole::Count));
+					const float keyW = std::min(size(clippedRow).x * 0.42f, keyTextW + 14.f * s);
+					const float keyH = std::min(size(clippedRow).y - 4.f * s, 19.f * s);
+					const Clip keyRect = anchor(
+						{{clippedRow.rect.x + 8.f * s, clippedRow.rect.y, clippedRow.rect.x + 8.f * s + keyW, clippedRow.rect.w}},
+						{keyW, std::max(2.f, keyH)}, {0.f, 0.5f});
+					surface.keycap(keyRect, detail->text);
+					const Clip actionRect{{std::min(clippedRow.rect.z, keyRect.rect.z + 10.f * s),
+						clippedRow.rect.y, std::max(clippedRow.rect.x, clippedRow.rect.z - 6.f * s), clippedRow.rect.w}};
+					surface.fittedLabel(actionRect, list->items[index], style::TextRole::Body,
+						selected ? p.ink : p.inkMuted, 0.f);
+				}
+				else
+				{
+					const std::string_view trailing = detail ? std::string_view(detail->text) :
+						(list->labelSelection && selected ? "Selected" : "");
+					surface.listRow(clippedRow, list->items[index], trailing,
+						style::interactiveState(widget.enabled, rowHovered, false, false, selected),
+						detail ? detail->status : std::nullopt);
+				}
+			}
+			if (hasScroll && !rowsClip.empty())
+			{
+				const float trackW = 3.f * s;
+				const float pad = 2.f * s;
+				const float trackX = rowsClip.rect.z - trackW - pad;
+				const float trackTop = rowsClip.rect.y + pad;
+				const float trackH = std::max(0.f, size(rowsClip).y - 2.f * pad);
+				if (trackH > 4.f)
+				{
+					surface.fill(rectangle({trackX, trackTop}, {trackW, trackH}),
+						style::withAlpha(p.divider, 0.55f), trackW * 0.5f);
+					const float frac = float(geometry.rows) / float(total);
+					const float thumbH = std::max(10.f * s, trackH * frac);
+					const float travel = std::max(0.f, trackH - thumbH);
+					const float ratio = float(first) / float(std::max(1, total - geometry.rows));
+					surface.fill(rectangle({trackX, trackTop + travel * ratio}, {trackW, thumbH}),
+						p.border, trackW * 0.5f);
+				}
 			}
 			if (focused)
-				surface.ring(rect, p.focus, theme.size.borderWidth * s, theme.size.radiusSmall * s);
+				surface.ring(geometry.viewport.empty() ? rect : geometry.viewport, p.focus,
+					theme.size.borderWidth * s, theme.size.radiusSmall * s);
 			continue;
 		}
 		surface.fittedLabel(rect, widget.label, style::TextRole::Body, p.ink, 0.f);

@@ -143,8 +143,10 @@ private:
 	gameui::PreviewDisplay m_displayChoice;
 	gameui::ListBox m_controlsList;
 	std::vector<std::string_view> m_controlsRows;
+	std::vector<gameui::ListBox::Detail> m_controlsDetails;
 	std::optional<gameui::SettingsRequest> m_settingsRequest;
 	std::deque<std::string> m_settingsLabels;
+	gameui::Clip m_displayCountdownBar{};
 	// --- Native multiplayer state (issue #306) ------------------------------
 	// Kept grouped here (correction F09): a future PR may extract a dedicated
 	// MultiplayerScreenController owning this block plus
@@ -220,6 +222,8 @@ private:
 		float width{}, scale{}, height{};
 	} m_worldSummary;
 	bool m_revealWorldSelection{};
+	int m_lastWorldClickIndex{-1};
+	std::optional<std::chrono::steady_clock::time_point> m_lastWorldClickTime;
 	gameui::TextField m_worldName, m_worldSeed;
 	std::string m_sessionStatus;
 	std::optional<gameui::SessionAction> m_failedSessionAction;

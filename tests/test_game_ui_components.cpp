@@ -175,7 +175,7 @@ size_t countColor(const DrawList &list, glm::vec4 color)
 {
 	size_t count = 0;
 	for (const auto &quad : list.quads())
-		if (quad.color == color)
+		if (quad.color == color || (quad.params.y > 0.f && quad.borderColor == color))
 			++count;
 	return count;
 }
@@ -540,7 +540,7 @@ void painting()
 	surface.sectionHeader({{36.f, 36.f, 344.f, 58.f}}, "Design tokens");
 	surface.button({{36.f, 80.f, 160.f, 108.f}}, "Primary", style::ButtonVariant::Primary,
 		style::State::Rest);
-	CHECK(countColor(draws, theme().palette.accent) >= 5,
+	CHECK(countColor(draws, theme().palette.accent) >= 1,
 		"a primary button is filled with the accent token");
 	const size_t beforeDisabled = draws.quads().size();
 	surface.button({{176.f, 80.f, 300.f, 108.f}}, "Off", style::ButtonVariant::Primary,
@@ -660,10 +660,15 @@ void buttonFeedbackPainting()
 						++glyphs;
 						geometry = geometry && bounds.intersect(rail).empty();
 					}
-					if (quad.layer == -1 && quad.color == t.palette.focus)
+					if (quad.layer == -1 && (quad.color == t.palette.focus ||
+						(quad.params.y > 0.f && quad.borderColor == t.palette.focus)))
 					{
 						++focusQuads;
-						geometry = geometry && bounds.intersect(rail).empty();
+						// SDF hollow ring: its stroke sits outside the interior rail.
+						const Clip interior = inset(bounds, quad.params.y);
+						geometry = geometry && (quad.params.y > 0.f
+							? interior.intersect(rail) == rail
+							: bounds.intersect(rail).empty());
 					}
 				}
 				CHECK(rails == (pressed || hovered ? 1u : 0u) && (focusQuads > 0) == focused,
@@ -1062,21 +1067,24 @@ void slotPaintingAndFallbacks()
 	paint({.icon = AtlasIcon{9, 3}, .count = 42,
 		.state = style::State::Pending | style::State::Selected | style::State::Focused}, valid);
 	const auto &palette = theme().palette;
-	CHECK(countColor(valid, palette.focus) == 4 && countColor(valid, palette.accent) == 1 &&
-		countColor(valid, palette.pending) == 7,
-		"pending keeps a separate continuous four-edge focus ring and selection tab");
+	CHECK(countColor(valid, palette.focus) == 1 && countColor(valid, palette.accent) == 1 &&
+		countColor(valid, palette.pending) == 4,
+		"pending keeps a separate continuous SDF focus ring and selection tab");
 	for (const auto &edge : valid.quads())
-		if (edge.color == palette.focus)
+		if (edge.borderColor == palette.focus && edge.params.y > 0.f)
+		{
+			const Clip interior = inset(Clip{edge.rect}, edge.params.y);
 			for (const auto &ink : valid.quads())
 				if (ink.layer == -2 || ink.layer == 3 || ink.color == palette.accent)
-					CHECK(Clip{edge.rect}.intersect({ink.rect}).empty(),
-						"focus never overlaps the item, quantity or tab");
+					CHECK(interior.intersect({ink.rect}) == Clip{ink.rect},
+						"focus ring stroke stays strictly outside the item, quantity and tab");
+		}
 	valid.reset({200.f, 200.f}, 9);
 	paint({.icon = AtlasIcon{9, 3}, .count = 42,
 		.state = style::State::Pressed | style::State::Error | style::State::Pending,
 		.progress = 0.5f}, valid);
-	CHECK(countColor(valid, palette.pending) == 0 && countColor(valid, palette.error) == 6,
-		"rejection owns the edge and marker when pending is also set");
+	CHECK(countColor(valid, palette.pending) == 0 && countColor(valid, palette.error) == 3,
+		"rejection owns the SDF border and exclamation marker when pending is also set");
 	for (const auto &ink : valid.quads())
 		if (ink.layer == -2)
 			CHECK(ink.rect.x >= resolveSlotGeometry({{0.f, 0.f, 36.f, 36.f}}, theme(),

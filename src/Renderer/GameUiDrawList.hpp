@@ -16,12 +16,22 @@ struct AtlasIcon
 };
 
 // Colors are authored in sRGB with linear alpha.
+//
+// Primitive modes encoded in `params.w`:
+//   0 = standard: flat/SDF rounded box (layer == -1), font glyph (layer == -2),
+//       or flat block-atlas sprite (layer >= 0; params.z > 0.5 tints grayscale foliage).
+//   1 = soft outer drop shadow around a rounded box (layer == -1; params.x = radius, params.y = spread).
+//   2 = 3D isometric voxel block icon (layer = side atlas layer, uv.x = top atlas layer,
+//       uv.y = tint flags: bit0 = grass-top tint, bit1 = foliage tint, bit2 = translucent sheen).
 struct Quad
 {
-	glm::vec4 rect;
-	glm::vec4 uv;
-	glm::vec4 color;
-	int32_t layer; // -1 solid, -2 font coverage, otherwise a block-atlas layer
+	glm::vec4 rect{};
+	glm::vec4 uv{};
+	glm::vec4 color{};
+	glm::vec4 color2{};
+	glm::vec4 borderColor{};
+	glm::vec4 params{}; // x: corner radius, y: border width / spread, z: bevel (>0 raised, <0 sunken), w: mode
+	int32_t layer{};    // -1 solid/SDF, -2 font coverage, otherwise a block-atlas layer
 };
 
 struct Batch
@@ -34,7 +44,7 @@ struct Batch
 class DrawList
 {
 public:
-	static constexpr uint32_t kMaxQuads = 2048;
+	static constexpr uint32_t kMaxQuads = 4096;
 	// Reserve one of the 32 draws for UNORM output encoding.
 	static constexpr uint32_t kMaxBatches = 31;
 
@@ -55,19 +65,44 @@ public:
 
 	void panel(glm::vec4 rect, glm::vec4 color, Clip clip)
 	{
-		append({rect, {}, color, -1}, clip);
+		append({rect, {}, color, color, {}, {}, -1}, clip);
+	}
+
+	void box(glm::vec4 rect, glm::vec4 topColor, glm::vec4 bottomColor, glm::vec4 borderColor,
+		float radius, float borderWidth, float bevel, Clip clip)
+	{
+		append({rect, {}, topColor, bottomColor, borderColor,
+			{std::max(0.f, radius), std::max(0.f, borderWidth), bevel, 0.f}, -1}, clip);
+	}
+
+	void shadow(glm::vec4 rect, glm::vec4 color, float radius, float spread, Clip clip)
+	{
+		if (color.a <= 0.f || !(spread > 0.f))
+			return;
+		const glm::vec4 expanded{rect.x - spread, rect.y - spread, rect.z + spread, rect.w + spread};
+		append({expanded, {}, color, color, {}, {std::max(0.f, radius), spread, 0.f, 1.f}, -1}, clip);
 	}
 
 	void glyph(glm::vec4 rect, glm::vec4 uv, glm::vec4 color, Clip clip)
 	{
-		append({rect, uv, color, -2}, clip);
+		append({rect, uv, color, color, {}, {}, -2}, clip);
 	}
 
-	void icon(glm::vec4 rect, AtlasIcon icon, glm::vec4 color, Clip clip)
+	void icon(glm::vec4 rect, AtlasIcon icon, glm::vec4 color, Clip clip, float tintFlags = 0.f)
 	{
 		if (icon.generation != m_atlasGeneration || icon.layer > INT32_MAX)
 			return;
-		append({rect, {0.f, 0.f, 1.f, 1.f}, color, static_cast<int32_t>(icon.layer)}, clip);
+		append({rect, {0.f, 0.f, 1.f, 1.f}, color, color, {}, {0.f, 0.f, tintFlags, 0.f},
+			static_cast<int32_t>(icon.layer)}, clip);
+	}
+
+	void blockIcon(glm::vec4 rect, AtlasIcon sideIcon, uint32_t topLayer, float tintFlags,
+		glm::vec4 color, Clip clip)
+	{
+		if (sideIcon.generation != m_atlasGeneration || sideIcon.layer > INT32_MAX || topLayer > INT32_MAX)
+			return;
+		append({rect, {static_cast<float>(topLayer), tintFlags, 0.f, 0.f}, color, color, {},
+			{0.f, 0.f, 0.f, 2.f}, static_cast<int32_t>(sideIcon.layer)}, clip);
 	}
 
 private:

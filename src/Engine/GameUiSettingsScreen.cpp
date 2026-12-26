@@ -109,28 +109,40 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	};
 
 	m_settingsLabels.clear();
+	m_displayCountdownBar = {};
 	if (screen == Screen::Controls)
 	{
 		text("Controls", {PageTitle});
-		button(Back, m_screens.contains(Screen::Settings) ? "Back to settings" : "Back to game menu", true, Quiet);
-		m_controlsRows = {"WASD  Move", "Mouse  Look", "Space  Jump or swim up",
-			"Shift  Sprint or swim down", "Left / right click  Break / place block",
-			"Mouse wheel  Cycle hotbar"};
+		m_controlsRows.clear();
+		m_controlsDetails.clear();
+		const auto addBinding = [&](std::string_view keyText, std::string_view actionText) {
+			m_controlsRows.push_back(actionText);
+			m_controlsDetails.push_back({std::string(keyText), std::nullopt});
+		};
+		addBinding("WASD", "Move");
+		addBinding("Mouse", "Look around");
+		addBinding("Space", "Jump or swim up");
+		addBinding("Shift", "Sprint or swim down");
+		addBinding("LMB / RMB", "Break / place block");
+		addBinding("Wheel", "Cycle hotbar slot");
 		for (const auto key : {SDLK_1, SDLK_Q, SDLK_E, SDLK_C, SDLK_F1, SDLK_F6, SDLK_F10})
 			if (const auto *ref = ui::findShortcut(key))
-			{
-				m_settingsLabels.emplace_back(std::string(ref->key) + "  " + ref->action);
-				m_controlsRows.push_back(m_settingsLabels.back());
-			}
-		m_controlsRows.insert(m_controlsRows.end(), {"Esc  Pause or go back", "Tab / Shift+Tab  Move focus",
-			"Enter / Space  Activate focused control", "F5  Developer Help", "V  Debug flight (solo)"});
+				addBinding(ref->key, ref->action);
+		addBinding("Esc", "Pause or go back");
+		addBinding("Tab", "Move UI focus (Shift reverses)");
+		addBinding("Enter / Space", "Activate focused control");
+		addBinding("F5", "Developer Help");
+		addBinding("V", "Debug flight (solo)");
 		const float listHeader = style::lineHeight(style::TextRole::Caption) + theme.space.xxs;
-		const float available = size(m_widgets.viewport().clip).y / scale - 82.f - listHeader;
+		const float available = size(m_widgets.viewport().clip).y / scale - 86.f - listHeader;
 		m_controlsList.visibleRows = std::clamp(static_cast<int>(available / theme.size.rowHeight), 1, 13);
 		m_controlsList.items = m_controlsRows;
+		m_controlsList.details = m_controlsDetails;
+		m_controlsList.keycapDetails = true;
 		m_controlsList.selection.reconcile(static_cast<int>(m_controlsRows.size()), m_controlsList.visibleRows);
 		m_widgets.add({Bindings, column.next(scale * (listHeader + theme.size.rowHeight * m_controlsList.visibleRows)),
 			"Keyboard and mouse", "Use Up and Down to browse controls.", &m_controlsList});
+		button(Back, m_screens.contains(Screen::Settings) ? "Back to settings" : "Back to game menu", true, Secondary);
 		return;
 	}
 
@@ -145,14 +157,15 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 			m_settingsLabels.push_back(std::string(preview.canKeep ? "Keep these changes? Reverting in " :
 				"Checking display. Reverting in ") + std::to_string(preview.seconds) + " s.");
 			notice(m_settingsLabels.back(), preview.canKeep ? style::Status::Warning : style::Status::Pending);
+			m_displayCountdownBar = column.next(theme.space.md * scale);
 		}
 		else
 			notice(preview.phase == DisplayPhase::Applying ? "Applying display preview..." : "Restoring display...",
 				style::Status::Pending);
 		if (preview.window)
-			paragraph("Window size   Requested " + sizeLabel(*preview.window) + "   Current " + sizeLabel(view.window));
+			paragraph("Window size  |  Requested " + sizeLabel(*preview.window) + "  |  Current " + sizeLabel(view.window));
 		if (preview.scale)
-			paragraph("UI scale   Requested " + scaleLabel(*preview.scale) + "   Current " + effectiveScale);
+			paragraph("UI scale  |  Requested " + scaleLabel(*preview.scale) + "  |  Current " + effectiveScale);
 
 		if (preview.phase == DisplayPhase::Confirming)
 		{
@@ -205,12 +218,12 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 
 	text("Input", {Section});
 	button(Sensitivity, "Mouse sensitivity", true, Secondary, std::to_string(view.sensitivity) + "%",
-		"Cycle mouse sensitivity.");
+		"Click to step mouse sensitivity.");
 	button(Invert, "Invert vertical mouse look", true, Secondary, onOff(view.invertY));
 	const auto row = column.next(theme.size.buttonHeight * scale);
 	const float gap = theme.space.md * scale;
-	addButton(gridCell(row, 2, 1, 0, 0, gap), Controls, "Controls reference", true, Quiet);
-	addButton(gridCell(row, 2, 1, 1, 0, gap), RestoreDefaults, "Reset to defaults", !view.pendingVSync, Quiet);
+	addButton(gridCell(row, 2, 1, 0, 0, gap), Controls, "Controls reference", true, Secondary);
+	addButton(gridCell(row, 2, 1, 1, 0, gap), RestoreDefaults, "Reset to defaults", !view.pendingVSync, DangerOutline);
 	button(Back, "Back", true, Quiet);
 }
 

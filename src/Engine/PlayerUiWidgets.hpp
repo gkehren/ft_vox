@@ -204,6 +204,7 @@ struct ListBox
 	int visibleRows{3};
 	ListSelection selection{};
 	bool labelSelection{};
+	bool keycapDetails{}; // paint Detail::text as a styled keyboard keycap badge
 	std::span<const Detail> details{};
 };
 using Control = std::variant<Label, Button, TextField *, Toggle *, Slider *, ListBox *>;

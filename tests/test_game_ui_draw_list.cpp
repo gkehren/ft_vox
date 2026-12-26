@@ -56,5 +56,21 @@ int main()
 	draws.reset({100, 100}, 3);
 	CHECK(draws.quads().empty() && draws.batches().empty() && draws.dropped() == 0,
 		"reset clears the previous frame's work and counters");
+
+	// GameUI v2 SDF box, soft shadow, and 3D isometric block icon primitives.
+	draws.box({10, 10, 90, 40}, white, {0.5f, 0.5f, 0.5f, 1.f}, {1, 0.8f, 0.2f, 1.f}, 6.f, 1.5f, 0.5f, full);
+	draws.shadow({20, 20, 80, 60}, {0, 0, 0, 0.5f}, 6.f, 8.f, full);
+	draws.blockIcon({10, 50, 42, 82}, {3, 6}, 5, 1.f, white, full);
+	draws.blockIcon({10, 50, 42, 82}, {2, 6}, 5, 1.f, white, full); // stale generation dropped
+	CHECK(draws.quads().size() == 3 && draws.batches().size() == 1 && draws.dropped() == 0,
+		"v2 SDF box, shadow and 3D block icon batch together and drop stale atlas handles");
+	CHECK(draws.quads()[0].params == glm::vec4(6.f, 1.5f, 0.5f, 0.f) && draws.quads()[0].layer == -1,
+		"SDF box carries radius, border width and bevel in mode 0");
+	CHECK(draws.quads()[1].params == glm::vec4(6.f, 8.f, 0.f, 1.f) &&
+		draws.quads()[1].rect == glm::vec4(12, 12, 88, 68),
+		"drop shadow expands rect by spread in mode 1");
+	CHECK(draws.quads()[2].params.w == 2.f && draws.quads()[2].layer == 6 &&
+		draws.quads()[2].uv.x == 5.f && draws.quads()[2].uv.y == 1.f,
+		"3D block icon carries side layer, top layer and tint flags in mode 2");
 	return testmain::exitCode();
 }
