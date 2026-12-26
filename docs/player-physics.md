@@ -11,21 +11,35 @@ player into a wall (issue #184).
 | Input | Walking | Swimming | Debug flight |
 |---|---|---|---|
 | WASD | Move relative to horizontal look direction | Move | Move |
-| Space | Jump (one impulse per press) | Swim up; press near surface to jump onto a bank | Up |
-| Left Shift | Sprint | Swim down | Down |
+| Space | Jump (press immediately, hold to chain jumps on landing) | Swim up; press near surface to jump onto a bank | Up |
+| Left Shift | Sprint (forward only, cancelled while crouching) | Swim down | Down |
+| Left Ctrl | Crouch / Sneak (lower eye, slow speed, ledge safety) | No action | No action |
 | V | Enable flight | Enable flight | Try to enable walking |
 | X | No action | No action | Toggle 20 / 125 blocks/s |
 
-One world unit is one block. The body is an upright 0.6 × 1.8 × 0.6 AABB, with
-its origin at the feet and eye height 1.62. `physics::PlayerSettings` centralizes
-the tuning: 4.5 walking / 7 sprinting blocks/s, acceleration 45, braking 60,
-air control 12 blocks/s², gravity 24, jump impulse 8.5 and terminal fall speed
-50. The jump clears one block; there is no automatic full-block step or crouch.
-Coyote time is 100 ms and the pre-landing input buffer is 120 ms.
+One world unit is one block. The body is an upright 0.6 × 1.8 × 0.6 AABB when
+standing (eye height 1.62) and 0.6 × 1.5 × 0.6 when crouching (eye height 1.28,
+smoothly interpolated over 90 ms). Standing up checks ceiling clearance before
+restoring full height; crouching on solid ground clamps horizontal steps to
+supported ledges so the player does not walk off a 1-block drop.
+
+`physics::PlayerSettings` centralizes the tuning:
+- Speeds: 4.6 walking / 7.2 sprinting / 1.8 crouching blocks/s.
+- Ground control: acceleration 55, braking 55 (with exponential ground friction
+  5/s on release), and counter-strafe turn acceleration 105 blocks/s².
+- Air control: air acceleration 26, air braking 32 blocks/s², passive air drag
+  1.2/s on release, and +1.1 blocks/s sprint-jump horizontal boost (preserved
+  along the jump direction with gentle drag).
+- Vertical curve: asymmetric 3-zone gravity — 31 blocks/s² rising, smoothly
+  blended to 23 blocks/s² near the apex (`|vy| < 1.6`), and 40 blocks/s²
+  falling; jump impulse 9.0 (clears one block with ~1.28-block apex in ~0.59 s)
+  and terminal fall speed 54. There is no automatic full-block step-up.
+- Timers: coyote time 110 ms, pre-landing jump buffer 120 ms, and held-Space
+  auto-jump cadence 60 ms (bypassed by a fresh Space press).
 
 Water and kelp are non-solid water volumes. Immersion is the fraction of body
 volume inside liquid cells, not just a sample at the eyes. Movement blends
-towards swimming speed 2.5, gravity 4 and vertical drag 4/s. Lava is a separate
+towards swimming speed 2.8, gravity 4.5 and vertical drag 5/s. Lava is a separate
 non-solid medium with half the swimming speed. A new jump press while less than
 90% immersed in water can initiate a surface jump; liquid vertical drag is
 suppressed for 250 ms to allow clearing a bank. `blockCell()` (`src/Physics/BlockPhysics.hpp`)
@@ -35,6 +49,13 @@ leaves, ice, sand, gravel, and remaining solid blocks stay solid cubes. Render t
 does not determine collision. Underwater rendering remains an eye-level effect
 in the composite pass, driven by reconstructed scene depth and the local water
 surface — still not a physics or volumetric system.
+
+Derived presentation camera feel (`src/Engine/CameraFeel.*`, host-side only,
+never in `ft_vox_core`) adds a critically damped landing dip proportional to
+impact speed, subtle ground head-bobbing, and a smooth sprint FOV kick
+(`80° → 86°`, synced with shadow cascades and frustum culling). It is disabled
+automatically in flight, isometric, inspection and benchmark modes, and can be
+toggled off in the Developer UI (`Player / Gameplay` panel).
 
 ## CPU interfaces and ownership
 

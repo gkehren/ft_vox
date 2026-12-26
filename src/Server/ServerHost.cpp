@@ -439,7 +439,8 @@ void ServerHost::ensurePlayerSnapshotCache() const
 			static_cast<float>(state.velocity.z)};
 		record.flags = (state.grounded ? wire::PlayerState::grounded : 0u) |
 			(state.waitingForTerrain ? wire::PlayerState::waitingForTerrain : 0u) |
-			(state.flight ? wire::PlayerState::flight : 0u);
+			(state.flight ? wire::PlayerState::flight : 0u) |
+			(state.crouching ? wire::PlayerState::crouching : 0u);
 		record.motionReset = state.motionReset;
 		const size_t idx = m_snapshotCache.players.size();
 		m_snapshotCache.players.push_back({id, coord, record, state.movementTimers});
@@ -557,7 +558,8 @@ wire::PlayerSnapshot ServerHost::snapshotRemote(sim::PlayerId player) const
 			}
 			snapshot.players[snapshot.count++] = entry.state;
 			if (entry.id == player)
-				snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote, entry.timers.swimJump};
+				snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote,
+					entry.timers.swimJump, entry.timers.autoJumpCooldown};
 		}
 		return snapshot;
 	}
@@ -575,7 +577,8 @@ wire::PlayerSnapshot ServerHost::snapshotRemote(sim::PlayerId player) const
 		}
 		snapshot.players[snapshot.count++] = entry.state;
 		if (entry.id == player)
-			snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote, entry.timers.swimJump};
+			snapshot.localTimers = {entry.timers.bufferedJump, entry.timers.coyote,
+				entry.timers.swimJump, entry.timers.autoJumpCooldown};
 	}
 	return snapshot;
 }

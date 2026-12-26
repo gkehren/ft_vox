@@ -123,6 +123,8 @@ struct PlayerSnapshot
     bool grounded{false};
     bool waitingForTerrain{false};
     bool flight{false};
+    bool crouching{false};
+    double eyeHeight{physics::PlayerSettings{}.eyeHeight};
     physics::Immersion submerged{};
     physics::PhysicsMetrics metrics{};
     physics::PlayerController::Timers movementTimers{};

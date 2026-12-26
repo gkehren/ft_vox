@@ -366,6 +366,10 @@ void DeveloperUi::drawPlayerPanel(DeveloperUiFrame &frame)
 		if (ImGui::SliderFloat("Zoom", &zoom, 16.f, 256.f) && frame.setIsometricZoom)
 			frame.setIsometricZoom(zoom);
 	}
+	else if (frame.cameraEffectsEnabled)
+	{
+		ImGui::Checkbox("Camera motion effects", frame.cameraEffectsEnabled);
+	}
 
 	ui::sectionHeader("Creative selection and target");
 	if (frame.selectedTexture)

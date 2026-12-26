@@ -236,6 +236,17 @@ bool parseSimScript(const std::filesystem::path &path, SimScript &out, std::stri
 			}
 			action.op = ScriptOp::Sprint;
 		}
+		else if (op == "CROUCH")
+		{
+			if (!needArgs(2))
+				return false;
+			if (!parseOnOff(tokens[1], action.enabled))
+			{
+				error = failAt(lineNo, "crouch expects on|off");
+				return false;
+			}
+			action.op = ScriptOp::Crouch;
+		}
 		else if (op == "JUMP")
 		{
 			if (!needArgs(1))

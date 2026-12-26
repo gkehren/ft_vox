@@ -266,7 +266,7 @@ void GameSimulation::advanceTrail(const PlayerCommand &input, const WorldCollisi
     state.gliding = dry && !body.grounded && body.velocity.y < 0 && input.swimUp &&
                     player.inventory.selectedStack().item == ItemId::Glass;
     if (state.onPad)
-        settings.jumpSpeed = 15.0;
+        settings.jumpSpeed = 18.0;
     if (state.onRoad)
         settings.sprintSpeed = 11.0;
     if (state.gliding)

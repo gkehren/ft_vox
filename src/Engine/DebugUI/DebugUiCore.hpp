@@ -185,6 +185,7 @@ struct PlayerDebugSnapshot
 	bool valid{false};
 	bool flight{false};
 	bool grounded{false};
+	bool crouching{false};
 	bool swimming{false};
 	bool submergedWater{false};
 	bool submergedLava{false};

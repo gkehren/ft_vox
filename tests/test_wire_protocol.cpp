@@ -86,8 +86,8 @@ std::array<Fixture, 17> fixtures()
     mobs.mobs[0] = {5, {{-32, 64, 0}, {16, -8, 0}}, 2};
 
     return {{
-        {client, {{}, 0, Hello{1, 2, 5, kContent, {1}}}, "0100 003e", kNoScope,
-         "0000000000000001 0002 0005 0001 3132333435363738 4142434445464748 01", 31},
+        {client, {{}, 0, Hello{1, 2, 6, kContent, {1}}}, "0100 003e", kNoScope,
+         "0000000000000001 0002 0006 0001 3132333435363738 4142434445464748 01", 31},
         {server, {kScope, 0, Welcome{1, 9, {3}, 42, 1, kContent, 4, 5}}, "0200 003e", kScopedZero,
          "0000000000000001 0000000000000009 00000003 0000002a 00000001 0001"
          " 3132333435363738 4142434445464748 0000000000000004 0000000000000005"},
@@ -95,10 +95,10 @@ std::array<Fixture, 17> fixtures()
          "0000000000000001 01 0003 0003"},
         {client, {kScope, 2, Input{5, 0.5f, -0.25f, 9}}, "0400 0011", kScopedTwo,
          "0000000000000005 3f000000 be800000 09"},
-        {server, {kScope, 2, players}, "0500 0056", kScopedTwo,
+        {server, {kScope, 2, players}, "0500 005e", kScopedTwo,
          "000000000000000c 0000000000000007 01 00000003 bff8000000000000 4000000000000000"
          " 0000000000000000 3f000000 be800000 3f800000 03 00000006"
-         " 0000000000000000 0000000000000000 3fd0000000000000"},
+         " 0000000000000000 0000000000000000 3fd0000000000000 0000000000000000"},
         {client, {kScope, 2, Action{9, ActionKind::Place, 0, 0, {-2, 0x010203, 255}, {1, 2}, 0.25f, -0.125f}},
          "0600 002c", kScopedTwo,
          "0000000000000009 02 00 00 fffffffe 00010203 ff 0000000000000001 0000000000000002 3e800000 be000000"},
@@ -128,7 +128,7 @@ void testGoldens(const std::array<Fixture, 17> &cases)
 {
     for (const auto &fixture : cases)
     {
-        auto golden = bytesOf("4654564e 0005");
+        auto golden = bytesOf("4654564e 0006");
         for (auto part : {fixture.tagLength, std::string_view("0000"), fixture.scopeAndSequence, fixture.payload})
         {
             const auto bytes = bytesOf(part);
@@ -154,7 +154,7 @@ void testGoldens(const std::array<Fixture, 17> &cases)
     auto incompatible = hello;
     incompatible.maxVersion = incompatible.minVersion = 1;
     CHECK_EXPR(rejectHello(incompatible, kContent) == RejectReason::Version);
-    incompatible.maxVersion = incompatible.minVersion = 6;
+    incompatible.maxVersion = incompatible.minVersion = 7;
     CHECK_EXPR(rejectHello(incompatible, kContent) == RejectReason::Version);
     CHECK_EXPR(rejectHello(hello, {2, kContent.catalog, kContent.generator}) == RejectReason::Content);
     CHECK_EXPR(rejectHello(hello, {1, 0, kContent.generator}) == RejectReason::Content);
@@ -190,6 +190,7 @@ void testMalformed(const std::array<Fixture, 17> &cases)
     mutate(3, 4, "0001", S::VersionMismatch);
     mutate(3, 4, "0002", S::VersionMismatch);
     mutate(3, 4, "0004", S::VersionMismatch);
+    mutate(3, 4, "0005", S::VersionMismatch);
     mutate(3, 4, "ffff", S::VersionMismatch);
     mutate(3, 6, "00", S::UnknownKind);
     mutate(3, 6, "ff", S::UnknownKind);
@@ -208,14 +209,17 @@ void testMalformed(const std::array<Fixture, 17> &cases)
     mutate(3, 44, "7f800001", S::InvalidPayload);
     mutate(3, 48, "ff800000", S::InvalidPayload);
     mutate(3, 44, "3f800000 3f800000", S::InvalidPayload);
+    mutate(3, 52, "40", S::InvalidPayload);
     mutate(3, 52, "80", S::InvalidPayload);
     mutate(4, 52, "ff", S::InvalidPayload);
     mutate(4, 53, "ffffffff", S::InvalidPayload);
     mutate(4, 57, "7ff8000000000000", S::InvalidPayload);
     mutate(4, 81, "7f800000", S::InvalidPayload);
+    mutate(4, 93, "10", S::InvalidPayload);
     mutate(4, 98, "7ff8000000000000", S::InvalidPayload);
     mutate(4, 106, "bff0000000000000", S::InvalidPayload);
     mutate(4, 114, "3fe0000000000000", S::InvalidPayload);
+    mutate(4, 122, "3fe0000000000000", S::InvalidPayload);
     mutate(5, 44, "ff", S::InvalidPayload);
     mutate(5, 47, "80000000", S::InvalidPayload);
     mutate(5, 72, "7fc00000", S::InvalidPayload);
@@ -501,7 +505,7 @@ void testProperties(const std::array<Fixture, 17> &cases)
         full.players[i].player.value = i + 1;
     Packet packet{kScope, 2, full};
     const auto bytes = encoded(Endpoint::Server, packet);
-    CHECK_EXPR(bytes.size() == 1157);
+    CHECK_EXPR(bytes.size() == 1165);
     Packet decoded;
     CHECK_EXPR(decode(Endpoint::Server, bytes, decoded) == S::Ok);
     CHECK_EXPR(decoded == packet);

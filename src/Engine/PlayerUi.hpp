@@ -77,6 +77,7 @@ struct PlayerSnapshot
 
 	bool flight{false};
 	bool grounded{false};
+	bool crouching{false};
 	bool swimming{false};
 	bool waitingForTerrain{false};
 	/// Horizontal+vertical velocity magnitude in blocks/s.

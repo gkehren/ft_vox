@@ -377,6 +377,7 @@ void updateDebugUiState(UiState &state, const DeveloperUiFrame &frame, double no
 			state.player.valid = true;
 			state.player.flight = p.flight;
 			state.player.grounded = p.grounded;
+			state.player.crouching = p.crouching;
 			state.player.swimming = p.swimming;
 			state.player.submergedWater = p.submergedWater;
 			state.player.submergedLava = p.submergedLava;

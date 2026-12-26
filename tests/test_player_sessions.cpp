@@ -310,7 +310,7 @@ void testSessionReferenceStability()
 	CHECK(invB->totalCount(ItemId::Dirt) == 20, "B's pointer survives vector reallocation");
 	CHECK(invLocal.totalCount(ItemId::Stone) == 7, "local reference survives vector reallocation");
 	CHECK(selLocal == GLASS, "creative-selection reference survives reallocation");
-	CHECK(settings.walkSpeed == 4.5, "player-settings reference survives reallocation");
+	CHECK(settings.walkSpeed == physics::PlayerSettings{}.walkSpeed, "player-settings reference survives reallocation");
 
 	// Remove A and unrelated sessions: B's references must stay valid AND
 	// keep tracking live state (mutations go through commands, reads through
