@@ -327,6 +327,8 @@ void Renderer::ensureLinearTarget(Slot &slot, VkExtent2D extent)
 void Renderer::prepare(uint32_t index, VkExtent2D extent, const DrawList &list,
 					   const TextureManager &atlas, uint64_t currentGeneration)
 {
+	if (index >= m_slots.size())
+		return;
 	Slot &slot = m_slots[index];
 	slot.batchCount = slot.instancesUsed = 0;
 	slot.dropped = list.dropped();

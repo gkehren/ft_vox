@@ -399,25 +399,41 @@ void Engine::pumpPlayerSession()
 		if (sim)
 		{
 			retireWorldProjection();
-			m_soloWork = std::async(std::launch::async,
-				[world = std::move(sim), yaw = camera.getYaw(), pitch = camera.getPitch(), action]() mutable -> SoloWorkResult {
-				try
-				{
-					if (world->isWorldOpen() && (!world->savePlayerState(yaw, pitch) ||
-						(action != Save && !world->world()->closeWorld())))
+			auto worldSlot = std::make_shared<std::unique_ptr<sim::GameSimulation>>(std::move(sim));
+			try
+			{
+				m_soloWork = std::async(std::launch::async,
+					[worldSlot, yaw = camera.getYaw(), pitch = camera.getPitch(), action]() mutable -> SoloWorkResult {
+					auto world = std::move(*worldSlot);
+					try
 					{
-						auto message = world->world()->worldPersistence()->status().lastError;
-						if (message.empty())
-							message = "The world could not finish saving. Try again or return to the game.";
-						return {std::move(world), {}, std::move(message)};
+						if (world->isWorldOpen() && (!world->savePlayerState(yaw, pitch) ||
+							(action != Save && !world->world()->closeWorld())))
+						{
+							auto message = world->world()->worldPersistence()->status().lastError;
+							if (message.empty())
+								message = "The world could not finish saving. Try again or return to the game.";
+							return {std::move(world), {}, std::move(message)};
+						}
+						return {action == Save ? std::move(world) : nullptr, {}, {}};
 					}
-					return {action == Save ? std::move(world) : nullptr, {}, {}};
-				}
-				catch (const std::exception &error)
+					catch (const std::exception &error)
+					{
+						return {std::move(world), {}, error.what()};
+					}
+				});
+			}
+			catch (const std::system_error &error)
+			{
+				sim = std::move(*worldSlot);
+				if (sim)
 				{
-					return {std::move(world), {}, error.what()};
+					createRenderBridge(sim->world(), sim->worldGenerationId());
+					renderBridge->meshResidentArea(camera.getPosition(), sim::GameSimulation::kBootstrapRadiusChunks,
+						vkContext->getAllocator(), *immediate, worldRenderer->arenas());
 				}
-			});
+				failPlayerSession(error.what(), true);
+			}
 			return;
 		}
 	}

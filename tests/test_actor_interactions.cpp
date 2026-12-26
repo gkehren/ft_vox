@@ -917,8 +917,13 @@ void testCoordinateValidation(ThreadPool &pool)
 	CHECK(!sim.canPlaceVoxel({0.f, -1.f, 0.f}, STONE), "negative y float refused");
 	CHECK(!sim.canPlaceVoxel({0.f, static_cast<float>(WORLD_HEIGHT), 0.f}, STONE),
 		  "y at WORLD_HEIGHT float refused");
-	// Non-solid blocks short-circuit before any coordinate work (historical).
-	CHECK(sim.canPlaceVoxel({nan, nan, nan}, WATER), "non-solid ignores coordinates");
+	// Issue #476: non-solid blocks NO LONGER short-circuit before coordinate
+	// validation. NaN/inf/out-of-envelope positions are refused for every
+	// block type (previously non-solid types bypassed all validation).
+	CHECK(!sim.canPlaceVoxel({nan, nan, nan}, WATER), "non-solid NaN coordinates refused (issue #476)");
+	CHECK(!sim.canPlaceVoxel({inf, 64.f, 0.f}, WATER), "non-solid +Inf x refused (issue #476)");
+	CHECK(!sim.canPlaceVoxel({1e9f, 64.f, 0.f}, WATER), "non-solid out-of-envelope refused (issue #476)");
+	CHECK(sim.canPlaceVoxel({0.f, 64.f, 0.f}, WATER), "non-solid valid coordinates accepted");
 
 	// Invalid actor combined with invalid coordinates: identity checked first.
 	const sim::PlayerId bad{999};

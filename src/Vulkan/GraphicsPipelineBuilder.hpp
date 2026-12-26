@@ -22,9 +22,6 @@ public:
 		m_ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
 		m_dynStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-		m_dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-		m_dyn.dynamicStateCount = static_cast<uint32_t>(m_dynStates.size());
-		m_dyn.pDynamicStates = m_dynStates.data();
 
 		m_raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
 		m_raster.polygonMode = VK_POLYGON_MODE_FILL;
@@ -33,7 +30,6 @@ public:
 		m_raster.lineWidth = 1.f;
 
 		m_depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-		m_blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
 	}
 
 	GraphicsPipelineBuilder &setLayout(VkPipelineLayout layout)
@@ -71,16 +67,12 @@ public:
 													  uint32_t count)
 	{
 		m_blendAtts.assign(atts, atts + count);
-		m_blend.attachmentCount = count;
-		m_blend.pAttachments = m_blendAtts.empty() ? nullptr : m_blendAtts.data();
 		return *this;
 	}
 
 	GraphicsPipelineBuilder &setNoColorAttachments()
 	{
 		m_blendAtts.clear();
-		m_blend.attachmentCount = 0;
-		m_blend.pAttachments = nullptr;
 		return *this;
 	}
 
@@ -94,6 +86,16 @@ public:
 
 	VkPipeline build(VkDevice device) const
 	{
+		// Build self-referential pointer views locally so copying/moving a
+		// builder never leaves dangling pointers into source storage (#508).
+		VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+		blend.attachmentCount = static_cast<uint32_t>(m_blendAtts.size());
+		blend.pAttachments = m_blendAtts.empty() ? nullptr : m_blendAtts.data();
+
+		VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+		dyn.dynamicStateCount = static_cast<uint32_t>(m_dynStates.size());
+		dyn.pDynamicStates = m_dynStates.data();
+
 		VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
 		rendering.colorAttachmentCount = static_cast<uint32_t>(m_colorFmts.size());
 		rendering.pColorAttachmentFormats = m_colorFmts.empty() ? nullptr : m_colorFmts.data();
@@ -109,8 +111,8 @@ public:
 		info.pRasterizationState = &m_raster;
 		info.pMultisampleState = &m_ms;
 		info.pDepthStencilState = m_hasDepth ? &m_depth : nullptr;
-		info.pColorBlendState = &m_blend;
-		info.pDynamicState = &m_dyn;
+		info.pColorBlendState = &blend;
+		info.pDynamicState = &dyn;
 		info.layout = m_layout;
 
 		VkPipeline pipe = VK_NULL_HANDLE;
@@ -130,9 +132,7 @@ private:
 	VkPipelineDepthStencilStateCreateInfo m_depth{};
 	bool m_hasDepth{false};
 	std::vector<VkPipelineColorBlendAttachmentState> m_blendAtts;
-	VkPipelineColorBlendStateCreateInfo m_blend{};
-	std::array<VkDynamicState, 2> m_dynStates{};
-	VkPipelineDynamicStateCreateInfo m_dyn{};
+	std::array<VkDynamicState, 2> m_dynStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 	std::vector<VkFormat> m_colorFmts;
 	VkFormat m_depthFmt{VK_FORMAT_UNDEFINED};
 };

@@ -1,9 +1,11 @@
 # ft_vox documentation index
 
-This index maps every document under `docs/`. Two kinds of documents live here:
+This index maps every document under `docs/`. Documents use four explicit classifications:
 
-- **Reference** — living documentation that must track the code; update it when you change the system it describes.
-- **Evidence** — point-in-time reports (phase closures, verification campaigns, review logs) kept as historical record; they describe a merged state and are not expected to track later changes. Several carry a banner saying so.
+- **reference** — living documentation that must track the code; update it when you change the system it describes.
+- **evidence** — point-in-time reports (phase closures, verification campaigns, review logs) kept as historical record; they describe a merged state and are not expected to track later changes. Several carry a banner saying so.
+- **generated** — machine-generated tables verified by a script/CTest; do not edit by hand.
+- **reference + evidence** — living contract combined with retained point-in-time verification notes.
 
 ## Getting started
 
@@ -39,7 +41,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 - [Camera and screen-space correctness](rendering-correctness.md) — Rendering V2 #351 *(evidence)*
 - [Rendering V2 pass work](rendering-pass-work.md) — pass campaign *(evidence)*
 - [Rendering V2 integration review](rendering-integration.md) — integration review #358 *(evidence)*
-- [GPU validation profile](gpu-validation.md) — stabilization Phase 6 *(evidence)*
+- [GPU validation profile](gpu-validation.md) — authoritative GPU validation execution procedure *(reference)*
 
 ## Game UI
 
@@ -64,7 +66,7 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 ## World generation
 
-- [World Generation v4 — final](worldgen-v4-final.md) — final integration, calibration and sign-off, generator 11 *(reference)*
+- [World Generation v4 — final](worldgen-v4-final.md) — Phase J closure, calibration and sign-off, generator 11 *(evidence)*
 - [Worldgen v4 generated benchmark tables](worldgen-v4-benchmarks.md) — GENERATED tables of worldgen-v4-final.md §7, verified by `tests/worldgen_benchmark_summary.py --check` *(generated; do not edit)*
 - [Worldgen v4 compatibility ADR](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(reference; also listed under ADRs below)*
 - [WG-J2 / #376 land-rich profile](worldgen-land-profile.md) — open follow-up *(reference)*
@@ -85,10 +87,10 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 ## ADRs (architecture decision records)
 
-- [Authoritative wire protocol](adr/authoritative-wire-protocol.md) — wire protocol v5
-- [Game UI backend](adr/game-ui-backend.md) — Game UI / Developer UI backend
-- [Gameplay persistence transactions](adr/gameplay-persistence-transactions.md) — generation-based checkpoints
-- [Multiplayer checkpoints](adr/multiplayer-checkpoints.md) — player identity and checkpoints
+- [Authoritative wire protocol](adr/authoritative-wire-protocol.md) — wire protocol v5 *(reference)*
+- [Game UI backend](adr/game-ui-backend.md) — Game UI / Developer UI backend *(reference)*
+- [Gameplay persistence transactions](adr/gameplay-persistence-transactions.md) — generation-based checkpoints *(reference)*
+- [Multiplayer checkpoints](adr/multiplayer-checkpoints.md) — player identity and checkpoints *(reference)*
 - [Worldgen v4 compatibility](adr/worldgen-v4-compatibility.md) — versioning and integration boundaries *(also listed under World generation)*
 
 ## Benchmarks & images

@@ -42,7 +42,7 @@ main.cpp
 | Rendering | `src/Renderer/` | `WorldRenderer`, `RenderWorldBridge` (derived world projection), passes, `PostStack`, `ItemEntityRenderer` (derived dropped items, Epic #223), … |
 | Vulkan glue | `src/Vulkan/` | Context, frames, staging, retire |
 | Shared constants | `src/utils.hpp` | Chunk size, voxels, biomes, textures, states |
-| Network (optional) | `src/Network/` | Client/Server — **not re-wired into Engine UI** |
+| Network | `src/Network/` | Authoritative IPv4 UDP v2 client/server transports, prediction/reconciliation, wired into `Engine` (`EngineMultiplayer.cpp`, `--connect`, native Multiplayer UI) |
 
 **Ownership boundary (Epic #204, issues #206 / #207 / #208 / #209; Epic #223,
 issues #224–#230):** the CPU-only
@@ -166,7 +166,7 @@ the numbered steps). The numbering matches `Engine.cpp`'s own step list:
 1. **Events** — `handleEvents`: SDL poll → ImGui routing + simulation commands (placement validation is `sim->canPlaceVoxel`; the accepted edit publishes through the bridge)  
 2. **Viewport** — minimized/hidden windows skip the whole frame (sleep + frame-clock resync); deferred swapchain recreation (resize / VSync / WSI invalidation) refreshes frame synchronization, `WorldRenderer` and ImGui before acquisition  
 3. **Acquire** — `VkFrameContext::beginFrame` → image index + command buffer. A failed acquire resyncs the frame clock (the blocked stretch is never simulated)  
-4. **Frame clock** — paced dt sampled acquire-to-acquire (`frame_pacing::computePacedDeltaTime`), so WSI stalls never feed gameplay; once-per-second window title update  
+4. **Frame clock** — paced dt sampled acquire-to-acquire (`frame_pacing::computePacedDeltaTime`). Failed acquires resync the frame clock; stalls inside a successful acquire still feed the clamped dt step  
 5. **Benchmark** — `tickBenchmark` (policy; may reload the world through the epoch barrier)  
 6. **Simulation** — `processInput`: SDL → `sim::PlayerCommand`; walking physics steps inside `sim->advancePlayer`, flight follows the camera via `sim->setPlayerPosition`; the camera follows the interpolated render eye  
 7. **Day cycle** — `tickDayCycle` updates `ShaderParameters` sun/moon/day factors (a **presentation** parameter, not authoritative world time; pause gates it here, issue #208)  
@@ -239,7 +239,7 @@ stage measurements are documented in [workload-telemetry.md](workload-telemetry.
 | `ShaderParameters` | Fog, sun/moon, ambient/diffuse, day cycle, water knobs, outdoor grade |
 | `RenderSettings` | Render distance (min/max blocks), `streamFrontBias`, stream rates (`load/gen/mesh/upload` per sec), shadow distance / cascade far, `maxStreamMs`, wireframe/borders/vsync |
 | `PostProcessSettings` | Bloom, SSAO, god rays, exposure/tonemap, spatial AA (dedicated FXAA 3.11 pass — Low: off, Medium+: on, issue #143), grain, vignette, underwater + `underwaterSurfaceY` (local water-surface scan feeds the composite submersion blend), **quality preset** |
-| `GraphicsQualityPreset` | Low / Medium / High / Cinematic — `applyPreset` only remaps existing post knobs |
+| `GraphicsQualityPreset` | Low / Medium / High / Cinematic / Performance (ID 4) — `applyPreset` remaps existing post knobs, shadow map/cascades, and render scale |
 | `RenderTiming` | Legacy flat timings filled from hierarchical profiler |
 
 ### UI
@@ -325,7 +325,9 @@ and native Vulkan fixtures.
 Profiler capture reset (`Profiler::clearHistory`, also used after world reload)
 clears the displayed frame/scopes, history, averages, spikes, worker snapshot,
 and pending samples from the previous capture epoch. Registered worker names
-and the capture enabled/paused setting are preserved. Reset and snapshot calls
+are preserved; note that `Engine::reloadWorld` explicitly re-enables/resets
+profiler capture state on reload rather than relying solely on `clearHistory`
+preservation. Reset and snapshot calls
 belong to the capture/main thread; worker submission may run concurrently.
 
 Each asynchronous job captures `captureEpoch()` at submission and supplies it
@@ -357,7 +359,7 @@ Reproduce that path with `ft_vox --seed 42 --benchmark 5 --benchmark-warmup 0`.
 - **`Vertex`** — 16-byte packed voxel vertex (chunk-local position, packed normal/tex/AO/lighting, UV, packed biome color) + per-draw `VoxelDrawData` world origin (issue #110)  
 - **`TextureType`** — block atlas indices (stone, dirt, grass, leaves, water, ores, …)  
 - **`BiomeType`** — ocean, beach, plains, forests, deserts, tundra, mountains, …  
-- **`ChunkState`** — lifecycle for streaming (unloaded → generated → meshed → GPU-ready, plus transit flags)
+- **`ChunkState`** — lifecycle enum in `src/utils.hpp`: `UNLOADED`, `GENERATED`, `MESHED` (GPU readiness and in-transit status are tracked via separate flags)
 
 ---
 
@@ -419,18 +421,71 @@ At mesh time, sky light is cast down open columns then **flooded** into caves (a
 
 ### Greedy meshing face keys (issue #106)
 
-`Chunk::buildMeshRanged` materializes the face inputs of every slice cell
+`Chunk::buildSectionGreedy` materializes the face inputs of every slice cell
 **once** into compact per-cell face keys (thread-local workspace, reserved
 per worker): the voxel pair straddling the face plane plus the biome owner
-color of each side. The greedy width/height expansion then evaluates the
+color of each side (`Chunk::buildMeshRanged` is the unclipped explicit-range
+probe entry that bypasses occupancy metadata clipping). The greedy width/height expansion then evaluates the
 merge rules on these key fields — no voxel/shell re-sampling and no biome
 array lookups per probe. The key carries the raw pair (not just the cell's
 classified face) because the merge rules accept a candidate whose own
 visible face is the opposite face of a different transparent block, and they
 merge faces fronting air with faces fronting transparent blocks; a pure
-"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces can merge across daylight levels when they share the same RGB block light and sky exposure (zero or nonzero). Each lit vertex averages the four adjacent open-side RGB samples. AO is sampled at the final quad corners. The
+"same face" equality key cannot express those boundaries. The upper half of the second key stores light on both sides. Faces merge only when they share the same RGB block light and continue the same sky light gradient (see below). Each lit vertex averages the four adjacent open-side RGB samples. The
 merge semantics are pinned byte-exact by `tests/test_mesh_facekey.cpp`
 (deterministic scenes plus the `--hash-corpus` dev tool).
+
+**Vertex AO (issue #566).** AO belongs to the unit face, not to the merged
+quad. Each slice packs the occluders on the open side of its faces into one
+bit row per `u`, including a one-cell ring from the neighboring chunk or
+section. A 512-entry table (`kFaceAoTable`) turns a face's 3×3 neighborhood
+into its four corner values. Faces merge along an axis only when their four
+values match and are constant along that axis, so a merged quad interpolates
+exactly like the unit faces it replaces: open floors still merge in two
+directions, and a contact strip still merges along its wall. The quad is
+split along its brighter diagonal, so a dark corner looks the same on every
+vertex, axis and sign. The fluid pass is exempt: the water shaders do not
+read vertex AO, and fluid quads store the unoccluded value. LOD columns also
+stay unoccluded.
+
+Measured on an RTX 4070 Ti at 1080p with 361 chunks, before → after:
+
+| View | Opaque triangles | Opaque arena bytes | Shadow p50, Medium | Opaque p50, Medium |
+|---|---|---|---|---|
+| `forest` | 3.28 M → 4.70 M | 142 → 205 MB | 0.250 → 0.366 ms | 0.490 → 0.54–0.74 ms (noisy) |
+| `mountains` | 1.82 M → 2.64 M | 80 → 115 MB | 0.275 → 0.389 ms | 0.304 → 0.373 ms |
+| `plains` | 2.81 M → 3.96 M | 120 → 171 MB | 0.227 → 0.319 ms | 0.330 → 0.383 ms |
+
+The AO change exceeds the [review margins](rendering-v2.md#measurement-contract-and-review-budgets)
+for GPU time and allocation growth. The mesh build median stayed within the
+noise between runs (about 1.55 ms per chunk).
+
+**Corner sky light (issue #567).** Each corner of a block face averages the
+sky light of the open cells that share it on the open side. Cells that block
+sky light do not count, so walls do not darken a floor. The diagonal cell
+counts only if a side cell connects it to the face, so light does not leak
+through a closed corner. Cells below the world do not count either. The AO
+occluder bits identify the blocked cells, and `testSkyLightOccluders` pins
+that equivalence.
+
+Faces merge while their corners continue the linear gradient of the first
+face, so a merged quad again interpolates like its unit faces. The quad
+diagonal weighs AO and sky light together. Fluid quads still average all four
+cells, and detail plants and LOD columns keep one value per face or column.
+
+Foliage wind moves vertices only, so a different merge can bend a leaf quad
+differently. This is visible only on faces seen edge-on.
+
+Measured with the setup above, before → after:
+
+| View | Opaque triangles | Opaque arena bytes |
+|---|---|---|
+| `forest` | 4,698,812 → 4,694,872 | 204.6 → 204.4 MB |
+| `mountains` | 2,638,290 → 2,639,870 | 115.4 → 115.5 MB |
+| `plains` | 3,960,696 → 3,946,844 | 170.7 → 170.1 MB |
+
+GPU pass times stayed within the noise between runs. The mesh build median
+rose from about 1.67 to 1.79 ms per chunk (75 chunks, 675 builds).
 
 ### Sectioned meshes (issue #107)
 
@@ -445,7 +500,7 @@ a boundary is split — a small, measured quad increase).
 - **Dirty granularity**: an edit marks its own section, the section above/
   below when the voxel sits on a section Y boundary, the horizontal
   neighbor's `y/16` section for x/z border writes (mirror), and a
-  conservative light range: emissive edits spread ±14, other edits cover the
+  conservative light range: emissive edits spread ±15 (`kLightBfsRadius`), other edits cover the
   skylight column down to its first blocker. Lighting itself is recomputed
   **chunk-wide** for every build, so rebuilt sections sample exactly the
   field a whole build would produce — no seams at 16-block boundaries
@@ -570,7 +625,7 @@ records on attach). The per-frame sequence is unchanged:
 
 ### Pipeline
 
-CPU work in `Engine::tickStreaming` (before swapchain acquire):
+CPU work in `Engine::tickStreaming` (runs after swapchain acquire in `Engine::run`):
 
 ```text
 processFinishedJobs          (world gen publish → render mesh/light publish → deferred edits)
@@ -589,6 +644,12 @@ GPU mesh upload is **not** in `tickStreaming`. It runs later inside `WorldRender
 
 - **`minRenderDistance`** (blocks, default 192) — near band: full mesh  
 - **`maxRenderDistance`** (blocks, default 512) — stream/unload radius; far band may use **LOD mesh**  
+- **LOD mesh** (issue #572) — starts at twice `minRenderDistance`. Each column is split into runs of blocks, from the top:
+  - A run that ends above air or water, with at most 8 blocks other than foliage, is *floating* (canopy, bridge, thin ledge). It keeps its real blocks, with sides and an underside.
+  - The first other run is the *ground*. It is filled down to the bottom of the world, so the terrain has no holes. Caves and thicker overhangs become solid.
+  - Water keeps its surface and its bed. Small plants are dropped.
+
+  Equal faces merge greedily. Both sides of a chunk border classify columns the same way from the neighbor shell, so LOD chunks meet without cracks. Against an opening in a full mesh, or a neighbor that is not loaded, border faces go 16 blocks deep. LOD faces have no AO and full sky light, reduced below floating parts.
 - **`streamFrontBias`** (default 0.30, capped at `kSafeMaxStreamFrontBias` = 0.55) — view-direction load bias: chunks ahead of the camera count as closer (load first). The cap is not arbitrary: ahead reach is `maxRenderDistance / √(1−bias)`, so `bias ≤ 1 − 1/1.5² ≈ 0.556` (×1.49 ahead at the cap) is the largest value that keeps `desired footprint ⊆ unload hysteresis radius` (1.5× view distance) — see `kSafeMaxStreamFrontBias` in `StreamHelpers.hpp`
 - Load queue is **distance-prioritized** (not pure FIFO) and maintained **event/increment driven** (issue #108). The desired-chunk footprint is stored as per-row X spans (`ChunkDesiredFootprint` in `StreamHelpers.hpp`): stationary frames — and movement that stays within the current 4-block streaming anchor — do **no** candidate maintenance at all; crossing an anchor or a chunk boundary triggers an O(r) incremental reconciliation (`FootprintDiff`); a camera rotation beyond ~10° (`kStreamHeadingCosThreshold`) matters only while `streamFrontBias > 0` and re-reconciles the footprint from full rows. Full rebuilds are reserved for teleports, render-distance or front-bias changes (compared via `streamFrontBiasChanged`, epsilon + clamp-normalized). Sorting happens once per streaming reconciliation, because surviving candidates also need their biased distance refreshed; additional sorts occur only after pool-acquisition retries. Consumption uses a head index instead of shifting the vector each tick (`qLoad` peak in benchmark reports is the live queue size, excluding the consumed prefix). Out-of-range unloads run on chunk-cross / settings change and at least every `kUnloadCheckIntervalFrames` (60); unload hysteresis is 1.5× view distance, unchanged. Dispatch counters (`StreamingMaintenanceStats`, reported per benchmark) cover the zero-work / incremental / heading / full split, rows visited per reconciliation and candidate churn; benchmark reports the **measurement window only** (warmup excluded).
 
@@ -607,7 +668,7 @@ GPU mesh upload is **not** in `tickStreaming`. It runs later inside `WorldRender
 
 - `shared_mutex` around chunk map  
 - Chunks mark `inTransit` while worker jobs run  
-- Main thread joins futures and clears transit flags  
+- Terrain dispatch is fire-and-forget onto `ThreadPool`; workers push results to a completion queue drained on the main thread (`VoxelWorld.cpp`), which then clears transit flags  
 
 ---
 
@@ -674,8 +735,8 @@ Phase 3 feature placers are world-coordinate deterministic and evaluated from
 the cross-chunk halo. They include cherry trees, 2×2 redwoods, mangroves,
 bamboo, palms, giant mushrooms, coral heads, temperate-ocean kelp, and volcanic
 surface patches. Ocean floors use deterministic four-block sand, gravel, and
-clay patches. Lily pads and seagrass remain deferred until flat/cross-plane
-feature geometry exists.
+clay patches. Lily pads and seagrass use flat/cross-plane detail geometry
+emitters in `ChunkMeshing.cpp` (covered by `tests/test_mesh_facekey.cpp`).
 
 Notable constants: `SEA_LEVEL = 64`, `BEDROCK_LEVEL`, and
 `MAX_TREE_RADIUS = 4`.
@@ -787,7 +848,8 @@ computes the same chunk-wide light field a mesh build would and publishes only
 the storage after generation/revision/intent validation. It never touches chunk
 state, dirty sections, mesh payloads or GPU upload flags — a valid render mesh is
 never invalidated by cache residency. Real mesh builds still populate the cache
-when it is wanted, so no light work is duplicated when a remesh was due anyway.
+when it is wanted, so no light work is duplicated when a remesh was due anyway
+(except LOD builds, which populate a no-halo cache).
 
 The light-only pipeline has its **own telemetry** (issue #173 review), disjoint
 from the mesh path:
@@ -863,7 +925,11 @@ TerrainGenerator::kGeneratorVersion` and re-apply the stored diff on top.
 saves/<name>/world.meta        16-byte identity: magic 'FTVW', format version, seed, generator version
 saves/<name>/chunks/<x>_<z>.chunk   one sparse override table per edited chunk ('FTVC', checksummed)
 saves/<name>/player.state      45-byte player snapshot ('FTVP'): feet position, yaw/pitch, flight, selected block
+saves/<name>/inventory.state   authoritative player inventory snapshot
+saves/<name>/items.state       dropped-item entities + high-water ID
+saves/<name>/checkpoint.meta   crash-safe checkpoint generation manifest (dedicated server / multiplayer)
 ```
+Note: solo restore may recover or fall back on corrupt `player.state`, while dedicated/checkpoint opens refuse corruption strictly.
 
 All files are little-endian byte-level formats (no struct dumps) — exact
 layouts are documented in `src/World/WorldSave.hpp`. Chunk `localIndex` is the
@@ -957,7 +1023,8 @@ walking controller and publishes fresh authoritative player snapshots to
 the CPU-only client adapter. See the [dedicated server guide](dedicated-server.md).
 
 The older Boost.Asio UDP prototype builds only into `test_network`. The
-graphical `Engine` has no network client.
+graphical `Engine` connects to `ft_vox_server` via the v2 IPv4 UDP client
+(`--connect`, `ClientWorld`, `EngineMultiplayer.cpp`, native Multiplayer UI).
 
 ---
 

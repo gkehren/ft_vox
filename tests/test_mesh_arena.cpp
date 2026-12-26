@@ -113,7 +113,7 @@ int main()
 	if (!vk.init())
 	{
 		std::cout << "SKIP: mesh arena tests (no Vulkan device available)\n";
-		return 0;
+		return 77;
 	}
 
 	GpuResourceRetire retire;
@@ -397,6 +397,78 @@ int main()
 		CHECK(arenas.opaqueVertex.metrics().pages == 0,
 		      "wrapper: page released after exactly FIF+1 frames");
 		arenas.shutdown();
+		retire.flush();
+	}
+
+	// Issue #496: MeshArena::init rejects invalid parameters and allocate rejects uint32 overflow.
+	{
+		auto expectInvalid = [&](auto fn, const char *label) {
+			bool threw = false;
+			try { fn(); }
+			catch (const std::invalid_argument &) { threw = true; }
+			CHECK(threw, label);
+		};
+		MeshArena bad;
+		expectInvalid([&] {
+			bad.init(VK_NULL_HANDLE, retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects null allocator");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, 0, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects zero pageSize");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0,
+					 telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects zero alignment");
+		expectInvalid([&] {
+			bad.init(vk.allocator.handle(), retire, VkDeviceSize(UINT32_MAX) + 1,
+					 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16, telemetry::OpaqueVertexBytes, 2);
+		}, "MeshArena::init rejects pageSize > UINT32_MAX");
+
+		MeshArena okArena;
+		okArena.init(vk.allocator.handle(), retire, 4096, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					 telemetry::OpaqueVertexBytes, 2);
+		MeshArena::Range r;
+		CHECK(!okArena.allocate(UINT32_MAX, r), "MeshArena::allocate rejects UINT32_MAX without wrapping");
+		okArena.shutdown();
+		retire.flush();
+	}
+
+	// Issue #506: repeated grow/drain recycles retired page slots so
+	// m_pages stays bounded by peak concurrent live pages, and duplicate
+	// retire() calls are refused in O(1) without corrupting accounting.
+	{
+		MeshArena stress;
+		stress.init(vk.allocator.handle(), retire, 64 * 1024,
+					VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+					telemetry::GpuOpaqueVertex, 2);
+		uint64_t frame = 1;
+		size_t maxSlots = 0;
+		for (int cycle = 0; cycle < 20; ++cycle)
+		{
+			MeshArena::Range a, b;
+			CHECK(stress.allocate(48 * 1024, a), "grow/drain alloc a");
+			CHECK(stress.allocate(48 * 1024, b), "grow/drain alloc b");
+			maxSlots = std::max(maxSlots, stress.pageSlotCount());
+			stress.retire(a);
+			stress.retire(b);
+#ifdef NDEBUG
+			// Duplicate retire on an already-pending range must be refused cleanly.
+			stress.retire(a);
+			CHECK(stress.liveBlocks() == 2, "double-retire does not corrupt liveBlocks");
+#endif
+			for (int f = 0; f < 6; ++f)
+				stress.beginFrame(++frame);
+			CHECK(stress.metrics().pages == 0, "grow/drain cycle drains all pages");
+			CHECK(stress.liveBlocks() == 0 && stress.liveBytes() == 0,
+				  "grow/drain cycle returns live accounting to zero");
+			retire.flush();
+		}
+		// With 2 concurrent pages retired + 3-frame safety delay, slot recycling
+		// must prevent m_pages from growing linearly with the 20 cycles (40 pages).
+		CHECK(maxSlots <= 4, "retired page slots are recycled across grow/drain cycles");
+		stress.shutdown();
 		retire.flush();
 	}
 

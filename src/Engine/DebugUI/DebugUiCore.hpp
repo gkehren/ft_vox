@@ -303,6 +303,9 @@ public:
 	StreamingDebugSnapshot streaming;
 	MemoryDebugSnapshot memory;
 	PlayerDebugSnapshot player;
+	bool streamingAvailable{false};
+	bool memoryAvailable{false};
+	bool stagingAvailable{false};
 
 	// Presentation histories cover the current visible interval.
 	MetricHistory cpuFrameTimes; // previous completed frames at frame cadence

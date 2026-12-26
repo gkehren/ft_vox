@@ -1,16 +1,24 @@
 // Shared cascaded-shadow-map receiver sampling (terrain + mobs) — issue #137.
 //
-// BIAS POLICY
-// -----------
-// frame.cascadeBiasScales[c] = (2*halfExtent(c)/mapSize) / lightDepthSpan(c)
-// — the receiver's normalized-depth shift per world-unit texel footprint.
-// The shader multiplies it by the DIMENSIONLESS factors
-// shadow::kReceiverBiasSlope/kReceiverBiasBase (mirrored here): the bias
-// therefore halves when the shadow map resolution doubles and grows with
-// the cascade footprint. The SENDER raster depth bias (constant 1.75,
-// slope 2.5, front-face culling) handles caster-side depth precision and
-// aliasing on its own and stays independent of the receiver bias; the two
-// are tuned as ONE system — adjust them together, never in isolation.
+// BIAS POLICY (issue #565)
+// ------------------------
+// Three terms keep a lit surface from shadowing itself, all proportional to
+// the cascade texel so resolution and cascade changes flow through:
+// 1. NORMAL OFFSET: the receiver moves along its geometric normal by
+//    (filter radius + pad) * sin(light angle) texels. That is the height a
+//    tilted plane needs to clear every tap of the filter disk, so the depth
+//    bias no longer has to grow at grazing light.
+// 2. DEPTH BIAS: CSM_BIAS_TEXELS times frame.cascadeBiasScales[c], where
+//    cascadeBiasScales[c] = (2*halfExtent(c)/mapSize) / lightDepthSpan(c)
+//    is the normalized depth of one world texel. It only covers rounding.
+// 3. The SENDER raster depth bias (constant 1.75, slope 2.5, front-face
+//    culling) handles caster-side precision. Tune the three as ONE system.
+// A receiver facing away from the light only matters for translucent
+// foliage. CSM_TRANSMISSION_DEPTH lets light cross its own leaf block.
+//
+// FILTER POLICY: the disk radius targets CSM_PENUMBRA_RADIUS world units in
+// every cascade. The texel clamp keeps enough blur to hide texels when the
+// cascade is coarse, and avoids gaps between taps when it is fine.
 //
 // Sampling goes through the hardware COMPARISON sampler
 // (LESS_OR_EQUAL, CLAMP_TO_BORDER with an opaque-white border = lit):
@@ -21,9 +29,14 @@
 
 layout(set = 1, binding = 1) uniform sampler2DArrayShadow shadowMap;
 
-// Keep in sync with shadow::kReceiverBiasSlope / kReceiverBiasBase.
-const float CSM_BIAS_SLOPE = 22.0; // dimensionless: * normalized-depth-per-texel
-const float CSM_BIAS_BASE = 6.5;   // dimensionless floor factor
+// Keep in sync with the shadow::k* constants in ShadowCascades.hpp
+// (test_render_helpers compares them).
+const float CSM_BIAS_TEXELS = 0.5;        // depth bias, in texel footprints
+const float CSM_NORMAL_OFFSET_PAD = 1.0;  // texels: hardware 2x2 PCF support
+const float CSM_PENUMBRA_RADIUS = 0.25;   // world units
+const float CSM_MIN_FILTER_TEXELS = 1.5;
+const float CSM_MAX_FILTER_TEXELS = 4.0;
+const float CSM_TRANSMISSION_DEPTH = 1.5; // world units, back-lit foliage
 
 // 12-tap Poisson disk (unit radius)
 const vec2 CSM_POISSON[12] = vec2[](
@@ -82,7 +95,20 @@ float csmSamplePointLit(vec3 worldPos, float viewDepth)
 // sway scrambles the filter orientation.
 float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 lightDir, int cascade)
 {
-    vec4 fragPosLS = csmCascadeMatrix(cascade) * vec4(worldPos, 1.0);
+    // Unset counts use the original filter. Cap before conversion so the
+    // loop and divisor stay valid even with malformed frame data.
+    float requestedTaps = frame.cascadeTexelWorldSizes.w;
+    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
+
+    // See BIAS POLICY and FILTER POLICY. A single tap has no disk.
+    float texel = max(frame.cascadeTexelWorldSizes[cascade], 1e-3);
+    float filterTexels = taps == 1 ? 0.0
+        : clamp(CSM_PENUMBRA_RADIUS / texel, CSM_MIN_FILTER_TEXELS, CSM_MAX_FILTER_TEXELS);
+    float facing = clamp(dot(normal, lightDir), -1.0, 1.0);
+    float sinLight = facing > 0.0 ? sqrt(1.0 - facing * facing) : 1.0;
+    vec3 receiver = worldPos + normal * (texel * (filterTexels + CSM_NORMAL_OFFSET_PAD) * sinLight);
+
+    vec4 fragPosLS = csmCascadeMatrix(cascade) * vec4(receiver, 1.0);
     vec3 projCoords = fragPosLS.xyz / max(fragPosLS.w, 1e-6);
     projCoords.xy = projCoords.xy * 0.5 + 0.5;
 
@@ -94,16 +120,11 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 light
         return 1.0;
 
     float currentDepth = projCoords.z;
-    float nDotL = max(dot(normal, lightDir), 0.0);
-    // Receiver bias scales with the real normalized-depth texel footprint
-    // (see BIAS POLICY); resolution changes flow straight through.
-    float bias = max(CSM_BIAS_SLOPE * (1.0 - nDotL), CSM_BIAS_BASE)
-               * frame.cascadeBiasScales[cascade];
+    // cascadeBiasScales / texel converts world units to normalized depth.
+    float biasWorld = CSM_BIAS_TEXELS * texel
+                    + CSM_TRANSMISSION_DEPTH * smoothstep(0.0, 0.25, -facing);
+    float bias = biasWorld * frame.cascadeBiasScales[cascade] / texel;
 
-    // Unset counts use the original filter. Cap before conversion so the
-    // loop and divisor stay valid even with malformed frame data.
-    float requestedTaps = frame.cascadeTexelWorldSizes.w;
-    int taps = requestedTaps >= 1.0 ? int(min(requestedTaps, 12.0)) : 12;
     float layer = float(cascade);
     float cmpDepth = currentDepth - bias;
     if (taps == 1)
@@ -114,13 +135,12 @@ float csmSampleCascadeLit(vec3 worldPos, vec3 stablePos, vec3 normal, vec3 light
     float mapRes = frame.cascadeBiasScales.w > 0.5
         ? frame.cascadeBiasScales.w
         : float(textureSize(shadowMap, 0).x);
-    float filterScale = (1.5 + layer) * 2.5 / mapRes;
+    float filterScale = filterTexels / mapRes;
 
     // Rotation keyed on the WORLD-SPACE cell at the cascade's texel scale so
     // the Poisson orientation stays fixed across camera motion, continuous sun
     // movement (day/night cycle), and foliage sway.
-    float cellSize = max(frame.cascadeTexelWorldSizes[cascade], 1e-3);
-    float angle = csmWorldRotationAngle(stablePos, normal, cellSize, cascade);
+    float angle = csmWorldRotationAngle(stablePos, normal, texel, cascade);
     float s = sin(angle) * filterScale;
     float c = cos(angle) * filterScale;
     mat2 rotR = mat2(c, -s, s, c);

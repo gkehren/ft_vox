@@ -217,7 +217,9 @@ class ItemEntitySystem
 
     // The server reserves ranges durably before exposing IDs to clients.
     // Advancing the allocator leaves existing entities and events intact.
-    void reserveIds(uint64_t next, uint64_t limit);
+    // Returns false without mutating state if the range violates
+    // 1 <= m_nextId <= next <= limit <= kMaxNextEntityId (issue #480).
+    bool reserveIds(uint64_t next, uint64_t limit);
 
     // --- Spawn seams (facade commands + deterministic fixtures) ---------------
     // Ids are assigned at CALL order — command/tick order is the deterministic

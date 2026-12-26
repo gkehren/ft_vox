@@ -3,6 +3,7 @@
 #include <Engine/ExclusiveFile.hpp>
 #include <Engine/GameUiSample.hpp>
 #include <Engine/Profiler.hpp>
+#include <Engine/RemoteAnimation.hpp>
 #include <Items/ItemRegistry.hpp>
 #include <World/WorldCollisionView.hpp>
 
@@ -476,7 +477,7 @@ void Engine::updateRemoteEntities()
 	auto &remote = *m_remote;
 	mobStates.clear();
 	m_itemStates.clear();
-	std::vector<OverlayPlayer> avatars;
+	m_remoteAvatars.clear();
 	const auto now = RemoteSession::Clock::now();
 	const auto &players = remote.transport.playerSnapshots();
 	if (remote.hasCameraPose && remote.projection && players.current && remote.players.fresh(now))
@@ -496,7 +497,7 @@ void Engine::updateRemoteEntities()
 				relative.y >= 0.f && relative.y < OverlayPlayer::kHeight)
 				continue;
 			if (remote.projection->observedVersion(glm::ivec3(glm::floor(*body))))
-				avatars.push_back({glm::vec3(*body), actor.player.value});
+				m_remoteAvatars.push_back({glm::vec3(*body), actor.player.value});
 		}
 	}
 
@@ -504,29 +505,30 @@ void Engine::updateRemoteEntities()
 		if (!remote.hasCameraPose || !remote.projection || !history.current || !clock.fresh(now))
 			return;
 		const auto &current = *history.current;
-		const float alpha = history.previous ? float(clock.alpha(history.previous->tick, now)) : 1.f;
+		const double alpha = history.previous ? clock.alpha(history.previous->tick, now) : 1.0;
 		for (const auto &state : std::span(current.*member).first(current.count))
 		{
 			glm::vec3 pos = position(state.motion);
 			if (history.previous)
 				if (const auto *previous = findState((*history.previous).*member, history.previous->count, state.id))
-					pos = glm::mix(position(previous->motion), pos, alpha);
+					pos = glm::mix(position(previous->motion), pos, float(alpha));
 			if (remote.projection->observedVersion(glm::ivec3(glm::floor(pos))))
-				draw(state, pos, float(current.tick % 3600) + alpha);
+				draw(state, pos, current.tick, alpha);
 		}
 	};
 	present(remote.transport.itemSnapshots(), remote.items, &wire::ItemSnapshot::items,
-		[this](const wire::ItemState &item, glm::vec3 pos, float phase) {
+		[this](const wire::ItemState &item, glm::vec3 pos, uint64_t tick, double alpha) {
 			const auto block = items::placeableBlockOf(item.stack.item);
 			if (!block)
 				return;
-			ItemRenderState state{pos, uint32_t(*block), phase * 0.05f,
-			                      std::sin(phase * 0.1f) * 0.05f};
+			ItemRenderState state{pos, uint32_t(*block),
+			                      remote_anim::phaseRadians(tick, alpha, 0.05),
+			                      std::sin(remote_anim::phaseRadians(tick, alpha, 0.1)) * 0.05f};
 			resolveItemRenderLight(state, *renderBridge);
 			m_itemStates.push_back(state);
 		});
 	present(remote.transport.mobSnapshots(), remote.mobs, &wire::MobSnapshot::mobs,
-		[this](const wire::MobState &mob, glm::vec3 pos, float phase) {
+		[this](const wire::MobState &mob, glm::vec3 pos, uint64_t tick, double alpha) {
 			entities::MobRenderState state;
 			state.species = static_cast<entities::MobSpecies>(mob.species);
 			state.position = pos;
@@ -534,13 +536,13 @@ void Engine::updateRemoteEntities()
 			state.yaw = std::atan2(float(velocity[0]), float(velocity[2]));
 			state.stride = std::min(1.f, glm::length(glm::vec2(velocity[0], velocity[2])) /
 				float(wire::kEntityVelocityScale));
-			state.gait = phase * 0.1f;
+			state.gait = remote_anim::phaseRadians(tick, alpha, 0.1);
 			const auto light = renderBridge->sampleSmoothedLight(entities::mobLightSamplePosition(state));
 			state.localSkylight = light.skylight;
 			state.localBlockRgb = light.blockRgb;
 			mobStates.push_back(state);
 		});
-	worldRenderer->overlays().setPlayers(std::move(avatars), true);
+	worldRenderer->overlays().setPlayers(m_remoteAvatars, true);
 	worldRenderer->setMobs(mobStates);
 	worldRenderer->setItemEntities(m_itemStates);
 }
@@ -552,7 +554,9 @@ sim::VoxelTargetTrace Engine::remoteTarget() const
 	const auto aim = cameraAim(camera);
 	const auto direction = wire::aimDirection(aim[0], aim[1]);
 	const WorldCollisionView world(*viewWorld());
-	return sim::GameSimulation::traceVoxelTarget(world, playerFeet(*m_remote->localPlayer()) + kEyeOffset,
+	// Trace from the predicted camera eye so highlight and break/place actions
+	// match what the player sees during movement and latency.
+	return sim::GameSimulation::traceVoxelTarget(world, glm::dvec3(camera.getPosition()),
 		{direction[0], direction[1], direction[2]});
 }
 

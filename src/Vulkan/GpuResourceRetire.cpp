@@ -1,11 +1,14 @@
 #include "Vulkan/GpuResourceRetire.hpp"
 
+#include <stdexcept>
+
 void GpuResourceRetire::init(VmaAllocator allocator, uint32_t framesInFlight)
 {
+	if (!m_pending.empty())
+		throw std::logic_error("GpuResourceRetire::init called with pending retired buffers");
 	m_allocator = allocator;
 	m_delay = framesInFlight > 0 ? framesInFlight : 2;
 	m_frame = 0;
-	m_pending.clear();
 	m_pending.reserve(256);
 }
 
@@ -43,7 +46,8 @@ void GpuResourceRetire::retireBuffer(AllocatedBuffer &&buffer)
 	if (buffer.buffer == VK_NULL_HANDLE)
 		return;
 	Entry e;
-	e.buffer = std::move(buffer);
+	e.buffer = buffer;
+	buffer = {}; // true ownership transfer: source cannot double-destroy (#508)
 	e.destroyAfterFrame = m_frame + m_delay;
 	m_pending.push_back(std::move(e));
     if (m_pending.back().buffer.meshKind >= 0) {

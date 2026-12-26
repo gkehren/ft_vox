@@ -128,6 +128,7 @@ MeshBuildResult *MeshResultPool::acquire()
 		{
 			MeshBuildResult *r = m_freeList.back();
 			m_freeList.pop_back();
+			m_owned[r] = false;
 			--m_stats.free;
 			++m_stats.active;
 			return r;
@@ -144,8 +145,7 @@ MeshBuildResult *MeshResultPool::acquire()
 	ptr->homePool = this;
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_storage.push_back(std::move(block));
-	auto it = std::lower_bound(m_owned.begin(), m_owned.end(), ptr);
-	m_owned.insert(it, ptr);
+	m_owned.emplace(ptr, false);
 	++m_stats.capacity;
 	++m_stats.active;
 	telemetry::registry().add(telemetry::MeshPoolGrow);
@@ -189,12 +189,12 @@ void MeshResultPool::finishBuild(MeshBuildResult *result)
 	// currently acquired by this pool may be finished. Debug makes the
 	// programming error fatal; Release refuses without corrupting the
 	// accounting.
-	const bool owned = std::binary_search(m_owned.begin(), m_owned.end(), result);
+	auto it = m_owned.find(result);
+	const bool owned = (it != m_owned.end());
 	assert(owned && "finishBuild on foreign MeshBuildResult");
 	if (!owned)
 		return;
-	const bool alreadyFree =
-		std::find(m_freeList.begin(), m_freeList.end(), result) != m_freeList.end();
+	const bool alreadyFree = it->second;
 	assert(!alreadyFree && "finishBuild on a released MeshBuildResult");
 	if (alreadyFree)
 		return;
@@ -214,16 +214,16 @@ void MeshResultPool::release(MeshBuildResult *result)
 	// keep it that way when threading either pool.
 	std::lock_guard<std::mutex> lock(m_mutex);
 
-	// Two protection levels (same policy as VoxelPool/BorderPool):
+	// Two protection levels (same policy as VoxelPool/BorderPool, O(1) lookup #502):
 	// Debug: a programming error is fatal and immediately visible.
 	// Release: refuse invalid ownership without corrupting the pool.
-	const bool owned = std::binary_search(m_owned.begin(), m_owned.end(), result);
+	auto it = m_owned.find(result);
+	const bool owned = (it != m_owned.end());
 	assert(owned && "MeshBuildResult returned to wrong pool");
 	if (!owned)
 		return;
 
-	const bool alreadyFree =
-		std::find(m_freeList.begin(), m_freeList.end(), result) != m_freeList.end();
+	const bool alreadyFree = it->second;
 	assert(!alreadyFree && "Double release of MeshBuildResult detected");
 	if (alreadyFree)
 		return;
@@ -240,6 +240,7 @@ void MeshResultPool::release(MeshBuildResult *result)
 	result->accounted.waterVertexSize = 0;
 	result->accounted.waterIndexSize = 0;
 	result->detach();
+	it->second = true;
 	m_freeList.push_back(result);
 	--m_stats.active;
 	++m_stats.free;
@@ -287,11 +288,10 @@ void MeshResultPool::reserve(size_t minCapacity)
 		ptr->homePool = this;
 		m_storage.push_back(std::move(block));
 		m_freeList.push_back(ptr);
-		m_owned.push_back(ptr);
+		m_owned.emplace(ptr, true);
 		++m_stats.capacity;
 		++m_stats.free;
 	}
-	std::sort(m_owned.begin(), m_owned.end());
 }
 
 MeshResultPool &MeshResultPool::defaultPool()

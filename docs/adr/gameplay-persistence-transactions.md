@@ -104,13 +104,12 @@ never combine a valid payload from one generation with a chunk from another.
 ### 2.3 Commit protocol (main thread, at a durability boundary)
 
 Precondition: the caller has established the snapshot boundary and
-completed the FULL durability barrier — the async drain AND
-`SaveService::flush()` both succeeded (every accepted edit authoritative,
-every desired revision durable, no worker mid-write). The runtime seams
-enforce this: `savePlayerState` returns before committing when
-`flushWorld()` fails; `closeWorld` refuses on drain or flush failure;
-`forceCloseWorldForShutdown` skips the commit (with a distinct diagnostic)
-unless drain AND flush succeeded (PR #243 review correction). All steps run
+completed the durability barrier — `savePlayerState` runs `flushWorld()`
+(capturing dirty records, baking canonical deferred edits, and flushing
+`SaveService` until every desired revision is durable), while `closeWorld`
+and `forceCloseWorldForShutdown` additionally run the full async drain
+before flushing (and `forceCloseWorldForShutdown` skips the commit with a
+distinct diagnostic unless drain AND flush both succeeded). All steps run
 on the main thread; the world simulation lock is **not** held during
 filesystem work (the boundary capture already happened under it).
 
@@ -154,10 +153,11 @@ attempt or at open.
 2. If `checkpoints/` is absent or empty → **legacy mode** (scan live
    `chunks/`, root state files) — byte-for-byte the historical behavior.
 3. Otherwise select a generation, in order:
-   a. `manifest` → `committedGeneration`;
-   b. its `fallbackGeneration` (if the committed one fails validation);
-   c. `manifest.prev` → its `committedGeneration` (manifest-level fault
-      tolerance: a crash during rotation/publish never loses both copies).
+   a. `manifest` → `committedGeneration` (its `fallbackGeneration` pins the
+      previous committed generation for retention);
+   b. `manifest.prev` → its `committedGeneration` (carrying the prior
+      generation's own checksums for manifest-level fault tolerance so a crash
+      during rotation/publish never loses both copies).
    Each candidate is validated as a whole (payload codecs + every referenced
    chunk checksum). The first fully valid candidate wins.
 4. The winning generation's `chunks/` becomes the **durable baseline** of
@@ -171,7 +171,9 @@ attempt or at open.
    generations (it may be ahead of the last commit). The user is told to
    restore a backup; nothing is deleted.
 6. Orphaned staging directories (not referenced by the winning manifest)
-   are removed after selection. A missing `player.state` inside a valid
+   are removed after selection, except when `manifest.prev` won: the newer
+   directory may be a committed generation behind a damaged manifest, and the
+   host can still refuse the open, so it stays until the next commit. A missing `player.state` inside a valid
    generation (playerPresent = 0) is the normal "no explicit save yet" case:
    quiet fresh-spawn, exactly the legacy missing-file policy.
 
@@ -242,7 +244,8 @@ by the worker. Therefore:
 ### 2.8 Retention, disk-space amplification, memory
 
 - Retention: **current + previous** committed generation (2). Cleanup after
-  commit and at open removes older ones (best-effort, logged).
+  commit and at open removes older ones (best-effort, logged). An open that
+  fell back to `manifest.prev` skips this cleanup (§2.4, step 6).
 - Disk: ≤ 2 × (total sparse override bytes + ≤ 70 KiB items + 218 B
   player/inventory) + one staging generation during a commit + the live
   working set. Override files are sparse (5 bytes/edited voxel + 28 B

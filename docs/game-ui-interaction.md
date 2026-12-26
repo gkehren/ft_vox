@@ -37,7 +37,7 @@ Pointer policy distinguishes three overlay behaviors:
 | Passive occluding overlay | Blocks the press so an obscured native control cannot be activated | Claims nothing; gameplay continues to receive keys and text |
 | Pass-through overlay | Ignored; the surface below stays reachable | Claims nothing |
 
-A window that sets `ImGuiWindowFlags_NoMouseInputs` occludes by default. The read-only status overlay and the multiplayer status line opt out by calling `ImGuiLayer::markCurrentWindowPassThrough()`. F1 restores the existing dock layout and yields back to the player UI when the workspace hides.
+A window that sets `ImGuiWindowFlags_NoMouseInputs` occludes by default. The read-only status overlay opts out by calling `ImGuiLayer::markCurrentWindowPassThrough()` (`DeveloperUi.cpp`); the interactive multiplayer panel (`DeveloperUiNetwork.cpp`) does not. F1 restores the existing dock layout and yields back to the player UI when the workspace hides.
 
 Focus loss and native modal suppression cancel developer ownership, pending ImGui edges, active widgets and SDL capture. Focus notifications survive cancellation. The vendored SDL backend captures on routed mouse edges and exposes a small capture-reset hook. Engine disables SDL auto-capture so a physical button that the router has quarantined cannot keep OS capture. On a failed relative-mode request, Engine reports SDL's error and reads back the actual mode. Gameplay input stays blocked until an explicit capture request or a screen transition succeeds.
 

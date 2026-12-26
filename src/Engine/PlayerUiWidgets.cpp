@@ -69,10 +69,31 @@ T *binding(const Widget &widget)
 	return value ? *value : nullptr;
 }
 
+uint32_t decodeUtf8Scalar(std::string_view text, size_t offset)
+{
+	const size_t len = scalarLength(text, offset);
+	if (len == 0)
+		return static_cast<uint32_t>('?');
+	const auto b0 = static_cast<unsigned char>(text[offset]);
+	if (len == 1)
+		return b0;
+	const auto b1 = static_cast<unsigned char>(text[offset + 1]);
+	if (len == 2)
+		return ((uint32_t(b0 & 0x1Fu)) << 6) | uint32_t(b1 & 0x3Fu);
+	const auto b2 = static_cast<unsigned char>(text[offset + 2]);
+	if (len == 3)
+		return ((uint32_t(b0 & 0x0Fu)) << 12) | ((uint32_t(b1 & 0x3Fu)) << 6) | uint32_t(b2 & 0x3Fu);
+	const auto b3 = static_cast<unsigned char>(text[offset + 3]);
+	return ((uint32_t(b0 & 0x07u)) << 18) | ((uint32_t(b1 & 0x3Fu)) << 12) |
+		((uint32_t(b2 & 0x3Fu)) << 6) | uint32_t(b3 & 0x3Fu);
+}
+
 const Glyph *getGlyph(FontView font, std::string_view text, size_t offset)
 {
-	const auto code = static_cast<unsigned char>(text[offset]);
-	const auto index = code >= 32 && code < font.glyphs.size() ? code : static_cast<unsigned char>('?');
+	const uint32_t code = decodeUtf8Scalar(text, offset);
+	const bool covered = ((code >= 32u && code <= 126u) || (code >= 0x00A0u && code <= 0x00FFu)) &&
+		code < font.glyphs.size();
+	const size_t index = covered ? static_cast<size_t>(code) : static_cast<size_t>('?');
 	return index < font.glyphs.size() ? &font.glyphs[index] : nullptr;
 }
 

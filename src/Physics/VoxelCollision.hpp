@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <utils.hpp>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -73,8 +74,32 @@ inline Aabb voxelBounds(glm::ivec3 p)
 {
     return {glm::dvec3(p), glm::dvec3(p) + 1.0};
 }
+
+/// True when every AABB component is finite and within int range, so the
+/// floor/ceil -> ivec3 conversions in visitCells are defined (issue #476:
+/// floor(NaN)/ceil(inf) -> int is UB). Used as the gate at every public
+/// collision entry point.
+inline bool isValidAabb(const Aabb &box)
+{
+    constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min());
+    constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max());
+    return isFiniteVec3(box.min) && isFiniteVec3(box.max) &&
+           box.min.x >= kIntMin && box.min.x <= kIntMax &&
+           box.min.y >= kIntMin && box.min.y <= kIntMax &&
+           box.min.z >= kIntMin && box.min.z <= kIntMax &&
+           box.max.x >= kIntMin && box.max.x <= kIntMax &&
+           box.max.y >= kIntMin && box.max.y <= kIntMax &&
+           box.max.z >= kIntMin && box.max.z <= kIntMax;
+}
+
 template<class Fn> void visitCells(const Aabb &box, Fn &&fn)
 {
+    // Issue #476: floor/ceil of NaN/inf/out-of-int-range -> ivec3 is UB.
+    // Bail out BEFORE any conversion; public callers (clear/sweep/etc.) gate
+    // their own semantics on isValidAabb so an invalid box never reads as
+    // "clear" or "no hit" silently.
+    if (!isValidAabb(box))
+        return;
     const glm::ivec3 lo(glm::floor(box.min));
     // Half-open bounds: touching an adjacent block is not penetration.
     const glm::ivec3 hi(glm::ceil(box.max) - 1.0);
@@ -91,6 +116,12 @@ inline Cell query(const VoxelCollisionWorld &world, glm::ivec3 p, QueryStats &st
 inline bool clear(const VoxelCollisionWorld &world, const Aabb &box, QueryStats &stats,
                   bool *unknown = nullptr)
 {
+    // Issue #476: an invalid (non-finite/out-of-range) box is never "clear".
+    if (!isValidAabb(box))
+    {
+        if (unknown) *unknown = true;
+        return false;
+    }
     bool valid = true;
     visitCells(box, [&](glm::ivec3 p) {
         const Cell c = query(world, p, stats);
@@ -105,6 +136,12 @@ inline bool clear(const VoxelCollisionWorld &world, const Aabb &box, QueryStats 
 inline bool clearAndDry(const VoxelCollisionWorld &world, const Aabb &box, QueryStats &stats,
                         bool *unknown = nullptr)
 {
+    // Issue #476: an invalid (non-finite/out-of-range) box is never "clear".
+    if (!isValidAabb(box))
+    {
+        if (unknown) *unknown = true;
+        return false;
+    }
     bool valid = true;
     visitCells(box, [&](glm::ivec3 p) {
         const Cell c = query(world, p, stats);
@@ -117,6 +154,9 @@ struct Immersion { double water{0}, lava{0}; };
 inline Immersion immersion(const VoxelCollisionWorld &world, const Aabb &box, QueryStats &stats)
 {
     Immersion result;
+    // Issue #476: an invalid box has zero immersion (safe default).
+    if (!isValidAabb(box))
+        return result;
     const glm::dvec3 size = box.max - box.min;
     const double volume = size.x * size.y * size.z;
     // Degenerate-box guard (review M15): a zero/negative volume would divide
@@ -150,8 +190,13 @@ inline Hit sweep(const VoxelCollisionWorld &world, const Aabb &box, glm::dvec3 d
                  QueryStats &stats)
 {
     Hit nearest;
+    // Issue #476: an invalid box or delta means no hit (safe default).
+    if (!isValidAabb(box) || !isFiniteVec3(delta))
+        return nearest;
     const Aabb region{glm::min(box.min, box.min + delta) - skin,
                       glm::max(box.max, box.max + delta) + skin};
+    if (!isValidAabb(region))
+        return nearest;
     visitCells(region, [&](glm::ivec3 p) {
         const Cell c = query(world, p, stats);
         if (c.available && !c.solid) return;
@@ -194,6 +239,14 @@ inline Hit sweep(const VoxelCollisionWorld &world, const Aabb &box, glm::dvec3 d
 inline bool recover(const VoxelCollisionWorld &world, Body &body, QueryStats &stats)
 {
     const auto original = body.position;
+    // Issue #476: a non-finite body position can never be recovered; leave
+    // the body stationary and report failure rather than feeding NaN into
+    // the floor->int conversions downstream.
+    if (!isFiniteVec3(body.position) || !isFiniteVec3(body.size))
+    {
+        body.velocity = glm::dvec3(0);
+        return false;
+    }
     for (int attempt = 0; attempt < 4; ++attempt)
     {
         bool unknown = false;
@@ -202,6 +255,11 @@ inline bool recover(const VoxelCollisionWorld &world, Body &body, QueryStats &st
         double best = std::numeric_limits<double>::infinity();
         glm::dvec3 correction(0);
         const Aabb box = body.bounds();
+        if (!isValidAabb(box))
+        {
+            body.velocity = glm::dvec3(0);
+            return false;
+        }
         visitCells(box, [&](glm::ivec3 p) {
             const Cell c = query(world, p, stats);
             if (!c.solid) return;
@@ -230,11 +288,19 @@ inline bool recover(const VoxelCollisionWorld &world, Body &body, QueryStats &st
     body.velocity = glm::dvec3(0);
     return false;
 }
-inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
+/// Advance a body that has already passed recover() in the current tick without
+/// repeating the overlapping-cell clearance query (issue #504).
+inline void moveRecovered(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
 {
     body.grounded = false;
     body.waitingForTerrain = false;
-    if (!recover(world, body, stats)) return;
+    // Issue #476: a non-finite delta would poison the sweep region; refuse
+    // to move rather than propagate NaN into floor->int conversions.
+    if (!isFiniteVec3(delta))
+    {
+        body.velocity = glm::dvec3(0);
+        return;
+    }
     for (int i = 0; i < 4 && glm::dot(delta, delta) > 1e-20; ++i)
     {
         ++stats.iterations;
@@ -257,5 +323,17 @@ inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta,
         const Hit support = sweep(world, body.bounds(), {0, -skin * 2, 0}, stats);
         body.grounded |= support.hit && support.solidGround;
     }
+}
+inline void move(const VoxelCollisionWorld &world, Body &body, glm::dvec3 delta, QueryStats &stats)
+{
+    body.grounded = false;
+    body.waitingForTerrain = false;
+    if (!isFiniteVec3(delta))
+    {
+        body.velocity = glm::dvec3(0);
+        return;
+    }
+    if (!recover(world, body, stats)) return;
+    moveRecovered(world, body, delta, stats);
 }
 } // namespace physics

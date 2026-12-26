@@ -36,9 +36,6 @@
 #include <Core/WorkloadTelemetry.hpp>
 #include <World/WorldChunk.hpp>
 
-// TextureManager only for static isTransparent — no GL dependency in mesh gen.
-#include <Renderer/TextureManager.hpp>
-
 class ImmediateCommands;
 class StagingRing;
 class GpuResourceRetire;
@@ -103,14 +100,19 @@ public:
 	/// handle's world record outside the world's edit path.
 	WorldChunk *mutableWorldChunk() { return recordForWrite(); }
 	/// Bind to a world-owned record. Any privately owned record must be
-	/// retired (no voxel storage) — pool chunks always are.
+	/// retired (no voxel storage) — pool chunks always are — and is dropped so
+	/// a subsequent unbindWorldChunk() never resurrects a stale owned record
+	/// and its old position (issue #485).
 	void bindWorldChunk(WorldChunk *record)
 	{
 		assert(record != nullptr);
-		assert(!m_ownedWorld || !m_ownedWorld->hasVoxelStorage());
+		assert(!m_ownedWorld || m_ownedWorld.get() == record || !m_ownedWorld->hasVoxelStorage());
+		if (m_ownedWorld && m_ownedWorld.get() != record)
+			m_ownedWorld.reset();
 		m_position = record->getPosition();
 		m_world = record;
 		m_active = record;
+		m_boundGeneration = record->generation();
 	}
 	/// Drop the world binding (unload path); voxel access falls back to the
 	/// owned record (created lazily on next standalone use). The render state
@@ -120,8 +122,13 @@ public:
 	{
 		m_world = nullptr;
 		m_active = m_ownedWorld.get();
+		m_boundGeneration = 0;
 	}
 	bool isWorldBound() const { return m_world != nullptr; }
+	/// Generation stamped on the bound WorldChunk at bindWorldChunk() time
+	/// (survives VoxelWorld::releaseRecord() bumping the record's generation
+	/// before the bridge drains the corresponding Unloaded event, issue #486).
+	uint64_t boundGeneration() const { return m_boundGeneration; }
 
 	// --- Forwarded authoritative state ---------------------------------------
 	const glm::vec3 &getPosition() const
@@ -545,6 +552,7 @@ private:
 	std::unique_ptr<WorldChunk> m_ownedWorld;
 	WorldChunk *m_world{nullptr};
 	WorldChunk *m_active{nullptr};
+	uint64_t m_boundGeneration{0};
 	glm::vec3 m_position{0.0f};
 	VoxelPool *m_voxelPool{nullptr};
 	BorderPool *m_borderPool{nullptr};

@@ -887,6 +887,43 @@ static void testGameplayStateCorruption()
 	      "items.state population beyond the cap");
 }
 
+static void testBoundedReadsAndTrailingMeta(const fs::path &dir)
+{
+	using namespace worldsave;
+	std::error_code ec;
+	fs::create_directories(dir, ec);
+
+	// 1. world.meta with trailing garbage bytes must be rejected as Corrupt.
+	const fs::path metaPath = dir / "world.meta";
+	WorldMeta meta{kWorldSaveFormatVersion, 42, 1};
+	CHECK(writeWorldMeta(metaPath, meta) == SaveStatus::Ok, "write valid world.meta");
+	{
+		std::ofstream out(metaPath, std::ios::binary | std::ios::app);
+		out.put('\x01');
+	}
+	WorldMeta parsed{};
+	CHECK(readWorldMeta(metaPath, parsed) == SaveStatus::Corrupt,
+	      "readWorldMeta rejects trailing garbage byte (exact 16-byte check)");
+
+	// 2. Oversized chunk file (> kMaxChunkFileBytes) is rejected before decoding.
+	const fs::path bigChunk = dir / chunkFileName(0, 0);
+	{
+		std::ofstream out(bigChunk, std::ios::binary);
+		std::vector<char> zeros(4096, 0);
+		size_t written = 0;
+		const size_t target = kMaxChunkFileBytes + 64;
+		while (written < target)
+		{
+			const size_t n = std::min(zeros.size(), target - written);
+			out.write(zeros.data(), static_cast<std::streamsize>(n));
+			written += n;
+		}
+	}
+	std::vector<ChunkEdit> edits;
+	CHECK(readChunkFile(bigChunk, 0, 0, edits) == SaveStatus::Corrupt,
+	      "readChunkFile rejects oversized file before allocation");
+}
+
 int main()
 {
 	const fs::path root = fs::temp_directory_path() / "ft_vox_world_save_test";
@@ -911,6 +948,7 @@ int main()
 	testFormatExactness(root / "exact");
 	testGameplayStateRoundTrips(root / "gameplay");
 	testGameplayStateCorruption();
+	testBoundedReadsAndTrailingMeta(root / "bounded");
 
 	if (testmain::fails != 0)
 	{

@@ -104,6 +104,12 @@ constexpr float kSafeMaxStreamFrontBias = 0.55f;
 /// spurious rebuilds.
 inline float normalizedStreamFrontBias(float bias)
 {
+	// Issue #476 (review finding 5): glm::clamp propagates NaN (all
+	// comparisons with NaN are false), and a NaN bias would flow into
+	// sqrt(1 - bias) -> NaN reachBlocks -> UB float->int cast in the
+	// footprint computations. Sanitize non-finite input to 0 (no bias).
+	if (!std::isfinite(bias))
+		return 0.f;
 	return glm::clamp(bias, 0.f, kSafeMaxStreamFrontBias);
 }
 
@@ -414,11 +420,14 @@ inline std::vector<glm::ivec3> computeDesiredChunkSetBruteForce(
 	float frontBias,
 	int maxRenderDistance)
 {
-	const float maxDistSq = static_cast<float>(maxRenderDistance) * static_cast<float>(maxRenderDistance);
+	// Issue #476: same clamps as computeDesiredFootprintFull (negative
+	// distance, NaN bias via normalizedStreamFrontBias).
+	const int safeMaxRenderDistance = std::max(0, maxRenderDistance);
+	const float maxDistSq = static_cast<float>(safeMaxRenderDistance) * static_cast<float>(safeMaxRenderDistance);
 	const float reachBlocks =
-		static_cast<float>(maxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
+		static_cast<float>(safeMaxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
 	const int radius =
-		static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE)));
+		std::max(0, static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE))));
 
 	std::vector<glm::ivec3> res;
 	for (int z = -radius; z <= radius; ++z)
@@ -556,11 +565,15 @@ inline ChunkDesiredFootprint computeDesiredFootprintFull(
 	float frontBias,
 	int maxRenderDistance)
 {
-	const float maxDistSq = static_cast<float>(maxRenderDistance) * static_cast<float>(maxRenderDistance);
+	// Issue #476: a negative maxRenderDistance makes reachBlocks negative,
+	// radius negative, and rowCount = maxZ - minZ + 1 negative -> converted
+	// to size_t -> huge allocation. Clamp to non-negative before any math.
+	const int safeMaxRenderDistance = std::max(0, maxRenderDistance);
+	const float maxDistSq = static_cast<float>(safeMaxRenderDistance) * static_cast<float>(safeMaxRenderDistance);
 	const float reachBlocks =
-		static_cast<float>(maxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
+		static_cast<float>(safeMaxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
 	const int radius =
-		static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE)));
+		std::max(0, static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE))));
 
 	ChunkDesiredFootprint fp;
 	fp.minZ = camChunk.z - radius;
@@ -585,11 +598,13 @@ inline ChunkDesiredFootprint computeDesiredFootprintIncremental(
 	float frontBias,
 	int maxRenderDistance)
 {
-	const float maxDistSq = static_cast<float>(maxRenderDistance) * static_cast<float>(maxRenderDistance);
+	// Issue #476: clamp negative maxRenderDistance (see computeDesiredFootprintFull).
+	const int safeMaxRenderDistance = std::max(0, maxRenderDistance);
+	const float maxDistSq = static_cast<float>(safeMaxRenderDistance) * static_cast<float>(safeMaxRenderDistance);
 	const float reachBlocks =
-		static_cast<float>(maxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
+		static_cast<float>(safeMaxRenderDistance) / std::sqrt(1.0f - normalizedStreamFrontBias(frontBias));
 	const int radius =
-		static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE)));
+		std::max(0, static_cast<int>(std::ceil(reachBlocks / static_cast<float>(CHUNK_SIZE))));
 
 	ChunkDesiredFootprint fp;
 	fp.minZ = camChunk.z - radius;

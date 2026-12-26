@@ -434,27 +434,29 @@ inline void buildCascadeUBO(const glm::vec3 &cameraPos, const glm::vec3 &lightDi
 							 nullptr);
 }
 
-/// Shadow depth bias matching terrain.frag (for unit tests / docs).
-/// DEPRECATED form: absolute normalized-depth constants that ignore the
-/// cascade footprint. Kept only to document what the receiver bias was
-/// calibrated against; the live contract is the dimensionless
-/// kReceiverBiasSlope/kReceiverBiasBase pair applied to
-/// FrameUBO::cascadeBiasScales (worldUnitsPerTexel / depthSpan) in
-/// csm.inc.glsl — see the BIAS POLICY header there.
-inline float shadowDepthBias(float nDotL)
+/// Receiver bias and filter policy (issue #565), mirrored by the CSM_*
+/// constants of csm.inc.glsl. See the BIAS POLICY and FILTER POLICY there.
+/// Lengths in texels scale with the cascade footprint, so they shrink when
+/// the shadow map resolution grows.
+inline constexpr float kReceiverBiasTexels = 0.5f;
+inline constexpr float kNormalOffsetPadTexels = 1.0f;
+inline constexpr float kPenumbraRadius = 0.25f; // world units
+inline constexpr float kMinFilterTexels = 1.5f;
+inline constexpr float kMaxFilterTexels = 4.0f;
+inline constexpr float kTransmissionDepth = 1.5f; // world units
+
+/// PCF disk radius in texels for a cascade with this world-space texel size.
+inline float receiverFilterTexels(float texel)
 {
-	const float ndl = std::clamp(nDotL, 0.0f, 1.0f);
-	return std::max(0.012f * (1.0f - ndl), 0.0035f);
+	return std::clamp(kPenumbraRadius / std::max(texel, 1e-3f), kMinFilterTexels, kMaxFilterTexels);
 }
 
-/// Dimensionless receiver-bias factors (issue #137): the shader multiplies
-/// them by the cascade's normalized-depth-per-texel footprint
-/// (worldUnitsPerTexel / light-space depth span), so the bias halves when
-/// the shadow map resolution doubles and grows with cascade footprint.
-/// Calibrated so cascade 0 @1024 reproduces the legacy shadowDepthBias
-/// magnitudes. Keep in sync with csm.inc.glsl.
-inline constexpr float kReceiverBiasSlope = 22.0f;
-inline constexpr float kReceiverBiasBase = 6.5f;
+/// World-space receiver shift along the geometric normal of a lit surface.
+inline float receiverNormalOffset(float texel, float filterTexels, float nDotL)
+{
+	const float ndl = std::clamp(nDotL, 0.0f, 1.0f);
+	return texel * (filterTexels + kNormalOffsetPadTexels) * std::sqrt(1.0f - ndl * ndl);
+}
 
 /// Cascade blend weight in [0,1] for soft transition near split (matches terrain.frag).
 /// viewDepth in same space as splits; returns 1 = fully this cascade, lower = blend toward next.

@@ -103,6 +103,10 @@ public:
 	/// GENERATED after placeVoxel/deleteVoxel). Synchronous.
 	void remeshEditedChunks();
 
+	/// Replace the mesh of every chunk farther than `distance` blocks from the
+	/// camera with its LOD mesh. buildArea() only builds full meshes.
+	void simplifyDistantChunks(float distance);
+
 	/// Record one frame with the pinned animation time and read the composite
 	/// target back as RGBA8 (BGRA readback is swizzled). The frame UBO uses
 	/// slot 0 — submitAndWait guarantees the GPU is idle between frames.
@@ -161,6 +165,14 @@ public:
 	uint64_t m_frameCounter{0};
 	uint32_t m_frameSlot{0};
 	bool m_waterGridEnabled{true};
+	bool m_sdlInit{false};
+	bool m_vulkanLoaded{false};
+	bool m_contextInit{false};
+	bool m_swapchainInit{false};
+	bool m_immInit{false};
+	bool m_retireInit{false};
+	bool m_rendererInit{false};
+	bool m_gpuInit{false};
 	bool m_deviceReady{false};
 	bool m_rendererReady{false};
 

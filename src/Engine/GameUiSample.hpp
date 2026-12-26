@@ -168,6 +168,7 @@ private:
 	/// the connected endpoint or the most recent saved one; an edited draft
 	/// survives navigation and session changes untouched.
 	std::string m_joinEndpointAuto;
+	bool m_joinEndpointExplicit{false};
 	gameui::Toggle m_hostLan, m_autoJoin{true};
 	gameui::ListBox m_mpList, m_mpSecondList, m_mpThirdList;
 	std::vector<std::string> m_mpRows, m_mpSecondRows;

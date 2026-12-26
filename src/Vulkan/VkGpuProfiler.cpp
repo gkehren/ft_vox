@@ -127,6 +127,9 @@ void VkGpuProfiler::onSlotReady(uint32_t index)
     if (!slot.pending) return;
     slot.pending = false;
     if (!m_enabled || slot.generation != m_generation) return;
+    // Complete-sample contract (issue #497): reject any slot with unmatched
+    // beginPass/endPass calls instead of publishing partial frame timings.
+    if (slot.started == 0 || slot.started != slot.ended) return;
     struct Query { uint64_t value, available; };
     std::array<Query, kQueries> queries{};
     // The existing frame fence has signalled. Never use WAIT_BIT or add a wait.

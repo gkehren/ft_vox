@@ -145,7 +145,8 @@ void main()
         if (shadowDebugMode == 2)
         {
             float bandW = 0.0;
-            if (cascade < 2)
+            const int maxCascade = max(int(frame.cascadeSplits.w + 0.5) - 1, 0);
+            if (cascade < maxCascade)
             {
                 float splitEnd = cascade == 0 ? s0 : s1;
                 float splitStart = cascade == 0 ? 0.1 : s0;
@@ -232,11 +233,11 @@ void main()
         light.indirect += vec3(0.075, 0.094, 0.032) * surface.w * sky * dayFactor;
     }
 
-    vec3 albedo = gradeSurfaceAlbedo(color);
+    vec3 albedo = gradeSurfaceAlbedo(snowAlbedo(color, mat.w));
     vec3 rebound = mix(vec3(1.0), mix(vec3(1.0), color, 0.35), variation.w * sky);
     vec3 indirect = nightAdapt(albedo * light.indirect * rebound);
-    // Vertex AO limits indirect diffuse and local bounce. The post pass
-    // uses the recorded visibility to add only stronger screen contacts.
+    // Vertex AO limits indirect diffuse and local bounce. Screen-space AO
+    // only strengthens it on indirect diffuse (composeSurface).
     float vertexVisibility = mix(0.58, 1.0, vAO);
     vec3 other = nightAdapt(albedo * (direct + light.local * vertexVisibility));
     float em = mat.y * frame.lightingParams.y;
@@ -279,7 +280,6 @@ void main()
         outColor = vec4(debugColor, kSurfaceNone);
         return;
     }
-    vec4 aoDiffuse;
-    composeSurface(vFragPos, sky, indirect, other, vertexVisibility,
-                   lavaSurface ? kSurfaceLava : kSurfaceDiffuse, outColor, aoDiffuse);
+    outColor = composeSurface(sky, indirect, other, vertexVisibility,
+                              lavaSurface ? kSurfaceLava : kSurfaceDiffuse);
 }

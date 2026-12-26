@@ -517,8 +517,13 @@ bool WorldRoles::operatorChange(const RoleRequest &request, std::string &error)
 	{
 		next.revision = m_state.revision;
 		next.audit = m_state.audit;
-		next.access = m_state.access;
-		next.allowlist = m_state.allowlist;
+		// Retain access/allowlist policy only when the loaded authority's
+		// bindings match the current identity registry (issue #493).
+		if (identitiesMatch(m_state))
+		{
+			next.access = m_state.access;
+			next.allowlist = m_state.allowlist;
+		}
 	}
 	else
 		next.revision = m_identities.roleRevision();

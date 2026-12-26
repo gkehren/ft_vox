@@ -42,7 +42,11 @@ def test_migration(server: str, client: str, root: Path, *, crash: bool,
         # write in the real ServerHost startup path.
         fixture("crash-migration", expected=77)
     else:
+        # A directory at the staging path makes the manifest write fail. Opening
+        # the world removes an empty one as an orphan, so keep a file inside.
+        blocker = stage / "blocker"
         stage.mkdir()
+        blocker.touch()
         failed = run(command, expected=3)
         require("could not establish the dedicated checkpoint baseline" in failed, failed)
         require((checkpoints / f"generation-{generation + 1}" / "players.state").is_file(),
@@ -57,6 +61,7 @@ def test_migration(server: str, client: str, root: Path, *, crash: bool,
     require(manifest.read_bytes() == prior and registry.read_bytes() == pending,
             "solo recovery changed the committed generation or reserved IDs")
     if not crash:
+        blocker.unlink()
         stage.rmdir()
 
     fixture("publish-migration")

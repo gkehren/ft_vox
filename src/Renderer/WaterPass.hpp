@@ -6,6 +6,7 @@
 #include "Vulkan/VkFrame.hpp"
 #include "Chunk/Chunk.hpp"
 #include "Vulkan/MeshArena.hpp"
+#include "Renderer/VoxelDrawDataLayout.hpp"
 
 #include <glm/glm.hpp>
 #include <vector>
@@ -39,6 +40,17 @@ public:
 	// WorldRenderer aggregates the passes for the benchmark's peak.
 	uint32_t lastCommands() const { return m_lastCommands; }
 
+	/// Horizontal (XZ) distance bucket matching OpaquePass so high camera
+	/// altitudes never collapse all chunks into the last bucket (issue #505).
+	static uint32_t distanceBucket(float chunkX, float chunkZ, float camX, float camZ)
+	{
+		const float dx = chunkX - (camX - CHUNK_SIZE * 0.5f);
+		const float dz = chunkZ - (camZ - CHUNK_SIZE * 0.5f);
+		const uint32_t bucket =
+			static_cast<uint32_t>(std::sqrt(dx * dx + dz * dz) / kWaterBucketWidth);
+		return bucket < kWaterBucketCount ? bucket : kWaterBucketCount - 1;
+	}
+
 private:
 	void createHistory(uint32_t w, uint32_t h, VkFormat depthFmt);
 	void destroyHistory();
@@ -50,7 +62,9 @@ private:
 	VkSampler m_sceneSampler{VK_NULL_HANDLE};
 	VkPipeline m_pipeline{VK_NULL_HANDLE};
 
-	static constexpr uint32_t kMaxIndirectCommands = 65536;
+	static constexpr uint32_t kMaxIndirectCommands = voxel_draw::kCommandsPerPass;
+	static_assert(kMaxIndirectCommands == voxel_draw::kCommandsPerPass,
+				  "WaterPass command budget must match VoxelDrawDataLayout");
 	struct IndirectBatch
 	{
 		AllocatedBuffer buf{};

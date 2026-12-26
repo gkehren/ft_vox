@@ -49,7 +49,7 @@ scattering center at the mirrored sun. The convention is pinned by
 `godray_alignment` check (ray energy must converge on the projected sun, not
 its mirror).
 
-**Rendering model:** Forward-style world passes into **HDR + depth** (and god-ray source), then fullscreen post to the swapchain. No deferred G-buffer.
+**Rendering model:** Forward-style world passes into **HDR + depth**, then fullscreen post to the swapchain. No deferred G-buffer.
 
 ---
 
@@ -74,14 +74,14 @@ Supporting types:
 | `ImmediateCommands` | `VkCommands.hpp` | One-shot uploads (bootstrap, texture init) |
 | `AllocatedBuffer` / `AllocatedImage` | `VkBuffer` / `VkImage` | VMA-backed resources |
 | `VkShader` | `VkShader.hpp` | Load SPIR-V → `VkShaderModule` |
-| `StagingRing` | `StagingRing.hpp` | Ring-buffered host→device copies for mesh upload |
+| `StagingRing` | `StagingRing.hpp` | Fixed per-frame host→device staging slices for mesh upload (name is historical; non-wrapping) |
 | `GpuResourceRetire` | `GpuResourceRetire.hpp` | Delay destroy until frames-in-flight have finished |
 
 `WorldRenderer` does **not** own WSI sync. The `Engine` calls `VkFrameContext::beginFrame` / `submitAndPresent` and passes a reset command buffer into `WorldRenderer::recordFrame`.
 
 **Inter-submission dependency (review M1).** Vulkan does **not** guarantee
 that submissions on one queue execute in order. The render graph's global
-targets — HDR color, scene depth, god-ray source, shadow map, exposure and
+targets — HDR color, scene depth, shadow map, exposure and
 water history — are single copies shared by every frame slot, so
 `VkFrameContext` chains consecutive submissions with a binary semaphore
 (`m_prevFrameDone`): every submit signals it, the next submit waits on it at
@@ -91,6 +91,17 @@ serializes — which is what desktop drivers effectively do already. The chain
 is recreated after the device-idle of a swapchain recreate. Per-slot target
 duplication remains the future optimization if overlapping GPU execution
 matters; the chain is the correctness floor.
+
+*Cross-frame overlap evaluation (issue #506).* Keeping the conservative
+`m_prevFrameDone` chain is the intentional decision for the current engine:
+overlapping two frames on the GPU would require duplicating every shared
+render-graph target (HDR color, scene depth, shadow cascades, water history,
+bloom chain, AO, and exposure history) plus their
+per-frame descriptors, multiplying transient VRAM footprint and resize
+complexity while offering limited gain on single-queue desktop GPUs where
+CPU recording already overlaps across both frame slots. Revisit only with
+measured GPU-bubble profiles showing CPU/GPU stalls that outweigh the VRAM
+cost of per-slot targets.
 
 Resize, VSync, and out-of-date requests are deferred to the next pre-acquire
 frame boundary. `Engine` recreates the swapchain there, resets
@@ -143,10 +154,10 @@ Recorded in `WorldRenderer::recordFrame` (see `WorldRenderer.cpp`):
 |------|--------|--------|--------|
 | 0 | **preRecord** callback | mesh GPU buffers | `Engine` records `uploadPendingMeshes` + transfer→vertex barrier here, before draws |
 | 1 | **ShadowPass** | Cascaded depth array | Directional sun; leaf wind in shadow VS; per cascade, **`MobRenderer::record`** alpha-cuts mobs into the same depth attachment (`GpuPass::MobShadow0-2`) |
-| 2 | **OpaquePass** | Half-res indirect diffuse/visibility + transient depth (Pass 1), then HDR color + scene depth (Pass 2) | Pass 1 draws `terrain_indirect` / `mob_indirect` / `item_indirect` at half resolution with a sub-pixel viewport aligned to the half-res texel-center convention documented in `OpaquePass.cpp` (`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)` — a documented formula, not a shared code helper) (skipped when SSAO/composite does not consume it). Pass 2 renders solid chunks (per-section `Chunk::collectOpaqueDraws` + indirect draws), **`MobRenderer::record`**, **`ItemEntityRenderer::record`**, and **`OverlayRenderer::record`** into a single HDR attachment |
+| 2 | **OpaquePass** and SSAO | Scene depth, then AO, then HDR color | `recordDepth` draws solid terrain (no fragment shader), cutout terrain, mobs and items into the scene depth. `PostStack::recordSsao` computes AO from it. `record` lights the same terrain draws with an `EQUAL` depth test, then **`MobRenderer::record`**, **`ItemEntityRenderer::record`** and **`OverlayRenderer::record`**, into a single HDR attachment |
 | 3 | **WaterPass** | HDR (opaque write, no blending) | History color/depth for refraction; set2 scene samples |
-| 4 | **SkyPass** | HDR + god-ray source MRT, depth test | Procedural sky, sun/moon/stars/clouds |
-| 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → SSAO (half-res) → AO bilateral upsample → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
+| 4 | **SkyPass** | HDR (plus the god-ray source in the legacy comparison), depth test | Procedural sky, sun/moon/stars/clouds |
+| 5 | **PostStack** | Swapchain or slot-local linear SDR target | Exposure metering (auto only) → bloom → god rays → composite → spatial AA (FXAA 3.11, only when enabled) |
 | 6 | **Game UI** (opt-in) | sRGB swapchain (load) or slot-local linear SDR target | Source-over in display-linear RGB. UNORM output uses a final encode pass. |
 | 7 | **Developer UI** callback | Swapchain (load) | Existing ImGui overlay after Game UI and any final encode. |
 
@@ -176,8 +187,10 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 - **Cascaded shadow maps (CSM):** `shadow::kCascadeCount` (**3**), practical splits (`ShadowCascades.hpp`).
 - Depth array image + one **comparison sampler** (`LESS_OR_EQUAL`, border = lit); light matrices computed in `WorldRenderer::updateFrameUBO`.
 - **World-stable texel grid** (issue #137): the light basis is a pure rotation, each cascade's ortho extent is a slice **bounding-sphere radius** (rotation-invariant), and the view anchor is the sphere center snapped to the texel grid **in the absolute light frame** — the grid only moves in whole-texel steps under camera translation/rotation (asserted by `RenderHelpers`).
-- `FrameUBO::cascadeBiasScales.xyz` holds normalized depth per world texel (`worldUnitsPerTexel/depthSpan`), multiplied by dimensionless `shadow::kReceiverBiasSlope/Base` in `csm.inc.glsl`. Its `.w` reports the map resolution used to compute that bias. `cascadeTexelWorldSizes.xyz` holds world units per texel for the debug density view, and its `.w` holds the receiver tap budget.
-- Terrain, mobs, dropped items and water share `sampleDirectionalShadow` in `csm.inc.glsl`. Performance, Low, Medium, High and Cinematic use 1, 4, 8, 12 and 12 comparisons per cascade (with Performance using a single hardware 2×2 PCF lookup and 2 active cascades capped at 96 m). A blend band samples two cascades with the same per-tier budget. An unset budget uses the original 12-tap filter. The Poisson disk still rotates using the world-stable light-grid texel, with the radius derived from the dimensions of the bound shadow map. The original bias and blend bands apply at every tier.
+- `FrameUBO::cascadeBiasScales.xyz` holds normalized depth per world texel (`worldUnitsPerTexel/depthSpan`), multiplied by `shadow::kReceiverBiasTexels` in `csm.inc.glsl`. Its `.w` reports the map resolution used to compute that bias. `cascadeTexelWorldSizes.xyz` holds world units per texel, which size the normal offset, the filter and the debug density view. Its `.w` holds the receiver tap budget.
+- **Receiver bias** (issue #565): the receiver moves along its geometric normal by `(filter radius + 1) * sin(light angle)` texels, enough for a tilted plane to clear the whole filter disk. The depth bias is then a constant half texel. Surfaces facing away from the light get 1.5 blocks of extra depth, so back-lit leaves still transmit light through their own block. The raster bias stays 1.75 constant and 2.5 slope with front-face culling. Tune these terms together. `RenderHelpers` checks that the GLSL constants match `ShadowCascades.hpp`.
+- **Filter radius** (issue #565): the disk targets 0.25 world units in every cascade, clamped to 1.5–4 texels. Cascade 0 therefore has the same penumbra on Medium and High. Coarse far cascades hit the lower clamp and stay softer.
+- Terrain, mobs, dropped items and water share `sampleDirectionalShadow` in `csm.inc.glsl`. Performance, Low, Medium, High and Cinematic use 1, 4, 8, 12 and 12 comparisons per cascade (with Performance using a single hardware 2×2 PCF lookup and 2 active cascades capped at 96 m). A blend band samples two cascades with the same per-tier budget. An unset budget uses the original 12-tap filter. The Poisson disk still rotates using the world-stable light-grid texel, with the radius derived from the dimensions of the bound shadow map. The same bias and blend bands apply at every tier. The single-tap Performance path has no disk and offsets by one texel.
 - **Quality tier** (issue #137): `PostProcessSettings::shadowMapSize` (512 Performance, 1024 Low/Medium, 2048 High/Cinematic presets) recreates the shadow array deferred (`WorldRenderer::applyShadowMapSize` → device idle, rebuild, rewrite receiver descriptors incl. mob sets); CLI override `--shadow-size N`. Debug visualization modes (cascade index / blend bands / texel density / receiver depth) via `ShaderParameters::shadowDebug` → `FrameUBO::visualParams.w`, read by `terrain.frag.glsl`.
 - Pipelines: `shadow_solid.vert` (vertex-only depth fast-Z, no fragment shader) for solid block index ranges whenever `TextureManager::allSolidBlocksOpaque()` holds for the active resource pack, followed by `shadow.vert` / `shadow.frag` (alpha-tested) for cutout ranges (leaves, glass, cactus, small detail plants). Performance mode skips small detail plant casters and restricts shadows to 2 cascades.
 - Far-cascade receiver culling (`FT_VOX_CULL_FAR_SHADOW_RECEIVERS`, default on) and opaque section frustum culling (`FT_VOX_CULL_OPAQUE_SECTIONS`, default on) are enabled by default and can still be disabled with `=0` for diagnostics.
@@ -187,10 +200,11 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 
 ### OpaquePass (`Renderer/OpaquePass.*`)
 
-- Dynamic rendering in two scopes (#385): **Pass 1** writes half-res `m_indirectDiffuse` (`RGBA16F`, FP16 sign-bit surface tag in `.a`) + transient half-res `m_indirectDepth` (`D32`, `storeOp = DONT_CARE`), aligned to the same documented half-res texel-center formula (`halfDepthPixel(tc, fullSize) = (2*tc + 1.5, 2*tc + 1.5)`, noted in `OpaquePass.cpp`) and skipped when SSAO/composite does not need it; **Pass 2** renders into a single full-res **HDR** (`R16G16B16A16_SFLOAT`) attachment and **D32** `sceneDepth` owned by `PostStack`.
-- Submits opaque chunk geometry through **`vkCmdDrawIndexedIndirect`** from the shared mesh arenas (issue #109), bucketed near-to-far (32 distance buckets) so hardware Early-Z / HSR rejects hidden terrain behind nearer geometry and canopies. Each section's index range is partitioned in `ChunkMeshing` as `[solid | cutout | detail]`, allowing `ShadowPass` to split solid/cutout casters and `OpaquePass` to trim distant small foliage (`detailIndexCount`) in Performance mode without extra GPU buffers. Commands are grouped by arena page pair at submission time, so the arenas are bound once per pair per frame instead of two binds per chunk.
+- Dynamic rendering in two scopes (#575): `recordDepth` clears and writes the full-res **D32** `sceneDepth`; `record` loads it and writes the **HDR** (`R16G16B16A16_SFLOAT`) attachment. Both are owned by `PostStack`, whose `recordSsao` runs in between and leaves the depth attachment ready for `record`. `record` requires the draws and the depth of the last `recordDepth`. See [the measurements](rendering-materials.md#depth-prepass-and-ao-before-lighting-575).
+- Submits opaque chunk geometry through **`vkCmdDrawIndexedIndirect`** from the shared mesh arenas (issue #109), bucketed near-to-far (32 distance buckets) so hardware Early-Z / HSR rejects hidden terrain behind nearer geometry and canopies. Each section's index range is partitioned in `ChunkMeshing` as `[solid | cutout | detail]`, allowing `ShadowPass` and the depth prepass to split solid and cutout faces, and `OpaquePass` to trim distant small foliage (`detailIndexCount`) in Performance mode without extra GPU buffers. Commands are grouped by arena page pair at submission time, so the arenas are bound once per pair per frame instead of two binds per chunk.
+- Hidden sections are culled inside the prepass (#577, `SectionOcclusion`). Sections seen a few frames ago are drawn first, then the bounding box of every candidate is tested against that depth, and a visible box enables its section's indirect commands in the same frame. History only chooses what is drawn first, so a section never appears late. Needs `fragmentStoresAndAtomics`; `FT_VOX_CULL_HIDDEN_SECTIONS=0` disables it, and `FT_VOX_DRAW_DIRECT` and the overview camera bypass it. Shadows, water and overlays are not affected. See [the measurements](rendering-pass-work.md#hidden-section-culling-577).
 - Then calls **`OverlayRenderer::record`** on the same command buffer before ending the rendering scope (block highlight, chunk borders, demo players).
-- Shaders: `terrain.vert` / `terrain.frag` (plus `terrain_indirect.frag` in Pass 1) — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, scotopic night grade, shared aerial perspective (`atmosphere_fog.inc.glsl`), material wind/emissive/ice.
+- Shaders: `terrain.vert` / `terrain.frag`, plus `terrain_depth.frag` for the cutout part of the prepass (also used by items) — diffuse, face bias, sky/block light, CSM + PCF (sun **and** moon), cave fill, screen-space AO on indirect diffuse, scotopic night grade, material wind/emissive/ice.
 
 Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light. The face normal blends warm ground bounce with cooler overhead light. Twilight contributes its own diffuse fill while the local sky-light level controls how much reaches each surface. On leaf blocks, the material table enables a warm transmission term that peaks when looking toward the sun through a lit crown.
 
@@ -216,7 +230,7 @@ Terrain, mobs and dropped items use `surface_ambient.inc.glsl` for ambient light
 
 [Regional atmosphere](rendering-atmosphere.md) defines the published environment,
 integrated layer, surface packing and air/water order. Composite applies air
-after SSAO to tagged opaque terrain and entities. Water reads pre-air history
+to tagged opaque terrain and entities, whose radiance already includes AO. Water reads pre-air history
 and applies the same air model after optics. A submerged observer uses only
 the underwater composite.
 
@@ -225,7 +239,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
-- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file.
+- HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file. This full-size RGBA16F image exists only while the comparison is enabled (issue #576).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
 ### PostStack (`Renderer/PostStack.*`)
@@ -234,13 +248,13 @@ Fullscreen chain on a unit quad (`fullscreen.vert`):
 
 | Stage | Shader | Default behavior when disabled |
 |-------|--------|--------------------------------|
-| SSAO (half-res RGBA8) | `ssao.frag` | Skip; upsample + composite sample **1×1 white** AO |
-| AO bilateral upsample (full-res R8) | `ssaoUpsample.frag` | Skip; composite samples **1×1 white** AO |
+| SSAO (half-res RGBA8), before the lit pass | `ssao.frag` | Skip; the lit pass reads no AO (`moonDir.w = 0`) |
+| AO bilateral upsample (full-res R8), before the lit pass | `ssaoUpsample.frag` | Skip; composite debug views sample **1×1 white** AO |
 | Exposure metering (auto, issue #140) | `luminance_downsample.frag`, `exposure_adapt.frag` | Skip all metering passes; composite uses the exact manual exposure |
-| [Bloom extraction and half/quarter/half filtering](rendering-post.md) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
+| [Bloom extraction and mip chain](rendering-post.md#bloom-chain-issue-570) | `bloomExtract.frag`, `bloomBlur.frag` | Skip; composite samples **1×1 black** |
 | Light shafts | `shafts.frag` or legacy `godRays.frag` | Skip unless `lighting::godRaysPassActive`; black default |
 | Upscale / Spatial AA (`outputExt`) | `fxaa.frag` or `upscale.frag` | When `PostProcessSettings::renderScale < 1.0` (CLI `--render-scale <0.5..1.0>`, Graphics ▸ General), scene + post targets render at `sceneExt` while `fxaa.frag` (AA on) or lightweight CAS-sharpened `upscale.frag` (AA off) resolves `m_ldr` to full native `outputExt`; Game UI and Developer UI always render at native resolution. |
-| Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`R8G8B8A8_UNORM`) when it is on |
+| Composite | `composite.frag` | Tonemap, grade, grain, vignette; camera-underwater medium transport skipped. Writes the swapchain when spatial AA is off, or the full-res sRGB-encoded LDR AA-source target (`A2B10G10R10_UNORM`) when it is on |
 | Spatial AA (issue #143) | `fxaa.frag` | Skip; composite renders straight to the swapchain (no LDR intermediate) |
 
 True **1×1 defaults** live on `PostStack` (`m_defaultBlack`, `m_defaultWhiteR8`). Selection is pure helper logic in `PostDefaults.hpp` (`postCompositeSources`) so composite never samples half-res targets that were not written this frame.
@@ -269,13 +283,14 @@ contract).
 Normal-aware horizon-based ambient occlusion, replacing the old depth-difference estimator (whose compensating high AO floor and damping are gone):
 
 ```text
-full-res depth (nearest)
+full-res depth of the prepass (nearest)
   -> ssao.frag (half-res): raw AO + encoded view-space normal
      target: R8G8B8A8_UNORM (r = AO, gb = normal.xy * 0.5 + 0.5, a = normal.z * 0.5 + 0.5)
   -> ssaoUpsample.frag (full-res): joint bilateral upsample (texel-exact texelFetch on the
      four true half-res texels, nearest compatible fallback)
      target: R8_UNORM (upsampled/denoised AO)
-  -> composite.frag: b3 = final AO, b4 = raw half-res RGBA (debug views)
+  -> lit pass: set 0 binding 3 = final AO, on indirect diffuse
+  -> composite.frag: b3 = final AO, b4 = raw half-res RGBA (debug views only)
 ```
 
 The raw pass and upsampler use the same full-resolution pixel at index 2p + 1 for each half-resolution texel p, clamped for singleton axes. A tap outside three depth sigmas has zero weight even if it is the only sample. Sigma is 2% of absolute view Z clamped to 0.025–0.15 blocks. No compatible tap means unoccluded.
@@ -287,7 +302,7 @@ The raw pass and upsampler use the same full-resolution pixel at index 2p + 1 fo
 The distance falloff is applied per sample before the side-local maximum, so farther samples cannot reduce the existing occlusion (monotone horizon). Any non-sky forward sample occludes (the signed horizon vs the tangent plane decides; "object on the ground in front of P" and "crease beside P" both register); self-occlusion is suppressed by the tangent-plane clamp. Slice rotation uses per-pixel interleaved-gradient-noise jitter — **deterministic, no time term** — so the visual-regression harness stays reproducible.
 - **View-space semantics** (meters):
   - `ssaoRadius` — occluder search radius around the pixel's view-space position at the pixel's view depth, **isotropic**: the UV step per slice direction is derived from both per-axis FOV scales (`invProj[0][0]` horizontal, `invProj[1][1]` vertical).
-- **Output/application:** the half-res shader writes raw AO only — no internal floor, no damping, no intensity. Composite applies `mix(1, ao, clamp(ssaoIntensity, 0, 0.85))` (matching `lighting::clampSsaoIntensity`) and then the safety-only floor `max(ao, 0.10)` (= `lighting::kSsaoAoFloor`; must match `composite.frag`).
+- **Output/application:** the half-res shader writes raw AO only — no internal floor, no damping, no intensity. The lit pass (`surface_lighting.inc.glsl`, set 0 binding 3) applies `mix(1, ao, clamp(ssaoIntensity, 0, 0.85))` (matching `lighting::clampSsaoIntensity`) and then the safety-only floor `max(ao, 0.10)` (= `lighting::kSsaoAoFloor`; must match), and keeps the stronger of this and vertex AO on indirect diffuse.
 - **Presets** (`PostProcessSettings::applyPreset`; cost scales with directions × steps):
   tier values (SSAO on/radius/intensity/directions × steps, and every other
   preset limit) are owned by the master preset table in
@@ -299,7 +314,7 @@ The distance falloff is applied per sample before the side-local maximum, so far
 HDR RGBA16F -> 64x64 -> 16x16 -> 4x4 R32F log-luminance   luminance_downsample.frag.glsl
 4x4 -> 1x1 R32F (debug) + 16-byte state SSBO write         exposure_adapt.frag.glsl
 - **Metering — clipped log-average:** each downsample stage averages 16 spread taps of log2 luminance, every sample clipped to [−8, +8] EV so sun-disc/emissive pixels cannot dominate the mean. The HDR stage samples through the linear sampler (RGBA16F is always filterable); the smaller stages use nearest. `exposure_adapt` averages the 4×4 into the meter reading and derives `targetEv = clamp(log2(middleGrey) − meteredLogLum + compensationEv, minEv, maxEv)`, `exposure = 2^targetEv`.
-- **State & sync:** `exposure_adapt` writes a 16-byte `autoexposure::ExposureGpuState` `{adaptedExposure, targetExposure, meteredLogLum, clampState}` into a host-visible persistent-mapped SSBO, **one per frame-in-flight**. A buffer barrier (fragment-shader write → read) orders the adapt write before the composite read within the frame; cross-slot hazards are covered by the existing per-slot fence wait in `VkFrameContext::beginFrame`. The CPU debug readout copies the current slot's buffer at the top of `recordExposure` — after that slot's fence was already waited — so there is no readback and no new synchronization on the hot path. This is the engine's only fragment-stage SSBO write, which is why `fragmentStoresAndAtomics` is now a queried + **hard-required** device feature (`VkContext`).
+- **State & sync:** `exposure_adapt` writes a 16-byte `autoexposure::ExposureGpuState` `{adaptedExposure, targetExposure, meteredLogLum, clampState}` into a host-visible persistent-mapped SSBO, **one per frame-in-flight**. A buffer barrier (fragment-shader write → read) orders the adapt write before the composite read within the frame; cross-slot hazards are covered by the existing per-slot fence wait in `VkFrameContext::beginFrame`. The CPU debug readout copies the current slot's buffer at the top of `recordExposure` — after that slot's fence was already waited — so there is no readback and no new synchronization on the hot path. This is the engine's only fragment-stage SSBO write; `fragmentStoresAndAtomics` is queried in `VkContext` and **optional** (when absent, auto-exposure is disabled and the engine stays on the manual-exposure path).
 
 #### Auto exposure — HDR luminance metering + temporal adaptation (issue #140)
 
@@ -355,7 +370,7 @@ When `PostProcessSettings::underwater` is set, `composite.frag` applies underwat
 
 - **Surface blend:** `Engine` still samples the camera voxel each frame (`WorldCollisionView`, `Medium::Water`) to set the underwater flag — unchanged — and additionally scans up the column to the local water surface. The surface Y reaches composite via push constant `p6`; the submersion factor (camera Y vs surface Y) blends the effect in over roughly the first half-metre below the surface, so crossing the boundary no longer snaps a full-screen filter on/off. The sentinel value `1e9` means "unknown surface → fully submerged" (debug toggles). When the surface is known, upward view rays also intersect that plane optically: the extinction path ends at the surface (scene distance keeps locating the geometry), so looking at the sky from just below the surface is nearly clear instead of suffering the full sky-column extinction.
 - **Division of responsibilities with exposure (issue #140):** underwater extinction, in-scatter and caustics are scene-medium light transport applied inside composite **before** exposure; the auto-exposure system (HDR metering + temporal adaptation) meters the raw scene HDR **before** composite and owns how the tonemapped result is mapped to display brightness. The underwater medium therefore never feeds back into its own exposure — no runaway darkening/adaptation loop. There is no separate underwater exposure multiplier — the `underwaterStrength` slider only blends the medium effect in; it does not touch exposure. Composite consumes both: `resolveExposure()` picks the adapted auto value or the exact manual setting (`p5.x`), while the medium terms travel in `p6`.
-- **Profiling:** a nested `GpuPass::Composite` interval is recorded around the composite draw inside `GpuPass::Post` (same nested pattern as `GpuPass::Ssao`/`Exposure`), so underwater/composite GPU cost is measurable separately from the metering pass.
+- **Profiling:** a nested `GpuPass::Composite` interval is recorded around the composite draw inside `GpuPass::Post` (same nested pattern as `GpuPass::Exposure`), so underwater/composite GPU cost is measurable separately from the metering pass.
 
 #### Spatial AA — FXAA 3.11 (issue #143)
 
@@ -366,7 +381,7 @@ graded LDR (sRGB-encoded) in a full-res intermediate instead:
 
 ```text
 composite.frag (tonemap + grade + underwater medium, sRGB-encoded)
-  -> full-res ldrColor target (R8G8B8A8_UNORM, w·h·4 bytes ≈ 8.3 MB @1080p)
+  -> full-res ldrColor target (A2B10G10R10_UNORM, w·h·4 bytes ≈ 8.3 MB @1080p)
   -> fxaa.frag (FXAA 3.11 quality path) -> swapchain
 ```
 
@@ -635,7 +650,7 @@ Pure helpers shared with unit tests (`tests/test_render_helpers.cpp`):
 - Height fog / terrain fog amount caps  
 - Moon ambient color  
 - Cave light floor / fill, sun-shadow weight by sky light  
-- SSAO intensity clamp + composite AO floor (`kSsaoAoFloor`, mirrored in `composite.frag`)  
+- SSAO intensity clamp + AO floor (`kSsaoAoFloor`, mirrored in `surface_lighting.inc.glsl`)
 - God-ray pass active predicate (`godRaysPassActive`)  
 - Block light packing / emissive intensities  
 
@@ -684,7 +699,7 @@ the field for entities remains #128's responsibility.
 
 ### Cascades (`Renderer/ShadowCascades.hpp`, `namespace shadow`)
 
-- Split computation, light matrices, cascade blend helpers, bias constants.
+- Split computation, light matrices, cascade blend helpers, receiver bias and filter policy.
 
 Settings knobs: `ShaderParameters` and `PostProcessSettings` in `Engine/EngineDefs.hpp`, driven by **GameUI** Graphics panel and quality presets (`GraphicsQualityPreset`: Low / Medium / High / Cinematic via `PostProcessSettings::applyPreset`; spatial AA is off on Low and FXAA 3.11 on from Medium up — issue #143).
 
@@ -699,19 +714,21 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `frame_ubo.inc.glsl` | include | Generated FrameUBO block — written to `<build>/generated/shaders/`, not the source shader directory (§5) |
 | `water_optics.inc.glsl` | include | Shared water lattice lookup, medium coefficients, floor classification and caustics — `water.frag.glsl` + `composite.frag.glsl` |
 | `atmosphere_fog.inc.glsl` | include | Shared camera-to-surface air/aerial-perspective contract (`evaluateAtmosphereFog` / `applyAtmosphereFog`) — `composite.frag.glsl` + `water.frag.glsl` |
-| `material_table.inc.glsl` | include | `MaterialTable` UBO declaration (set 0, binding 1: wind/emission/flags, roughness/relief/F0, tone/patina/dampness) — `terrain.frag.glsl`, `terrain_indirect.frag.glsl`, `item.frag.glsl` |
-| `material_grade.inc.glsl` | include | Surface albedo grade (colorBoost / saturation / contrast from `lightParams.w`, `visualParams.x/y`) — `terrain.frag.glsl`, `terrain_indirect.frag.glsl`, `mob.frag.glsl`, `mob_indirect.frag.glsl` |
+| `material_table.inc.glsl` | include | `MaterialTable` UBO declaration (set 0, binding 1: wind/emission/flags, roughness/relief/F0, tone/patina/dampness) — `terrain.frag.glsl`, `item.frag.glsl` |
+| `material_grade.inc.glsl` | include | Surface albedo grade (colorBoost / saturation / contrast from `lightParams.w`, `visualParams.x/y`) — `terrain.frag.glsl`, `mob.frag.glsl` |
 | `surface_lighting.inc.glsl` | include | Shared lit-surface lighting (celestial + indirect + CSM shadow + cloud visibility via `cloudSunlight`) — `terrain.frag.glsl`, `mob.frag.glsl`, `item.frag.glsl` |
 | `surface_tags.inc.glsl` | include | HDR alpha surface-tag constants (`kSurfaceNone`/`kSurfaceDiffuse`/`kSurfaceLava`/`kSurfaceWater`) — `surface_lighting.inc.glsl`, `water_optics.inc.glsl`, `skybox.frag.glsl` |
 | `post_look.inc.glsl` | include | Canonical linear-light display mapping (ACES fit, tone/grade look; includes `colorspace.inc.glsl`) — `composite.frag.glsl` |
-| `terrain.vert.glsl` / `terrain.frag.glsl` / `terrain_indirect.frag.glsl` | VS/FS | OpaquePass (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
+| `terrain.vert.glsl` / `terrain.frag.glsl` | VS/FS | OpaquePass (lit pass; the vertex shader alone writes solid depth) |
+| `terrain_depth.frag.glsl` | FS | Alpha test of the depth prepass: cutout terrain and items |
+| `occlusion_box.vert.glsl` / `occlusion_box.frag.glsl` (+ `occlusion_box.inc.glsl`) | VS/FS | SectionOcclusion: section bounding boxes, enable the visible ones |
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |
 | `overlay.vert.glsl` / `overlay.frag.glsl` | VS/FS | OverlayRenderer |
-| `mob.vert.glsl` / `mob.frag.glsl` / `mob_indirect.frag.glsl` | VS/FS | MobRenderer (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
-| `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (shadow cascades, alpha cut) |
-| `item.vert.glsl` / `item.frag.glsl` / `item_indirect.frag.glsl` | VS/FS | ItemEntityRenderer (Pass 2 HDR + Pass 1 half-res indirect diffuse) |
+| `mob.vert.glsl` / `mob.frag.glsl` | VS/FS | MobRenderer (lit pass) |
+| `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (depth prepass and shadow cascades, alpha cut) |
+| `item.vert.glsl` / `item.frag.glsl` | VS/FS | ItemEntityRenderer (lit pass) |
 | `fullscreen.vert.glsl` | VS | All post passes |
 | `ssao.frag.glsl` | FS | PostStack (half-res horizon AO) |
 | `ssaoUpsample.frag.glsl` | FS | PostStack (bilateral upsample to full-res AO) |
@@ -720,8 +737,8 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `bloomExtract.frag.glsl` / `bloomBlur.frag.glsl` | FS | PostStack |
 | `shafts.frag.glsl` | FS | Shadowed half-resolution air scattering |
 | `godRays.frag.glsl` | FS | Legacy radial comparison |
-| `composite.frag.glsl` | FS | PostStack (indirect-diffuse depth+sign-tag bilateral upsample gated by `ao < 0.999`, tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2/half-res indirect diffuse + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
-| `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `R8G8B8A8_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
+| `composite.frag.glsl` | FS | PostStack (tonemap, grade, grain, vignette, camera-underwater medium transport; set 0 = FrameUBO, set 1 = HDR/bloom/god rays/AO×2 + scene depth + exposure history; writes the swapchain when spatial AA is off, the full-res LDR `ldrColor` target when it is on) |
+| `fxaa.frag.glsl` | FS | PostStack (spatial AA, issue #143: FXAA 3.11 quality preset 12 over the sRGB-encoded tone-mapped LDR target — full-res `A2B10G10R10_UNORM`, Rec. 601 perceptual luma; decodes back to display-linear on hardware-sRGB swapchains; output = swapchain) |
 | `game_ui.vert.glsl` / `game_ui.frag.glsl` | VS/FS | GameUiRenderer (linear-RGB UI composition; see [Game UI renderer](game-ui-renderer.md)) |
 | `game_ui_encode.vert.glsl` / `game_ui_encode.frag.glsl` | VS/FS | GameUiRenderer (final sRGB encode pass for UNORM output) |
 | `smoke.vert.glsl` / `smoke.frag.glsl` | VS/FS | Particle / smoke path if enabled |
@@ -730,7 +747,7 @@ Conventions:
 
 - Prefer **push constants** for per-draw / per-fullscreen knobs on post.
 - Never `vkUpdateDescriptorSets` mid-command-buffer for world sets; use fixed sets + rewrite between frames where needed (composite rebind uses defaults each frame).
-- Image layout transitions go through **`vkbar::`** (`ImageBarrier.hpp`) rather than ad-hoc barrier copies.
+- Image layout transitions on the render-pass graph go through **`vkbar::`** (`ImageBarrier.hpp`); upload helpers in `src/Vulkan/VkImage.cpp` maintain a separate barrier helper for immediate/bootstrap uploads.
 
 ---
 

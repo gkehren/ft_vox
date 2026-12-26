@@ -151,6 +151,23 @@ inline glm::ivec2 worldToChunkCoord(float worldX, float worldZ)
 	return {worldToChunkAxis(worldX), worldToChunkAxis(worldZ)};
 }
 
+/// Checked world -> integer block display coordinate: floors in double,
+/// maps non-finite inputs to INT_MIN, and clamps out-of-range values instead
+/// of invoking float->int UB (issue #489).
+inline int worldToBlockAxis(float world)
+{
+	if (!std::isfinite(world))
+		return std::numeric_limits<int>::min();
+	const double block = std::floor(static_cast<double>(world));
+	constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min());
+	constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max());
+	if (block <= kIntMin)
+		return std::numeric_limits<int>::min();
+	if (block >= kIntMax)
+		return std::numeric_limits<int>::max();
+	return static_cast<int>(block);
+}
+
 /// Biome display name for a snapshot ordinal ("?" for the unresolved case).
 inline const char *biomeDisplayName(int biome)
 {

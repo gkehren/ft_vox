@@ -389,10 +389,41 @@ static void detailCollisionPolicy()
     CHECK_EXPR(physics::blockCell(OAK_LOG).solid);
     CHECK_EXPR(physics::blockCell(OAK_LEAVES).solid);
 }
+static void moveRecoveredSavings()
+{
+    World w;
+    Body a, b;
+    a.position = b.position = {0.5, skin, 0.5};
+    a.velocity = b.velocity = {4.0, 0.0, 1.5};
+    QueryStats qa, qb;
+    CHECK_EXPR(recover(w, b, qb));
+    const uint64_t afterRecoverCells = qb.cells;
+    const double dt = PlayerController::fixedStep;
+    move(w, a, a.velocity * dt, qa);
+    qb = {};
+    moveRecovered(w, b, b.velocity * dt, qb);
+    CHECK_EXPR(a.position == b.position && a.velocity == b.velocity && a.grounded == b.grounded);
+    CHECK_EXPR(afterRecoverCells > 0 && qb.cells < qa.cells);
+}
+static void zeroAndHugeDtBoundaries()
+{
+    World w;
+    PlayerController p;
+    p.body.position = {0.5, skin, 0.5};
+    p.body.velocity = {0.0, 0.0, 0.0};
+    p.advance(0.0, {}, w);
+    CHECK_EXPR(std::isfinite(p.body.position.x) && std::isfinite(p.body.position.y) &&
+               std::isfinite(p.body.position.z));
+    p.advance(1e9, {}, w);
+    CHECK_EXPR(std::isfinite(p.body.position.x) && std::isfinite(p.body.position.y) &&
+               std::isfinite(p.body.position.z));
+    CHECK_EXPR(p.metrics.steps <= PlayerController::maxSteps);
+}
 int main(int argc, char **argv)
 {
     detailCollisionPolicy();
-    collisions(); movement(); streamingAndRecovery(); water(); cadence();
+    collisions(); movement(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
+    zeroAndHugeDtBoundaries();
     if (argc > 1 && std::string_view(argv[1]) == "--profile") profile();
     if (!testmain::fails) std::cout << "PASS: voxel physics and player controller\n";
     return testmain::exitCode();

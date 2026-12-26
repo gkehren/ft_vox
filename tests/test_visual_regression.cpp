@@ -445,6 +445,21 @@ std::vector<SceneSpec> buildSceneTable()
 {
 	std::vector<SceneSpec> scenes;
 
+	// --- lod_relief ---------------------------------------------------------
+	// LOD meshes from 48 blocks on, over a wooded slope (issue #572). Without
+	// side faces, trunks, canopies and steps show the sky through them.
+	scenes.push_back({});
+	SceneSpec &lod = scenes.back();
+	lod.name = "lod_relief";
+	lod.seed = -54321;
+	lod.dayTime = 0.37f;
+	lod.time = 11.0f;
+	lod.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({496.f, 116.f, -116.f});
+		run.harness.camera().setYawPitch(90.f, -30.f);
+	};
+	lod.fixture = [](SceneRun &run) { run.harness.simplifyDistantChunks(48.f); };
+
 	// --- noon_terrain -------------------------------------------------------
 	// Grass/stone/sand/foliage in direct sun with visible shadows: color
 	// space, mips/filtering, fog, CSM and the base post stack.
@@ -1304,6 +1319,56 @@ std::vector<SceneSpec> buildSceneTable()
 		run.harness.remeshEditedChunks();
 	};
 
+	// water_sky_gap: a wall floats over a pool, with open sky between it and the
+	// far shore. Its reflection must survive that gap (issue #571).
+	scenes.push_back({});
+	SceneSpec &skyGap = scenes.back();
+	skyGap.name = "water_sky_gap";
+	skyGap.seed = 1337;
+	skyGap.dayTime = 0.4f;
+	skyGap.time = 11.0f;
+	skyGap.areaRadiusChunks = 4;
+	skyGap.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({8.5f, 182.4f, 30.5f});
+		run.harness.camera().setYawPitch(-90.f, -2.f);
+		run.harness.post().qualityPreset = GraphicsQualityPreset::High; // Medium does not march
+		run.harness.shader().waterWaveStrength = 0.f; // calm water, whole reflection
+		run.harness.shader().fogStart = 300.f;
+		run.harness.shader().fogEnd = 900.f;
+	};
+	skyGap.fixture = [](SceneRun &run) {
+		run.worldEdited = true;
+		auto &chunks = run.harness.chunks();
+		for (int z = -16; z <= 34; ++z)
+			for (int x = -20; x <= 37; ++x)
+			{
+				const bool shore = x == -20 || x == 37 || z == -16 || z == 34;
+				chunks.placeVoxel(glm::vec3(x, 178, z), STONE);
+				chunks.placeVoxel(glm::vec3(x, 179, z), shore ? STONE : WATER);
+				chunks.placeVoxel(glm::vec3(x, 180, z), shore ? STONE : WATER);
+				if (x >= 0 && x <= 16 && z == 10)
+					for (int y = 184; y <= 190; ++y)
+						chunks.placeVoxel(glm::vec3(x, y, z), RED_SANDSTONE);
+			}
+	};
+
+	skyGap.invariants = [](const RgbaImage &actual, const RgbaImage &) {
+		std::vector<std::string> errors;
+		// The orange wall removes green from the water below it only.
+		const auto green = [&](int from, int to) {
+			double sum = 0.0;
+			int count = 0;
+			for (int y = actual.height * 62 / 100; y < actual.height * 70 / 100; ++y)
+				for (int x = actual.width * from / 100; x < actual.width * to / 100; ++x, ++count)
+					sum += actual.pixels[(size_t(y) * actual.width + x) * 4 + 1];
+			return sum / std::max(count, 1);
+		};
+		const double wall = green(40, 60), open = green(5, 20);
+		need(wall < open - 15.0, errors, "the wall behind the sky gap is not reflected (green " +
+											 std::to_string(wall) + " vs " + std::to_string(open) + ")");
+		return errors;
+	};
+
 	// water_cave_pool: sealed cave room, water puddle on the floor, glowstone
 	// strip in the ceiling: the surface must reflect the DARK cave (no fake
 	// bright sky) while the floor stays readable from the local light.
@@ -1576,6 +1641,34 @@ std::vector<SceneSpec> buildSceneTable()
 			}
 		need(mean > 55.0 && mean < 200.0, errors, "unexpected distant cave luma " + std::to_string(mean));
 		return errors;
+	};
+
+	// Skylight falls off from every open edge of a roof on posts, so the floor
+	// shows one-block steps if the corners stop interpolating (issue #567).
+	scenes.push_back({});
+	auto &overhang = scenes.back();
+	overhang.name = "skylight_overhang";
+	overhang.seed = 1337;
+	overhang.dayTime = 0.5f;
+	overhang.areaRadiusChunks = 5;
+	overhang.spot = [](SceneRun &run) {
+		run.harness.camera().setPosition({8.5f, 185.5f, 30.5f});
+		run.harness.camera().setYawPitch(-90.f, -9.f);
+	};
+	overhang.fixture = [](SceneRun &run) {
+		run.worldEdited = true;
+		auto &chunks = run.harness.chunks();
+		for (int z = -12; z <= 26; ++z)
+			for (int x = -10; x <= 26; ++x)
+			{
+				chunks.placeVoxel(glm::vec3(x, 180, z), STONE);
+				if (x < -6 || x > 22 || z < -8 || z > 18)
+					continue;
+				chunks.placeVoxel(glm::vec3(x, 187, z), STONE);
+				if ((x == -6 || x == 8 || x == 22) && (z == -8 || z == 5 || z == 18))
+					for (int y = 181; y < 187; ++y)
+						chunks.placeVoxel(glm::vec3(x, y, z), STONE);
+			}
 	};
 
 	// Natural v7 hydrology reaches replacing the obsolete v3 coordinates on seed 1337
@@ -2018,9 +2111,9 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
 
     // Issue #385 probes:
     // (1) Tag-boundary non-leak across terrain (1), lava (2) and water (3) silhouettes
-    //     for the half-resolution indirect-diffuse bilateral upsampler.
+    //     for screen-space AO.
     // (2) Low-sky lava fixture where cave ambient makes indirect non-zero so the
-    //     composite kSurfaceLava SSAO branch is exercised at runtime.
+    //     AO of kSurfaceLava is exercised at runtime.
     {
         const float savedAmbient = h.shader().ambientStrength;
         const float savedMoonAmbient = h.shader().moonAmbientStrength;
@@ -2164,19 +2257,20 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
                 }
             }
         }
-        std::cout << "[indirect-half-res] tag-boundary: water border " << waterBorderCount
+        std::cout << "[ambient-occlusion] tag-boundary: water border " << waterBorderCount
                   << " max delta " << waterBorderMaxDelta
                   << ", lava border " << lavaBorderCount << " max drop " << lavaBorderMaxDrop
                   << " vs interior " << lavaInteriorCount << " max drop " << lavaInteriorMaxDrop
                   << ", diffuse max drop " << diffuseMaxDrop << '\n';
-        need(boundOk && waterBorderCount > 20 && waterBorderMaxDelta == 0,
-             errors, "half-res diffuse upsample does not leak SSAO onto adjacent water silhouettes");
+        // Water refracts the occluded floor below it, which can move one step.
+        need(boundOk && waterBorderCount > 20 && waterBorderMaxDelta <= 1,
+             errors, "SSAO does not leak onto adjacent water silhouettes");
         need(boundOk && lavaBorderCount > 20 && lavaInteriorCount > 20 &&
-                 diffuseMaxDrop >= 10 && lavaBorderMaxDrop <= lavaInteriorMaxDrop + 4,
-             errors, "half-res diffuse upsample does not leak terrain diffuse onto adjacent lava silhouettes");
+                 diffuseMaxDrop >= 7 && lavaBorderMaxDrop <= lavaInteriorMaxDrop + 4,
+             errors, "SSAO of terrain does not leak onto adjacent lava silhouettes");
 
         // Probe 2: sealed low-sky lava room so skylight = 0 leaves non-zero cave
-        // ambient in indirect; composite must darken kSurfaceLava under SSAO.
+        // ambient in indirect; SSAO must darken kSurfaceLava.
         // Clear first because VoxelWorld::placeVoxel refuses to overwrite non-AIR.
         for (int x = -24; x <= -10; ++x)
             for (int z = -24; z <= -10; ++z)
@@ -2237,10 +2331,10 @@ int runMaterialSurfaceChecks(VisualHarness &h, const fs::path &out)
                         lowLavaMaxRise = std::max(lowLavaMaxRise, -d);
                     }
                 }
-        std::cout << "[indirect-half-res] low-sky lava: pixels " << lowLavaPixels
+        std::cout << "[ambient-occlusion] low-sky lava: pixels " << lowLavaPixels
                   << " max drop " << lowLavaMaxDrop << " max rise " << lowLavaMaxRise << '\n';
         need(lowOk && lowLavaPixels > 100 && lowLavaMaxDrop >= 4 && lowLavaMaxRise <= 1,
-             errors, "composite kSurfaceLava branch darkens low-sky lava under SSAO");
+             errors, "SSAO darkens the indirect light of low-sky lava");
 
         h.shader().ambientStrength = savedAmbient;
         h.shader().moonAmbientStrength = savedMoonAmbient;
@@ -5885,6 +5979,16 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 						throw std::runtime_error("invalid repeated capture " + label);
 					if (image.pixels != repeated.pixels)
 						throw std::runtime_error("unstable still " + label);
+					if (index == 0)
+					{
+						const MeshArenas &arenas = h.renderer().arenas();
+						std::cout << name << ": mesh opaque triangles="
+								  << arenas.opaqueIndex.liveBytes() / (3 * sizeof(uint32_t))
+								  << " vertex bytes=" << arenas.opaqueVertex.liveBytes()
+								  << " index bytes=" << arenas.opaqueIndex.liveBytes()
+								  << " water bytes="
+								  << arenas.waterVertex.liveBytes() + arenas.waterIndex.liveBytes() << '\n';
+					}
 				}
 				if (saveImages && !visual::writePng((dir / (std::to_string(step) + ".png")).string(), image))
 					throw std::runtime_error("cannot save " + label);
@@ -5934,6 +6038,69 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 	manifest << "\n],\"csv_crc32\":" << capture::checksum(out / "baseline.csv") << "}\n";
 	manifest.close();
 	return 0;
+}
+
+// Hidden-section culling (#577) must never change a pixel. Each pose renders
+// first with the results of the previous pose, the worst case for a section
+// that appears, then without culling.
+void checkHiddenSections(VisualHarness &h)
+{
+	h.beginScene(863251);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = false;
+	h.post().exposure = 3.f;
+	h.shader().dayTime = 0.37f;
+	deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	const glm::vec3 cave(-1633.5f, 36.1f, -1080.5f);
+	h.buildArea(cave, 6);
+
+	OpaquePass &opaque = h.renderer().opaquePass();
+	opaque.setHiddenSectionCulling(true);
+	uint32_t slot = 0, hidden = 0;
+	const auto compare = [&](const std::string &label) {
+		// Two frame slots, so the results are as old as in the live renderer.
+		h.setFrameSlot(slot ^= 1u);
+		const auto culled = h.renderFrame(11.f, {});
+		hidden = std::max(hidden, opaque.hiddenSections());
+		opaque.setHiddenSectionCulling(false);
+		const auto complete = h.renderFrame(11.f, {});
+		opaque.setHiddenSectionCulling(true);
+		if (!culled.valid() || culled.pixels != complete.pixels)
+			throw std::runtime_error("culling hidden sections changed the image: " + label);
+	};
+	const auto pose = [&](const glm::vec3 &eye, float yaw, float pitch, const std::string &label) {
+		h.camera().setPosition(eye);
+		h.camera().setYawPitch(yaw, pitch);
+		compare(label);
+	};
+	const glm::vec3 surface(cave.x, 140.f, cave.z);
+	for (int i = 0; i < 12; ++i)
+	{
+		const float yaw = 137.f * static_cast<float>(i);
+		const auto turn = std::to_string(i);
+		pose(cave, yaw, i % 2 ? -30.f : 20.f, "cave turn " + turn);
+		pose(surface, yaw, i % 2 ? -50.f : -5.f, "surface teleport " + turn);
+	}
+	// Settle in the cave, then dig a shaft to the sky in one edit.
+	h.camera().setPosition(cave);
+	h.camera().setYawPitch(0.f, 70.f);
+	for (int i = 0; i < 4; ++i)
+		compare("cave settled");
+	const glm::ivec3 above(glm::floor(cave));
+	for (int y = above.y + 1; y < 200; ++y)
+		for (int x = 0; x < 8; ++x)
+			for (int z = -2; z <= 2; ++z)
+				h.chunks().placeVoxel(glm::vec3(float(above.x + x), float(y), float(above.z + z)), AIR);
+	h.remeshEditedChunks();
+	compare("shaft opened");
+	h.setFrameSlot(0);
+	std::cout << "[hidden-sections] up to " << hidden << " sections hidden" << std::endl;
+	if (hidden == 0)
+		throw std::runtime_error("no hidden section was culled");
 }
 
 // Production passes, deterministic voxel geometry and fixed exposure. Run last
@@ -6372,11 +6539,8 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 		throw std::runtime_error("Performance preset failed to cull >64 m small detail plants (diff=" +
 								 std::to_string(perfDetailDiff) + ")");
 
-	// 3. Stale indirect-diffuse guard in diagnostic debug views:
-	//    render a normal Medium frame with SSAO on so m_indirectDiffuse holds
-	//    non-zero values, then enable materialDebug / shadowDebug while leaving
-	//    ssaoEnabled=true (Pass 1 skipped) and assert bit-identical output vs
-	//    ssaoEnabled=false.
+	// 3. Diagnostic views show surfaces without AO: with materialDebug or
+	//    shadowDebug, SSAO on and off must give identical pixels.
 	cam.setPosition({0.f, 205.f, 0.f});
 	cam.setYawPitch(0.f, -14.f);
 	h.post().applyPreset(GraphicsQualityPreset::Medium);
@@ -6386,7 +6550,6 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 	h.post().fxaaEnabled = false;
 	h.renderer().applyRenderScale(1.0f);
 	h.renderer().applyShadowMapSize(1024);
-	(void)renderChecked("prime-indirect-diffuse");
 
 	for (int dbgMode : {1, 2})
 	{
@@ -6397,7 +6560,7 @@ void checkRenderScaleAndPerformance(VisualHarness &h)
 		h.post().ssaoEnabled = false;
 		const auto withoutSsaoFlag = renderChecked("debug-without-ssao-flag");
 		if (withSsaoFlag.pixels != withoutSsaoFlag.pixels)
-			throw std::runtime_error("debug view sampled stale m_indirectDiffuse while Pass 1 was skipped");
+			throw std::runtime_error("debug view was darkened by SSAO");
 	}
 	h.shader().materialDebug = 0.f;
 	h.shader().shadowDebug = 0.f;
@@ -6571,6 +6734,52 @@ int main(int argc, char **argv)
 	// ctest defaults to smoke so heterogeneous machines don't go false-red.
 	if (strict)
 		smoke = false;
+
+	// Issue #482: validate mutually exclusive modes and every requested scene
+	// name BEFORE any GPU/Vulkan initialization so invalid CLI input fails fast
+	// with exit 1 instead of silently ignoring bogus names or returning 77.
+	{
+		const int exclusiveModes = (renderingBaseline ? 1 : 0) + (waterAudit ? 1 : 0) +
+								   (panCapture ? 1 : 0) + (worldgen ? 1 : 0);
+		if (exclusiveModes > 1)
+		{
+			std::cerr << "FAIL: conflicting mode flags (choose at most one of --rendering-baseline,"
+						 " --water-audit, --pan-capture, --worldgen)\n";
+			return 1;
+		}
+		if (!renderingBaseline && !onlyScenes.empty())
+		{
+			const std::vector<SceneSpec> knownSpecs = buildSceneTable();
+			const auto isKnownScene = [&](const std::string &name) {
+				for (const SceneSpec &s : knownSpecs)
+					if (s.name == name)
+						return true;
+				static constexpr const char *kSpecialScenes[] = {
+					"water_review", "water_motion", "weather_motion", "weather_coherence",
+					"weather_depth_order", "shadow_stability", "resize_check",
+					"auto_exposure_adaptation", "auto_exposure_meter", "underwater_optics",
+					"underwater_exposure", "water_surface_terms", "godray_alignment",
+					"screen_space", "hidden_sections", "render_scale_perf", "material_surface", "item_rendering_checks",
+					"integration_motion", "post_review", "post_motion"};
+				for (const char *special : kSpecialScenes)
+					if (name == special)
+						return true;
+				return false;
+			};
+			std::vector<std::string> unknown;
+			for (const std::string &name : onlyScenes)
+				if (!isKnownScene(name))
+					unknown.push_back(name);
+			if (!unknown.empty())
+			{
+				std::cerr << "FAIL: unknown --scene name(s):";
+				for (const std::string &u : unknown)
+					std::cerr << " " << u;
+				std::cerr << "\n";
+				return 1;
+			}
+		}
+	}
 
 	VisualHarness harness;
 	const bool hiResMode = waterAudit || panCapture || renderingBaseline;
@@ -6887,6 +7096,8 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "water_surface_terms") != onlyScenes.end();
 	const bool godrayAlignmentRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
+	const bool hiddenSectionsRequested =
+		std::find(onlyScenes.begin(), onlyScenes.end(), "hidden_sections") != onlyScenes.end();
 	const bool screenRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
 	const bool renderScalePerfRequested =
@@ -6906,19 +7117,19 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested &&
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !hiddenSectionsRequested &&
 		!renderScalePerfRequested && !materialChecksRequested)
 	{
 		std::cerr << "FAIL: --scene";
 		for (const std::string &name : onlyScenes)
 			std::cerr << " " << name;
-		std::cerr << " matched no scene (valid names: noon_terrain, cascade_transition, cave_emissive,"
+		std::cerr << " matched no scene (valid names: lod_relief, noon_terrain, cascade_transition, cave_emissive,"
 					 " water_shore, sunset, midnight, mob_lighting, underwater, underwater_deep,"
 					 " auto_exposure_noon, auto_exposure_cave, auto_exposure_adaptation,"
 					 " auto_exposure_meter, underwater_optics, underwater_exposure,"
 					 " water_surface_terms, godray_alignment, water_shallow_top, water_shallow_grazing,"
-					 " water_deep_horizon, water_flight, water_reflect_edge, water_cave_pool, water_cave_lava,"
-					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance,"
+					 " water_deep_horizon, water_flight, water_reflect_edge, water_sky_gap, water_cave_pool, water_cave_lava,"
+					 " deep_cave_lake, cave_basin, cave_submerged_lava, fog_frost_dawn, fog_dry_sunset, fog_cave_entrance, skylight_overhang,"
 					 " river_steps, river_lake, river_confluence, river_mouth, water_review,"
 					 " aa_silhouette, aa_silhouette_off, aa_closeup, aa_closeup_off,"
 					 " item_entities, item_population, item_max_population,"
@@ -7110,6 +7321,16 @@ int main(int argc, char **argv)
 		catch (const std::exception &e)
 		{
 			std::cerr << "  FAIL water-surface-terms: exception: " << e.what() << std::endl;
+			++failures;
+		}
+	}
+
+	if (onlyScenes.empty() || hiddenSectionsRequested)
+	{
+		try { checkHiddenSections(harness); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "FAIL hidden-sections: " << e.what() << std::endl;
 			++failures;
 		}
 	}

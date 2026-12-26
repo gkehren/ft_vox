@@ -159,18 +159,27 @@ CanonicalHash computeStateDigest(const sim::GameSimulation &sim, const DigestAre
 	// Observed-area occupancy: canonical x-major -> z -> y order through the
 	// authoritative collision view (effective pending edits included; the
 	// runner quiesces before hashing, so the queue is empty in practice).
+	// Issue #476: loop with break-before-increment so max == INT_MAX cannot
+	// signed-overflow the counter (x <= max; ++x would UB on the last step).
 	if (sim.world())
 	{
 		WorldCollisionView view(*sim.world());
-		for (int x = area.min.x; x <= area.max.x; ++x)
-			for (int z = area.min.z; z <= area.max.z; ++z)
-				for (int y = area.min.y; y <= area.max.y; ++y)
+		for (int x = area.min.x;; ++x)
+		{
+			for (int z = area.min.z;; ++z)
+			{
+				for (int y = area.min.y;; ++y)
 				{
 					TextureType type = AIR;
 					const physics::Cell cell = view.sampleWithType({x, y, z}, &type);
 					hash.u8(cell.available ? 1 : 0);
 					hash.u8(cell.available ? static_cast<uint8_t>(type) : 0);
+					if (y == area.max.y) break;
 				}
+				if (z == area.max.z) break;
+			}
+			if (x == area.max.x) break;
+		}
 	}
 
 	if (multiplayer)
@@ -231,12 +240,12 @@ CanonicalHash computeStateDigest(const sim::GameSimulation &sim, const DigestAre
 		hashInventory(hash, inventory);
 	}
 
-	// Authoritative dropped-item population, canonically sorted by entity id
-	// (the mob discipline). Quantized motion + age; the derived interpolation
-	// snapshots / render states are NEVER hashed.
-	std::vector<items::ItemEntity> itemEntities = sim.itemEntities().entities();
-	std::sort(itemEntities.begin(), itemEntities.end(),
-			  [](const items::ItemEntity &a, const items::ItemEntity &b) { return a.id < b.id; });
+	// Authoritative dropped-item population is already canonically ID-sorted by
+	// construction in ItemEntitySystem (issue #482): iterate directly without
+	// copying or re-sorting, retaining a debug ordering assertion.
+	const std::vector<items::ItemEntity> &itemEntities = sim.itemEntities().entities();
+	assert(std::is_sorted(itemEntities.begin(), itemEntities.end(),
+						  [](const items::ItemEntity &a, const items::ItemEntity &b) { return a.id < b.id; }));
 	hash.u64(static_cast<uint64_t>(itemEntities.size()));
 	for (const items::ItemEntity &entity : itemEntities)
 	{
@@ -295,6 +304,17 @@ bool validateDigestArea(const DigestArea &area, std::string &error)
 	if (area.min.y < 0 || area.max.y >= static_cast<int>(WORLD_HEIGHT))
 	{
 		error = "digest area y must be inside [0, " + std::to_string(WORLD_HEIGHT - 1) + "]";
+		return false;
+	}
+	// Issue #476: reject INT_MIN/INT_MAX endpoints on X/Z. Even with the
+	// break-before-increment loop pattern in computeDigest, an endpoint at
+	// the int limit is a red flag for upstream coordinate corruption and
+	// would overflow any consumer that uses the classic `i <= max; ++i`
+	// pattern. The supported world envelope is far narrower anyway.
+	if (area.min.x <= std::numeric_limits<int>::min() || area.max.x >= std::numeric_limits<int>::max() ||
+		area.min.z <= std::numeric_limits<int>::min() || area.max.z >= std::numeric_limits<int>::max())
+	{
+		error = "digest area X/Z endpoints must not sit at the int32 limits";
 		return false;
 	}
 	// Spans in 64-bit BEFORE subtracting: the bounds are int-range, so

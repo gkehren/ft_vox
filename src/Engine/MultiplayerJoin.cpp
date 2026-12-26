@@ -132,9 +132,9 @@ std::optional<JoinTarget> validateJoin(std::string_view endpoint, std::string_vi
 	if (!seed.empty())
 	{
 		uint32_t value = 0;
-		if (!parseUnsigned(seed, value))
+		if (!parseUnsigned(seed, value) || value == 0 || value > 2147483647u)
 		{
-			error = "Enter an expected seed from 0 to 4294967295, or leave it blank.";
+			error = "Enter an expected seed from 1 to 2147483647, or leave it blank.";
 			return std::nullopt;
 		}
 		result.expectedSeed = value;

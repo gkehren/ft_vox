@@ -59,15 +59,15 @@ int main()
 			CHECK(dst[i].firstIndex == src[i].cmd.firstIndex, "A: order preserved");
 	}
 
-	// B) Interleaved buckets with stability: A B A B A -> A A A B B, each
-	// bucket keeping the relative input order.
+	// B) Interleaved pages preserve exact near-to-far Early-Z order (issue #505):
+	// A0 B0 A1 B1 A2 emits 5 contiguous runs in order, never reordering A2 ahead of B0.
 	{
 		std::vector<Chunk::IndirectDraw> src;
 		for (uint32_t i = 0; i < 3; ++i)
 			src.push_back(makeDraw(0, 0, i, {7, 0, 0}));          // A0 A1 A2
 		for (uint32_t i = 0; i < 2; ++i)
 			src.push_back(makeDraw(1, 1, 10 + i, {8, 0, 0}));     // B0 B1
-		// Interleave: A B A B A
+		// Interleave: A0 B0 A1 B1 A2
 		std::vector<Chunk::IndirectDraw> interleaved = {
 			src[0], src[3], src[1], src[4], src[2]};
 		VkDrawIndexedIndirectCommand *dst = dstBuf.data();
@@ -76,41 +76,45 @@ int main()
 		std::array<PageBatch, 128> batches{};
 		const GroupedDraws g = emitGroupedIndirectDraws(interleaved.data(), interleaved.size(), base,
 		                                                dst, drawData.data(), batches);
-		CHECK(!g.usedFallback && g.batchCount == 2, "B: two buckets");
-		CHECK(batches[0].key == keyOf(0, 0) && batches[0].first == 0 && batches[0].count == 3,
-		      "B: first-seen bucket first");
-		CHECK(batches[1].key == keyOf(1, 1) && batches[1].first == 3 && batches[1].count == 2,
-		      "B: second bucket after");
-		for (size_t i = 0; i < 3; ++i)
-			CHECK(dst[i].firstIndex == i, "B: A entries stable");
-		for (size_t i = 0; i < 2; ++i)
-			CHECK(dst[3 + i].firstIndex == 10 + i, "B: B entries stable");
+		CHECK(!g.usedFallback && g.batchCount == 5, "B: interleaved preserves 5 contiguous runs");
+		for (size_t i = 0; i < interleaved.size(); ++i)
+		{
+			CHECK(batches[i].first == i && batches[i].count == 1, "B: run bounds match input slot");
+			CHECK(dst[i].firstIndex == interleaved[i].cmd.firstIndex,
+			      "B: near-to-far order strictly preserved across interleaved pages");
+		}
 	}
 
-	// C) firstInstance == base + final slot and drawData coherence: grouped
-	// A0 B0 A1 must index the table through the FINAL position.
+	// C) Contiguous same-page runs still merge, and firstInstance/drawData
+	// remain coherent with final positions.
 	{
-		std::vector<Chunk::IndirectDraw> interleaved = {
+		std::vector<Chunk::IndirectDraw> input = {
 			makeDraw(0, 0, 0, {100, 0, 0}),   // A0
-			makeDraw(1, 1, 1, {200, 0, 0}),   // B0
-			makeDraw(0, 0, 2, {100, 0, 0}),   // A1
+			makeDraw(0, 0, 1, {100, 0, 0}),   // A1
+			makeDraw(1, 1, 2, {200, 0, 0}),   // B0
+			makeDraw(0, 0, 3, {100, 0, 0}),   // A2
 		};
 		VkDrawIndexedIndirectCommand *dst = dstBuf.data();
 		std::fill(dst, dst + 8, VkDrawIndexedIndirectCommand{});
 		std::fill(drawData.begin(), drawData.begin() + base + 8, VoxelDrawData{});
 		std::array<PageBatch, 128> batches{};
-		const GroupedDraws g = emitGroupedIndirectDraws(interleaved.data(), interleaved.size(), base,
+		const GroupedDraws g = emitGroupedIndirectDraws(input.data(), input.size(), base,
 		                                                dst, drawData.data(), batches);
-		CHECK(g.batchCount == 2 && !g.usedFallback, "C: grouped");
-		// Final order: A0 A1 B0.
-		CHECK(dst[0].firstIndex == 0 && dst[1].firstIndex == 2 && dst[2].firstIndex == 1,
-		      "C: grouped final order");
+		CHECK(g.batchCount == 3 && !g.usedFallback, "C: contiguous runs merged (AA B A)");
+		CHECK(batches[0].first == 0 && batches[0].count == 2 &&
+		      batches[1].first == 2 && batches[1].count == 1 &&
+		      batches[2].first == 3 && batches[2].count == 1,
+		      "C: merged run spans match");
+		CHECK(dst[0].firstIndex == 0 && dst[1].firstIndex == 1 &&
+		      dst[2].firstIndex == 2 && dst[3].firstIndex == 3,
+		      "C: input order strictly preserved");
 		CHECK(dst[0].firstInstance == base && dst[1].firstInstance == base + 1 &&
-		      dst[2].firstInstance == base + 2,
+		      dst[2].firstInstance == base + 2 && dst[3].firstInstance == base + 3,
 		      "C: firstInstance follows final slot");
 		CHECK(drawData[base].worldOrigin == glm::ivec3(100, 0, 0) &&
 		      drawData[base + 1].worldOrigin == glm::ivec3(100, 0, 0) &&
-		      drawData[base + 2].worldOrigin == glm::ivec3(200, 0, 0),
+		      drawData[base + 2].worldOrigin == glm::ivec3(200, 0, 0) &&
+		      drawData[base + 3].worldOrigin == glm::ivec3(100, 0, 0),
 		      "C: drawData entries match their draws");
 	}
 
@@ -152,14 +156,14 @@ int main()
 			CHECK(dst[p].firstIndex == p, "E: identity order (input already one per pair)");
 	}
 
-	// F) MaxBatches + 1 distinct pairs: safe sorted fallback, nothing lost.
+	// F) MaxBatches + 1 distinct runs: fallback preserves input near-to-far order.
 	{
 		constexpr size_t kPairs = 129;
 		std::vector<Chunk::IndirectDraw> src;
 		for (size_t p = 0; p < kPairs; ++p)
 			src.push_back(makeDraw(static_cast<uint32_t>(p), static_cast<uint32_t>(p),
 			                       static_cast<uint32_t>(p), {static_cast<int>(p), 0, 0}));
-		// Shuffle deterministically so the fallback sort has real work.
+		// Shuffle deterministically to ensure fallback does NOT re-sort by key.
 		std::vector<Chunk::IndirectDraw> shuffled;
 		for (size_t i = 0; i < kPairs; ++i)
 			shuffled.push_back(src[(i * 7919u) % kPairs]);
@@ -168,29 +172,16 @@ int main()
 		std::array<PageBatch, 128> batches{};
 		const GroupedDraws g = emitGroupedIndirectDraws(shuffled.data(), shuffled.size(), base,
 		                                                dst, drawData.data(), batches);
-		CHECK(g.usedFallback && g.batchCount == 0, "F: 129 buckets take the fallback");
-		// Sorted fallback: every command present exactly once, sequential
-		// firstInstance, drawData coherent with each draw.
-		std::array<bool, kPairs> seen{};
+		CHECK(g.usedFallback && g.batchCount == 0, "F: 129 runs take the fallback");
 		for (size_t i = 0; i < kPairs; ++i)
 		{
-			const uint32_t fi = dst[i].firstIndex;
-			CHECK(fi < kPairs && !seen[fi], "F: no command lost or duplicated");
-			seen[fi] = true;
-			CHECK(dst[i].firstInstance == base + static_cast<uint32_t>(i), "F: sequential firstInstance");
-			CHECK(drawData[base + i].worldOrigin.x == static_cast<int>(fi),
+			CHECK(dst[i].firstIndex == shuffled[i].cmd.firstIndex,
+			      "F: fallback preserves exact input order");
+			CHECK(dst[i].firstInstance == base + static_cast<uint32_t>(i),
+			      "F: sequential firstInstance");
+			CHECK(drawData[base + i].worldOrigin == shuffled[i].chunkOrigin,
 			      "F: drawData matches its draw");
 		}
-		for (size_t p = 0; p < kPairs; ++p)
-			CHECK(seen[p], "F: all 129 commands emitted");
-		// Sorted => keys ascending => the caller's contiguous-run scan sees
-		// exactly 129 runs.
-		size_t runs = 1;
-		for (size_t i = 1; i < kPairs; ++i)
-			if (keyOf(dst[i].firstIndex, dst[i].firstIndex) !=
-			    keyOf(dst[i - 1].firstIndex, dst[i - 1].firstIndex))
-				++runs;
-		CHECK(runs == kPairs, "F: sorted keys produce one run per pair");
 	}
 
 	if (testmain::fails != 0)

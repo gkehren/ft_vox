@@ -83,8 +83,10 @@ and scales strength by 0.78..1.18. Wave trains and gust phases use
 fixed world axes so that a small humidity change far from (0,0) cannot
 cause a large phase jump. Humidity changes their energy and the bend
 direction. Gusts travel at about 3.42 blocks/s. Fine tremor fades from
-25 to 96 blocks, then all motion fades out by 224 blocks. Both vertex
-passes use the same function and render eye. Cross plants keep their
+25 to 96 blocks, then all motion fades out by 224 blocks. Terrain uses full
+`applyFoliageWind` (`terrain.vert.glsl`), while shadows use macro-only
+`applyFoliageWindShadow` (`shadow.vert.glsl`, `foliage_wind.inc.glsl`). Both
+share the same render eye. Cross plants keep their
 base row anchored. The existing #345 leaf block identities distinguish
 spruce and dark oak (0.095), birch and cherry (0.16), and other crowns
 (0.14). The renderer has no per-tree height or age record. Plant shape

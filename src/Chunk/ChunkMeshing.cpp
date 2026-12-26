@@ -5,10 +5,12 @@
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/MinecraftTextures.hpp>
+#include <Renderer/TextureManager.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <new>
@@ -20,7 +22,8 @@ static constexpr uint32_t WATER_COLOR = 0xFF'E6804D;
 // The classification pass (phase 1) samples the two voxels of a slice cell
 // exactly once and packs them with their biome owner colors; the greedy
 // width/height expansion (phase 2) then evaluates the merge rules on these
-// key fields instead of re-sampling voxels and biome arrays per probe.
+// key fields instead of re-sampling voxels and biome arrays per probe. The
+// AO part of the merge rule reads per-slice occluder rows (kFaceAoTable).
 //
 // The merge semantics require the voxel PAIR, not just the cell's own
 // classified face:
@@ -74,6 +77,72 @@ inline const std::array<uint8_t, 256> &faceColorKindTable()
     return kinds;
   }();
   return table;
+}
+
+// Voxels that darken the corners of the faces around them. AIR is a sentinel
+// outside the atlas, so the transparency query alone would call it opaque.
+// Small details are transparent to cube faces and never occlude.
+inline const std::array<uint8_t, 256> &aoOccluderTable()
+{
+  static const std::array<uint8_t, 256> table = [] {
+    std::array<uint8_t, 256> occludes{};
+    for (int i = 0; i < 256; ++i)
+    {
+      const TextureType type = static_cast<TextureType>(i);
+      occludes[static_cast<size_t>(i)] = type != AIR && !blockIsSmallDetail(type) &&
+                                         !TextureManager::isTransparent(type);
+    }
+    return occludes;
+  }();
+  return table;
+}
+
+// Issue #566: the AO of one unit face, two bits per corner in quad vertex
+// order (-u-v, +u-v, +u+v, -u+v). The index is the 3x3 occluder neighborhood
+// on the open side of the face: bit (du + 1) * 3 + (dv + 1).
+inline constexpr uint8_t kFaceAoOpen = 0xFF;
+inline constexpr std::array<uint8_t, 512> kFaceAoTable = [] {
+  constexpr int corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+  std::array<uint8_t, 512> table{};
+  for (int bits = 0; bits < 512; ++bits)
+    for (int i = 0; i < 4; ++i)
+    {
+      const auto solid = [&](int du, int dv) {
+        return (bits >> ((du + 1) * 3 + dv + 1)) & 1;
+      };
+      const int side1 = solid(corners[i][0], 0);
+      const int side2 = solid(0, corners[i][1]);
+      const int diagonal = solid(corners[i][0], corners[i][1]);
+      const int ao = (side1 && side2) ? 0 : 3 - (side1 + side2 + diagonal);
+      table[static_cast<size_t>(bits)] |= static_cast<uint8_t>(ao << (2 * i));
+    }
+  return table;
+}();
+inline constexpr uint32_t faceAoCorner(uint8_t faceAo, int corner)
+{
+  return (faceAo >> (2 * corner)) & 3u;
+}
+// A run of identical faces interpolates exactly like one stretched face only
+// along an axis where the face itself has no gradient.
+inline constexpr bool faceAoFlatAlongU(uint8_t ao)
+{
+  return faceAoCorner(ao, 0) == faceAoCorner(ao, 1) && faceAoCorner(ao, 3) == faceAoCorner(ao, 2);
+}
+inline constexpr bool faceAoFlatAlongV(uint8_t ao)
+{
+  return faceAoCorner(ao, 0) == faceAoCorner(ao, 3) && faceAoCorner(ao, 1) == faceAoCorner(ao, 2);
+}
+
+// Issue #567: sky light at the corners of one unit face, one byte per corner
+// in quad vertex order. Spare bits in each byte let the merge test compare
+// four corners at once.
+inline constexpr uint32_t packCornerSky(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3)
+{
+  return c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+}
+inline constexpr uint32_t cornerSky(uint32_t corners, int corner)
+{
+  return (corners >> (8 * corner)) & 0xFFu;
 }
 
 void Chunk::buildMesh(MeshBuildResult &out, uint64_t generation, uint64_t revision)
@@ -183,17 +252,39 @@ void Chunk::buildMesh(MeshBuildResult &out, uint64_t generation, uint64_t revisi
 void Chunk::buildMeshRanged(MeshBuildResult &out, uint64_t generation, uint64_t revision,
                             int minY, int maxY)
 {
-  // Probe/test entry (issues #105/#115/#106): full-quality build of the
-  // sections the [minY, maxY] range touches. Layers outside the occupied
-  // span hold no voxels and classify to no faces, so clipping the section
-  // owner ranges to the occupied span (inside buildMesh) keeps this
-  // byte-identical to the historical span-clipped behavior.
+  // Probe/test entry (issues #105/#115/#106/#511): explicit owner-range build
+  // that deliberately BYPASSES occupiedSpanY() / refineOccupiedSpanY() and
+  // sectionNonAir() skipping so equivalence tests can genuinely catch
+  // occupancy-clipping regressions in buildMesh().
   minY = std::clamp(minY, 0, CHUNK_HEIGHT - 1);
-  maxY = std::clamp(maxY, 0, CHUNK_HEIGHT - 1);
+  maxY = std::clamp(maxY, minY, CHUNK_HEIGHT - 1);
   uint16_t mask = 0;
   for (int s = minY / kOccupancySectionSize; s <= maxY / kOccupancySectionSize; ++s)
     mask |= static_cast<uint16_t>(1u << s);
-  buildMesh(out, generation, revision, mask);
+
+  sim::ChunkIdentity buildId = chunkIdentity();
+  buildId.generation = generation;
+  buildId.revision = revision;
+  out.beginBuild(this, buildId, mask);
+  out.isLOD = false;
+  out.lightCacheWantedAtBuild = localLightCacheWanted();
+
+  telemetry::MeshSample meshSample(telemetry::Skylight);
+  computeLightField(meshSample);
+  if (out.lightCacheWantedAtBuild)
+    populateLightStorage(out);
+  else
+    out.lightCacheAction = LightCacheAction::Clear;
+
+  meshSample.next(telemetry::FacesGreedyAO);
+  for (int section = 0; section < kOccupancySections; ++section)
+  {
+    if (((out.sectionsBuilt >> section) & 1u) == 0)
+      continue;
+    const int ownerMinY = std::max(section * kOccupancySectionSize, minY);
+    const int ownerMaxY = std::min(section * kOccupancySectionSize + kOccupancySectionSize - 1, maxY);
+    buildSectionGreedy(out, section, ownerMinY, ownerMaxY, meshSample);
+  }
 }
 
 // Greedy meshing of ONE vertical section (issue #107): every greedy face
@@ -230,12 +321,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
     return lighting::packLightBits(sky, blockLightR[h], blockLightG[h], blockLightB[h]);
   };
 
-  // Keep the full signal in shadow, where gradients mark cave entrances.
-  // Near-daylight levels can share large exterior quads.
-  auto mergeLight = [](uint32_t light) {
-    constexpr uint32_t kBrightSky = 11;
-    return (light & ~15u) | std::min(light & 15u, kBrightSky);
-  };
+  // Distance between neighboring cells of the light field, per axis.
+  constexpr ptrdiff_t skyStride[3] = {1, ChunkLightHalo::kExtent,
+                                      ptrdiff_t(ChunkLightHalo::kExtent) * CHUNK_HEIGHT};
 
   auto &workspace = chunk_detail::s_meshWorkspace;
   workspace.cutoutIndices.clear();
@@ -257,13 +345,13 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   };
 
   // Shared greedy-quad emitter (review M13): the block pass and the fluid
-  // pass used to duplicate the whole "AO 4 corners -> pack vertex ->
-  // winding" sequence with micro-variations, so an AO/lighting fix had to
-  // be applied twice. The two are identical by construction: both face
-  // planes sit at the same slice coordinate and both AO rules sample the
-  // air-side layer (normal[d] > 0 ? plane : plane - 1). The passes differ
-  // only in their LIGHT policy and payload, which they supply per quad:
-  // packedDataBase (normal/texture/tint bits), packedColor, lightBits.
+  // pass used to duplicate the whole "corners -> pack vertex -> winding"
+  // sequence with micro-variations, so a lighting fix had to be applied
+  // twice. The passes differ only in their LIGHT policy and payload, which
+  // they supply per quad: packedDataBase (normal/texture/tint bits),
+  // packedColor, lightBits, faceAo, quadSky. The water shaders never read
+  // vertex AO, so the fluid pass sends kFaceAoOpen and merges without an AO
+  // rule. It ignores quadSky and averages the four cells around each corner.
   // countAo keeps the historical telemetry split (only the block pass
   // reported aoVertices).
   struct GreedyQuadTarget
@@ -275,7 +363,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
   auto emitGreedyQuad = [&](GreedyQuadTarget target, const glm::vec3 quadVerts[4],
                             const glm::vec2 tc[4], const glm::vec3 &normalDir, int d, int u,
                             int v, uint32_t packedDataBase, uint32_t packedColor,
-                            uint32_t lightBits, uint16_t emission, bool countAo)
+                            uint32_t lightBits, uint8_t faceAo, uint32_t quadSky,
+                            uint16_t emission,
+                            bool countAo)
   {
     uint8_t emR, emG, emB;
     lighting::unpackBlockLightRGB4(emission, emR, emG, emB);
@@ -294,30 +384,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         cell[v] = pv + dv;
         return cell;
       };
-      auto isSolid = [&](int du, int dv)
-      {
-        const auto cell = cornerCell(du, dv);
-        const auto type = getBlockGeometryForMeshing(cell.x, cell.y, cell.z);
-        // AIR is a sentinel outside the atlas. The texture layer query
-        // alone would classify it as opaque, including empty chunk borders.
-        return type != AIR && !TextureManager::isTransparent(type);
-      };
-      const bool q1 = isSolid(0, 0);
-      const bool q2 = isSolid(-1, 0);
-      const bool q3 = isSolid(-1, -1);
-      const bool q4 = isSolid(0, -1);
-      bool s1, s2, c;
-      if (i == 0) { s1 = q2; s2 = q4; c = q3; }
-      else if (i == 1) { s1 = q1; s2 = q3; c = q4; }
-      else if (i == 2) { s1 = q2; s2 = q4; c = q1; }
-      else { s1 = q1; s2 = q3; c = q2; }
-      const uint32_t ao = (s1 && s2) ? 0u : 3u - static_cast<uint32_t>(s1 + s2 + c);
+      const uint32_t ao = faceAoCorner(faceAo, i);
       if (countAo)
         ++meshSample.data.aoVertices;
 
       Vertex vert;
       vert.packedPos = Vertex::packPosition(localPos);
       uint32_t vertexLight = lightBits;
+      if (countAo)
+        vertexLight = (lightBits & ~(0xFu << 14)) | (cornerSky(quadSky, i) << 14);
       if (!countAo || (lightBits >> 18) != 0 || emission != 0) {
         // Adjacent faces share these four air-side samples at each corner.
         // Interpolate the coloured halo across stone and its water reflection.
@@ -329,7 +404,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             sum += glm::uvec4(r, g, b, sky);
           }
         sum = (sum + 2u) / 4u;
-        const uint8_t sky = countAo ? uint8_t(lightBits >> 14) : uint8_t(sum.w);
+        const uint8_t sky = countAo ? uint8_t(cornerSky(quadSky, i)) : uint8_t(sum.w);
         vertexLight = lighting::packLightBits(sky,
             std::max(uint8_t(sum.r), emR), std::max(uint8_t(sum.g), emG),
             std::max(uint8_t(sum.b), emB));
@@ -342,15 +417,22 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       target.vertices.push_back(vert);
       vert_indices[i] = target.indexCounter++;
     }
+    // Split along the brighter diagonal (issues #566 and #567), so a dark
+    // corner looks the same whichever quad vertex it lands on. The weight
+    // follows the terrain shader: AO scales the ambient term between 0.58
+    // and 1, and sky light scales it almost linearly. The split does not
+    // matter for merged quads, whose AO and sky light are both planar.
+    const auto brightness = [&](int corner) {
+      return (58u + 14u * faceAoCorner(faceAo, corner)) * (1u + cornerSky(quadSky, corner));
+    };
+    const int k = brightness(0) + brightness(2) < brightness(1) + brightness(3) ? 1 : 0;
+    const uint32_t a = vert_indices[k], b = vert_indices[k + 1], c = vert_indices[k + 2],
+                   e = vert_indices[(k + 3) % 4];
     // Winding order based on the normal direction along the main axis 'd'.
     if (normalDir[d] > 0)
-      target.indices.insert(target.indices.end(),
-                            {vert_indices[0], vert_indices[1], vert_indices[2],
-                             vert_indices[0], vert_indices[2], vert_indices[3]});
+      target.indices.insert(target.indices.end(), {a, b, c, a, c, e});
     else
-      target.indices.insert(target.indices.end(),
-                            {vert_indices[0], vert_indices[2], vert_indices[1],
-                             vert_indices[0], vert_indices[3], vert_indices[2]});
+      target.indices.insert(target.indices.end(), {a, c, b, a, e, c});
   };
 
   const int dims[] = {CHUNK_SIZE, CHUNK_HEIGHT, CHUNK_SIZE};
@@ -428,7 +510,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
       // only AIR voxels (and border samples never own faces), so no
       // in-chunk face can exist there and the old rule-based probes always
       // broke on the first such cell.
-      bool hasOwnedFace = false;
+      bool hasOwnedFace[2] = {false, false}; // +q faces, -q faces
       uint64_t *faceKeyLo = workspace.faceKeyLo.data();
       uint64_t *faceKeyHi = workspace.faceKeyHi.data();
       // Chunk-ownership of the two sampled voxels is slice-invariant: the
@@ -526,7 +608,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             if (ownerY < ownerMinY || ownerY > ownerMaxY)
               hasFace = false;
           }
-          hasOwnedFace |= hasFace;
+          hasOwnedFace[negSide] |= hasFace;
           faceKeyLo[cell] = makeFaceKeyLo(t1, t2, color1,
                                           (hasFace ? kFaceKeyHasFace : 0) |
                                               (negSide ? kFaceKeyNegSide : 0));
@@ -538,8 +620,47 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
       // Only a section-owned seed can start a merge. Keep the complete
       // key plane above: probes may still need the opposite side's color.
-      if (!hasOwnedFace)
+      if (!hasOwnedFace[0] && !hasOwnedFace[1])
         continue;
+
+      // Issue #566: occluder bits of the voxel layer on the open side of
+      // each face direction, one row per u and one bit per v, with a
+      // one-cell ring around the rect. The rect comes from the keys above;
+      // only the ring samples voxels. A section band is at most 16 cells on
+      // both plane axes, so a padded row always fits in 32 bits.
+      static_assert(CHUNK_SIZE + 2 <= 32 && kOccupancySectionSize + 2 <= 32);
+      uint32_t occluderRows[2][std::max<int>(CHUNK_SIZE, kOccupancySectionSize) + 2];
+      for (int side = 0; side < 2; ++side)
+      {
+        if (!hasOwnedFace[side])
+          continue;
+        const auto &occludes = aoOccluderTable();
+        const int typeShift = side == 0 ? 8 : 0;
+        glm::ivec3 ring;
+        ring[d] = x[d] + (side == 0 ? 1 : 0);
+        const auto ringBit = [&](int cu, int cv) -> uint32_t {
+          ring[u] = cu;
+          ring[v] = cv;
+          const auto type = static_cast<uint8_t>(sampleForMeshing(ring.x, ring.y, ring.z));
+          return uint32_t(occludes[type]) << (cv - vStart + 1);
+        };
+        for (int cu = uStart - 1; cu <= uEnd; ++cu)
+        {
+          uint32_t row = ringBit(cu, vStart - 1) | ringBit(cu, vEnd);
+          if (cu < uStart || cu == uEnd)
+          {
+            for (int cv = vStart; cv < vEnd; ++cv)
+              row |= ringBit(cu, cv);
+          }
+          else
+          {
+            const uint64_t *keys = faceKeyLo + static_cast<size_t>(cu) * dims[v];
+            for (int cv = vStart; cv < vEnd; ++cv)
+              row |= uint32_t(occludes[(keys[cv] >> typeShift) & 0xFF]) << (cv - vStart + 1);
+          }
+          occluderRows[side][cu - uStart + 1] = row;
+        }
+      }
 
       // Reset the consumed-mask rect for this slice. Clearing only the
       // built rect is enough: phase 2 seeds and probes stay inside it (the
@@ -587,7 +708,87 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             return static_cast<uint16_t>(faceKeyHi[index] >> lightShift);
           };
           const uint16_t originLight = faceLight(cell);
-          const uint32_t originLightKey = mergeLight(originLight);
+          const uint32_t originBlockLight = originLight >> 4; // drop the sky nibble
+
+          const uint32_t *aoRows = occluderRows[ownerAtX ? 0 : 1];
+          const auto faceOccluders = [&](int cu, int cv) -> uint32_t {
+            const uint32_t *row = aoRows + (cu - uStart);
+            const int shift = cv - vStart;
+            return ((row[0] >> shift) & 7u) | (((row[1] >> shift) & 7u) << 3) |
+                   (((row[2] >> shift) & 7u) << 6);
+          };
+          const uint32_t originOccluders = faceOccluders(x[u], x[v]);
+          const uint8_t originAo = kFaceAoTable[originOccluders];
+
+          // Issue #567: each corner averages the open cells that share it on
+          // the open side of the face. AO occluders are also the blocks that
+          // stop sky light, so the same bits say which cells to skip. The
+          // diagonal cell counts only if a side cell connects it to the
+          // face: light must not leak through a closed corner.
+          const int openLayer = x[d] + (ownerAtX ? 1 : 0);
+          const auto faceCornerSky = [&](int cu, int cv, uint32_t occluders) -> uint32_t {
+            const int y = d == 1 ? openLayer : (u == 1 ? cu : cv);
+            glm::ivec3 center;
+            center[d] = openLayer;
+            center[u] = cu;
+            center[v] = cv;
+            // Only the top and bottom layers can sample outside the world:
+            // full sky above, and no air below, so those cells must not count.
+            const bool inside = y > 0 && y < CHUNK_HEIGHT - 1;
+            const uint8_t *cells =
+                inside ? skyLight.data() + ChunkLightHalo::hidx(center.x, center.y, center.z) : nullptr;
+            const auto skyAt = [&](int du, int dv) -> uint32_t {
+              if (inside)
+                return cells[du * skyStride[u] + dv * skyStride[v]];
+              glm::ivec3 p = center;
+              p[u] += du;
+              p[v] += dv;
+              if (p.y < 0 || p.y >= CHUNK_HEIGHT)
+                return p.y < 0 ? 0u : 15u;
+              return skyLight[ChunkLightHalo::hidx(p.x, p.y, p.z)];
+            };
+            const auto open = [&](int du, int dv) {
+              return ((occluders >> ((du + 1) * 3 + dv + 1)) & 1u) == 0 &&
+                     (inside || y + (u == 1 ? du : v == 1 ? dv : 0) >= 0);
+            };
+            // Most exterior faces see uniform light.
+            if (inside && occluders == 0)
+            {
+              const uint32_t light = cells[0];
+              uint32_t different = 0;
+              for (int du = -1; du <= 1; ++du)
+              {
+                const uint8_t *row = cells + du * skyStride[u];
+                different |= (row[-skyStride[v]] ^ light) | (row[0] ^ light) | (row[skyStride[v]] ^ light);
+              }
+              if (different == 0)
+                return light * 0x01010101u;
+            }
+            const uint32_t own = skyAt(0, 0);
+            const auto corner = [&](int du, int dv) -> uint32_t {
+              const bool openU = open(du, 0), openV = open(0, dv);
+              uint32_t sum = own, count = 1;
+              if (openU) { sum += skyAt(du, 0); ++count; }
+              if (openV) { sum += skyAt(0, dv); ++count; }
+              if ((openU || openV) && open(du, dv)) { sum += skyAt(du, dv); ++count; }
+              return (2 * sum + count) / (2 * count);
+            };
+            return packCornerSky(corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1));
+          };
+          const uint32_t originSky = faceCornerSky(x[u], x[v], originOccluders);
+          // Faces merge while their corners continue the gradient of the
+          // origin face, so one quad interpolates the same values. Unsigned
+          // wrap-around is fine: a value outside 0..15 matches no corner.
+          const uint32_t skyStepU = (cornerSky(originSky, 1) - cornerSky(originSky, 0)) * 0x01010101u;
+          const uint32_t skyStepV = (cornerSky(originSky, 3) - cornerSky(originSky, 0)) * 0x01010101u;
+          const bool skyPlanar = cornerSky(originSky, 0) + cornerSky(originSky, 2) ==
+                                 cornerSky(originSky, 1) + cornerSky(originSky, 3);
+          const auto sameShading = [&](int du, int dv) {
+            const uint32_t occluders = faceOccluders(x[u] + du, x[v] + dv);
+            return kFaceAoTable[occluders] == originAo &&
+                   faceCornerSky(x[u] + du, x[v] + dv, occluders) ==
+                       originSky + uint32_t(du) * skyStepU + uint32_t(dv) * skyStepV;
+          };
 
           auto isMergeableFace = [&](uint8_t ownerType, uint8_t backingType) -> bool
           {
@@ -600,11 +801,13 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
           };
 
           // Calculate width (w) of the quad along dimension u
+          const int uLimit = skyPlanar && faceAoFlatAlongU(originAo) ? uEnd : x[u] + 1;
+          const int vLimit = skyPlanar && faceAoFlatAlongV(originAo) ? vEnd : x[v] + 1;
           int w;
-          for (w = 1; x[u] + w < uEnd; ++w)
+          for (w = 1; x[u] + w < uLimit; ++w)
           {
             const size_t probe = static_cast<size_t>(x[u] + w) * dims[v] + x[v];
-            if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
+            if (workspace.mask[probe] || uint32_t(faceLight(probe) >> 4) != originBlockLight)
               break;
             const uint64_t key = faceKeyLo[probe];
             if (ownerAtX)
@@ -623,19 +826,21 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                   static_cast<uint32_t>(faceKeyHi[probe]) != originColor)
                 break; // Adjacent cell is not the same mergeable face
             }
+            if (!sameShading(w, 0))
+              break;
           }
 
           // Calculate height (h) of the quad along dimension v
           int h;
           bool h_break = false;
-          for (h = 1; x[v] + h < vEnd; ++h)
+          for (h = 1; x[v] + h < vLimit; ++h)
           {
             for (int k = 0; k < w;
                  ++k)
             { // Check all cells in the current row of width w
               const size_t probe =
                   static_cast<size_t>(x[u] + k) * dims[v] + (x[v] + h);
-              if (workspace.mask[probe] || mergeLight(faceLight(probe)) != originLightKey)
+              if (workspace.mask[probe] || uint32_t(faceLight(probe) >> 4) != originBlockLight)
               {
                 h_break = true;
                 break;
@@ -662,6 +867,11 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
                   h_break = true;
                   break;
                 }
+              }
+              if (!sameShading(k, h))
+              {
+                h_break = true;
+                break;
               }
             }
             if (h_break)
@@ -766,8 +976,15 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             auto &targetIndices = blockUsesAlphaCutout(quad_type)
                                       ? workspace.cutoutIndices
                                       : indices;
+            const uint32_t spanU = uint32_t(w - 1) * skyStepU;
+            const uint32_t spanV = uint32_t(h - 1) * skyStepV;
+            const uint32_t quadSky = packCornerSky(cornerSky(originSky, 0),
+                                                   cornerSky(originSky + spanU, 1),
+                                                   cornerSky(originSky + spanU + spanV, 2),
+                                                   cornerSky(originSky + spanV, 3));
             emitGreedyQuad({vertices, targetIndices, indexCounter}, quad_vertices_local, tc,
-                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits, emission,
+                           quad_normal_dir, d, u, v, packedData, packedColor, lightBits, originAo,
+                           quadSky, emission,
                            /*countAo=*/true);
           } // !isWater: water quads are emitted by the dedicated fluid pass
 
@@ -1014,7 +1231,8 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 
                 emitGreedyQuad({waterVertices, waterIndices, waterIndexCounter},
                                quad_vertices_local, tc, normalDir, d, u, v, packedData,
-                               WATER_COLOR, lightBits, /*emission=*/0, /*countAo=*/false);
+                               WATER_COLOR, lightBits, kFaceAoOpen, /*quadSky=*/0,
+                               /*emission=*/0, /*countAo=*/false);
               }
           }
         }
@@ -1117,8 +1335,8 @@ bool Chunk::generateMesh()
   return publishMeshResult(result);
 }
 
-// K: Simplified LOD mesh — one top-face quad per non-empty XZ column.
-// Max 256 opaque + 256 water quads vs thousands for a full greedy mesh.
+// Simplified LOD mesh (issue #572): a watertight heightfield, plus the real
+// voxels of thin floating parts. See LodColumn below.
 void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t revision)
 {
   sim::ChunkIdentity buildId = chunkIdentity();
@@ -1128,7 +1346,7 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
   out.isLOD = true;
   out.lightCacheWantedAtBuild = localLightCacheWanted();
 
-  if (out.lightCacheWantedAtBuild)
+  if (out.lightCacheWantedAtBuild && m_lightHalo != nullptr)
   {
     telemetry::MeshSample meshSample(telemetry::Skylight);
     computeLightField(meshSample);
@@ -1136,17 +1354,116 @@ void Chunk::buildLODMesh(MeshBuildResult &out, uint64_t generation, uint64_t rev
   }
   else
   {
+    // Without a cross-chunk light halo, leave the entity light cache absent
+    // (clearing any stale cache) so updateEntityLightCaches() commissions a
+    // halo-backed light-only rebuild instead of caching seam-broken lighting
+    // (issue #485).
     out.lightCacheAction = LightCacheAction::Clear;
   }
 
-  // No column holds a voxel above the last occupied section (issue #105):
-  // start every column scan there instead of at CHUNK_HEIGHT - 1.
+  // No column holds a voxel above the highest occupied layer (issue #105, #502):
+  // refine the section-granular bound to the exact topmost voxel layer so
+  // column scans skip up to 15 empty reads per column.
   int occMinY = 0;
   int occMaxY = CHUNK_HEIGHT - 1;
   if (!occupiedSpanY(occMinY, occMaxY))
     return; // empty chunk: the result stays empty
+  refineOccupiedSpanY(occMinY, occMaxY);
   buildLODMeshRanged(out, occMaxY);
 }
+
+namespace
+{
+// Column masks of the LOD mesh (issue #572), one bit per voxel layer.
+struct LodMask
+{
+  std::array<uint64_t, CHUNK_HEIGHT / 64> w{};
+  static_assert(CHUNK_HEIGHT % 64 == 0);
+
+  void set(int y) { w[size_t(y) >> 6] |= 1ull << (y & 63); }
+  bool test(int y) const { return (w[size_t(y) >> 6] >> (y & 63)) & 1ull; }
+  // Bits first..last, empty when last < first.
+  void setRange(int first, int last)
+  {
+    for (int y = std::max(first, 0); y <= last; ++y)
+      set(y);
+  }
+  int highest() const
+  {
+    for (int i = int(w.size()) - 1; i >= 0; --i)
+      if (w[size_t(i)])
+        return i * 64 + 63 - std::countl_zero(w[size_t(i)]);
+    return -1;
+  }
+};
+
+// What the LOD keeps of a voxel column. A run of blocks is "floating" when it
+// ends above air or water and holds at most kLodFloatingBlocks blocks other
+// than foliage: canopies, bridges and thin ledges keep their real shape. The
+// first other run is the ground, filled down to the bottom of the world, so
+// caves and thick overhangs become solid.
+struct LodColumn
+{
+  LodMask opaque;  // floating blocks and filled ground
+  LodMask cutout;  // the part of `opaque` that is alpha tested
+  LodMask water;   // only the topmost body of water
+  int top{-1};     // highest opaque layer
+  int ground{-1};  // top of the filled part, -1 without any
+};
+
+constexpr int kLodFloatingBlocks = 8;
+// Depth of the border faces that hide the seam with a full mesh, or with a
+// neighbor that is not known yet.
+constexpr int kLodSkirt = 16;
+
+// sample(y) returns the block of the column at layer y.
+template <typename Sample>
+LodColumn classifyLodColumn(const Sample &sample, int scanTopY)
+{
+  LodColumn column;
+  bool waterDone = false;
+  int y = scanTopY;
+  while (y >= 0)
+  {
+    const TextureType type = sample(y);
+    if (blockContainsWater(type))
+    {
+      if (!waterDone)
+        column.water.set(y);
+      --y;
+      continue;
+    }
+    waterDone = waterDone || column.water.highest() >= 0;
+    if (type == AIR || blockIsSmallDetail(type))
+    {
+      --y;
+      continue;
+    }
+    // One run of cubes.
+    const int runTop = y;
+    int blocks = 0;
+    for (; y >= 0; --y)
+    {
+      const TextureType t = sample(y);
+      if (t == AIR || blockContainsWater(t) || blockIsSmallDetail(t))
+        break;
+      column.opaque.set(y);
+      if (blockUsesAlphaCutout(t))
+        column.cutout.set(y);
+      if (!blockIsFoliage(t))
+        ++blocks;
+    }
+    column.top = std::max(column.top, runTop);
+    if (y < 0 || blocks > kLodFloatingBlocks)
+    {
+      column.ground = runTop;
+      column.opaque.setRange(0, y);
+      break;
+    }
+  }
+  return column;
+}
+} // namespace
 
 void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
 {
@@ -1162,108 +1479,226 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
   auto &cutoutIndices = chunk_detail::s_meshWorkspace.cutoutIndices;
   cutoutIndices.clear();
 
+  // Columns with a one-cell ring, so both sides of a chunk border classify a
+  // column the same way.
+  constexpr int kStride = CHUNK_SIZE + 2;
+  static thread_local std::vector<LodColumn> columns;
+  static thread_local std::vector<LodMask> openRing; // real openness of the ring
+  columns.assign(size_t(kStride) * kStride, LodColumn{});
+  openRing.assign(size_t(kStride) * kStride, LodMask{});
+  const auto columnIndex = [](int x, int z) { return size_t(z + 1) * kStride + size_t(x + 1); };
+
+  for (int z = 0; z < CHUNK_SIZE; ++z)
+    for (int x = 0; x < CHUNK_SIZE; ++x)
+      columns[columnIndex(x, z)] = classifyLodColumn(
+          [&](int y) { return static_cast<TextureType>(getVoxel(x, y, z).type); }, scanTopY);
+  if (m_active && m_active->hasBorderStorage())
+  {
+    const ChunkNeighborBorders &borders = *m_active->borders();
+    const auto ring = [&](int x, int z) {
+      const auto sample = [&](int y) { return static_cast<TextureType>(borders.at(x, y, z)); };
+      LodColumn &column = columns[columnIndex(x, z)];
+      column = classifyLodColumn(sample, CHUNK_HEIGHT - 1);
+      LodMask &open = openRing[columnIndex(x, z)];
+      for (int y = std::max(0, column.ground - kLodSkirt); y <= column.ground; ++y)
+      {
+        const TextureType t = sample(y);
+        if (t == AIR || blockIsSmallDetail(t) || blockContainsWater(t))
+          open.set(y);
+      }
+    };
+    for (int i = 0; i < CHUNK_SIZE; ++i)
+    {
+      ring(-1, i);
+      ring(CHUNK_SIZE, i);
+      ring(i, -1);
+      ring(i, CHUNK_SIZE);
+    }
+  }
+
+  // Block that textures a LOD cell. Filled cells take the block above them.
+  const auto blockAt = [&](int x, int y, int z) {
+    for (; y < CHUNK_HEIGHT; ++y)
+    {
+      const TextureType t = static_cast<TextureType>(getVoxel(x, y, z).type);
+      if (t != AIR && !blockContainsWater(t) && !blockIsSmallDetail(t))
+        return t;
+    }
+    return AIR;
+  };
+
   uint32_t indexCounter = 0;
   uint32_t waterIndexCounter = 0;
 
-  for (int cx = 0; cx < CHUNK_SIZE; ++cx)
+  // A face is block + 1, a covered flag, and the biome color. 0 is no face.
+  static thread_local std::vector<uint64_t> faces;
+  constexpr uint64_t kCovered = 1ull << 9;
+
+  // Greedy merge of one slice. Axes follow the full mesher: u = d+1, v = d+2.
+  const auto emitSlice = [&](int d, bool positive, int layer, int u0, int u1, int v0, int v1, auto &&at) {
+    const int u = (d + 1) % 3, v = (d + 2) % 3;
+    for (int pv = v0; pv <= v1; ++pv)
+      for (int pu = u0; pu <= u1;)
+      {
+        const uint64_t face = at(pu, pv);
+        if (face == 0)
+        {
+          ++pu;
+          continue;
+        }
+        int w = 1, h = 1;
+        while (pu + w <= u1 && at(pu + w, pv) == face)
+          ++w;
+        for (bool fits = true; pv + h <= v1; ++h)
+        {
+          for (int k = 0; k < w && fits; ++k)
+            fits = at(pu + k, pv + h) == face;
+          if (!fits)
+            break;
+        }
+        for (int dv = 0; dv < h; ++dv)
+          for (int du = 0; du < w; ++du)
+            at(pu + du, pv + dv) = 0;
+
+        const TextureType type = static_cast<TextureType>((face & 0x1FFu) - 1u);
+        const bool isWater = type == WATER;
+        const bool tinted = type == GRASS_TOP || type == GRASS_SIDE || blockIsFoliage(type) || isWater;
+        const TextureType texture = blockFaceTexture(type, d == 1 ? (positive ? 1.f : -1.f) : 0.f);
+        // No occlusion. Faces below a floating part get less sky light.
+        const uint32_t packedData = uint32_t(d * 2 + (positive ? 0 : 1)) |
+                                    ((static_cast<uint32_t>(texture) & 0xFFu) << 3) |
+                                    (tinted ? (1u << 11) : 0u) | (3u << 12) |
+                                    lighting::packLightBitsRGB4((face & kCovered) ? 10 : 15, 0);
+        const uint32_t color = static_cast<uint32_t>(face >> 32);
+
+        auto &tVerts = isWater ? waterVertices : vertices;
+        auto &tIndices = isWater ? waterIndices : (blockUsesAlphaCutout(type) ? cutoutIndices : indices);
+        auto &counter = isWater ? waterIndexCounter : indexCounter;
+        const int du[4] = {0, w, w, 0}, dv[4] = {0, 0, h, h};
+        for (int corner = 0; corner < 4; ++corner)
+        {
+          glm::vec3 p;
+          p[d] = float(layer + (positive ? 1 : 0));
+          p[u] = float(pu + du[corner]);
+          p[v] = float(pv + dv[corner]);
+          Vertex vertex;
+          vertex.packedPos = Vertex::packPosition(p);
+          // Same texture orientation as the full mesher.
+          vertex.texCoordU = static_cast<uint16_t>(d == 2 ? du[corner] : dv[corner]);
+          vertex.texCoordV = static_cast<uint16_t>(d == 2 ? dv[corner] : du[corner]);
+          vertex.packedData = packedData;
+          vertex.packedBiomeColor = color;
+          tVerts.push_back(vertex);
+        }
+        for (const uint32_t k : positive ? std::array<uint32_t, 6>{0, 1, 2, 0, 2, 3}
+                                         : std::array<uint32_t, 6>{0, 2, 1, 0, 3, 2})
+          tIndices.push_back(counter + k);
+        counter += 4;
+        pu += w;
+      }
+  };
+
+  const auto faceOf = [&](TextureType type, int x, int z, bool covered) {
+    const size_t column = size_t(z) * CHUNK_SIZE + size_t(x);
+    uint32_t color = 0;
+    if (type == WATER)
+      color = WATER_COLOR;
+    else if (type == GRASS_TOP || type == GRASS_SIDE)
+      color = m_active->biomeGrassColors[column];
+    else if (blockIsFoliage(type))
+      color = m_active->biomeFoliageColors[column];
+    return (uint64_t(color) << 32) | (covered ? kCovered : 0u) | (uint64_t(type) + 1u);
+  };
+
+  // Sides, one slice per plane and direction.
+  faces.assign(size_t(CHUNK_SIZE) * CHUNK_HEIGHT, 0);
+  for (const int d : {0, 2})
+    for (const int step : {1, -1})
+      for (int layer = 0; layer < CHUNK_SIZE; ++layer)
+      {
+        const auto cell = [&](int t, int y) -> uint64_t & { return faces[size_t(y) * CHUNK_SIZE + size_t(t)]; };
+        int low = CHUNK_HEIGHT, high = -1;
+        for (int t = 0; t < CHUNK_SIZE; ++t)
+        {
+          const int x = d == 0 ? layer : t, z = d == 0 ? t : layer;
+          const size_t neighborIndex = d == 0 ? columnIndex(x + step, z) : columnIndex(x, z + step);
+          const LodColumn &own = columns[columnIndex(x, z)];
+          const LodColumn &next = columns[neighborIndex];
+          const LodMask &open = openRing[neighborIndex];
+          const bool known = next.top >= 0;
+          for (size_t i = 0; i < own.opaque.w.size(); ++i)
+          {
+            // A solid face shows through an alpha-tested neighbor.
+            const uint64_t solid = own.opaque.w[i] & ~own.cutout.w[i];
+            uint64_t side = (own.opaque.w[i] & ~next.opaque.w[i]) | (solid & next.cutout.w[i]) |
+                            (own.opaque.w[i] & open.w[i]);
+            uint64_t water = known ? own.water.w[i] & ~next.opaque.w[i] & ~next.water.w[i] : 0;
+            for (uint64_t bits = side | water; bits != 0; bits &= bits - 1)
+            {
+              const int bit = std::countr_zero(bits);
+              const int y = int(i) * 64 + bit;
+              const bool isWater = (water >> bit) & 1ull;
+              if (!known && y <= own.ground - kLodSkirt)
+                continue;
+              cell(t, y) = faceOf(isWater ? WATER : blockAt(x, y, z), x, z, y < next.top);
+              low = std::min(low, y);
+              high = std::max(high, y);
+            }
+          }
+        }
+        if (high < 0)
+          continue;
+        if (d == 0) // u = y, v = z
+          emitSlice(0, step > 0, layer, low, high, 0, CHUNK_SIZE - 1,
+                    [&](int y, int z) -> uint64_t & { return cell(z, y); });
+        else // u = x, v = y
+          emitSlice(2, step > 0, layer, 0, CHUNK_SIZE - 1, low, high,
+                    [&](int x, int y) -> uint64_t & { return cell(x, y); });
+      }
+
+  // Tops and undersides. Only layers that hold a face are merged.
+  for (const bool up : {true, false})
   {
-    for (int cz = 0; cz < CHUNK_SIZE; ++cz)
+    LodMask layers;
+    static thread_local std::array<LodMask, CHUNK_SIZE * CHUNK_SIZE> opaqueFaces, waterFaces;
+    for (int z = 0; z < CHUNK_SIZE; ++z)
+      for (int x = 0; x < CHUNK_SIZE; ++x)
+      {
+        const LodColumn &own = columns[columnIndex(x, z)];
+        LodMask &opaque = opaqueFaces[size_t(z) * CHUNK_SIZE + size_t(x)];
+        LodMask &water = waterFaces[size_t(z) * CHUNK_SIZE + size_t(x)];
+        constexpr size_t kWords = CHUNK_HEIGHT / 64;
+        // Mask moved one layer, so that bit y holds the cell the face opens to.
+        const auto beyond = [&](const LodMask &m, size_t i) {
+          return up ? (m.w[i] >> 1) | (i + 1 < kWords ? m.w[i + 1] << 63 : 0ull)
+                    : (m.w[i] << 1) | (i > 0 ? m.w[i - 1] >> 63 : 1ull);
+        };
+        for (size_t i = 0; i < kWords; ++i)
+        {
+          const uint64_t solid = own.opaque.w[i] & ~own.cutout.w[i];
+          // The bottom of the world has no underside: `beyond` reads it as closed.
+          const uint64_t closed = beyond(own.opaque, i);
+          opaque.w[i] = (own.opaque.w[i] & ~closed) | (solid & beyond(own.cutout, i) & (up || i > 0 ? ~0ull : ~1ull));
+          water.w[i] = up ? own.water.w[i] & ~closed & ~beyond(own.water, i) : 0;
+          layers.w[i] |= opaque.w[i] | water.w[i];
+        }
+      }
+    for (int y = 0; y < CHUNK_HEIGHT; ++y)
     {
-      // Find topmost non-AIR voxel in this column
-      int topY = -1;
-      TextureType topType = AIR;
-      for (int cy = scanTopY; cy >= 0; --cy)
-      {
-        TextureType t = static_cast<TextureType>(getVoxel(cx, cy, cz).type);
-        // Fluid occupancy is evaluated BEFORE the geometry view (issue #120
-        // review): a water-containing detail — cross or a future waterlogged
-        // cube — preserves the water column even when its geometry is
-        // omitted from the LOD.
-        if (blockContainsWater(t))
+      if (!layers.test(y))
+        continue;
+      const auto cell = [&](int z, int x) -> uint64_t & { return faces[size_t(x) * CHUNK_SIZE + size_t(z)]; };
+      for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int x = 0; x < CHUNK_SIZE; ++x)
         {
-          topY = cy;
-          topType = WATER;
-          break;
+          const size_t column = size_t(z) * CHUNK_SIZE + size_t(x);
+          const bool covered = !up || y < columns[columnIndex(x, z)].top;
+          if (opaqueFaces[column].test(y))
+            cell(z, x) = faceOf(blockAt(x, y, z), x, z, covered);
+          else if (waterFaces[column].test(y))
+            cell(z, x) = faceOf(WATER, x, z, covered);
         }
-        if (t != AIR)
-        {
-          if (blockIsSmallDetail(t))
-            continue;
-          topY = cy;
-          topType = t;
-          break;
-        }
-      }
-      if (topY < 0)
-        continue; // Empty column
-
-      bool isWater = (topType == WATER);
-
-      // Remap block type to its top-face texture
-      const TextureType texType = blockTopFace(topType);
-
-      const bool needsBiomeColoring = (topType == GRASS_TOP || topType == GRASS_SIDE ||
-                                       blockIsFoliage(topType) || topType == WATER);
-      int colIdx = cz * CHUNK_SIZE + cx;
-      uint32_t packedColor = 0;
-      if (needsBiomeColoring)
-      {
-        if (topType == GRASS_TOP || topType == GRASS_SIDE)
-          packedColor = m_active->biomeGrassColors[colIdx];
-        else if (blockIsFoliage(topType))
-          packedColor = m_active->biomeFoliageColors[colIdx];
-        else
-          packedColor = WATER_COLOR;
-      }
-
-      // normalIdx=2 (+Y), ao=3 (no occlusion — skip expensive AO for LOD)
-      // Full sky light for distant LOD columns (block light 0)
-      uint32_t packedData = (2u & 0x7u) |
-                            ((static_cast<uint32_t>(texType) & 0xFFu) << 3) |
-                            (needsBiomeColoring ? (1u << 11) : 0u) |
-                            (3u << 12) |
-                            lighting::packLightBitsRGB4(15, 0);
-
-      // Top face vertices in world space; axis mapping: d=1(Y), u=2(Z), v=0(X)
-      float fy = float(topY + 1);
-      float fx = float(cx);
-      float fz = float(cz);
-
-      Vertex v0, v1, v2, v3;
-      v0.packedPos = Vertex::packPosition(glm::vec3(fx, fy, fz));
-      v1.packedPos = Vertex::packPosition(glm::vec3(fx, fy, fz + 1.f));
-      v2.packedPos = Vertex::packPosition(glm::vec3(fx + 1.f, fy, fz + 1.f));
-      v3.packedPos = Vertex::packPosition(glm::vec3(fx + 1.f, fy, fz));
-
-      // swapUV=true (d=1), w=1, h=1 -> tc_u=1, tc_v=1
-      v0.texCoordU = 0; v0.texCoordV = 0;
-      v1.texCoordU = 0; v1.texCoordV = 1;
-      v2.texCoordU = 1; v2.texCoordV = 1;
-      v3.texCoordU = 1; v3.texCoordV = 0;
-
-      v0.packedData = v1.packedData = v2.packedData = v3.packedData = packedData;
-      v0.packedBiomeColor = v1.packedBiomeColor =
-          v2.packedBiomeColor = v3.packedBiomeColor = packedColor;
-
-      auto &tVerts = isWater ? waterVertices : vertices;
-      auto &tIndices = isWater ? waterIndices
-                               : (blockUsesAlphaCutout(topType) ? cutoutIndices : indices);
-      auto &cnt = isWater ? waterIndexCounter : indexCounter;
-
-      uint32_t base = cnt;
-      tVerts.push_back(v0);
-      tVerts.push_back(v1);
-      tVerts.push_back(v2);
-      tVerts.push_back(v3);
-      cnt += 4;
-
-      // Winding for +Y normal (quad_normal_dir[d] > 0)
-      tIndices.push_back(base + 0);
-      tIndices.push_back(base + 1);
-      tIndices.push_back(base + 2);
-      tIndices.push_back(base + 0);
-      tIndices.push_back(base + 2);
-      tIndices.push_back(base + 3);
+      emitSlice(1, up, y, 0, CHUNK_SIZE - 1, 0, CHUNK_SIZE - 1, cell);
     }
   }
 

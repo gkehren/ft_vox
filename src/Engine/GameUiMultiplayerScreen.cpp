@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/GameUiSample.hpp>
 
 #include <algorithm>
@@ -239,7 +240,9 @@ void GameUiSample::setMultiplayerView(MultiplayerView view)
 	const bool editingEndpoint = !m_joinEndpoint.composition().empty() ||
 		(m_sdlEditor == &m_joinEndpoint &&
 			m_joinEndpoint.selectionStart() != m_joinEndpoint.selectionEnd());
-	if (m_joinEndpoint.value() == m_joinEndpointAuto && !editingEndpoint &&
+	if (m_joinEndpoint.value() != m_joinEndpointAuto)
+		m_joinEndpointExplicit = true;
+	if (!m_joinEndpointExplicit && m_joinEndpoint.value() == m_joinEndpointAuto && !editingEndpoint &&
 		m_joinEndpoint.value() != endpointAuto)
 	{
 		setText(m_joinEndpoint, endpointAuto);
@@ -249,6 +252,7 @@ void GameUiSample::setMultiplayerView(MultiplayerView view)
 	if (m_mpInitialized)
 		return;
 	m_mpInitialized = true;
+	m_joinEndpointExplicit = false;
 	setText(m_joinEndpoint, endpointAuto);
 	m_joinEndpointAuto = endpointAuto;
 	setText(m_hostPort, "7777");
@@ -463,20 +467,20 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		if (view.playable || view.disconnect)
 		{
 			if (view.disconnect)
-				pairIn(column, Play, "Play", view.playable && available,
-					Disconnect, view.playable ? "Disconnect" : "Cancel connection", available,
+				pairIn(column, Play, copy(CopyId::MultiplayerPlay), view.playable && available,
+					Disconnect, view.playable ? copy(CopyId::MultiplayerDisconnect) : copy(CopyId::MultiplayerCancelConnection), available,
 					view.playable ? Primary : Secondary, view.playable ? DangerOutline : Secondary);
 			else
-				button(Play, "Play", view.playable && available, view.playable ? Primary : Secondary);
+				button(Play, copy(CopyId::MultiplayerPlay), view.playable && available, view.playable ? Primary : Secondary);
 		}
 		else
-			button(Play, "Play", false, Secondary);
+			button(Play, copy(CopyId::MultiplayerPlay), false, Secondary);
 		if (view.reconnect && view.returnToSolo)
-			pair(Reconnect, "Reconnect", available, Solo, "Return to solo / menu", available, Quiet);
+			pair(Reconnect, copy(CopyId::MultiplayerReconnect), available, Solo, copy(CopyId::MultiplayerReturnToSolo), available, Quiet);
 		else if (view.reconnect)
-			button(Reconnect, "Reconnect", available);
+			button(Reconnect, copy(CopyId::MultiplayerReconnect), available);
 		else if (view.returnToSolo)
-			button(Solo, "Return to solo / menu", available);
+			button(Solo, copy(CopyId::MultiplayerReturnToSolo), available);
 
 		endpoints(m_mpRows, view.preferences.favorites);
 		endpoints(m_mpSecondRows, view.preferences.recent);
@@ -484,29 +488,29 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		refs(m_mpSecondLabels, m_mpSecondRows);
 
 		const auto buildJoinSetup = [&](StackLayout &col) {
-			textIn(col, "Connection setup", {Section});
-			textIn(col, "Connect to an IPv4 server over a trusted private LAN or VPN.");
-			fieldIn(col, Endpoint, "Private IPv4 address and port", m_joinEndpoint);
-			fieldIn(col, Seed, "Expected world seed (optional)", m_joinSeed);
+			textIn(col, std::string(copy(CopyId::MultiplayerConnectionSetup)), {Section});
+			textIn(col, std::string(copy(CopyId::MultiplayerLanHint)));
+			fieldIn(col, Endpoint, copy(CopyId::MultiplayerEndpointLabel), m_joinEndpoint);
+			fieldIn(col, Seed, copy(CopyId::MultiplayerSeedLabel), m_joinSeed);
 			profileIn(col);
-			buttonIn(col, Connect, view.disconnect ? "Switch server or profile" : "Connect",
+			buttonIn(col, Connect, view.disconnect ? copy(CopyId::MultiplayerSwitchServer) : copy(CopyId::MultiplayerConnect),
 				canJoin, style::ButtonVariant::Primary);
-			pairIn(col, Favorite, "Toggle favorite", available,
-				CopyEndpoint, "Copy connected endpoint", !view.endpoint.empty());
+			pairIn(col, Favorite, copy(CopyId::MultiplayerToggleFavorite), available,
+				CopyEndpoint, copy(CopyId::MultiplayerCopyEndpoint), !view.endpoint.empty());
 		};
 		const auto buildJoinSaved = [&](StackLayout &col, int maxRows) {
 			textIn(col, "Saved endpoints", {Section});
 			if (!m_mpRows.empty())
 			{
-				listIn(col, Favorites, "Favorites", m_mpList, m_mpLabels, maxRows);
-				buttonIn(col, UseFavorite, "Use favorite");
+				listIn(col, Favorites, copy(CopyId::MultiplayerFavorites), m_mpList, m_mpLabels, maxRows);
+				buttonIn(col, UseFavorite, copy(CopyId::MultiplayerUseFavorite));
 			}
 			else if (twoColumn)
 				textIn(col, "No favorites saved. Use Toggle favorite to pin an endpoint.");
 			if (!m_mpSecondRows.empty())
 			{
-				listIn(col, Recent, "Recent endpoints", m_mpSecondList, m_mpSecondLabels, maxRows);
-				buttonIn(col, UseRecent, "Use recent endpoint");
+				listIn(col, Recent, copy(CopyId::MultiplayerRecentEndpoints), m_mpSecondList, m_mpSecondLabels, maxRows);
+				buttonIn(col, UseRecent, copy(CopyId::MultiplayerUseRecent));
 			}
 			else if (twoColumn)
 				textIn(col, "Recent servers will appear here after you connect.");
@@ -522,7 +526,7 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		break;
 	}
 	case Screen::MultiplayerProfiles:
-		text("Local profiles", {PageTitle});
+		text(std::string(copy(CopyId::MultiplayerLocalProfiles)), {PageTitle});
 		status(view.preferencesError, style::Status::Warning);
 		detail(!noticeText(view, FeedbackGroup::Profiles).empty() ? std::string(noticeText(view, FeedbackGroup::Profiles)) :
 			view.joinError);
@@ -982,8 +986,16 @@ bool GameUiSample::activateMultiplayerControl(ControlId id)
 		// copy must not look like a silent no-op.
 		recordEndpointCopy(SDL_SetClipboardText(view.endpoint.c_str()));
 		return true;
-	case UseFavorite: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpList)); return true;
-	case UseRecent: m_mpClipboard.reset(); setText(m_joinEndpoint, selected(m_mpSecondList)); return true;
+	case UseFavorite:
+		m_mpClipboard.reset();
+		setText(m_joinEndpoint, selected(m_mpList));
+		m_joinEndpointExplicit = true;
+		return true;
+	case UseRecent:
+		m_mpClipboard.reset();
+		setText(m_joinEndpoint, selected(m_mpSecondList));
+		m_joinEndpointExplicit = true;
+		return true;
 	case UseWorld: setText(m_hostWorld, selected(m_mpList)); return true;
 	case SelectProfile: chooseProfile(A::SelectProfile, std::string(selected(m_mpList))); return true;
 	case CreateProfile: chooseProfile(A::CreateProfile, m_profileName.value()); return true;

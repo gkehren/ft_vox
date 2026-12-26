@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <climits>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -25,10 +27,177 @@
 /// CHUNK_HEIGHT below now derives from this single definition.
 inline constexpr int WORLD_HEIGHT = 256;
 
-/// Resource root resolution (review §4.1): prefer the directory of the
-/// running executable so resources are found regardless of the working
+// ---------------------------------------------------------------------------
+// Checked numeric conversions (issue #476): public entry points convert
+// floating-point or unchecked integer inputs to int/uint64_t without
+// finite/range validation, which is UB for NaN, infinity, or out-of-range
+// values. These helpers centralize the finite+range gate so every boundary
+// applies the same policy: reject (return false), never crash or wrap.
+// ---------------------------------------------------------------------------
+
+/// Horizontal world envelope: the authoritative simulation supports cell
+/// coordinates in [SHRT_MIN, SHRT_MAX). The bounds are exactly representable
+/// as double and float, so a position passing this gate floors to an
+/// in-range int cell without UB.
+inline constexpr double kWorldEnvelopeMinXZ = static_cast<double>(SHRT_MIN);          // -32768.0
+inline constexpr double kWorldEnvelopeMaxXZ = static_cast<double>(SHRT_MAX);          //  32767.0 (exclusive)
+inline constexpr float  kWorldEnvelopeMinXZFloat = static_cast<float>(SHRT_MIN);
+inline constexpr float  kWorldEnvelopeMaxXZFloat = static_cast<float>(SHRT_MAX);
+
+/// Vertical validation envelope for persisted / teleported / CLI-supplied
+/// player positions: the world column plus margin for creative flight above
+/// the build limit and below the void. Matches the worldsave::decodePlayerState
+/// payload sanity bounds (issue #476 review finding 3: every entry point that
+/// accepts a player Y must apply the same range, not just finiteness).
+inline constexpr double kPlayerYMin = -64.0;
+inline constexpr double kPlayerYMax = static_cast<double>(WORLD_HEIGHT) + 64.0; // 320.0
+
+/// True when every component of `v` is finite (not NaN, not +/-inf).
+inline bool isFiniteVec3(const glm::dvec3 &v)
+{
+	return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline bool isFiniteVec3(const glm::vec3 &v)
+{
+	return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+/// True when `v` is finite and inside the supported world envelope:
+/// X/Z in [kWorldEnvelopeMinXZ, kWorldEnvelopeMaxXZ), Y in [minY, maxY).
+/// Used at placement/query boundaries (e.g. GameSimulation::canPlaceVoxel).
+inline bool isWithinWorldEnvelope(const glm::vec3 &v, float minY, float maxY)
+{
+	if (!isFiniteVec3(v))
+		return false;
+	return v.x >= kWorldEnvelopeMinXZFloat && v.x < kWorldEnvelopeMaxXZFloat &&
+	       v.z >= kWorldEnvelopeMinXZFloat && v.z < kWorldEnvelopeMaxXZFloat &&
+	       v.y >= minY && v.y < maxY;
+}
+
+/// Checked floor-to-int: writes floor(value) to `out` and returns true only
+/// when value is finite and floor(value) lands in [min, max] inclusive.
+/// Returns false (leaving `out` untouched) for NaN, +/-inf, or out-of-range.
+inline bool checkedFloorToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	const double f = std::floor(value);
+	if (f < static_cast<double>(min) || f > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(f);
+	return true;
+}
+
+/// Checked ceil-to-int: writes ceil(value) to `out` and returns true only
+/// when value is finite and ceil(value) lands in [min, max] inclusive.
+inline bool checkedCeilToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	const double c = std::ceil(value);
+	if (c < static_cast<double>(min) || c > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(c);
+	return true;
+}
+
+/// Checked truncating float-to-int (static_cast<int> semantics): writes
+/// static_cast<int>(value) to `out` and returns true only when value is
+/// finite and the truncated result lands in [min, max] inclusive.
+inline bool checkedTruncToInt(double value, int min, int max, int &out)
+{
+	if (!std::isfinite(value))
+		return false;
+	// Truncation toward zero; compare in double to avoid the UB cast.
+	const double t = value < 0.0 ? std::ceil(value) : std::floor(value);
+	if (t < static_cast<double>(min) || t > static_cast<double>(max))
+		return false;
+	out = static_cast<int>(t);
+	return true;
+}
+
+inline bool checkedTruncToInt(float value, int min, int max, int &out)
+{
+	return checkedTruncToInt(static_cast<double>(value), min, max, out);
+}
+
+/// Checked double-to-uint64: writes static_cast<uint64_t>(value) to `out`
+/// and returns true only when value is finite, non-negative, and <= max.
+/// Issue #476 review finding 1: static_cast<double>(UINT64_MAX) rounds UP
+/// to exactly 2^64, so a plain `value > static_cast<double>(max)` check
+/// would let value == 2^64 through when max == UINT64_MAX and the
+/// subsequent cast would be UB. Branch on the exact 2^64 boundary first.
+inline bool checkedDoubleToUint64(double value, uint64_t max, uint64_t &out)
+{
+	if (!std::isfinite(value) || value < 0.0)
+		return false;
+	if (value >= 0x1p64) // 2^64: first double outside uint64_t range
+		return false;
+	if (value > static_cast<double>(max))
+		return false;
+	out = static_cast<uint64_t>(value);
+	return true;
+}
+
+/// Clamping double-to-uint64: saturates at `max` instead of rejecting.
+/// Never UB (issue #476 review finding 1): NaN/negative -> 0, +inf and
+/// finite values >= 2^64 -> max. Clamping to static_cast<double>(UINT64_MAX)
+/// first would NOT be safe: that cast rounds up to exactly 2^64, so huge
+/// inputs would still produce 2^64 and the uint64_t cast would be UB.
+inline uint64_t clampDoubleToUint64(double value, uint64_t max)
+{
+	if (std::isnan(value) || value <= 0.0)
+		return 0;
+	// +inf compares >= any finite bound, so this branch catches both +inf
+	// and finite values >= 2^64. The cast below is then safe: 0 < value < 2^64.
+	if (value >= 0x1p64) // 2^64
+		return max;
+	const uint64_t v = static_cast<uint64_t>(value);
+	return v > max ? max : v;
+}
+
+/// Validate that an executable-side resource tree contains all required runtime
+/// artifacts so a partial tree (e.g. shaders-only test output or a ZIP missing
+/// fonts/SPIR-V) never shadows a complete working-directory tree (issue #498).
+inline bool isCompleteResourceRoot(const std::filesystem::path &rootDir)
+{
+	constexpr std::array<std::string_view, 5> kRequiredFiles = {
+		"default-resource-pack.zip",
+		"fonts/source-sans-3/SourceSans3-Regular.ttf",
+		"fonts/source-sans-3/SourceSans3-Semibold.ttf",
+		"shaders/spv/terrain.vert.spv",
+		"shaders/spv/terrain.frag.spv",
+	};
+	for (const std::string_view rel : kRequiredFiles)
+	{
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(rootDir / rel, ec))
+			return false;
+	}
+	return true;
+}
+
+/// Resolve the resource root given the running executable's directory.
+/// Anchors on `<exeDir>/ressources/` only when the complete manifest is
+/// present; otherwise falls back to `cwdFallback`.
+inline std::string resolveResourceRoot(
+	const std::filesystem::path &exeDir,
+	const std::string &cwdFallback = "./ressources/")
+{
+	if (!exeDir.empty())
+	{
+		const std::filesystem::path candidate = exeDir / "ressources";
+		if (isCompleteResourceRoot(candidate))
+			return candidate.string() + "/";
+	}
+	return cwdFallback;
+}
+
+/// Resource root resolution (review §4.1, issue #498): prefer the directory of
+/// the running executable so resources are found regardless of the working
 /// directory; fall back to the historical CWD-relative layout when the
-/// executable directory holds no ressources/ folder. Replaces the old
+/// executable directory holds no complete ressources/ folder. Replaces the old
 /// RES_PATH macro (CWD-relative only).
 inline const std::string &resourceRootPath()
 {
@@ -52,19 +221,7 @@ inline const std::string &resourceRootPath()
 		if (!ec)
 			exeDir = exe.parent_path();
 #endif
-		if (!exeDir.empty())
-		{
-			// Anchor on the COMPLETE resource tree (review §4.1): test
-			// executables get a shaders-only ressources/ copy next to them,
-			// which must not shadow the full CWD-relative tree the ctest
-			// working directory provides. The bundled default pack is the
-			// completeness witness.
-			std::error_code ec;
-			if (std::filesystem::is_regular_file(
-					exeDir / "ressources" / "default-resource-pack.zip", ec))
-				return (exeDir / "ressources").string() + "/";
-		}
-		return std::string("./ressources/");
+		return resolveResourceRoot(exeDir);
 	}();
 	return root;
 }
@@ -142,9 +299,22 @@ struct Vertex
 
 	static uint32_t packPosition(const glm::vec3 &localPos)
 	{
-		const long qx = std::lround(localPos.x * kPositionScale);
-		const long qy = std::lround(localPos.y * kPositionScale);
-		const long qz = std::lround(localPos.z * kPositionScale);
+		// Issue #476: lround(NaN/inf) is UB. Clamp non-finite inputs to 0
+		// before rounding; the clampQ below still catches out-of-range
+		// finite values and counts them.
+		const float sx = std::isfinite(localPos.x) ? localPos.x : 0.0f;
+		const float sy = std::isfinite(localPos.y) ? localPos.y : 0.0f;
+		const float sz = std::isfinite(localPos.z) ? localPos.z : 0.0f;
+		// Clamp the scaled value to long range before lround (issue #476:
+		// lround of a huge finite float is also UB).
+		constexpr float kLongMaxF = static_cast<float>(std::numeric_limits<long>::max() / 2);
+		constexpr float kLongMinF = static_cast<float>(std::numeric_limits<long>::min() / 2);
+		const float cx = std::clamp(sx * kPositionScale, kLongMinF, kLongMaxF);
+		const float cy = std::clamp(sy * kPositionScale, kLongMinF, kLongMaxF);
+		const float cz = std::clamp(sz * kPositionScale, kLongMinF, kLongMaxF);
+		const long qx = std::lround(cx);
+		const long qy = std::lround(cy);
+		const long qz = std::lround(cz);
 		assert(qx >= 0 && qx <= static_cast<long>(kXMax) && "chunk-local X outside packed range");
 		assert(qy >= 0 && qy <= static_cast<long>(kYMax) && "chunk-local Y outside packed range");
 		assert(qz >= 0 && qz <= static_cast<long>(kZMax) && "chunk-local Z outside packed range");
@@ -235,12 +405,24 @@ inline constexpr int floorDivChunk(int n)
 /// coordinates). The SINGLE definition of this convention (issue #206
 /// review): VoxelWorld::worldToChunkCoord, WorldChunk::coord() and the
 /// render-side reset guard all delegate here so the copies cannot drift.
+/// Issue #476: non-finite or out-of-int-range input would make the
+/// floor->int cast UB; such input maps to chunk (0,0,0).
 inline glm::ivec3 worldToChunkCoord(const glm::vec3 &worldPos)
 {
+	constexpr float kIntMinF = static_cast<float>(std::numeric_limits<int>::min()) / 2.0f;
+	constexpr float kIntMaxF = static_cast<float>(std::numeric_limits<int>::max()) / 2.0f;
+	const auto safeFloorDiv = [](float v) -> int {
+		if (!std::isfinite(v))
+			return 0;
+		const float scaled = v / static_cast<float>(CHUNK_SIZE);
+		if (scaled < kIntMinF || scaled > kIntMaxF)
+			return 0;
+		return static_cast<int>(std::floor(scaled));
+	};
 	return {
-		static_cast<int>(std::floor(worldPos.x / static_cast<float>(CHUNK_SIZE))),
+		safeFloorDiv(worldPos.x),
 		0,
-		static_cast<int>(std::floor(worldPos.z / static_cast<float>(CHUNK_SIZE)))};
+		safeFloorDiv(worldPos.z)};
 }
 
 // Biome types based on temperature and humidity

@@ -5,6 +5,7 @@
 #include "Vulkan/VkImage.hpp"
 #include "Vulkan/VkFrame.hpp"
 #include "Renderer/ShadowCascades.hpp"
+#include "Renderer/VoxelDrawDataLayout.hpp"
 #include "Chunk/Chunk.hpp"
 #include "Vulkan/MeshArena.hpp"
 
@@ -39,7 +40,9 @@ public:
 	/// descriptors must be rewritten afterwards (WorldRenderer does both).
 	void resizeShadowMap(uint32_t size);
 
-	static constexpr uint32_t kMaxIndirectCommands = 65536;
+	static constexpr uint32_t kMaxIndirectCommands = voxel_draw::kCommandsPerPass;
+	static_assert(kMaxIndirectCommands == voxel_draw::kCommandsPerPass,
+				  "ShadowPass command budget must match VoxelDrawDataLayout");
 	struct IndirectBatch
 	{
 		AllocatedBuffer buf{};

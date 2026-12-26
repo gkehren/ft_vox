@@ -31,6 +31,25 @@ void Server::start()
 {
 	if (running)
 		return;
+	if (serverThread.joinable())
+		serverThread.join();
+	ioContext.restart();
+	{
+		std::lock_guard<std::mutex> lock(playerMutex);
+		playerEndpoints.clear();
+		endpointPlayers.clear();
+		lastActivity.clear();
+	}
+	if (!socket.is_open())
+	{
+		boost::system::error_code ec;
+		socket.open(boost::asio::ip::udp::v4(), ec);
+		if (!ec)
+			socket.bind(boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v4(), boundPort), ec);
+		if (ec)
+			throw std::runtime_error("Server restart bind failed: " + ec.message());
+		boundPort = socket.local_endpoint().port();
+	}
 	running = true;
 	serverThread = std::thread(&Server::run, this);
 }
@@ -112,24 +131,13 @@ void Server::handleMessage(const boost::asio::ip::udp::endpoint &sender, const s
 
 	if (message.type == MessageType::REQUEST_SEED)
 	{
-		// Send the world seed to the client
-		ByteBuffer seedBuf;
-		seedBuf.reserve(sizeof(uint32_t));
-		seedBuf.writeUInt32(worldSeed);
-
-		Message seedMessage;
-		seedMessage.type = MessageType::SEND_SEED;
-		seedMessage.sequenceNumber = message.sequenceNumber;
-		seedMessage.payload = std::move(seedBuf.getBytes());
-
-		sendMessage(sender, seedMessage);
-
 		uint32_t playerId = 0;
 		{
 			std::lock_guard<std::mutex> lock(playerMutex);
 			// Endpoint dedup + cap (review M19): a re-handshake reuses the
 			// endpoint's id (no ghost player broadcast forever), and forged
-			// endpoints cannot grow the table past kMaxPlayers.
+			// endpoints cannot grow the table past kMaxPlayers. Enforce the cap
+			// BEFORE sending SEND_SEED so refused clients never cancel timeout.
 			const auto known = endpointPlayers.find(sender);
 			if (known != endpointPlayers.end())
 			{
@@ -148,6 +156,18 @@ void Server::handleMessage(const boost::asio::ip::udp::endpoint &sender, const s
 			}
 			lastActivity[playerId] = std::chrono::steady_clock::now();
 		}
+
+		// Send the world seed to the admitted client
+		ByteBuffer seedBuf;
+		seedBuf.reserve(sizeof(uint32_t));
+		seedBuf.writeUInt32(worldSeed);
+
+		Message seedMessage;
+		seedMessage.type = MessageType::SEND_SEED;
+		seedMessage.sequenceNumber = message.sequenceNumber;
+		seedMessage.payload = std::move(seedBuf.getBytes());
+
+		sendMessage(sender, seedMessage);
 
 		ByteBuffer authBuf;
 		authBuf.reserve(sizeof(uint32_t));

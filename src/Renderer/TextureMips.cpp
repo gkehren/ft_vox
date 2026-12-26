@@ -132,12 +132,13 @@ constexpr float kDemotedCutoutAlpha = 127.0f / 255.0f;  // <  kAlphaCutoutThresh
 void applyCoverageRescale(uint8_t *level, uint32_t w, uint32_t h, float scale, float targetCoverage)
 {
 	const uint64_t texels = static_cast<uint64_t>(w) * h;
-	std::vector<float> scaled(texels);
+	thread_local std::vector<float> scaled;
+	scaled.resize(static_cast<size_t>(texels));
 	uint64_t covered = 0;
 	for (uint64_t i = 0; i < texels; ++i)
 	{
-		scaled[i] = std::min(1.0f, static_cast<float>(level[i * kBytesPerTexel + 3]) / 255.0f * scale);
-		if (scaled[i] >= kAlphaCutoutThreshold)
+		scaled[static_cast<size_t>(i)] = std::min(1.0f, static_cast<float>(level[i * kBytesPerTexel + 3]) / 255.0f * scale);
+		if (scaled[static_cast<size_t>(i)] >= kAlphaCutoutThreshold)
 			++covered;
 	}
 	const uint64_t targetCount =
@@ -145,8 +146,9 @@ void applyCoverageRescale(uint8_t *level, uint32_t w, uint32_t h, float scale, f
 	if (covered != targetCount)
 	{
 		const bool promote = covered < targetCount;
-		std::vector<uint64_t> candidates;
-		candidates.reserve(texels);
+		thread_local std::vector<uint64_t> candidates;
+		candidates.clear();
+		candidates.reserve(static_cast<size_t>(texels));
 		for (uint64_t i = 0; i < texels; ++i)
 		{
 			const bool isCovered = scaled[i] >= kAlphaCutoutThreshold;
@@ -213,9 +215,9 @@ void dilateBorderColors(uint8_t *level, uint32_t w, uint32_t h)
 						snapshot.data() + (static_cast<size_t>(ny) * w + nx) * kBytesPerTexel;
 					if (!isCutoutAlpha(neighbor[3]))
 						continue;
-					r += colorspace::srgbToLinear(static_cast<float>(neighbor[0]) / 255.0f);
-					g += colorspace::srgbToLinear(static_cast<float>(neighbor[1]) / 255.0f);
-					b += colorspace::srgbToLinear(static_cast<float>(neighbor[2]) / 255.0f);
+					r += colorspace::srgbByteToLinear(neighbor[0]);
+					g += colorspace::srgbByteToLinear(neighbor[1]);
+					b += colorspace::srgbByteToLinear(neighbor[2]);
 					++contributors;
 				}
 			}
@@ -354,9 +356,9 @@ void dilateLevelBorders(uint8_t *level, uint32_t w, uint32_t h, const std::vecto
 					// texels take from any covered texel.
 					if (!dontCare && owner[neighborIndex] != own)
 						continue;
-					r += colorspace::srgbToLinear(static_cast<float>(neighbor[0]) / 255.0f);
-					g += colorspace::srgbToLinear(static_cast<float>(neighbor[1]) / 255.0f);
-					b += colorspace::srgbToLinear(static_cast<float>(neighbor[2]) / 255.0f);
+					r += colorspace::srgbByteToLinear(neighbor[0]);
+					g += colorspace::srgbByteToLinear(neighbor[1]);
+					b += colorspace::srgbByteToLinear(neighbor[2]);
 					++contributors;
 				}
 			}
@@ -383,9 +385,15 @@ void dilateLevelBorders(uint8_t *level, uint32_t w, uint32_t h, const std::vecto
 
 uint32_t mipLevelCount(uint32_t size)
 {
+	if (size == 0)
+		return 0;
 	uint32_t levels = 1;
-	while ((size >> levels) != 0)
+	uint32_t cur = size;
+	while (cur > 1)
+	{
+		cur >>= 1;
 		++levels;
+	}
 	return levels;
 }
 
@@ -393,11 +401,15 @@ uint32_t mipLevelCount(uint32_t width, uint32_t height)
 {
 	// Both dimensions halve per level, so the chain length is governed by the
 	// larger axis; it ends only when BOTH sides have reached 1 texel.
+	if (width == 0 || height == 0)
+		return 0;
 	return mipLevelCount(std::max(width, height));
 }
 
 uint32_t mipDim(uint32_t baseSize, uint32_t level)
 {
+	if (level >= 32)
+		return 1u;
 	return std::max(baseSize >> level, 1u);
 }
 
@@ -408,7 +420,14 @@ uint32_t mipLevelBytes(uint32_t baseSize, uint32_t level)
 
 uint32_t mipLevelBytes(uint32_t baseWidth, uint32_t baseHeight, uint32_t level)
 {
-	return mipDim(baseWidth, level) * mipDim(baseHeight, level) * kBytesPerTexel;
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("mipLevelBytes: dimensions must be nonzero");
+	const uint64_t w = mipDim(baseWidth, level);
+	const uint64_t h = mipDim(baseHeight, level);
+	const uint64_t bytes = w * h * kBytesPerTexel;
+	if (w > UINT64_MAX / h || (w * h) > UINT64_MAX / kBytesPerTexel || bytes > UINT32_MAX)
+		throw std::overflow_error("mipLevelBytes: byte count overflows uint32_t");
+	return static_cast<uint32_t>(bytes);
 }
 
 uint32_t chainOffset(uint32_t baseSize, uint32_t level)
@@ -418,19 +437,33 @@ uint32_t chainOffset(uint32_t baseSize, uint32_t level)
 
 uint32_t chainOffset(uint32_t baseWidth, uint32_t baseHeight, uint32_t level)
 {
-	uint32_t offset = 0;
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("chainOffset: dimensions must be nonzero");
+	uint64_t offset = 0;
+	const uint32_t maxLevels = mipLevelCount(baseWidth, baseHeight);
+	if (level > maxLevels)
+		throw std::out_of_range("chainOffset: level exceeds mipLevelCount");
 	for (uint32_t l = 0; l < level; ++l)
-		offset += mipLevelBytes(baseWidth, baseHeight, l);
-	return offset;
+	{
+		const uint64_t step = mipLevelBytes(baseWidth, baseHeight, l);
+		if (step > UINT32_MAX - offset)
+			throw std::overflow_error("chainOffset: byte offset overflows uint32_t");
+		offset += step;
+	}
+	return static_cast<uint32_t>(offset);
 }
 
 uint32_t chainBytes(uint32_t baseSize)
 {
+	if (baseSize == 0)
+		throw std::invalid_argument("chainBytes: size must be nonzero");
 	return chainOffset(baseSize, baseSize, mipLevelCount(baseSize));
 }
 
 uint32_t chainBytes(uint32_t baseWidth, uint32_t baseHeight)
 {
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("chainBytes: dimensions must be nonzero");
 	return chainOffset(baseWidth, baseHeight, mipLevelCount(baseWidth, baseHeight));
 }
 
@@ -442,6 +475,11 @@ void generateLayerChain(uint32_t baseSize, const uint8_t *layerPixels, uint8_t *
 void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *layerPixels,
 						uint8_t *outChain)
 {
+	if (!layerPixels || !outChain)
+		throw std::invalid_argument("generateLayerChain: null pixel buffer");
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("generateLayerChain: dimensions must be nonzero");
+	(void)chainBytes(baseWidth, baseHeight);
 	const uint32_t levels = mipLevelCount(baseWidth, baseHeight);
 
 	// Mip 0 keeps the source alpha and the RGB of alpha > 0 texels; only
@@ -489,11 +527,15 @@ void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *
 					for (uint32_t sx = sx0; sx < sx1; ++sx)
 					{
 						const uint8_t *tap = src + (static_cast<size_t>(sy) * srcW + sx) * kBytesPerTexel;
-						const float a = static_cast<float>(tap[3]) / 255.0f;
-						premultR += colorspace::srgbToLinear(static_cast<float>(tap[0]) / 255.0f) * a;
-						premultG += colorspace::srgbToLinear(static_cast<float>(tap[1]) / 255.0f) * a;
-						premultB += colorspace::srgbToLinear(static_cast<float>(tap[2]) / 255.0f) * a;
-						alpha += a;
+						const uint8_t alphaByte = tap[3];
+						if (alphaByte != 0)
+						{
+							const float a = static_cast<float>(alphaByte) / 255.0f;
+							premultR += colorspace::srgbByteToLinear(tap[0]) * a;
+							premultG += colorspace::srgbByteToLinear(tap[1]) * a;
+							premultB += colorspace::srgbByteToLinear(tap[2]) * a;
+							alpha += a;
+						}
 						++taps;
 					}
 				}
@@ -550,7 +592,13 @@ void generateLayerChain(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *
 void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint8_t *layerPixels,
 							 const MipRect *rects, size_t rectCount, uint8_t *outChain)
 {
-	if (rectCount == 0 || !rects)
+	if (!layerPixels || !outChain)
+		throw std::invalid_argument("generateLayerChainRects: null pixel buffer");
+	if (baseWidth == 0 || baseHeight == 0)
+		throw std::invalid_argument("generateLayerChainRects: dimensions must be nonzero");
+	if (rectCount > 0 && !rects)
+		throw std::invalid_argument("generateLayerChainRects: null rects with nonzero count");
+	if (rectCount == 0)
 	{
 		generateLayerChain(baseWidth, baseHeight, layerPixels, outChain);
 		return;
@@ -559,6 +607,17 @@ void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint
 	// count and the last index must stay clear of the sentinel.
 	if (rectCount >= 255)
 		throw std::runtime_error("generateLayerChainRects: at most 254 UV rects are supported");
+	(void)chainBytes(baseWidth, baseHeight);
+	for (size_t r = 0; r < rectCount; ++r)
+	{
+		const MipRect &rect = rects[r];
+		if (rect.w == 0 || rect.h == 0 ||
+		    rect.x > baseWidth || rect.w > baseWidth - rect.x ||
+		    rect.y > baseHeight || rect.h > baseHeight - rect.y)
+		{
+			throw std::invalid_argument("generateLayerChainRects: rect out of bounds or zero area");
+		}
+	}
 	const uint32_t levels = mipLevelCount(baseWidth, baseHeight);
 
 	// Level 0 keeps the source texels inside every rect; don't-care texels get
@@ -640,11 +699,15 @@ void generateLayerChainRects(uint32_t baseWidth, uint32_t baseHeight, const uint
 						if (ownerPrev[static_cast<size_t>(sy) * srcW + sx] != static_cast<uint8_t>(r))
 							continue; // a neighboring face's texel: never blended
 						const uint8_t *tap = src + (static_cast<size_t>(sy) * srcW + sx) * kBytesPerTexel;
-						const float a = static_cast<float>(tap[3]) / 255.0f;
-						premultR += colorspace::srgbToLinear(static_cast<float>(tap[0]) / 255.0f) * a;
-						premultG += colorspace::srgbToLinear(static_cast<float>(tap[1]) / 255.0f) * a;
-						premultB += colorspace::srgbToLinear(static_cast<float>(tap[2]) / 255.0f) * a;
-						alpha += a;
+						const uint8_t alphaByte = tap[3];
+						if (alphaByte != 0)
+						{
+							const float a = static_cast<float>(alphaByte) / 255.0f;
+							premultR += colorspace::srgbByteToLinear(tap[0]) * a;
+							premultG += colorspace::srgbByteToLinear(tap[1]) * a;
+							premultB += colorspace::srgbByteToLinear(tap[2]) * a;
+							alpha += a;
+						}
 						++taps;
 					}
 				}

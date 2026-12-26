@@ -1,12 +1,18 @@
 # Third-party notices
 
+This document lists the third-party assets, vendored libraries, and external
+dependencies used or shipped by `ft_vox`. `CMakeLists.txt` installs both
+`LICENSE` and `THIRD_PARTY_NOTICES.md` into `${CMAKE_INSTALL_DOCDIR}` under
+`COMPONENT ft_vox`.
+
 ## Bundled resource pack (Minecraft assets)
 
-`ressources/default-resource-pack.zip` and the fallback textures under
-`ressources/textures/` are unmodified assets taken from Mojang's Minecraft
-client (`assets/minecraft/...`). They are **not** covered by this project's
-Apache License 2.0: they remain the property of Mojang Studios / Microsoft
-and are subject to the
+`ressources/default-resource-pack.zip` (primary default pack resolved by the
+engine when no pack override is given) and the loose textures under
+`ressources/textures/` (secondary legacy fallback directory) are unmodified
+assets taken from Mojang's Minecraft client (`assets/minecraft/...`). They are
+**not** covered by this project's Apache License 2.0: they remain the property
+of Mojang Studios / Microsoft and are subject to the
 [Minecraft Usage Guidelines](https://www.minecraft.net/usage-guidelines).
 They are bundled only as the development-time fallback so a fresh checkout
 renders out of the box. Those guidelines do not authorize redistributing
@@ -89,3 +95,33 @@ the MIT license; see the license block embedded at the top of the header.
 
 ImGuiFileDialog by Stéphane Cuillerdier (aiekick) — MIT License, see
 `src/ImGuiFileDialog/LICENSE.txt`.
+
+## External dependencies (vcpkg & FetchContent)
+
+All external dependencies declared in `vcpkg.json` and `cmake/Dependencies.cmake`
+are listed below with their pinned upstream version/commit (where FetchContent
+pins a specific revision), license, upstream source, and shipping disposition.
+
+| Dependency | Manifest / FetchContent | Version / Pinned Commit | License | Upstream | Disposition |
+| --- | --- | --- | --- | --- | --- |
+| **SDL3** | `sdl3` (`vulkan` feature) in `vcpkg.json`; `SDL3` FetchContent fallback | `release-3.2.10` (`877399b2b2cf21e67554ed9046410f268ce1d1b2`) | zlib License | https://github.com/libsdl-org/SDL | Runtime-linked (graphical client & GPU tests only; excluded from `ft_vox_core`, `ft_vox_headless`, `ft_vox_server`) |
+| **GLM (OpenGL Mathematics)** | `glm` FetchContent | `1.0.0` (`33b0eb9fa336ffd8551024b1d2690e418014553b`) | MIT License (The Happy Bunny License / MIT dual) | https://github.com/g-truc/glm | Header-only math library (core and graphical targets) |
+| **FastNoise2** | `FastNoise2` FetchContent | `v0.10.0-alpha` (`9b75083b87d5e391d43dc0c721d8a9fa51db735a`) | MIT License | https://github.com/Auburn/FastNoise2 | Statically linked procedural noise library (`ft_vox_core`, `ft_vox_headless`, `ft_vox_server`, `ft_vox`) |
+| **volk** | `volk` in `vcpkg.json` & FetchContent fallback | `1.3.295` (`b465507a1720ea32d65163153a53ffa136ca835f`) | MIT License | https://github.com/zeux/volk | Runtime-linked Vulkan meta-loader (graphical client & GPU tests only) |
+| **VulkanMemoryAllocator (VMA)** | `vulkan-memory-allocator` in `vcpkg.json`; `VulkanMemoryAllocator` FetchContent fallback | `v3.3.0` (`1d8f600fd424278486eade7ed3e877c99f0846b1`) | MIT License | https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator | Header-only / runtime-linked GPU memory allocator (graphical client & GPU tests only) |
+| **miniz** | `miniz` in `vcpkg.json` & FetchContent fallback | `3.0.2` (`293d4db1b7d0ffee9756d035b9ac6f7431ef8492`) | MIT License | https://github.com/richgel999/miniz | Runtime-linked ZIP/CRC32 reader (graphical client resource packs & font verification; excluded from `ft_vox_core`) |
+| **Vulkan-Headers** | `vulkan-headers` in `vcpkg.json` | vcpkg baseline / system SDK | Apache License 2.0 | https://github.com/KhronosGroup/Vulkan-Headers | Compile-time Vulkan C headers (graphical client & GPU tests only) |
+| **Vulkan-Loader** | `vulkan-loader` in `vcpkg.json` | vcpkg baseline / system SDK | Apache License 2.0 | https://github.com/KhronosGroup/Vulkan-Loader | Runtime system Vulkan ICD loader (graphical client & GPU tests only) |
+| **Boost (`boost-asio`, `boost-system`)** | `boost-asio`, `boost-system` in `vcpkg.json` | vcpkg baseline / system Boost | Boost Software License 1.0 (BSL-1.0) | https://www.boost.org/ | Optional, legacy `test_network` target only (not linked into `ft_vox_core`, `ft_vox_headless`, `ft_vox_server`, or `ft_vox`) |
+| **glslang** (`glslangValidator`) | `glslang` (`tools` feature) in `vcpkg.json` | vcpkg baseline / system SDK | BSD 3-Clause / Apache-2.0 / MIT (mixed permissive) | https://github.com/KhronosGroup/glslang | **Build-only tool**: compiles GLSL shaders to SPIR-V offline; not linked into any shipped runtime binary |
+
+### Packaging notes
+
+- `CMakeLists.txt` installs `THIRD_PARTY_NOTICES.md` and `LICENSE` alongside
+  the release binaries in `${CMAKE_INSTALL_DOCDIR}` (`COMPONENT ft_vox`).
+- On CPU-only builds (`-DFT_VOX_GRAPHICS=OFF`), the graphical stack (`SDL3`,
+  `Vulkan-Headers`, `Vulkan-Loader`, `volk`, `VulkanMemoryAllocator`, `miniz`,
+  and SPIR-V compilers) is not discovered or linked.
+- The `ressources/default-resource-pack.zip` and `ressources/textures/` entries
+  above remain retained as-is for the moment while these dependency notices are
+  kept complete.

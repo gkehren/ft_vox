@@ -311,12 +311,17 @@ public:
 	/// false — and recycles the record — when storage allocation fails.
 	bool prepareAndGenerateChunk(WorldChunk *chunk, TerrainGenerator &generator);
 
-	// --- Persistent world lifecycle (issue #180 contracts, unchanged) -----------
+	/// Persistent world lifecycle (issue #180 contracts, unchanged).
+	/// Precondition (issue #478): must be called before asynchronous chunk
+	/// generation is active; returns false if generation jobs or in-transit
+	/// records are currently running.
 	bool openWorld(const std::string &savesRoot, const std::string &worldName, std::string &outError,
 				   bool dedicatedServer = false, bool existingOnly = false);
-	/// Retryable close: quiesce, capture, flush, shutdown. False keeps the
+	/// Retryable close: quiesce, capture, flush, commit checkpoint, shutdown.
+	/// When `gameplay` is provided, commits that live payload instead of
+	/// carrying forward the previous recovery source. False keeps the
 	/// persistence OPEN and usable (failed flush / stranded edits).
-	bool closeWorld();
+	bool closeWorld(const worldsave::CheckpointPayloads *gameplay = nullptr);
 	/// Capture all dirty loaded records + flush (no close). False on I/O failure.
 	bool flushWorld();
 	bool isWorldOpen() const { return m_persistence != nullptr; }
@@ -414,7 +419,7 @@ private:
 	void finishGeneration(WorldChunk *chunk);
 	bool canReadVoxels(const WorldChunk &chunk) const
 	{
-		return chunk.isVoxelBackingReadable() && (!m_playerStreaming || chunk.m_terrainPublished);
+		return chunk.isVoxelBackingReadable() && chunk.m_terrainPublished;
 	}
 
 	// --- Streaming internals (ported from ChunkManager, issue #108) -----------
@@ -450,6 +455,8 @@ private:
 	void queuePendingEdit(WorldChunk *chunk, const glm::ivec3 &chunkPos, int x, int y, int z,
 						  TextureType type, bool borderNeighbor, uint64_t editId);
 	void erasePendingEditsFor(const WorldChunk *chunk);
+	void rebuildPendingEditIndex();
+	bool findPendingCanonicalEdit(const WorldChunk *chunk, int x, int y, int z, TextureType &outType) const;
 	/// Shell rebuild with m_mutex ALREADY held (edit apply path).
 	void ensureShellPopulatedLocked(WorldChunk *chunk);
 	void invalidateReplicaNeighborhood(glm::ivec3 coord);
@@ -492,7 +499,32 @@ private:
 		bool borderNeighbor{false};
 		uint64_t editId{0};
 	};
+	struct PendingEditKey
+	{
+		const WorldChunk *chunk{nullptr};
+		int x{0};
+		int y{0};
+		int z{0};
+		bool borderNeighbor{false};
+		bool operator==(const PendingEditKey &) const = default;
+	};
+	struct PendingEditKeyHash
+	{
+		size_t operator()(const PendingEditKey &k) const noexcept
+		{
+			size_t h = std::hash<const WorldChunk *>{}(k.chunk);
+			auto combine = [&](size_t v)
+			{ h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+			combine(static_cast<size_t>(static_cast<uint32_t>(k.x)));
+			combine(static_cast<size_t>(static_cast<uint32_t>(k.y)));
+			combine(static_cast<size_t>(static_cast<uint32_t>(k.z)));
+			combine(k.borderNeighbor ? 1u : 0u);
+			return h;
+		}
+	};
 	std::vector<PendingVoxelEdit> m_pendingEdits;
+	std::unordered_map<PendingEditKey, size_t, PendingEditKeyHash> m_pendingEditLookup;
+	std::unordered_map<const WorldChunk *, std::vector<size_t>> m_pendingEditsByChunk;
 	uint64_t m_nextEditId{1};
 	uint64_t m_nextContentGeneration{1};
 	bool m_observeLogicalEdits{false}, m_logicalEditGap{false};

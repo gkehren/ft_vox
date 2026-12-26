@@ -5,9 +5,12 @@
 // keeps the render-side section invalidation that consumes it.
 #include "Chunk.hpp"
 #include <Renderer/Lighting.hpp>
+#include <Renderer/MinecraftTextures.hpp>
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <new>
 
 void Chunk::setVoxel(int x, int y, int z, TextureType type)
@@ -111,10 +114,18 @@ bool Chunk::deleteVoxel(const glm::vec3 &position)
   if (!hasVoxelStorage())
     return false;
 
+  // Issue #476 (review finding 6): shared checked helper rejects non-finite
+  // and out-of-int-range input before any float->int conversion (UB for
+  // NaN/inf/huge). The half-range bound keeps the subsequent ±CHUNK_SIZE
+  // adjustment overflow-free.
   const glm::vec3 &origin = getPosition();
-  int x = static_cast<int>(position.x - origin.x);
-  int y = static_cast<int>(position.y - origin.y);
-  int z = static_cast<int>(position.z - origin.z);
+  constexpr int kHalfIntMin = std::numeric_limits<int>::min() / 2;
+  constexpr int kHalfIntMax = std::numeric_limits<int>::max() / 2;
+  int x, y, z;
+  if (!checkedTruncToInt(position.x - origin.x, kHalfIntMin, kHalfIntMax, x) ||
+      !checkedTruncToInt(position.y - origin.y, kHalfIntMin, kHalfIntMax, y) ||
+      !checkedTruncToInt(position.z - origin.z, kHalfIntMin, kHalfIntMax, z))
+    return false;
   if (x < 0)
     x += CHUNK_SIZE;
   if (z < 0)
@@ -132,10 +143,15 @@ bool Chunk::deleteVoxel(const glm::vec3 &position)
 
 bool Chunk::placeVoxel(const glm::vec3 &position, TextureType type)
 {
+  // Issue #476 (review finding 6): same checked conversion as deleteVoxel.
   const glm::vec3 &origin = getPosition();
-  int x = static_cast<int>(position.x - origin.x);
-  int y = static_cast<int>(position.y - origin.y);
-  int z = static_cast<int>(position.z - origin.z);
+  constexpr int kHalfIntMin = std::numeric_limits<int>::min() / 2;
+  constexpr int kHalfIntMax = std::numeric_limits<int>::max() / 2;
+  int x, y, z;
+  if (!checkedTruncToInt(position.x - origin.x, kHalfIntMin, kHalfIntMax, x) ||
+      !checkedTruncToInt(position.y - origin.y, kHalfIntMin, kHalfIntMax, y) ||
+      !checkedTruncToInt(position.z - origin.z, kHalfIntMin, kHalfIntMax, z))
+    return false;
   if (x < 0)
     x += CHUNK_SIZE;
   if (z < 0)

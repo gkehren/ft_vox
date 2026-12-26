@@ -153,15 +153,15 @@ void nameCurrentThread(const char *) {}
 #endif
 } // namespace
 
-// Dirty means "the durable copy does not yet reflect desired": pending work,
-// a failed attempt, or revisions that moved ahead with differing content.
-// Content-equal-but-revision-behind is NOT dirty: the file on disk already
-// carries exactly these overrides.
+// Dirty means "the desired revision is not yet confirmed durable": pending
+// work, a failed attempt, or desiredRevision > durableRevision. Comparing only
+// desired vs durable content is unsafe across rejected A->B->A captures while
+// B is still in flight (issue #477).
 bool WorldPersistence::ChunkPersistenceState::dirty() const
 {
 	if (pending || failed)
 		return true;
-	return desiredRevision > durableRevision && !sameEditList(desired, durable);
+	return desiredRevision > durableRevision;
 }
 
 // ---------------------------------------------------------------------------
@@ -643,12 +643,31 @@ uint64_t WorldPersistence::coordKey(int32_t chunkX, int32_t chunkZ)
 
 bool WorldPersistence::isValidWorldName(std::string_view name)
 {
-	if (name.empty() || name.find("..") != std::string_view::npos)
+	if (name.empty() || name == "." || name == ".." || name.find("..") != std::string_view::npos)
+		return false;
+	if (name.back() == '.' || name.back() == ' ')
 		return false;
 	constexpr std::string_view kForbidden = "/\\:*?\"<>|";
-	for (const char c : name)
-		if (kForbidden.find(c) != std::string_view::npos)
+	for (const unsigned char uc : name)
+	{
+		if (uc < 0x20u || uc == 0x7Fu)
 			return false;
+		if (kForbidden.find(static_cast<char>(uc)) != std::string_view::npos)
+			return false;
+	}
+	// Reject Windows reserved device names (case-insensitive, bare or with extension).
+	std::string_view stem = name;
+	if (const size_t dot = stem.find('.'); dot != std::string_view::npos)
+		stem = stem.substr(0, dot);
+	std::string upper;
+	upper.reserve(stem.size());
+	for (const char c : stem)
+		upper.push_back((c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c);
+	if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL")
+		return false;
+	if (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) &&
+		upper[3] >= '1' && upper[3] <= '9')
+		return false;
 	return true;
 }
 
@@ -867,10 +886,27 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 							items::ItemEntitySettings::capacity * worldsave::kItemEntityRecordBytes))
 			return info;
 	}
-	if (checkpointMode && !reseedLiveFromCheckpoint(worldDir, chunksDir, checkpointNote))
+	if (checkpointMode)
 	{
-		info.error = "world '" + name + "' checkpoint recovery failed: " + checkpointNote;
-		return info;
+		if (!reseedLiveFromCheckpoint(worldDir, chunksDir, checkpointNote))
+		{
+			info.error = "world '" + name + "' checkpoint recovery failed: " + checkpointNote;
+			return info;
+		}
+		// Best-effort orphan/retention cleanup at open (ADR §2.4/§2.8): never
+		// invalidates the recovered generation. After a fallback to
+		// manifest.prev, the newer generation may be committed data behind a
+		// damaged manifest, and the host may still refuse this open. Keep it
+		// until the next successful commit.
+		std::string cleanupNote;
+		if (!m_checkpoints->recoveredFromPrevious())
+			m_checkpoints->cleanup(cleanupNote);
+		if (!cleanupNote.empty())
+		{
+			if (!checkpointNote.empty())
+				checkpointNote += "; ";
+			checkpointNote += cleanupNote;
+		}
 	}
 
 	// Load every chunk file as the DURABLE baseline of the per-coordinate
@@ -946,6 +982,15 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 			if (it == m_states.end())
 				return;
 			ChunkPersistenceState &state = it->second;
+			// Record what actually reached disk even for stale completions
+			// (issue #477): an in-flight older write that commits while a newer
+			// capture was rejected must update durable/durableRevision so
+			// dirty() and flush() never mistake the older disk state for clean.
+			if (ok && revision > state.durableRevision)
+			{
+				state.durable = finalOverrides;
+				state.durableRevision = revision;
+			}
 			if (revision != state.desiredRevision)
 				return; // stale completion: a newer capture owns this coordinate
 			            // (and must NOT canonicalize desired - issue #180
@@ -960,8 +1005,6 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 				                  ") save failed: " + error);
 				return;
 			}
-			state.durable = finalOverrides;
-			state.durableRevision = revision;
 			// Canonicalize desired to the true minimal override set: entries
 			// that reverted to procedural terrain are dropped here - the
 			// worker is the only layer that knows the regenerated base.
@@ -1030,8 +1073,8 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		// attempt did not fail. A re-capture of identical content on a clean
 		// coordinate skips; a FAILED coordinate retries even for identical
 		// content (its durable copy is not confirmed).
-		const bool clean =
-			sameEditList(state.desired, state.durable) && !state.failed && !state.pending;
+		const bool clean = sameEditList(state.desired, state.durable) && !state.failed &&
+		                   !state.pending && state.desiredRevision <= state.durableRevision;
 		if (clean)
 			return;
 
@@ -1057,7 +1100,7 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		// retried by the next capture or flush - never dropped silently.
 		std::lock_guard<std::mutex> lock(m_indexMutex);
 		const auto it = m_states.find(coordKey(chunkX, chunkZ));
-		if (it != m_states.end())
+		if (it != m_states.end() && it->second.desiredRevision == revision)
 			it->second.pending = false;
 		recordErrorLocked("save service queue rejected capture for chunk (" +
 		                  std::to_string(chunkX) + ", " + std::to_string(chunkZ) +
@@ -1129,7 +1172,8 @@ bool WorldPersistence::flush()
 				const auto it = m_states.find(coordKey(request.chunkX, request.chunkZ));
 				if (it != m_states.end())
 				{
-					it->second.pending = false;
+					if (it->second.desiredRevision == request.revision)
+						it->second.pending = false;
 					recordErrorLocked("save service queue rejected retry for chunk (" +
 					                  std::to_string(request.chunkX) + ", " +
 					                  std::to_string(request.chunkZ) + ")");
@@ -1259,8 +1303,8 @@ bool WorldPersistence::commitCarryForwardCheckpoint(uint64_t worldEditRevision)
 
 	// Inventory + items: missing = canonical fresh (the legacy missing-file
 	// policy); corrupt/unreadable = REFUSE (never silently erase state).
-	const auto load = [&](const char *name, std::vector<uint8_t> &out) {
-		const worldsave::SaveStatus st = worldsave::readFileInto(source / name, out);
+	const auto load = [&](const char *name, std::vector<uint8_t> &out, size_t maxBytes) {
+		const worldsave::SaveStatus st = worldsave::readFileInto(source / name, out, maxBytes);
 		if (st == worldsave::SaveStatus::NotFound)
 		{
 			out.clear();
@@ -1275,7 +1319,8 @@ bool WorldPersistence::commitCarryForwardCheckpoint(uint64_t worldEditRevision)
 	};
 	std::vector<uint8_t> invBytes;
 	std::vector<uint8_t> itemBytes;
-	if (!load("inventory.state", invBytes) || !load("items.state", itemBytes))
+	if (!load("inventory.state", invBytes, worldsave::kInventoryStateBytes) ||
+		!load("items.state", itemBytes, worldsave::kMaxItemsStateBytes))
 		return false;
 	if (invBytes.empty())
 		invBytes = worldsave::encodeInventoryState(worldsave::InventoryPersistState{});
@@ -1323,7 +1368,7 @@ bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &wor
 	for (const fs::path &file : scan.files)
 	{
 		std::vector<uint8_t> bytes;
-		if (worldsave::readFileInto(file, bytes) != worldsave::SaveStatus::Ok ||
+		if (worldsave::readFileInto(file, bytes, worldsave::kMaxChunkFileBytes) != worldsave::SaveStatus::Ok ||
 			!worldsave::writeFileAtomic(chunksDir / file.filename(), bytes))
 		{
 			outError = "failed to re-seed live chunk " + file.filename().string();
@@ -1357,18 +1402,18 @@ bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &wor
 
 	// Root state shims (rollback compatibility): best-effort, loud on
 	// failure — the committed generation stays authoritative regardless.
-	const auto reseedShim = [&](const char *name) {
+	const auto reseedShim = [&](const char *name, size_t maxBytes) {
 		std::vector<uint8_t> bytes;
-		if (worldsave::readFileInto(genDir / name, bytes) == worldsave::SaveStatus::Ok)
+		if (worldsave::readFileInto(genDir / name, bytes, maxBytes) == worldsave::SaveStatus::Ok)
 		{
 			if (!worldsave::writeFileAtomic(worldDir / name, bytes))
 				outError += std::string("legacy shim re-seed failed for ") + name + "; ";
 		}
 	};
-	reseedShim("inventory.state");
-	reseedShim("items.state");
+	reseedShim("inventory.state", worldsave::kInventoryStateBytes);
+	reseedShim("items.state", worldsave::kMaxItemsStateBytes);
 	if (m_checkpoints->activePlayerPresent())
-		reseedShim("player.state");
+		reseedShim("player.state", worldsave::kPlayerStateBytes);
 	else
 	{
 		// No player in the committed state: a stale root shim would restore
@@ -1409,7 +1454,8 @@ bool WorldPersistence::readPlayerState(PlayerPersistState &out) const
 	// Checkpoint mode reads the committed generation (the root file is a
 	// legacy shim); a generation without a player payload has no file here
 	// -> the quiet fresh-world NotFound path, exactly the legacy policy.
-	const worldsave::SaveStatus read = worldsave::readFileInto(gameplaySourceDir() / "player.state", bytes);
+	const worldsave::SaveStatus read =
+		worldsave::readFileInto(gameplaySourceDir() / "player.state", bytes, worldsave::kPlayerStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)
@@ -1479,7 +1525,7 @@ bool WorldPersistence::readInventoryState(worldsave::InventoryPersistState &out)
 
 	std::vector<uint8_t> bytes;
 	const worldsave::SaveStatus read =
-		worldsave::readFileInto(gameplaySourceDir() / "inventory.state", bytes);
+		worldsave::readFileInto(gameplaySourceDir() / "inventory.state", bytes, worldsave::kInventoryStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world / old save: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)
@@ -1519,7 +1565,7 @@ bool WorldPersistence::readItemsState(worldsave::ItemsPersistState &out) const
 
 	std::vector<uint8_t> bytes;
 	const worldsave::SaveStatus read =
-		worldsave::readFileInto(gameplaySourceDir() / "items.state", bytes);
+		worldsave::readFileInto(gameplaySourceDir() / "items.state", bytes, worldsave::kMaxItemsStateBytes);
 	if (read == worldsave::SaveStatus::NotFound)
 		return false; // fresh world / old save: normal, NOT an error
 	if (read != worldsave::SaveStatus::Ok)
@@ -1536,18 +1582,20 @@ bool WorldPersistence::readItemsState(worldsave::ItemsPersistState &out) const
 	return true;
 }
 
-void WorldPersistence::shutdown()
+bool WorldPersistence::shutdown()
 {
 	if (!m_service)
 	{
 		m_enabled = false;
-		return;
+		return true;
 	}
-	if (!flush())
+	const bool flushed = flush();
+	if (!flushed)
 		recordError("world save flush during shutdown reported failures (see save stats)");
 	m_service->shutdown();
 	m_service.reset();
 	m_enabled = false;
+	return flushed;
 }
 
 WorldPersistence::Status WorldPersistence::status() const

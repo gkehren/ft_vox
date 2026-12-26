@@ -45,6 +45,7 @@ public:
 	~WorldRenderer();
 
 	/// @param resourcePackRoot Optional Minecraft pack root (see TextureManager).
+	/// Releases everything it created before rethrowing a failure.
 	void init(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
 			  GpuResourceRetire &retire, const std::string &resourcePackRoot = {});
 	void shutdown();
@@ -97,6 +98,7 @@ public:
 
 	void setMobs(const std::vector<entities::MobRenderState> &states) { m_mobStates = states; }
 	uint32_t terrainShadowCommands() const { return m_shadow.lastCommands(); }
+	OpaquePass &opaquePass() { return m_opaque; }
 	uint32_t mobShadowCommands(uint32_t frame) const
 	{
 		uint32_t draws = 0;
@@ -177,6 +179,8 @@ public:
 	VmaAllocator getAllocator() const { return m_context->getAllocator(); }
 
 private:
+	void initResources(VkContext &context, VkSwapchain &swapchain, ImmediateCommands &imm,
+					   GpuResourceRetire &retire, const std::string &resourcePackRoot);
 	struct FrameUboSlot
 	{
 		AllocatedBuffer ubo{};
@@ -192,6 +196,7 @@ private:
 	void destroyPipelines();
 	void createFrameUbos();
 	void destroyFrameUbos();
+	void writeAmbientOcclusionDescriptors();
 	void writeSet1Descriptors();
 	void writeMaterialDescriptors();
 

@@ -23,28 +23,35 @@ bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t heigh
 		log << "SKIP: SDL video init failed: " << SDL_GetError() << "\n";
 		return false;
 	}
+	m_sdlInit = true;
 	if (!loadVulkanLibrary(&log))
 	{
 		log << "SKIP: no Vulkan loader available\n";
+		shutdown();
 		return false;
 	}
+	m_vulkanLoaded = true;
 	m_window = SDL_CreateWindow("ft_vox visual tests", width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
 	if (!m_window)
 	{
 		log << "SKIP: window creation failed: " << SDL_GetError() << "\n";
+		shutdown();
 		return false;
 	}
 	try
 	{
 		m_context.init(m_window);
+		m_contextInit = true;
+		m_swapchain.init(m_context, width, height, true);
+		m_swapchainInit = true;
 	}
 	catch (const std::exception &e)
 	{
-		log << "SKIP: Vulkan device unavailable (" << e.what() << ")\n";
+		log << "SKIP: Vulkan device/swapchain unavailable (" << e.what() << ")\n";
+		shutdown();
 		return false;
 	}
 
-	m_swapchain.init(m_context, width, height, true);
 	m_extent = m_swapchain.getExtent();
 	m_targetFormat = m_swapchain.getImageFormat();
 
@@ -55,6 +62,7 @@ bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t heigh
 	{
 		log << "SKIP: surface caps force extent " << m_extent.width << "x" << m_extent.height
 			<< ", the golden contract requires " << width << "x" << height << "\n";
+		shutdown();
 		return false;
 	}
 	switch (m_targetFormat)
@@ -73,11 +81,23 @@ bool VisualHarness::initDevice(std::ostream &log, uint32_t width, uint32_t heigh
 	default:
 		log << "SKIP: swapchain chose non-sRGB8 format " << m_targetFormat
 			<< ", the golden contract requires R8G8B8A8_SRGB/B8G8R8A8_SRGB\n";
+		shutdown();
 		return false;
 	}
 
-	m_imm.init(m_context);
-	m_retire.init(m_context.getAllocator(), WorldRenderer::kMaxFramesInFlight);
+	try
+	{
+		m_imm.init(m_context);
+		m_immInit = true;
+		m_retire.init(m_context.getAllocator(), WorldRenderer::kMaxFramesInFlight);
+		m_retireInit = true;
+	}
+	catch (const std::exception &e)
+	{
+		log << "SKIP: Vulkan command/retire init failed (" << e.what() << ")\n";
+		shutdown();
+		return false;
+	}
 	m_deviceReady = true;
 	log << "VisualHarness device ready: " << m_extent.width << "x" << m_extent.height
 		<< " format=" << m_targetFormat << " device=" << m_context.getDeviceProperties().deviceName << "\n";
@@ -91,9 +111,11 @@ void VisualHarness::initRenderer(std::ostream &log)
 	m_threadPool = std::make_unique<ThreadPool>(2);
 	m_chunkPool = std::make_unique<ChunkPool>(estimateChunkPoolCapacity(512));
 	m_renderer.init(m_context, m_swapchain, m_imm, m_retire, "");
+	m_rendererInit = true;
 
 	allocateTargets();
 	m_gpu.init(m_context, WorldRenderer::kMaxFramesInFlight); // both FIF slots may be driven
+	m_gpuInit = true;
 	m_rendererReady = true;
 	log << "VisualHarness renderer ready (Shadow/Opaque/Water/Sky + post)\n";
 }
@@ -138,34 +160,68 @@ void VisualHarness::resizeOutput(VkExtent2D extent)
 
 void VisualHarness::shutdown()
 {
-	if (!m_window)
-		return;
-	if (m_deviceReady)
+	// Idempotent, stage-aware teardown (issue #482): safe to invoke after any
+	// partial initDevice() or initRenderer() failure.
+	if (m_contextInit)
 		m_context.waitIdle();
-	m_gpu.shutdown();
+	if (m_gpuInit)
+	{
+		m_gpu.shutdown();
+		m_gpuInit = false;
+	}
 	m_chunkManager.reset();
 	m_world.reset();
 	m_terrain.reset();
-	if (m_rendererReady)
+	if (m_rendererInit)
+	{
 		m_renderer.shutdown();
-	releaseTargets();
-	m_retire.flush();
-	m_retire.shutdown();
+		m_rendererInit = false;
+	}
+	if (m_contextInit)
+		releaseTargets();
+	if (m_retireInit)
+	{
+		m_retire.flush();
+		m_retire.shutdown();
+		m_retireInit = false;
+	}
 	m_threadPool.reset();
 	m_chunkPool.reset();
-	if (m_deviceReady)
+	if (m_immInit)
 	{
 		m_imm.shutdown();
-		m_swapchain.shutdown();
+		m_immInit = false;
 	}
-	// Destroy device/instance before SDL unloads vulkan-1.dll: VkContext's
-	// destructor would otherwise run after SDL_Vulkan_UnloadLibrary and call
-	// volk entry points into an unloaded module (access violation at exit).
-	m_context.shutdown();
-	SDL_DestroyWindow(m_window);
-	SDL_Vulkan_UnloadLibrary();
-	SDL_Quit();
-	m_window = nullptr;
+	if (m_swapchainInit)
+	{
+		m_swapchain.shutdown();
+		m_swapchainInit = false;
+	}
+	if (m_contextInit)
+	{
+		// Destroy device/instance before SDL unloads vulkan-1.dll: VkContext's
+		// destructor would otherwise run after SDL_Vulkan_UnloadLibrary and call
+		// volk entry points into an unloaded module (access violation at exit).
+		m_context.shutdown();
+		m_contextInit = false;
+	}
+	if (m_window)
+	{
+		SDL_DestroyWindow(m_window);
+		m_window = nullptr;
+	}
+	if (m_vulkanLoaded)
+	{
+		SDL_Vulkan_UnloadLibrary();
+		m_vulkanLoaded = false;
+	}
+	if (m_sdlInit)
+	{
+		SDL_Quit();
+		m_sdlInit = false;
+	}
+	m_deviceReady = false;
+	m_rendererReady = false;
 }
 
 autoexposure::ExposureGpuState VisualHarness::exposureMeterProbe(
@@ -321,13 +377,39 @@ void VisualHarness::buildArea(const glm::vec3 &center, int radiusChunks)
 
 void VisualHarness::remeshEditedChunks()
 {
+	const auto halo = std::make_unique<ChunkLightHalo>();
 	for (Chunk *chunk : m_chunkManager->getActiveChunks())
 	{
 		if (chunk->getState() != ChunkState::GENERATED)
 			continue;
 		m_world->ensureShellPopulated(chunk->worldChunk());
-		if (!chunk->generateMesh())
+		// The game meshes with the light of all eight neighbors. Without it,
+		// chunk borders under a roof would show false light steps.
+		const glm::ivec3 at = glm::ivec3(glm::floor(chunk->getPosition() / float(CHUNK_SIZE)));
+		const auto neighbor = [&](int dx, int dz) { return m_chunkManager->getChunk(at + glm::ivec3(dx, 0, dz)); };
+		fillLightHaloFromNeighbors(*halo, chunk, neighbor(-1, 0), neighbor(1, 0), neighbor(0, -1), neighbor(0, 1),
+			neighbor(-1, -1), neighbor(1, -1), neighbor(-1, 1), neighbor(1, 1));
+		chunk->setLightHalo(halo.get());
+		const bool meshed = chunk->generateMesh();
+		chunk->setLightHalo(nullptr);
+		if (!meshed)
 			throw std::runtime_error("visual harness: generateMesh failed during remesh");
+		chunk->uploadToGPU(m_context.getAllocator(), m_imm, m_renderer.arenas());
+	}
+}
+
+void VisualHarness::simplifyDistantChunks(float distance)
+{
+	const glm::vec3 eye = m_camera.getPosition() - glm::vec3(CHUNK_SIZE * 0.5f);
+	for (Chunk *chunk : m_chunkManager->getActiveChunks())
+	{
+		const glm::vec3 offset = chunk->getPosition() - eye;
+		if (glm::length(glm::vec2(offset.x, offset.z)) <= distance)
+			continue;
+		m_world->ensureShellPopulated(chunk->worldChunk());
+		chunk->setState(ChunkState::GENERATED);
+		if (!chunk->generateLODMesh())
+			throw std::runtime_error("visual harness: generateLODMesh failed");
 		chunk->uploadToGPU(m_context.getAllocator(), m_imm, m_renderer.arenas());
 	}
 }

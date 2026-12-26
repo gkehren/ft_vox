@@ -24,6 +24,7 @@
 #include <Items/ItemRegistry.hpp>
 #include <Items/ItemStack.hpp>
 #include <Items/ItemTypes.hpp>
+#include <Renderer/MinecraftTextures.hpp>
 #include <utils.hpp>
 
 #include <cctype>
@@ -885,6 +886,173 @@ void testDeterministicSequences()
     check(sameState(a, c), "replaying the same seed reproduces the exact final state");
 }
 
+void testThreeTableFaceVariantAlignmentAndGrassSixFaces()
+{
+    // Issue #481 Finding 2: canonical grass (GRASS_TOP) and legacy grass
+    // (GRASS_SIDE) must render identically across all six faces:
+    // +Y -> GRASS_TOP, -Y -> DIRT, +-X/+-Z -> GRASS_SIDE.
+    for (const TextureType grass : {GRASS_TOP, GRASS_SIDE})
+    {
+        check(blockFaceTexture(grass, +1.0f) == GRASS_TOP, "grass +Y face renders GRASS_TOP");
+        check(blockFaceTexture(grass, -1.0f) == DIRT, "grass -Y face renders DIRT");
+        check(blockFaceTexture(grass, 0.0f) == GRASS_SIDE, "grass side faces render GRASS_SIDE");
+        check(blockTopFace(grass) == GRASS_TOP, "grass blockTopFace == GRASS_TOP");
+        check(blockBottomFace(grass) == DIRT, "grass blockBottomFace == DIRT");
+        check(blockSideFace(grass) == GRASS_SIDE, "grass blockSideFace == GRASS_SIDE");
+    }
+
+    // Issue #481 Finding 1: cross-pin all three tables (ItemRegistry,
+    // MinecraftTextures face remap, and kFaceVariants) row by row.
+    bool variantsMatchRender = true;
+    for (const auto &row : kFaceVariants)
+    {
+        // Item registry aliases variant -> canonical.
+        variantsMatchRender = variantsMatchRender &&
+                              items::itemForBlock(row.variant) == items::itemForBlock(row.canonical) &&
+                              items::placeableBlockOf(items::itemForBlock(row.variant)) == row.canonical;
+        // Render remap produces `row.variant` on the canonical block's top or side face.
+        const bool usedByRemap = (blockTopFace(row.canonical) == row.variant) ||
+                                 (blockBottomFace(row.canonical) == row.variant) ||
+                                 (blockSideFace(row.canonical) == row.variant);
+        variantsMatchRender = variantsMatchRender && usedByRemap;
+    }
+    check(variantsMatchRender,
+          "every kFaceVariants row agrees between ItemRegistry and MinecraftTextures face remap");
+
+    // Reverse check: every block whose render top/side face remaps to a
+    // distinct texture must appear in kFaceVariants.
+    bool noUnpinnedRenderVariants = true;
+    for (int i = 0; i < static_cast<int>(COUNT); ++i)
+    {
+        const TextureType t = static_cast<TextureType>(i);
+        if (t == GRASS_SIDE)
+            continue; // legacy alias itself
+        for (const TextureType mapped : {blockTopFace(t), blockSideFace(t)})
+        {
+            if (mapped == t)
+                continue;
+            bool found = false;
+            for (const auto &row : kFaceVariants)
+                if (row.canonical == t && row.variant == mapped)
+                    found = true;
+            noUnpinnedRenderVariants = noUnpinnedRenderVariants && found;
+        }
+    }
+    check(noUnpinnedRenderVariants,
+          "every remapped render face variant is pinned in kFaceVariants");
+}
+
+void testExhaustiveOrdinalPins()
+{
+    // Issue #481 Finding 3: pin every save/wire-stable ordinal via FNV-1a over
+    // the full ordered tables so swapping ANY two rows anywhere fails CI.
+    auto fnv1a = [](std::string_view s, uint64_t h) {
+        for (unsigned char c : s)
+        {
+            h ^= c;
+            h *= 0x100000001b3ULL;
+        }
+        h ^= 0xFFu;
+        h *= 0x100000001b3ULL;
+        return h;
+    };
+
+    // 1. ItemId: every ordinal 1..kItemCount explicitly checked against kDefinitions.
+    const auto defs = items::itemDefinitions();
+    check(defs.size() == items::kItemCount, "ItemId catalog size == kItemCount");
+    check(static_cast<uint16_t>(ItemId::Dirt) == 4 && static_cast<uint16_t>(ItemId::Glass) == 5,
+          "ItemId::Dirt(4) and ItemId::Glass(5) pinned explicitly");
+    bool itemIdsContiguous = true;
+    for (std::size_t i = 0; i < defs.size(); ++i)
+        itemIdsContiguous = itemIdsContiguous && (static_cast<uint16_t>(defs[i].id) == i + 1);
+    check(itemIdsContiguous, "every ItemId ordinal 1..kItemCount matches its exact row");
+
+    // 2. ItemResult: every code 0..9 explicitly checked.
+    check(static_cast<uint8_t>(ItemResult::Ok) == 0 &&
+              static_cast<uint8_t>(ItemResult::Partial) == 1 &&
+              static_cast<uint8_t>(ItemResult::Full) == 2 &&
+              static_cast<uint8_t>(ItemResult::InvalidSlot) == 3 &&
+              static_cast<uint8_t>(ItemResult::EmptyStack) == 4 &&
+              static_cast<uint8_t>(ItemResult::InvalidItem) == 5 &&
+              static_cast<uint8_t>(ItemResult::ItemMismatch) == 6 &&
+              static_cast<uint8_t>(ItemResult::NotPlaceable) == 7 &&
+              static_cast<uint8_t>(ItemResult::IdExhausted) == 8 &&
+              static_cast<uint8_t>(ItemResult::InvalidPlayer) == 9,
+          "every ItemResult ordinal 0..9 pinned explicitly");
+
+    // 3. Prefix baseline hashes for ItemId (1..91), BiomeType (0..18), and
+    // TextureType (0..106): swapping or renaming ANY existing save/wire ordinal
+    // fails CI immediately, while appending new enumerators at the end keeps
+    // these prefixes intact.
+    constexpr std::size_t kPinnedItemPrefix = 91;
+    constexpr int kPinnedBiomePrefix = 19;
+    constexpr int kPinnedTexturePrefix = 107;
+    uint64_t itemHash = 0xcbf29ce484222325ULL;
+    for (std::size_t i = 0; i < kPinnedItemPrefix && i < defs.size(); ++i)
+        itemHash = fnv1a(defs[i].name, itemHash);
+    check(defs.size() >= kPinnedItemPrefix && itemHash == 0x8a8408e5026c5c02ULL,
+          "ItemId prefix (1..91) ordinals/names match save/wire baseline");
+
+    uint64_t biomeHash = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < kPinnedBiomePrefix && i < BIOME_COUNT; ++i)
+        biomeHash = fnv1a(biomeTypeString[i], biomeHash);
+    check(BIOME_COUNT >= kPinnedBiomePrefix && biomeHash == 0x0bf36af861744bbeULL,
+          "BiomeType prefix (0..18) ordinals/names match save/wire baseline");
+
+    uint64_t texHash = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < kPinnedTexturePrefix && i < static_cast<int>(COUNT); ++i)
+        texHash = fnv1a(textureTypeString[static_cast<std::size_t>(i)], texHash);
+    check(static_cast<int>(COUNT) >= kPinnedTexturePrefix && texHash == 0xd00f5123b5e99fe6ULL,
+          "TextureType prefix (0..106) ordinals/names match save/wire baseline");
+}
+
+void testFullInventoryCacheInvalidation()
+{
+    items::Inventory inv;
+    for (int i = 0; i < items::kInventorySize; ++i)
+        check(inv.addStack(S(ItemId::Stone, 64)).result == ItemResult::Ok, "fill slot");
+
+    // Repeated full adds hit cache and still report Full with exact remainder.
+    const auto f1 = inv.addStack(S(ItemId::Stone, 1));
+    const auto f2 = inv.addStack(S(ItemId::Stone, 1));
+    check(f1.result == ItemResult::Full && f1.remainder == S(ItemId::Stone, 1) &&
+              f2.result == ItemResult::Full && f2.remainder == S(ItemId::Stone, 1),
+          "cached full inventory returns Full with exact remainder");
+
+    // removeCount invalidates the cache.
+    check(inv.removeCount(0, 1).result == ItemResult::Ok, "remove 1 stone");
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Ok,
+          "removeCount invalidates full cache");
+
+    // Fill again, then verify restore invalidates the cache.
+    check(inv.addStack(S(ItemId::Dirt, 1)).result == ItemResult::Full, "cache Dirt as full");
+    std::array<items::ItemStack, items::kInventorySize> empty{};
+    inv.restore(empty, 0);
+    check(inv.addStack(S(ItemId::Dirt, 1)).result == ItemResult::Ok,
+          "restore invalidates full cache");
+
+    // Fill again, then verify clear invalidates the cache.
+    for (int i = 0; i < items::kInventorySize; ++i)
+        (void)inv.addStack(S(ItemId::Stone, 64));
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Full, "cache Stone as full");
+    inv.clear();
+    check(inv.addStack(S(ItemId::Stone, 1)).result == ItemResult::Ok,
+          "clear invalidates full cache");
+}
+
+void testInvalidItemReservationBounds()
+{
+    items::Inventory inv;
+    // Invalid item id and zero-count stacks must never mutate inventory state.
+    const ItemStack invalidId{static_cast<ItemId>(0xFFFFu), 1};
+    check(inv.addStack(invalidId).result == ItemResult::InvalidItem,
+          "out-of-range ItemId rejected");
+    check(inv.addStack(S(ItemId::Stone, 0)).result == ItemResult::Ok ||
+              inv.addStack(S(ItemId::Stone, 0)).remainder.isEmpty(),
+          "zero-count add is a harmless no-op");
+    check(inv.slots()[0].isEmpty(), "rejected/empty adds leave inventory empty");
+}
+
 } // namespace
 
 int main()
@@ -893,6 +1061,8 @@ int main()
     testRegistryOrdinalsAndNames();
     testPlaceableRoundTrips();
     testBlockItemCoverage();
+    testThreeTableFaceVariantAlignmentAndGrassSixFaces();
+    testExhaustiveOrdinalPins();
     testDropTable();
     testNameParsing();
     testMakeStack();
@@ -907,6 +1077,8 @@ int main()
     testSelectionBounds();
     testValueSemanticsAndTotals();
     testDeterministicSequences();
+    testFullInventoryCacheInvalidation();
+    testInvalidItemReservationBounds();
     std::printf("%ld checks, %ld failures\n", testmain::checks, testmain::fails);
     if (testmain::fails == 0)
         std::printf("PASS\n");

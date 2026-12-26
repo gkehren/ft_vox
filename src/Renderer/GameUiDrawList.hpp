@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Renderer/GameUiGeometry.hpp>
+#include <utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -90,7 +91,8 @@ public:
 
 	void icon(glm::vec4 rect, AtlasIcon icon, glm::vec4 color, Clip clip, float tintFlags = 0.f)
 	{
-		if (icon.generation != m_atlasGeneration || icon.layer > INT32_MAX)
+		if (icon.generation != m_atlasGeneration ||
+		    icon.layer >= static_cast<uint32_t>(TextureType::COUNT))
 			return;
 		append({rect, {0.f, 0.f, 1.f, 1.f}, color, color, {}, {0.f, 0.f, tintFlags, 0.f},
 			static_cast<int32_t>(icon.layer)}, clip);
@@ -99,7 +101,9 @@ public:
 	void blockIcon(glm::vec4 rect, AtlasIcon sideIcon, uint32_t topLayer, float tintFlags,
 		glm::vec4 color, Clip clip)
 	{
-		if (sideIcon.generation != m_atlasGeneration || sideIcon.layer > INT32_MAX || topLayer > INT32_MAX)
+		if (sideIcon.generation != m_atlasGeneration ||
+		    sideIcon.layer >= static_cast<uint32_t>(TextureType::COUNT) ||
+		    topLayer >= static_cast<uint32_t>(TextureType::COUNT))
 			return;
 		append({rect, {static_cast<float>(topLayer), tintFlags, 0.f, 0.f}, color, color, {},
 			{0.f, 0.f, 0.f, 2.f}, static_cast<int32_t>(sideIcon.layer)}, clip);

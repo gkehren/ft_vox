@@ -61,6 +61,7 @@ private:
 	boost::asio::io_context ioContext;
 	boost::asio::ip::udp::socket socket;
 	boost::asio::ip::udp::endpoint serverEndpoint;
+	boost::asio::ip::udp::endpoint recvSenderEndpoint;
 
 	std::atomic<uint32_t> worldSeed;
 

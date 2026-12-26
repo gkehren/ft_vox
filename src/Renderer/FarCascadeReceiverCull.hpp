@@ -75,9 +75,10 @@ public:
 		if (count < 4 || count > m_planes.size() + 1)
 			return;
 
-		// CSM cascade 2's PCF radius <= 3.5 * 2.5 texels per axis, all
-		// Poisson vectors fit the unit disc. Include hardware filtering
-		// plus raster/roundoff slack (NDC texel = 2/resolution).
+		// The receiver shifts by at most kMaxFilterTexels + pad texels along its
+		// normal, then samples a disk of kMaxFilterTexels: 9 texels in total.
+		// Include hardware filtering plus raster/roundoff slack
+		// (NDC texel = 2/resolution).
 		constexpr double kPcfGuardTexels = 12.0;
 		constexpr double kWorldDisplacementGuard = 1.0; // same as caster section tests
 		for (unsigned i = 0; i + 1 < count; ++i)

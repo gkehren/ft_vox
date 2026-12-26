@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/GameUiSample.hpp>
 #include <Engine/UiShortcuts.hpp>
 
@@ -142,7 +143,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	m_settingsSensitivityBar = {};
 	if (screen == Screen::Controls)
 	{
-		textIn(column, "Controls", {PageTitle});
+		textIn(column, copy(CopyId::SettingsControlsTitle), {PageTitle});
 		m_controlsRows.clear();
 		m_controlsDetails.clear();
 		const auto addBinding = [&](std::string_view keyText, std::string_view actionText) {
@@ -171,8 +172,8 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 		m_controlsList.keycapDetails = true;
 		m_controlsList.selection.reconcile(static_cast<int>(m_controlsRows.size()), m_controlsList.visibleRows);
 		m_widgets.add({Bindings, column.next(scale * (listHeader + theme.size.rowHeight * m_controlsList.visibleRows)),
-			"Keyboard and mouse", "Use Up and Down to browse controls.", &m_controlsList});
-		buttonIn(column, Back, m_screens.contains(Screen::Settings) ? "Back to settings" : "Back to game menu", true, Secondary);
+			copy(CopyId::SettingsKeyboardMouse), copy(CopyId::SettingsControlsHint), &m_controlsList});
+		buttonIn(column, Back, m_screens.contains(Screen::Settings) ? copy(CopyId::SettingsBackToSettings) : copy(CopyId::SettingsBackToMenu), true, Secondary);
 		return;
 	}
 
@@ -181,7 +182,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	if (view.display)
 	{
 		const auto &preview = *view.display;
-		textIn(column, "Display preview", {PageTitle});
+		textIn(column, copy(CopyId::SettingsDisplayPreview), {PageTitle});
 		if (preview.phase == DisplayPhase::Confirming)
 		{
 			m_settingsLabels.push_back(std::string(preview.canKeep ? "Keep these changes? Reverting in " :

@@ -211,10 +211,20 @@ int runSession(bool persistence, double durationSec, double editsPerSec, int see
 					}
 				if (solidY > 0)
 				{
-					const glm::vec3 worldPos(static_cast<float>(ecx * 16 + lx),
-					                         static_cast<float>(solidY),
-					                         static_cast<float>(ecz * 16 + lz));
-					accepted += mgr.deleteVoxel(worldPos) ? 1 : 0;
+					if ((editColumn & 1) == 0)
+					{
+						const glm::vec3 worldPos(static_cast<float>(ecx * 16 + lx),
+						                         static_cast<float>(solidY),
+						                         static_cast<float>(ecz * 16 + lz));
+						accepted += mgr.deleteVoxel(worldPos) ? 1 : 0;
+					}
+					else if (solidY + 1 < static_cast<int>(CHUNK_HEIGHT) - 1)
+					{
+						const glm::vec3 worldPos(static_cast<float>(ecx * 16 + lx),
+						                         static_cast<float>(solidY + 1),
+						                         static_cast<float>(ecz * 16 + lz));
+						accepted += mgr.placeVoxel(worldPos, STONE) ? 1 : 0;
+					}
 				}
 			}
 			editColumn = (editColumn + 1) % 48;
@@ -234,6 +244,11 @@ int runSession(bool persistence, double durationSec, double editsPerSec, int see
 
 	std::printf("  edits: attempted=%d accepted=%d (deltas captured on unload)\n",
 	            attemptedTotal, acceptedTotal);
+	if (editsPerSec > 0.0 && acceptedTotal == 0)
+	{
+		std::cerr << "benchmark invalid: no edits were accepted during the measured window\n";
+		return 1;
+	}
 	{
 		int generated = 0;
 		for (const Chunk *c : mgr.activeChunksSnapshot())
@@ -367,6 +382,23 @@ int main(int argc, char **argv)
 	std::printf("  explicit flush latency: %.1f ms\n", stats.flushMs);
 	std::printf("  close-after-flush latency: %.1f ms\n", stats.closeMs);
 	std::printf("  total shutdown latency: %.1f ms\n", stats.flushMs + stats.closeMs);
+
+	if (steady.failed != 0)
+	{
+		std::cerr << "benchmark invalid: steady-state persistence failures=" << steady.failed << "\n";
+		return 1;
+	}
+	if (stats.final.failed != 0)
+	{
+		std::cerr << "benchmark invalid: final persistence failures=" << stats.final.failed << "\n";
+		return 1;
+	}
+	if (stats.final.dirtyCoordinates != 0)
+	{
+		std::cerr << "benchmark invalid: remaining dirty coordinates after flush="
+		          << stats.final.dirtyCoordinates << "\n";
+		return 1;
+	}
 
 	return 0;
 }

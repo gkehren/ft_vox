@@ -24,8 +24,8 @@ are owned by the master preset table in
 `applyPresetBody`, `WorldRenderer::updateFrameUBO` and `PostStack`. This section
 keeps the integration context only.
 
-The old `bloomBlurIterations` field sets radius. All enabled tiers extract
-at half resolution, downsample to quarter and return to half. Per-tier water
+The `bloomBlurIterations` field sets how many times the half-size bloom is
+halved again, and so the halo width. Per-tier water
 shadow and caustics behavior is owned by
 [rendering-water.md](rendering-water.md#reflection-decisions)
 (Low drops water shadows and caustics; Medium lights the submerged floor; High
@@ -221,7 +221,8 @@ switching view distance `512 → 768` at 25% of measurement; see
     attachment, `mob.frag.glsl` `outColor`) and `recordIndirect()` (half-res
     indirect-diffuse attachment, `mob_indirect.frag.glsl` `outIndirect`)
     passes, and the fixture renders the color path with
-    `colorAttachmentCount = 1`.
+    `colorAttachmentCount = 1`. Since #575 `recordDepth()` replaces
+    `recordIndirect()`.
   * [test_worldgen_analyzer.cpp](../tests/test_worldgen_analyzer.cpp):
     qualified `worldgen::DrainageSample` where `TerrainGenerator.hpp` includes
     `DrainageSamples.hpp` (#356).

@@ -1,7 +1,9 @@
 #include "Vulkan/StagingRing.hpp"
+#include "Vulkan/VkBounds.hpp"
 
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 void StagingRing::init(VmaAllocator allocator, uint32_t framesInFlight, VkDeviceSize totalSize)
 {
@@ -75,16 +77,37 @@ bool StagingRing::alloc(VkDeviceSize size, VkDeviceSize &outOffset, void *&outPt
 	if (!isValid() || !m_mapped || size == 0)
 		return false;
 
-	const VkDeviceSize aligned = (size + kAlignment - 1) & ~(kAlignment - 1);
-	const VkDeviceSize sliceEnd = m_sliceStart + m_sliceSize;
-	if (m_head + aligned > sliceEnd) {
+	const auto aligned = vkbounds::checkedAlignUp(size, kAlignment);
+	if (!aligned || !vkbounds::checkedRangeFits(m_head, *aligned, m_sliceStart + m_sliceSize))
+	{
 		telemetry::registry().add(telemetry::StagingFailures);
 		return false;
 	}
 
 	outOffset = m_head;
 	outPtr = static_cast<char *>(m_mapped) + m_head;
-	m_head += aligned;
+	m_head += *aligned;
 	telemetry::registry().set(telemetry::StagingUsed, usedThisFrame());
 	return true;
+}
+
+void StagingRing::flush(VkDeviceSize offset, VkDeviceSize size)
+{
+	if (!isValid())
+		throw std::runtime_error("StagingRing::flush: ring is not initialized");
+	if (size == 0)
+		return;
+	if (!vkbounds::checkedRangeFits(offset, size, m_totalSize))
+		throw std::runtime_error("StagingRing::flush: range out of bounds");
+	const VkResult res = vmaFlushAllocation(m_allocator, m_buffer.allocation, offset, size);
+	if (res != VK_SUCCESS)
+		throw std::runtime_error("StagingRing::flush: vmaFlushAllocation failed (VkResult " +
+								 std::to_string(res) + ")");
+}
+
+void StagingRing::flushFrame()
+{
+	const VkDeviceSize used = usedThisFrame();
+	if (used > 0)
+		flush(m_sliceStart, used);
 }

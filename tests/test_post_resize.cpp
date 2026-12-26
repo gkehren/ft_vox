@@ -19,6 +19,7 @@
 // no second supported {format, color space} pair, or no validation layer).
 
 #include "Renderer/PostStack.hpp"
+#include "Renderer/WaterPass.hpp"
 #include "Renderer/ScenePipelineKey.hpp"
 #include "Renderer/FrameUBO.hpp"
 #include "Renderer/ColorSpace.hpp"
@@ -31,7 +32,9 @@
 #include <SDL3/SDL.h>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -308,6 +311,8 @@ int main(int argc, char **argv)
 {
 	// Keep the resize regression on the retail shader; #406 runs separately.
 	const bool finiteProbe = argc == 2 && std::strcmp(argv[1], "--finite-probe") == 0;
+	// Issue #568: checks pixels, so it also runs without the validation layer.
+	const bool ditherCheck = argc == 2 && std::strcmp(argv[1], "--output-dither") == 0;
 	// Single failure ledger: every FAIL: message increments it, so the exit
 	// code always reflects what was printed (a FAIL: can never coexist with
 	// an OK).
@@ -393,7 +398,7 @@ int main(int argc, char **argv)
 	// destroy/recreate path — without the layer it loses its value, so skip
 	// instead of reporting a hollow "pass" (FT_VOX_VALIDATION=1 requests the
 	// layer, but does not guarantee it is installed).
-	if (!context.isValidationEnabled())
+	if (!context.isValidationEnabled() && !ditherCheck)
 		return skip("PostResizeFormats requires the Khronos validation layer");
 
 	try
@@ -491,7 +496,7 @@ int main(int argc, char **argv)
 														  : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 				const VkAccessFlags srcAccess = fresh ? VK_ACCESS_NONE
 													  : VK_ACCESS_SHADER_READ_BIT;
-				for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
+				for (VkImage image : {post.hdrColor().image, post.godSource().image})
 				{
 					// Match SkyPass: only the legacy path produces a radial mask.
 					// Production frames never transition or clear that image.
@@ -518,13 +523,11 @@ int main(int argc, char **argv)
 					const VkExtent2D sceneExtent{post.hdrColor().width, post.hdrColor().height};
 					VkClearValue gray{};
 					gray.color = {{0.6f, 0.7f, 0.8f, 1.f}};
-					for (VkImage image : {post.hdrColor().image, post.indirectDiffuse().image, post.godSource().image})
+					for (VkImage image : {post.hdrColor().image, post.godSource().image})
 					{
 						const VkImageView view = image == post.hdrColor().image
 													 ? post.hdrColor().view
-													 : (image == post.indirectDiffuse().image
-															? post.indirectDiffuse().view
-															: post.godSource().view);
+													 : post.godSource().view;
 						if (!settings.legacyRadialRays && view == post.godSource().view)
 							continue;
 						VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -532,12 +535,9 @@ int main(int argc, char **argv)
 						ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 						ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 						ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-						ca.clearValue = view == post.indirectDiffuse().view ? VkClearValue{{0.f, 0.f, 0.f, 1.f}} : gray;
-						const VkExtent2D attExtent = view == post.indirectDiffuse().view
-														 ? VkExtent2D{post.indirectDiffuse().width, post.indirectDiffuse().height}
-														 : sceneExtent;
+						ca.clearValue = gray;
 						VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-						ri.renderArea = {{0, 0}, attExtent};
+						ri.renderArea = {{0, 0}, sceneExtent};
 						ri.layerCount = 1;
 						ri.colorAttachmentCount = 1;
 						ri.pColorAttachments = &ca;
@@ -571,12 +571,99 @@ int main(int argc, char **argv)
 					}
 					endRendering(cmd);
 				}
+				post.recordSsao(cmd, settings, projection);
 				post.recordPost(cmd, out.image, out.view, extent, frameSlot % 2,
 								frameSet.set, settings, sunScreen, 1.0f, 12.0f,
 								projection, 1.f / 60.f);
 			});
 			++frameSlot;
 		};
+
+		// Capture fixed metering target identities; they must survive every
+		// extent and format resize without recreation (issue #505).
+		const std::array<VkImage, 3> lumBefore{
+			post.meteringLumImage(0),
+			post.meteringLumImage(1),
+			post.meteringLumImage(2)};
+		const VkImage lum1Before = post.meteringLum1Image();
+		const auto checkMeteringIdentity = [&](const char *phase) {
+			for (size_t i = 0; i < 3; ++i)
+			{
+				if (post.meteringLumImage(i) == VK_NULL_HANDLE ||
+					post.meteringLumImage(i) != lumBefore[i])
+					throw std::runtime_error(
+						std::string("metering lum[") + std::to_string(i) +
+						"] handle changed " + phase);
+			}
+			if (post.meteringLum1Image() == VK_NULL_HANDLE ||
+				post.meteringLum1Image() != lum1Before)
+				throw std::runtime_error(
+					std::string("metering lum1 handle changed ") + phase);
+		};
+
+		if (ditherCheck)
+		{
+			// A flat dark field brightened by less than one 8-bit step at a
+			// time. Rounding alone would give plateaus; with the dither the
+			// mean follows every step, and equally on every output path.
+			settings.autoExposureEnabled = settings.ssaoEnabled = settings.bloomEnabled = false;
+			settings.godRaysEnabled = false;
+			settings.filmGrain = settings.vignette = 0.f;
+			struct Path { const char *name; bool pairB, fxaa, scaled; };
+			constexpr int kSteps = 24;
+			std::array<double, kSteps> reference{};
+			bool haveReference = false;
+			for (const Path path : {Path{"A direct", false, false, false}, Path{"A FXAA", false, true, false},
+									Path{"A upscale", false, false, true}, Path{"A FXAA upscale", false, true, true},
+									Path{"B direct", true, false, false}, Path{"B FXAA", true, true, false},
+									Path{"B upscale", true, false, true}, Path{"B FXAA upscale", true, true, true}})
+			{
+				const VkSurfaceFormatKHR pair = path.pairB ? pairB : pairA;
+				AllocatedImage &target = path.pairB ? imgB : imgA;
+				post.resize(path.scaled ? kW / 2 : kW, path.scaled ? kH / 2 : kH, pair.format, pair.colorSpace);
+				sceneFresh = true;
+				settings.fxaaEnabled = path.fxaa;
+				double previous = 0.0;
+				for (int i = 0; i < kSteps; ++i)
+				{
+					settings.exposure = 0.03f * std::pow(1.01f, float(i));
+					recordFrame(target, {kW, kH});
+					const double mean = 255.0 * meanBrightness(context, imm, target, kW, kH, readback);
+					const auto *px = static_cast<const uint8_t *>(readback.info.pMappedData);
+					for (int c = 0; c < 3; ++c)
+					{
+						int lo = 255, hi = 0;
+						for (size_t p = 0; p < size_t(kW) * kH; ++p)
+						{
+							lo = std::min(lo, int(px[p * 4 + c]));
+							hi = std::max(hi, int(px[p * 4 + c]));
+						}
+						if (hi - lo > 3 || hi == lo) // noise of one step each way
+							failTest(std::string("output dither ") + path.name + ": flat field spans " +
+									 std::to_string(hi - lo) + " steps");
+					}
+					if (i == 0)
+						std::cout << "Output dither " << path.name << ": starts at " << mean << "/255\n";
+					else if (mean - previous < 0.01 || mean - previous > 0.6) // 10-bit input step
+						failTest(std::string("output dither ") + path.name + ": step " + std::to_string(i) +
+								 " changed the mean by " + std::to_string(mean - previous));
+					previous = mean;
+					if (!haveReference)
+						reference[size_t(i)] = mean;
+					else if (std::abs(mean - reference[size_t(i)]) > 0.3)
+						failTest(std::string("output dither ") + path.name + ": mean " + std::to_string(mean) +
+								 " differs from the direct path " + std::to_string(reference[size_t(i)]));
+				}
+				haveReference = true;
+				settings.exposure = 0.f;
+				recordFrame(target, {kW, kH});
+				if (meanBrightness(context, imm, target, kW, kH, readback) != 0.0)
+					failTest(std::string("output dither ") + path.name + ": black is not clean");
+			}
+			teardown();
+			std::cout << (failures ? "FAILED\n" : "OK: output dither\n");
+			return failures ? 1 : 0;
+		}
 
 		// 1. Two frames on the initial pair A.
 		recordFrame(imgA, {kW, kH});
@@ -590,6 +677,7 @@ int main(int argc, char **argv)
 		if (!requireState("after A->B resize", pairB.format, pairB.colorSpace,
 						  colorspace::classifyOutputTransfer(pairB.format, pairB.colorSpace)))
 			throw std::runtime_error("resize did not switch the recorded output pair");
+		checkMeteringIdentity("after A->B resize");
 		recordFrame(imgB, {kW, kH});
 		recordFrame(imgB, {kW, kH});
 		const double meanB = meanBrightness(context, imm, imgB, kW, kH, readback);
@@ -600,6 +688,7 @@ int main(int argc, char **argv)
 		if (!requireState("after B->A resize", pairA.format, pairA.colorSpace,
 						  colorspace::classifyOutputTransfer(pairA.format, pairA.colorSpace)))
 			throw std::runtime_error("resize back did not switch the recorded output pair");
+		checkMeteringIdentity("after B->A resize");
 		recordFrame(imgA, {kW, kH});
 		const double meanA1 = meanBrightness(context, imm, imgA, kW, kH, readback);
 
@@ -608,16 +697,39 @@ int main(int argc, char **argv)
 		sceneFresh = true;
 		if (post.hdrColor().width != kBigW || post.hdrColor().height != kBigH)
 			throw std::runtime_error("extent-only resize must recreate the post targets");
+		checkMeteringIdentity("after extent-only resize");
 		recordFrame(imgBig, {kBigW, kBigH});
+
+		// Water bucketing must depend only on XZ distance so high camera altitudes
+		// do not collapse distant chunks into the final bucket (issue #505).
+		{
+			const uint32_t b0 = WaterPass::distanceBucket(0.f, 0.f, 8.f, 8.f);
+			const uint32_t b1 = WaterPass::distanceBucket(100.f, 0.f, 8.f, 8.f);
+			const uint32_t b2 = WaterPass::distanceBucket(250.f, 0.f, 8.f, 8.f);
+			const uint32_t bFar = WaterPass::distanceBucket(5000.f, 0.f, 8.f, 8.f);
+			if (!(b0 == 0 && b1 > b0 && b2 > b1 && bFar == 31))
+				throw std::runtime_error("WaterPass::distanceBucket failed XZ ordering");
+		}
 
 		// 5. Re-enter legacy after a production frame. The mask has not
 		// been initialized yet, so discard and seed the synthetic scene.
 		// Reuse its shader-read layout once, then return to production.
+		if (post.godSource().image != VK_NULL_HANDLE)
+			failTest("the legacy ray mask must not be allocated by default");
 		settings.legacyRadialRays = true;
+		post.setLegacyRays(true);
+		// A resize with the mode on must recreate the mask (issue #576).
+		post.resize(kW, kH, pairA.format, pairA.colorSpace);
+		post.resize(kBigW, kBigH, pairA.format, pairA.colorSpace);
+		if (post.godSource().width != kBigW || post.godSource().height != kBigH)
+			failTest("the legacy ray mask must follow the scene size");
 		sceneFresh = true;
 		recordFrame(imgBig, {kBigW, kBigH});
 		recordFrame(imgBig, {kBigW, kBigH});
 		settings.legacyRadialRays = false;
+		post.setLegacyRays(false);
+		if (post.godSource().image != VK_NULL_HANDLE)
+			failTest("the legacy ray mask must be released with its mode");
 		recordFrame(imgBig, {kBigW, kBigH});
 
 		// 5b. Internal render resolution scaling (sceneExtent < outputExtent):

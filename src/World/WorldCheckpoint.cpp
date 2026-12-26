@@ -494,7 +494,7 @@ bool CheckpointStore::validateGeneration(uint64_t generation, const CheckpointMa
 			return false;
 		}
 		std::vector<uint8_t> bytes;
-		if (readFileInto(file, bytes) != SaveStatus::Ok)
+		if (readFileInto(file, bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
 		{
 			outError = "chunk file unreadable";
 			return false;
@@ -584,25 +584,49 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 	m_fallbackGeneration = 0;
 	m_activePlayerPresent = false;
 	m_activeWorldId = 0;
+	m_recoveredFromPrevious = false;
 	m_publishedMultiplayerWorldId.reset();
 	m_activeManifest.clear();
 
 	const fs::path cpDir = checkpointsDir(m_worldDir);
 	std::error_code ec;
-	if (!fs::is_directory(cpDir, ec))
+	const fs::file_status cpStatus = fs::status(cpDir, ec);
+	if (cpStatus.type() == fs::file_type::not_found)
 		return RecoveryStatus::Legacy;
+	if (ec || cpStatus.type() != fs::file_type::directory)
+	{
+		outError = "checkpoint directory inaccessible or not a directory" +
+				   (ec ? (": " + ec.message()) : std::string{});
+		return RecoveryStatus::Unrecoverable;
+	}
 
 	// Inventory the generation directories: they distinguish "never
 	// migrated" (Legacy) from "checkpoints exist but none validate"
 	// (Unrecoverable), and bound the next generation number.
 	bool anyGeneration = false;
 	uint64_t maxGeneration = 0;
-	for (fs::directory_iterator it(cpDir, ec), end; it != end; it.increment(ec))
+	fs::directory_iterator it(cpDir, ec);
+	if (ec)
+	{
+		outError = "failed to scan checkpoint directory: " + ec.message();
+		return RecoveryStatus::Unrecoverable;
+	}
+	for (fs::directory_iterator end; it != end; it.increment(ec))
 	{
 		if (ec)
-			break;
+		{
+			outError = "failed while scanning checkpoint directory: " + ec.message();
+			return RecoveryStatus::Unrecoverable;
+		}
+		std::error_code entryEc;
+		const bool isDir = it->is_directory(entryEc);
+		if (entryEc)
+		{
+			outError = "failed to inspect checkpoint entry: " + entryEc.message();
+			return RecoveryStatus::Unrecoverable;
+		}
 		uint64_t gen = 0;
-		if (it->is_directory(ec) && parseGenerationDirName(it->path().filename().string(), gen))
+		if (isDir && parseGenerationDirName(it->path().filename().string(), gen))
 		{
 			anyGeneration = true;
 			maxGeneration = std::max(maxGeneration, gen);
@@ -610,8 +634,27 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 	}
 	m_nextGeneration = maxGeneration == UINT64_MAX ? UINT64_MAX : maxGeneration + 1;
 
-	const bool manifestExists = fs::exists(checkpointManifestPath(m_worldDir), ec);
-	const bool prevExists = fs::exists(checkpointManifestPrevPath(m_worldDir), ec);
+	const auto checkManifestPresence = [&](const fs::path &p, bool &existsOut) -> bool {
+		std::error_code statEc;
+		const fs::file_status st = fs::status(p, statEc);
+		if (st.type() == fs::file_type::not_found)
+		{
+			existsOut = false;
+			return true;
+		}
+		if (statEc)
+		{
+			outError = "failed to stat checkpoint manifest '" + p.filename().string() + "': " + statEc.message();
+			return false;
+		}
+		existsOut = true;
+		return true;
+	};
+	bool manifestExists = false;
+	bool prevExists = false;
+	if (!checkManifestPresence(checkpointManifestPath(m_worldDir), manifestExists) ||
+		!checkManifestPresence(checkpointManifestPrevPath(m_worldDir), prevExists))
+		return RecoveryStatus::Unrecoverable;
 	if (!manifestExists && !prevExists)
 	{
 		// Nothing was ever published: at most orphaned staging from failed
@@ -662,6 +705,7 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 		// generation. Restaging that ID could accidentally validate it
 		// before publication. Skip both the named ID and any existing dirs.
 		m_nextGeneration = std::max({m_nextGeneration, unusedGeneration, currentGeneration + 1});
+		m_recoveredFromPrevious = true;
 		outError = "recovered via manifest.prev (" + firstError + ")";
 		return RecoveryStatus::Recovered;
 	}
@@ -780,7 +824,7 @@ bool CheckpointStore::commit(const fs::path &liveChunksDir, const CheckpointPayl
 		for (const fs::path &source : sources)
 		{
 			std::vector<uint8_t> carried;
-			const SaveStatus read = readFileInto(source, carried);
+			const SaveStatus read = readFileInto(source, carried, kPlayerStateBytes);
 			if (read == SaveStatus::Ok)
 			{
 				PlayerPersistState player;
@@ -871,7 +915,7 @@ bool CheckpointStore::commit(const fs::path &liveChunksDir, const CheckpointPayl
 			return false;
 		}
 		std::vector<uint8_t> bytes;
-		if (readFileInto(file, bytes) != SaveStatus::Ok)
+		if (readFileInto(file, bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
 		{
 			outError = "live chunk file unreadable";
 			return false;

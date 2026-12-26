@@ -21,6 +21,8 @@ namespace worldsave
 	static_assert(kInventoryStateBytes == 153, "inventory.state is exactly 153 bytes");
 	static_assert(kItemsStateHeaderBytes == 20, "items.state header is exactly 20 bytes");
 	static_assert(kItemEntityRecordBytes == 68, "items.state record is exactly 68 bytes");
+	static_assert(kMaxItemEntities == items::ItemEntitySettings::capacity,
+	              "items.state entity cap must match items::ItemEntitySettings::capacity");
 	namespace
 	{
 		bool parseI32Strict(std::string_view text, int32_t &out)
@@ -154,9 +156,11 @@ namespace worldsave
 	{
 		outMeta = WorldMeta{};
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(metaPath, bytes);
+		const SaveStatus read = readFileInto(metaPath, bytes, kWorldMetaBytes);
 		if (read != SaveStatus::Ok)
 			return read;
+		if (bytes.size() != kWorldMetaBytes)
+			return SaveStatus::Corrupt;
 		ByteReader r(bytes.data(), bytes.size());
 		char magic[sizeof(kWorldMetaMagic)];
 		r.raw(magic, sizeof(magic));
@@ -331,7 +335,7 @@ namespace worldsave
 	{
 		outEdits.clear();
 		std::vector<uint8_t> bytes;
-		const SaveStatus read = readFileInto(filePath, bytes);
+		const SaveStatus read = readFileInto(filePath, bytes, kMaxChunkFileBytes);
 		if (read != SaveStatus::Ok)
 			return read;
 
@@ -702,12 +706,18 @@ namespace worldsave
 			return SaveStatus::UnsupportedVersion;
 		// Payload sanity: a corrupt file must never teleport the player or
 		// hand NaN into the physics solver. Y range covers the world plus
-		// margin for creative flight above the build limit.
+		// margin for creative flight above the build limit (shared
+		// kPlayerYMin/kPlayerYMax from utils.hpp). X/Z are bounded
+		// by the supported world envelope (issue #476): without this, a
+		// corrupt save with X/Z near INT32_MAX would reach UB floor->int
+		// conversions in the spawn/collision code.
 		const bool finite = std::isfinite(s.x) && std::isfinite(s.y) && std::isfinite(s.z) &&
 							std::isfinite(s.yaw) && std::isfinite(s.pitch);
-		constexpr double kMinY = -64.0;
-		constexpr double kMaxY = static_cast<double>(CHUNK_HEIGHT) + 64.0;
-		if (!finite || flight > 1 || s.y < kMinY || s.y > kMaxY)
+		if (!finite || flight > 1 || s.y < kPlayerYMin || s.y > kPlayerYMax)
+			return SaveStatus::Corrupt;
+		// Issue #476: envelope-limit X/Z so downstream floor->int is defined.
+		if (s.x < kWorldEnvelopeMinXZ || s.x >= kWorldEnvelopeMaxXZ ||
+			s.z < kWorldEnvelopeMinXZ || s.z >= kWorldEnvelopeMaxXZ)
 			return SaveStatus::Corrupt;
 		out = s;
 		return SaveStatus::Ok;

@@ -132,14 +132,25 @@ void checkInputs()
 	const auto address = client::parseEndpoint("127.0.0.1:65535");
 	CHECK(address && client::formatEndpoint(*address) == "127.0.0.1:65535", "numeric endpoint round trips");
 	for (const auto *input : {"localhost:7777", "127.0.0.1", "0.0.0.0:7777", "127.0.0.1:0",
-		"127.0.0.1:65536", "127.0.0.1:-1", "127.0.0.1:7 extra", "127.0.0.999:7777"})
+		"127.0.0.1:65536", "127.0.0.1:-1", "127.0.0.1:7 extra", "127.0.0.999:7777",
+		"127.0.0.1:0000000000000008002"})
 		CHECK(!client::validateJoin(input, "", error) && !error.empty(), "invalid endpoint explains the form error");
-	const auto maxSeed = client::validateJoin("127.0.0.1:7777", "4294967295", error);
-	CHECK(maxSeed && maxSeed->expectedSeed == UINT32_MAX && error.empty(), "seed uses the wire's full unsigned range");
+	const auto padded = client::parseEndpoint("127.0.0.1:08002");
+	const auto canonical = client::parseEndpoint("127.0.0.1:8002");
+	CHECK(padded && canonical && client::formatEndpoint(*padded) == client::formatEndpoint(*canonical),
+		"equivalent endpoint spellings format identically for profile identity");
+	CHECK(!client::validateJoin("127.0.0.1:7777", "0", error) && !error.empty(),
+		"seed 0 is rejected (Welcome codec requires 1..INT32_MAX)");
+	const auto minSeed = client::validateJoin("127.0.0.1:7777", "1", error);
+	CHECK(minSeed && minSeed->expectedSeed == 1u && error.empty(), "seed 1 is accepted");
+	const auto maxSeed = client::validateJoin("127.0.0.1:7777", "2147483647", error);
+	CHECK(maxSeed && maxSeed->expectedSeed == 2147483647u && error.empty(),
+		"seed INT32_MAX is accepted");
+	for (const auto *badSeed : {"2147483648", "4294967295", "4294967296"})
+		CHECK(!client::validateJoin("127.0.0.1:7777", badSeed, error) && !error.empty(),
+			"seed above INT32_MAX is rejected");
 	const auto withoutSeed = client::validateJoin("127.0.0.1:7777", "", error);
 	CHECK(withoutSeed && !withoutSeed->expectedSeed, "blank seed disables the expected-seed check");
-	CHECK(!client::validateJoin("127.0.0.1:7777", "4294967296", error) && !error.empty(),
-		"overflowing seed is reported");
 	CHECK(client::profileName("Alice_7-x") == "alice_7-x", "one profile name across case-sensitive and insensitive filesystems");
 	for (const auto *name : {"", "../alice", "alice.key", "alice/bob", "A\\B", "two words", "CON", "Lpt2", "_name"})
 		CHECK(!client::profileName(name), "unsafe profile name is rejected");
@@ -171,6 +182,35 @@ void checkProfilesAndPreferences(const fs::path &root)
 	CHECK(rejectsProfile(bob, ProfileAccess::Load) && rejectsProfile(bob, ProfileAccess::LoadOrCreate) &&
 		fs::file_size(bob / "player.key") == std::string_view("truncated").size(),
 		"corrupt credentials cannot silently change identity");
+
+	// Issue #479: LoadOrCreate must reject non-directory profiles and symlinks,
+	// matching Load.
+	const auto fileAsProfile = named / "not-a-dir";
+	std::ofstream(fileAsProfile) << "file";
+	CHECK(rejectsProfile(fileAsProfile, ProfileAccess::Load) &&
+		rejectsProfile(fileAsProfile, ProfileAccess::LoadOrCreate),
+		"regular file at profile path rejected in both Load and LoadOrCreate");
+	{
+		std::error_code symEc;
+		const auto symProfile = named / "alice-link";
+		fs::create_directory_symlink(alice, symProfile, symEc);
+		if (!symEc)
+		{
+			CHECK(rejectsProfile(symProfile, ProfileAccess::Load) &&
+				rejectsProfile(symProfile, ProfileAccess::LoadOrCreate),
+				"symlinked profile directory rejected in both Load and LoadOrCreate");
+		}
+		const auto symKeyDir = named / "symkey-profile";
+		fs::create_directories(symKeyDir, symEc);
+		symEc.clear();
+		fs::create_symlink(alice / "player.key", symKeyDir / "player.key", symEc);
+		if (!symEc)
+		{
+			CHECK(rejectsProfile(symKeyDir, ProfileAccess::Load) &&
+				rejectsProfile(symKeyDir, ProfileAccess::LoadOrCreate),
+				"symlinked player.key rejected in both Load and LoadOrCreate");
+		}
+	}
 
 	const auto settings = root / "join-settings.txt";
 	client::JoinPreferences prefs;

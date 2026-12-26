@@ -621,8 +621,9 @@ public:
     /// placeSelectedBlock gates with it internally). It lives here so the rule
     /// is defined once and shared, not copied. Pure query: it never edits the
     /// world. Non-finite or out-of-envelope positions answer false BEFORE any
-    /// float->int conversion (issue #247 review). Solo (one positioned session)
-    /// is bit-identical to the historical local-body rule.
+    /// float->int conversion and BEFORE the non-solid early-out (issue #476:
+    /// previously non-solid types bypassed validation entirely). Solo (one
+    /// positioned session) is bit-identical to the historical local-body rule.
     bool canPlaceVoxel(const glm::vec3 &worldPos, TextureType type) const;
     /// Actor-aware form (issue #247): validates the actor handle (an unknown /
     /// retired session answers false — it may not even probe placement), then

@@ -12,6 +12,7 @@
 
 #include <imgui/imgui.h>
 
+#include <array>
 #include <cmath>
 #include <bitset>
 
@@ -60,8 +61,8 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 	const glm::vec3 camPos = frame.player.position;
 
 	// Selection: chunk under the player by default.
-	const glm::ivec3 playerChunk(int(std::floor(camPos.x / CHUNK_SIZE)), 0,
-								 int(std::floor(camPos.z / CHUNK_SIZE)));
+	const glm::ivec2 pc2 = playerui::worldToChunkCoord(camPos.x, camPos.z);
+	const glm::ivec3 playerChunk(pc2.x, 0, pc2.y);
 	if (!s.inspectHasTarget)
 	{
 		s.inspectCoord = playerChunk;
@@ -75,8 +76,11 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 	if (frame.highlight && frame.highlight->active)
 	{
 		if (ImGui::Button("Under target"))
-			s.inspectCoord = glm::ivec3(int(std::floor(frame.highlight->position.x / CHUNK_SIZE)), 0,
-										int(std::floor(frame.highlight->position.z / CHUNK_SIZE)));
+		{
+			const glm::ivec2 tc = playerui::worldToChunkCoord(
+				frame.highlight->position.x, frame.highlight->position.z);
+			s.inspectCoord = glm::ivec3(tc.x, 0, tc.y);
+		}
 	}
 	else
 	{
@@ -176,7 +180,7 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 				const Chunk *chunk = chunks.getChunk(ci);
 				if (!chunk)
 					continue;
-				const ChunkDebugSnapshot n = makeChunkDebugSnapshot(chunks, ci, camPos);
+				const ChunkDebugSnapshot n = makeChunkDebugSnapshot(*chunk, ci, camPos);
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
 				char coordLabel[32];
@@ -217,7 +221,8 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 		size_t matched = 0;
 		// Show only the most recent 32 events for this chunk (newest last).
 		constexpr size_t kMaxShown = 32;
-		std::vector<const ChunkDebugEvent *> shown;
+		std::array<const ChunkDebugEvent *, kMaxShown> shown{};
+		size_t shownCount = 0;
 		for (size_t i = 0; i < eventCount; ++i)
 		{
 			// Newest first, same order as the old reverse chronological walk.
@@ -227,13 +232,13 @@ void drawChunkInspector(UiState &s, DeveloperUiFrame &frame)
 			if (ev.chunk.x != s.inspectCoord.x || ev.chunk.z != s.inspectCoord.z)
 				continue;
 			++matched;
-			if (shown.size() < kMaxShown)
-				shown.push_back(&ev);
+			if (shownCount < kMaxShown)
+				shown[shownCount++] = &ev;
 		}
 		ImGui::Text("%zu events for this chunk (ring holds %zu total)", matched, eventCount);
-		for (auto it = shown.rbegin(); it != shown.rend(); ++it)
+		for (size_t i = shownCount; i > 0; --i)
 		{
-			const ChunkDebugEvent *e = *it;
+			const ChunkDebugEvent *e = shown[i - 1];
 			ImGui::Text("%6.1fs ago  %-14s rev %llu  sections 0x%04x",
 						nowSec - e->timeSec, eventKindName(e->kind),
 						static_cast<unsigned long long>(e->revision), unsigned(e->sections));

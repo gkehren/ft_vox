@@ -65,7 +65,8 @@ class MobRenderer
     size_t textureMip0Bytes() const;
     void prepare(uint32_t frame, const FrameUBO &, const std::vector<entities::MobRenderState> &,
                  bool directionalShadows = true);
-    void recordIndirect(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet);
+    /// Scene depth prepass, alpha-tested. record() shades the same draws.
+    void recordDepth(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet);
     void record(VkCommandBuffer, uint32_t frame, VkDescriptorSet frameSet, int cascade = -1);
     size_t visibleCount() const { return m_visible; }
 
@@ -93,7 +94,10 @@ class MobRenderer
     };
     uint32_t batchCount() const { return uint32_t(m_batches.size()); }
     BatchInfo batchInfo(uint32_t batch) const;
-    PassStats passStats(uint32_t frame, uint32_t pass) const { return m_stats[frame][pass]; }
+    PassStats passStats(uint32_t frame, uint32_t pass) const
+    {
+        return (frame < m_stats.size() && pass < kMobPassCount) ? m_stats[frame][pass] : PassStats{};
+    }
     /// Byte stride of one instance record in the mapped instance buffer.
     /// Exposed so tests can verify the pass-slice offsets actually bound by
     /// vkCmdBindVertexBuffers without duplicating the private Instance layout
@@ -129,7 +133,7 @@ class MobRenderer
     VkContext *m_context{};
     VkDescriptorSetLayout m_textureLayout{}, m_frameLayout{};
     VkPipelineLayout m_layout{};
-    VkPipeline m_color{}, m_indirect{}, m_shadow{};
+    VkPipeline m_color{}, m_depth{}, m_shadow{};
     VkImageView m_shadowView{};
     VkSampler m_shadowSampler{};
     AllocatedBuffer m_vertices{};

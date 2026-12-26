@@ -123,6 +123,7 @@ public:
 	/// mobStates clear is independent of how the snapshot was produced.
 	void stepDerivedProjectionForTests(double dt);
 	void setExitAfterBenchmark(bool enabled) { m_exitAfterBenchmark = enabled; }
+	bool benchmarkSaveFailed() const { return m_benchmarkSaveFailed; }
 
 	/// Override the streaming front load bias (clamped to the unload-safe
 	/// maximum in StreamHelpers.hpp). Call after construction, before run();
@@ -404,7 +405,10 @@ private:
 	/// the still-live old world) — this barrier clears the CPU-side derived
 	/// state that outlives the bridge handles.
 	void resetWorldProjection();
+	void cleanup();
 
+	bool m_sdlInitialized{false};
+	bool m_vulkanLibLoaded{false};
 	SDL_Window *window{nullptr};
 	int windowWidth{1920};
 	int windowHeight{1080};
@@ -590,9 +594,11 @@ private:
 
 	OverlayHighlight highlight{};
 	std::vector<OverlayPlayer> demoPlayers;
+	std::vector<OverlayPlayer> m_remoteAvatars;
 	std::optional<items::ItemResult> m_inventoryResult;
 	std::chrono::steady_clock::time_point m_inventoryResultUntil{};
 
 	Benchmark m_benchmark{};
 	bool m_exitAfterBenchmark{false};
+	bool m_benchmarkSaveFailed{false};
 };

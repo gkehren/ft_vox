@@ -17,7 +17,8 @@ struct PostCompositeSources
 };
 
 /// Pure policy used by PostStack and unit tests (shipped).
-inline PostCompositeSources postCompositeSources(bool bloomEnabled, bool ssaoEnabled, bool godRaysProduced)
+inline PostCompositeSources postCompositeSources(bool bloomEnabled, bool ssaoEnabled,
+                                                 bool godRaysProduced)
 {
 	PostCompositeSources s{};
 	s.bloomUseDefault = !bloomEnabled;
@@ -33,7 +34,9 @@ inline bool bloomActive(const PostProcessSettings &settings)
 }
 
 /// Overload from settings + god-ray production flag.
-inline PostCompositeSources postCompositeSources(const PostProcessSettings &settings, bool godRaysProduced)
+inline PostCompositeSources postCompositeSources(const PostProcessSettings &settings,
+                                                 bool godRaysProduced)
 {
-	return postCompositeSources(bloomActive(settings), settings.ssaoEnabled, godRaysProduced);
+	return postCompositeSources(bloomActive(settings), settings.ssaoEnabled,
+	                            godRaysProduced);
 }

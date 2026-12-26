@@ -24,6 +24,7 @@
 struct ProfilerStateProbe
 {
 	static int stackDepth(const Profiler &prof) { return prof.m_stackDepth; }
+	static int entryCount(const Profiler &prof) { return prof.m_entryCount; }
 	static const ProfileEntry &entry(const Profiler &prof, int i) { return prof.m_entries[i]; }
 };
 
@@ -501,6 +502,63 @@ void test_capture_reset_inflight_workers()
 	TEST_CHECK(prof.workerSnapshots()[0].totalUs == prof.workerSnapshots()[0].count * 2500);
 }
 
+void test_scope_limit_rejection_preserves_parent()
+{
+	std::cout << "[Test] Scope limit rejection preserves parent stack..." << std::endl;
+	Profiler &prof = GetProfiler();
+	prof.setEnabled(true);
+	prof.clearHistory();
+
+	// Outside an active frame, push returns false and ProfileScope is a no-op.
+	TEST_CHECK(!prof.push("outside-frame"));
+	{
+		ProfileScope scope("outside-raii");
+		(void)scope;
+	}
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 0);
+
+	// 1. Hit kMaxEntries (96): rejected scopes must never pop the parent scope.
+	prof.beginFrame();
+	TEST_CHECK(prof.push("root-entries"));
+	for (int i = 1; i < Profiler::kMaxEntries; ++i)
+	{
+		TEST_CHECK(prof.push("fill"));
+		prof.pop();
+	}
+	TEST_CHECK(ProfilerStateProbe::entryCount(prof) == Profiler::kMaxEntries);
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 1);
+	TEST_CHECK(!prof.push("overflow-entry"));
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 1);
+	{
+		ProfileScope rejected("overflow-raii");
+		(void)rejected;
+	}
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 1);
+	TEST_CHECK(std::strcmp(ProfilerStateProbe::entry(prof, 0).name, "root-entries") == 0);
+	prof.pop();
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 0);
+	prof.endFrame();
+
+	// 2. Hit kMaxDepth (8): rejected nested scopes must never pop depth-7 parent.
+	prof.beginFrame();
+	for (int d = 0; d < Profiler::kMaxDepth; ++d)
+		TEST_CHECK(prof.push("nested"));
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == Profiler::kMaxDepth);
+	TEST_CHECK(!prof.push("too-deep"));
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == Profiler::kMaxDepth);
+	{
+		ProfileScope rejected("too-deep-raii");
+		(void)rejected;
+	}
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == Profiler::kMaxDepth);
+	for (int d = 0; d < Profiler::kMaxDepth; ++d)
+		prof.pop();
+	TEST_CHECK(ProfilerStateProbe::stackDepth(prof) == 0);
+	prof.endFrame();
+	TEST_CHECK(prof.lastEntryCount() == Profiler::kMaxDepth);
+	std::cout << "  -> Passed!" << std::endl;
+}
+
 } // namespace
 
 int main()
@@ -509,6 +567,7 @@ int main()
 	test_capture_reset_idle();
 	test_capture_reset_open_frame();
 	test_capture_reset_inflight_workers();
+	test_scope_limit_rejection_preserves_parent();
 	test_basic_worker_snapshot();
 	test_concurrent_worker_snapshot_consistency();
 	test_concurrent_registration_and_sampling();

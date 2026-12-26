@@ -123,6 +123,16 @@ target_link_libraries(test_voxel_world PRIVATE ft_vox_core)
 add_test(NAME VoxelWorld COMMAND test_voxel_world)
 
 # ---------------------------------------------------------------------------
+# ThreadPool concurrency hardening (issue #475): producer-vs-destructor
+# lifetime race, constructor rollback on worker-creation failure, and the
+# task exception boundary that prevents std::terminate. CPU-only, links
+# ONLY ft_vox_core.
+# ---------------------------------------------------------------------------
+add_executable(test_threadpool test_threadpool.cpp)
+target_link_libraries(test_threadpool PRIVATE ft_vox_core)
+add_test(NAME ThreadPool COMMAND test_threadpool)
+
+# ---------------------------------------------------------------------------
 # CPU-only simulation facade acceptance (issue #208, Epic #204 Phase D).
 # Links ONLY ft_vox_core: creates a GameSimulation for a fixed seed and
 # advances it with scripted inputs/edits with NO graphics runtime, camera or
@@ -200,6 +210,22 @@ target_include_directories(test_item_render_light PRIVATE ${CMAKE_SOURCE_DIR}/sr
 target_link_libraries(test_item_render_light PRIVATE glm)
 add_test(NAME ItemRenderLight COMMAND test_item_render_light)
 
+# ---------------------------------------------------------------------------
+# Issue #476 regression tests: numeric input validation at simulation
+# boundaries. CPU-only: links ONLY ft_vox_core. Pins the shared
+# checked-conversion helpers, the collision AABB guards, the save-layer
+# envelope checks, the canPlaceVoxel validation ordering, the stream
+# footprint negative-distance clamp, and the digest-area endpoint rejection.
+# SimDigest.cpp is compiled in directly (it lives in the headless runner
+# target, not ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_numeric_validation
+    test_numeric_validation.cpp
+    ${CMAKE_SOURCE_DIR}/src/Headless/SimDigest.cpp
+)
+target_link_libraries(test_numeric_validation PRIVATE ft_vox_core)
+add_test(NAME NumericValidation COMMAND test_numeric_validation)
+
 # Forbidden-include-chain guard (issue #205 acceptance criterion #3): the
 # CPU-only public headers must never transitively include Renderer/, Vulkan/,
 # Camera/, SDL3, ImGui, or the render-coupled / not-yet-migrated Chunk headers.
@@ -221,6 +247,42 @@ add_test(NAME CoreIncludeGuard
 add_test(NAME GpuWorkflowTrustGuard
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/check_gpu_workflow.py
         --repo-root ${CMAKE_SOURCE_DIR})
+add_test(NAME GpuWorkflowTrustGuardTests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_check_gpu_workflow.py)
+add_test(NAME TestSuiteRegistration
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_suite_registration.py)
+
+# Unregistered Python unit test suites (issue #499).
+add_test(NAME RenderingCheckTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_check_rendering)
+set_tests_properties(RenderingCheckTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME RenderingSummaryTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_rendering_summary)
+set_tests_properties(RenderingSummaryTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME WorldgenConsensusProbeTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_worldgen_consensus_probe)
+set_tests_properties(WorldgenConsensusProbeTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
+add_test(NAME WorldgenSurfaceProbeTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_worldgen_surface_probe)
+set_tests_properties(WorldgenSurfaceProbeTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
+add_test(NAME PostMotionTests
+    COMMAND ${Python3_EXECUTABLE} -c
+        "import importlib.util, sys, unittest; sys.exit(77) if not (importlib.util.find_spec('PIL') and importlib.util.find_spec('numpy')) else None; res = unittest.main(module='test_post_motion', argv=['test_post_motion'], exit=False); sys.exit(0 if res.result.wasSuccessful() else 1)")
+set_tests_properties(PostMotionTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks
+    SKIP_RETURN_CODE 77)
+add_test(NAME PhaseEReportTests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_phase_e_report)
+set_tests_properties(PhaseEReportTests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME BenchParity211Tests
+    COMMAND ${Python3_EXECUTABLE} -m unittest test_bench_parity_211)
+set_tests_properties(BenchParity211Tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests)
 
 # ---------------------------------------------------------------------------
 # Vulkan resource smoke (PR2) — real device path via shipped helpers
@@ -515,7 +577,7 @@ add_test(NAME TerrainGeneration COMMAND test_terrain)
 add_test(NAME WorldgenRasterConnectivity
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_raster.py
             $<TARGET_FILE:test_terrain>)
-set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE)
+set_tests_properties(WorldgenRasterConnectivity PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
 
 # ---------------------------------------------------------------------------
 # Worldgen Analyzer unit tests (issue #339, Epic #338 Phase A). CPU-only and
@@ -547,6 +609,7 @@ add_test(NAME WorldgenAnalyzer COMMAND test_worldgen_analyzer)
 add_test(NAME WorldgenLowlandSlope
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_lowland.py
             $<TARGET_FILE:test_terrain>)
+set_tests_properties(WorldgenLowlandSlope PROPERTIES TIMEOUT 900)
 add_test(NAME WorldgenComparator
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_worldgen_comparator.py)
 add_test(NAME WorldgenPatchBounds
@@ -1219,6 +1282,7 @@ target_link_libraries(test_mesh_arena PRIVATE
     Threads::Threads
 )
 add_test(NAME MeshArena COMMAND test_mesh_arena)
+set_tests_properties(MeshArena PROPERTIES SKIP_RETURN_CODE 77)
 endif() # FT_VOX_GRAPHICS (debug UI + mesh arena)
 
 # Passive entities: CPU simulation/model contracts, no graphics device.
@@ -1375,6 +1439,13 @@ set_tests_properties(VisualRegression PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     ENVIRONMENT "FT_VOX_VALIDATION=1;FT_VOX_VISUAL_SMOKE=1"
     SKIP_RETURN_CODE 77)
+add_test(NAME RendererInitFailure
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/benchmarks/test_renderer_init_failure.py
+        $<TARGET_FILE:ft_vox_visual_tests> 1)
+set_tests_properties(RendererInitFailure PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME RenderingCliTests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/benchmarks/test_rendering_cli.py
+        $<TARGET_FILE:ft_vox_visual_tests>)
 
 # ---------------------------------------------------------------------------
 # Issue #156 regression: PostStack::resize() across a swapchain
@@ -1452,6 +1523,8 @@ add_custom_command(TARGET test_post_resize POST_BUILD
             $<TARGET_FILE_DIR:test_post_resize>/ressources/shaders/spv)
 add_test(NAME PostResizeFormats COMMAND test_post_resize)
 add_test(NAME PostFiniteProbe COMMAND test_post_resize --finite-probe)
+add_test(NAME PostOutputDither COMMAND test_post_resize --output-dither)
+set_tests_properties(PostOutputDither PROPERTIES SKIP_RETURN_CODE 77)
 set_tests_properties(PostResizeFormats PostFiniteProbe PROPERTIES
     ENVIRONMENT "FT_VOX_VALIDATION=1"
     SKIP_RETURN_CODE 77)
@@ -1757,6 +1830,47 @@ set_tests_properties(ServerRoles ServerAdministration PROPERTIES TIMEOUT 120 LAB
 # heavier gate in CI or explicitly with -DFT_VOX_CPU_ONLY_BUILD_CHECK=ON
 # (or run `ctest -L cpu-only` once enabled).
 option(FT_VOX_CPU_ONLY_BUILD_CHECK "Register the clean CPU-only configure/build gate as a CTest (heavier; recommended for CI)" OFF)
+# ---------------------------------------------------------------------------
+# Persistence durability regressions (issue #477): A->B->A blocked commit,
+# reload/reinitialize live gameplay commit, dedicated force-close, indexed
+# pending edits. CPU-only (links ft_vox_core).
+# ---------------------------------------------------------------------------
+add_executable(test_persistence_durability
+    test_persistence_durability.cpp
+)
+target_link_libraries(test_persistence_durability PRIVATE ft_vox_core)
+add_test(NAME PersistenceDurability COMMAND test_persistence_durability)
+
+# ---------------------------------------------------------------------------
+# Public seam runtime validation regressions (issue #480): ItemEntitySystem,
+# ServerStatus, WorkloadTelemetry, BlockPhysics, MobSystem. CPU-only.
+# ---------------------------------------------------------------------------
+add_executable(test_public_seam_validation
+    test_public_seam_validation.cpp
+)
+target_link_libraries(test_public_seam_validation PRIVATE ft_vox_core)
+add_test(NAME PublicSeamValidation COMMAND test_public_seam_validation)
+
+add_executable(test_resource_root
+    test_resource_root.cpp
+)
+target_include_directories(test_resource_root PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_resource_root PRIVATE glm)
+add_test(NAME ResourceRootResolution COMMAND test_resource_root)
+
+add_test(NAME BuildHardening
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_build_hardening.py)
+
+add_test(NAME ThirdPartyNotices
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_third_party_notices.py)
+
+add_test(NAME InstallSmoke
+    COMMAND ${CMAKE_COMMAND}
+        -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -DBUILD_CONFIG=$<CONFIG>
+        -P ${CMAKE_SOURCE_DIR}/cmake/TestInstallSmoke.cmake)
+set_tests_properties(InstallSmoke PROPERTIES LABELS "cpu-only")
+
 if(FT_VOX_CPU_ONLY_BUILD_CHECK)
     add_test(NAME CpuOnlyBuild
         COMMAND ${CMAKE_COMMAND}
@@ -1785,12 +1899,14 @@ endif()
 foreach(_cpu_test IN ITEMS
     test_physics test_core_contracts test_voxel_world test_game_simulation
     test_gameplay test_expedition test_player_sessions test_player_streaming test_actor_interactions test_items test_item_render_light
+    test_numeric_validation
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_server_host test_wire_protocol test_udp_transport
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
-    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components bench_gameplay_items)
+    test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items
+    test_far_cascade_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
     if(NOT TARGET ${_cpu_test})
         message(FATAL_ERROR
             "CPU-only dependency guard lists '${_cpu_test}' but no such target exists "

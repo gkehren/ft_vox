@@ -165,7 +165,7 @@ Smoke commands (copy/paste):
 | 3 | script error (I/O, grammar, wait budget exceeds `--ticks`) |
 | 4 | world/save I/O failure (open refused, seed mismatch, flush/close failed) |
 | 5 | script assertion or `--expect-digest` mismatch |
-| 6 | run timeout (bounded teardown; never stalls indefinitely) |
+| 6 | run timeout (bounds cooperative frame/quiesce loop; external watchdog / CTest `TIMEOUT` enforces hard teardown deadline) |
 
 Unlike the graphical host (which continues transient when a save cannot
 open), the runner treats a requested-but-unopened world as an **error exit**
@@ -181,8 +181,8 @@ One machine-readable line on stdout (the facade's own `[world] …` /
 SUMMARY status=ok exit_code=0 seed=42 generator=1 ticks=600 workers=0 interest_radius=96 chunks=126 edits=6 refused=0 rejected=0 edit_revision=7 mobs=14 items=1 inventory=3 item_high_water=2 player=(8.5,221.5,8.5) area=(-16,0,-16)-(15,255,15) digest=9b5013db5e550fe2 save=none
 ```
 
-(The example is the shipped output of the canonical fixture run above:
-`--seed 42 --ticks 600 --script tests/fixtures/sim-actions.txt`.)
+(The example above is a historical v1 capture with `generator=1`; new worlds
+currently use `TerrainGenerator::kGeneratorVersion = 11`.)
 
 `--json` emits the same fields as a single JSON object. Fields: world
 identity (`seed`, `generator`), executed `ticks`, `workers`,
@@ -223,7 +223,7 @@ A script whose total `wait` exceeds `--ticks` is an error (exit 3).
 
 ```text
 wait <frames>                     advance N host frames (1..1000000)
-move <x> <z>                      world-XZ movement direction (length <= 1 after normalize)
+move <x> <z>                      world-XZ movement direction (rejects length > 1 + 1e-9; not normalized)
 sprint on|off
 jump                              one-frame jump press (consumed by the next frame)
 swim up|down|off
@@ -380,7 +380,7 @@ doubles the IEEE-754 binary64 bit pattern, little-endian):
 3. observed-area bounds `minX,minY,minZ,maxX,maxY,maxZ` (6 × i32, inclusive);
 4. area cells in **x-major → z → y** order: availability u8 + block type u8
    (type byte 0 when unavailable), sampled through `WorldCollisionView`
-   (authoritative occupancy, effective pending edits included);
+   (authoritative occupancy, effective pending edits included on non-error runs);
 5. player: position 3×f64, velocity 3×f64, `grounded` u8,
    `waitingForTerrain` u8, `flight` u8, `selectedBlock` i32;
 6. `editRevision` u64 (next logical edit id), `committedEdits` u64;
@@ -427,7 +427,7 @@ reload the bootstrap center is the *saved* player position, so pin
 ### Determinism scope
 
 - **Guaranteed**: repeated runs of the same binary, same seed/script/options
-  → identical digest, on the same platform. Both `--workers 0` (synchronous)
+  → identical digest, on the same platform (on non-error exits). Both `--workers 0` (synchronous)
   and `--workers N` (async + per-frame quiesce) produce the **same** digest:
   the runner publishes every dispatched generation job before the next
   simulation step, so worker scheduling never leaks into authoritative state.

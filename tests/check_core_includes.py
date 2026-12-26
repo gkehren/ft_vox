@@ -42,6 +42,7 @@ ROOTS = [
     "Sim/GameSimulation.cpp",
     "Sim/PlayerId.hpp",
     "World/WorldSave.cpp",
+    "World/WorldCheckpoint.cpp",
     "World/WorldPersistence.cpp",
     "World/WorldChunk.cpp",
     "World/VoxelWorld.cpp",
@@ -50,6 +51,7 @@ ROOTS = [
     "World/VoxelWorld.hpp",
     "World/WorldCollisionView.hpp",
     "World/WorldMobView.hpp",
+    "Sim/Expedition.cpp",
     "Chunk/TerrainGenerator.cpp",
     "Chunk/TerrainVegetation.cpp",
     "Chunk/VoxelPool.cpp",
@@ -241,12 +243,75 @@ def format_chain(chain: list[Path], final: str, reason: str) -> str:
     return f"{reason}:\n    " + "\n    -> ".join(steps)
 
 
+def check_cmake_core_sources_covered() -> list[str]:
+    """Fail closed if any .cpp in FT_VOX_CORE_SOURCES is omitted from ROOTS (#509)."""
+    cmake_path = REPO_ROOT / "CMakeLists.txt"
+    text = cmake_path.read_text(encoding="utf-8", errors="replace")
+
+    def extract_list(name: str) -> list[str]:
+        m = re.search(rf"set\(\s*{re.escape(name)}\s*(.*?)\)", text, re.DOTALL)
+        if not m:
+            return []
+        return re.findall(r"\S+", m.group(1))
+
+    expanded: list[str] = []
+    seen_vars: set[str] = set()
+
+    def expand(name: str) -> None:
+        if name in seen_vars:
+            return
+        seen_vars.add(name)
+        for token in extract_list(name):
+            var_m = re.fullmatch(r"\$\{([A-Z0-9_]+)\}", token)
+            if var_m:
+                expand(var_m.group(1))
+            elif token.endswith(".cpp"):
+                rel = token.replace("${CMAKE_SOURCE_DIR}/src/", "").replace("\\", "/")
+                expanded.append(rel)
+
+    expand("FT_VOX_CORE_SOURCES")
+    root_set = set(ROOTS)
+    missing = [src for src in expanded if src not in root_set]
+    return [f"FT_VOX_CORE_SOURCES unit missing from ROOTS in check_core_includes.py: src/{src}"
+            for src in missing]
+
+
+def check_chunk_header_no_sdl() -> list[str]:
+    """Pin that src/Chunk/Chunk.hpp does not pull SDL3 transitively (#509)."""
+    start = (SRC / "Chunk" / "Chunk.hpp").resolve()
+    visited: set[Path] = set()
+    violations: list[str] = []
+
+    def visit(path: Path, chain: list[Path]) -> None:
+        if path in visited:
+            return
+        visited.add(path)
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        for match in INCLUDE_RE.finditer(text):
+            delim, raw = match.group(1), match.group(2)
+            if re.search(r"(^|/)SDL3?/", raw) or re.search(r"(^|/)SDL\.h$", raw):
+                violations.append(format_chain(chain + [path], raw,
+                                               "Chunk.hpp must not reach SDL3 headers"))
+                continue
+            resolved = resolve(raw, delim, path)
+            if resolved is not None:
+                visit(resolved, chain + [path])
+
+    visit(start, [])
+    return violations
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verbose", action="store_true", help="print the visited header set")
     args = parser.parse_args()
 
     violations = walk(args.verbose)
+    violations.extend(check_cmake_core_sources_covered())
+    violations.extend(check_chunk_header_no_sdl())
     if violations:
         print(f"FAIL: {len(violations)} forbidden include chain(s) reachable from ft_vox_core:\n")
         for violation in violations:

@@ -257,7 +257,7 @@ Every piece of HUD copy sits on one contrast plate built from the `hudScrim` tok
 
 ### Workspace visibility (#303 F01/F04)
 
-`F1` and `Ctrl+Shift+D` both show and hide the complete developer workspace at runtime (the Developer ▸ **Hide developer workspace** menu item is labeled with the `F1` chord). `H` keeps toggling the layout tiles, and the existing developer panel shortcuts still bring the workspace back. Hiding is not "close every panel": the dockspace is still submitted, with `ImGuiDockNodeFlags_KeepAliveOnly` and the same dockspace identity (`UiShell::beginFrame(Workspace)`), so the dock node tree, the split sizes and `imgui.ini` associations survive. Hidden surfaces neither paint nor claim pointer input; gameplay keeps the cursor and the keyboard.
+`F1` and `Ctrl+Shift+D` both show and hide the complete developer workspace at runtime (the Developer ▸ **Hide developer workspace** menu item is labeled with the `F1` chord). `H` keeps toggling the layout tiles, and the existing developer panel shortcuts still bring the workspace back. *(Historical #303 note: an earlier revision submitted the dockspace with `ImGuiDockNodeFlags_KeepAliveOnly` while hidden; the current hidden-frame policy skips hidden ImGui frames entirely — see lines 33–36 and `src/Engine/UiWorkspace.hpp`.)* Hidden surfaces neither paint nor claim pointer input; gameplay keeps the cursor and the keyboard.
 
 Since #304 the native inventory follows the same available game view as the hotbar. The legacy docking figures below document the #303 behavior before this migration.
 

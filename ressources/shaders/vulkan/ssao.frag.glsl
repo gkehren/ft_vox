@@ -45,7 +45,7 @@
 //
 // Output (half-res RGBA8 UNORM target):
 //   r  = raw AO in [0, 1] (1 = unoccluded). No internal floor, no damping
-//        and no intensity application — composite.frag owns intensity and
+//        and no intensity application — surface_lighting.inc owns intensity and
 //        the safety floor (lighting::kSsaoAoFloor).
 //   gb = view-space normal.xy encoded as *0.5 + 0.5
 //   a  = view-space normal.z encoded as *0.5 + 0.5 (camera-facing normals
@@ -284,7 +284,7 @@ void main()
         sum += arcPos + arcNeg;
     }
 
-    // Raw AO out — composite applies intensity and the safety-only floor.
+    // Raw AO out — the lit pass applies intensity and the safety-only floor.
     // Retain the shipped 4 * directions gain. The two sides share a
     // camera-facing normal, with opposite cosN and identical sinN >= 0.
     // Their paired upper bound is 2 * projLen <= 2 before falloff, not 4.

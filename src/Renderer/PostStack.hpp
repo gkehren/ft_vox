@@ -32,10 +32,12 @@ public:
 	void resize(uint32_t width, uint32_t height, VkFormat swapchainFormat,
 				VkColorSpaceKHR swapchainColorSpace);
 
-	AllocatedImage &indirectDiffuse() { return m_indirectDiffuse; }
-	AllocatedImage &indirectDepth() { return m_indirectDepth; }
 	AllocatedImage &hdrColor() { return m_hdr; }
+	/// Sky mask of the legacy radial rays. Null unless that mode is enabled.
 	AllocatedImage &godSource() { return m_godSource; }
+	/// Create or release the mask when the mode changes (issue #576). Waits for
+	/// the device, so call it outside command recording.
+	void setLegacyRays(bool enabled);
 	AllocatedImage &sceneDepth() { return m_sceneDepth; }
 	VkFormat depthFormat() const { return m_depthFormat; }
 	VkFormat hdrFormat() const { return m_hdrFormat; }
@@ -46,7 +48,16 @@ public:
 	colorspace::OutputTransfer outputTransfer() const { return m_outputTransfer; }
 	bool swapchainRequiresSrgbEncode() const { return m_swapchainRequiresSrgbEncode; }
 
-	/// Fullscreen post: exposure metering → SSAO → AO upsample → bloom →
+	/// Full-res AO read by the lit pass. Recreated by resize().
+	const AllocatedImage &ambientOcclusion() const { return m_ssaoUp; }
+	VkSampler nearestSampler() const { return m_nearestSampler; }
+	/// Between the depth prepass and the lit pass: compute AO from the scene
+	/// depth, or only prepare the images when it is disabled. Expects and
+	/// leaves the depth image in DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+	void recordSsao(VkCommandBuffer cmd, const PostProcessSettings &settings, const glm::mat4 &projection,
+					VkGpuProfiler *profiler = nullptr);
+
+	/// Fullscreen post: exposure metering → bloom →
 	/// depth-aware god rays → composite → FXAA 3.11 spatial AA (issue #143,
 	/// when enabled: composite writes the LDR AA-source target, the FXAA pass
 	/// renders the swapchain). frameDt drives the auto-exposure adaptation;
@@ -64,8 +75,7 @@ public:
 					const glm::mat4 &projection,
 					float frameDt = 1.f / 60.f,
 					VkGpuProfiler *profiler = nullptr,
-					bool linearUiTarget = false,
-					bool indirectDrawn = true);
+					bool linearUiTarget = false);
 
 	/// Start the next automatic frame from manual EV after a world change.
 	void resetExposure() { m_forceSeed = true; }
@@ -81,6 +91,8 @@ public:
 	/// 1x1 R32F adapted-exposure target (last recorded frame), for tooling
 	/// readback. Layout is SHADER_READ_ONLY_OPTIMAL between frames.
 	AllocatedImage &exposureTarget() { return m_lum1; }
+	VkImage meteringLumImage(size_t i) const { return m_lum[i].image; }
+	VkImage meteringLum1Image() const { return m_lum1.image; }
 
 	/// Tooling only (synthetic-meter tests): runs the metering + adaptation
 	/// chain on the CURRENT HDR content. The caller owns the HDR image — it
@@ -106,6 +118,10 @@ private:
 #endif
 	void createTargets(uint32_t w, uint32_t h);
 	void destroyTargets();
+	void createGodSource();
+	void writeGodRaysDescriptors();
+	void createFixedTargets();
+	void destroyFixedTargets();
 	void createDefaultImages(ImmediateCommands &imm);
 	void destroyDefaultImages();
 	/// Descriptor set layouts + pool + sets + pipeline layouts (issue #156).
@@ -123,9 +139,11 @@ private:
 	void destroyExposureBuffers();
 	void writeExposureDescriptors();
 	/// HDR → 64² → 16² → 4² log-luminance reduction + adaptation into the
-	/// shared history buffer (auto mode only; updates the seed tracking).
+	/// shared history buffer. When `probeOnly` is true, persistent history and
+	/// CPU seed tracking are untouched and only snapshot/debug outputs update.
 	void recordExposure(VkCommandBuffer cmd, uint32_t frameIndex,
-						const PostProcessSettings &settings, float frameDt);
+						const PostProcessSettings &settings, float frameDt,
+						bool probeOnly = false);
 	bool autoExposureActive(const PostProcessSettings &settings) const;
 	/// Fullscreen quad draw used by every post pass (dynamic rendering).
 	/// set1 optionally binds a second descriptor set (composite: the frame
@@ -133,7 +151,8 @@ private:
 	void fsDraw(VkCommandBuffer cmd, VkPipeline pipe, VkPipelineLayout layout,
 				VkDescriptorSet set, VkImageView outView, VkExtent2D outExt,
 				const void *pc, uint32_t pcSize, VkDescriptorSet set1 = VK_NULL_HANDLE,
-				VkDescriptorSet set2 = VK_NULL_HANDLE);
+				VkDescriptorSet set2 = VK_NULL_HANDLE,
+				VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_DONT_CARE);
 	void writeEffectDescriptors();
 	void writeCompositeDescriptors(const PostCompositeSources &src,
 								   uint32_t frameIndex);
@@ -146,11 +165,12 @@ private:
 	uint32_t m_width{0}, m_height{0};
 
 	AllocatedImage m_hdr{};
-	AllocatedImage m_indirectDiffuse{}; ///< Half-res RGBA16F: rgb = visible indirect diffuse, a = vertex visibility.
-	AllocatedImage m_indirectDepth{};   ///< Half-res D32F depth exclusively for the indirect-diffuse pass.
 	AllocatedImage m_godSource{};
+	bool m_legacyRays{false};
 	AllocatedImage m_sceneDepth{};
-	AllocatedImage m_bloom[2]{};
+	/// Half, quarter, ... 1/64 of the scene size (issue #570).
+	static constexpr int kBloomLevels = 6;
+	std::array<AllocatedImage, kBloomLevels> m_bloom{};
 	AllocatedImage m_godRays{};
 	AllocatedImage m_ssao{};	  ///< Half-res RGBA8: r = raw AO, gb = encoded view normal.
 	AllocatedImage m_ssaoUp{};	 ///< Full-res R8: bilateral-upsampled final AO.
@@ -193,7 +213,7 @@ private:
 	VkDescriptorSetLayout m_exposureSetLayout{VK_NULL_HANDLE}; ///< exposure_adapt: b0 4x4 log-lum, b1 history SSBO, b2 snapshot SSBO.
 	VkDescriptorPool m_postPool{VK_NULL_HANDLE};
 	VkDescriptorSet m_setExtract{VK_NULL_HANDLE};
-	VkDescriptorSet m_setBlur[2]{};
+	std::array<VkDescriptorSet, kBloomLevels> m_setBlur{};
 	VkDescriptorSet m_setGodRays{VK_NULL_HANDLE};
 	VkDescriptorSet m_setSsao{VK_NULL_HANDLE};
 	VkDescriptorSet m_setSsaoUp{VK_NULL_HANDLE};
@@ -219,6 +239,7 @@ private:
 
 	VkPipeline m_extractPipe{VK_NULL_HANDLE};
 	VkPipeline m_blurPipe{VK_NULL_HANDLE};
+	VkPipeline m_bloomUpPipe{VK_NULL_HANDLE};
 	VkPipeline m_godRaysPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoUpPipe{VK_NULL_HANDLE};

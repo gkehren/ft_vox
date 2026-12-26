@@ -10,7 +10,8 @@ from 60 to 24 frames per second.
 1. Decode albedo once. Material adjustments affect reflectance before lighting.
    Emission stays separate from diffuse visibility. Sky and water provide
    their own transported radiance. Meter and extract bloom from this linear
-   HDR buffer, before camera-medium effects or any display adjustment.
+   HDR buffer, before composite opaque/underwater transport or any display
+   adjustment (water applies its surface air haze before PostStack meters).
 2. Apply diffuse-only AO, tagged opaque air, bloom, foreground cloud
    transmission, shafts and submerged camera transport in composite.
    Attenuate bloom by remaining air visibility at the receiving pixel.
@@ -35,6 +36,18 @@ from 60 to 24 frames per second.
    composite targets the destination directly. SSAO and atmosphere diagnostics
    skip bloom, tone, grade and AA but retain the destination transfer.
    Both UI layers enter after world AA. See [output policy](vulkan-graphics.md).
+5. The pass that writes the final image (composite, FXAA or upscale) adds a
+   static dither of one 8-bit step, on every preset and independently of film
+   grain (issue #568). It works on sRGB-encoded values and decodes afterwards
+   for linear destinations, so the step size does not depend on brightness.
+   Black and white stay clean, and the UI is drawn after it. The LDR
+   intermediate has 10 bits per channel, in the same memory as 8, because an
+   8-bit one would create steps that a later dither cannot remove.
+   On a sky region of `midnight` at 1080p, the median longest run of identical
+   pixels fell from 53–125 to 2–3 across the four tiers. On `sunset` it fell
+   from 21–33 to 2–4. The cost is about 0.01 ms on tier 0 and within the noise
+   elsewhere. `PostOutputDither` checks the sRGB and UNORM outputs, with and
+   without FXAA, at native and half scale.
 
 ![Old, selected and Reinhard comparison](images/rendering-post/look.jpg)
 
@@ -75,6 +88,8 @@ monotonic adaptation, time subdivision, pause and reseeding.
   Global TAA would also need motion for wind, water and moving entities,
   disocclusion rejection and streaming identity. The measured spatial gain
   avoids those requirements and any extra history memory or ghost trails.
+  #569 [measured a prototype](#temporal-anti-aliasing-evaluation-issue-569)
+  and kept this decision.
 * The only persistent post value is scalar adaptation in a 16-byte SSBO
   with one 16-byte diagnostic copy per frame slot. Normal camera motion,
   cuts, resizing and quality changes preserve adaptation while auto stays
@@ -118,7 +133,84 @@ visible at high-contrast cutouts. [Reference review](images/rendering-post/refer
 shows previous, new and amplified differences for sunset, item entities,
 item population, shallow water and river steps, in order.
 
+## Temporal anti-aliasing evaluation (issue #569)
+
+**Decision: not adopted. FXAA stays the only anti-aliasing pass.** TAA is closer
+to the ideal image and much calmer, but the prototype fails two acceptance
+criteria (trails and memory), and fixing them is a feature of its own.
+
+The prototype jitters the projection over 8 samples, reprojects from depth,
+clips the history to the variance of the 3x3 neighborhood and blends 20% of the
+new frame. It has no motion vectors. It lives in the history of the pull
+request for #569, not in `main`.
+
+Each frame is compared with a reference: the average of 16 jittered renders of
+the same instant. Captures are 16 frames at 1280x720 on High, with a slow yaw,
+animated wind and water, and no grain. *Error* is the RMS difference from the
+reference (0-255), *temporal RMS* and *detail* are the metrics above. For the
+last two, the target is the reference value, not the lowest one.
+
+| Scene | Error: FXAA / TAA / 2x / 4x | Temporal RMS: FXAA / TAA / reference | Detail: FXAA / TAA / reference |
+|---|---|---|---|
+| `cascade_transition` | 5.15 / 5.05 / 3.96 / 2.50 | 7.96 / 3.69 / 3.70 | 3.99 / 2.49 / 4.20 |
+| `cave_emissive` | 3.11 / 2.95 / 2.58 / 1.69 | 4.68 / 2.45 / 2.31 | 2.77 / 2.21 / 2.70 |
+| `water_shore` | 5.63 / 5.66 / 4.10 / 2.50 | 16.20 / 13.15 / 16.92 | 5.46 / 4.56 / 5.62 |
+| `sunset` | 8.48 / 7.28 / 5.53 / 3.43 | 11.04 / 6.40 / 6.81 | 3.06 / 2.54 / 3.40 |
+| `aa_silhouette` | 9.62 / 7.21 / 7.18 / 4.47 | 14.03 / 8.16 / 10.42 | 7.32 / 6.81 / 9.12 |
+| `mob_lighting`, walking mobs | 10.44 / 6.81 / 7.97 / 4.82 | 7.71 / 7.66 / 7.05 | 7.18 / 7.72 / 9.16 |
+
+The 2x and 4x columns are supersampling at the standard MSAA positions. They
+bound what alpha-to-coverage with MSAA could reach, because MSAA shades once
+per pixel.
+
+![FXAA, TAA and reference](images/rendering-post/taa.jpg)
+
+Columns: FXAA, TAA, reference. Rows: distant foliage, and a mob walking at three
+blocks per second.
+
+| Option | Result |
+|---|---|
+| TAA, GPU | GPU Frame p50 +0.04 to +0.12 ms at 1080p, Medium and above, median of three alternating runs. The pass costs 0.06 to 0.07 ms instead of 0.03 to 0.04. Only `forest` on Medium exceeds the review margin (+0.117 ms, 11%). |
+| TAA, memory | Two 32-bit histories: +15.8 MiB at 1080p, +37.8 MiB at 3440x1440. Over the 16 MiB margin. |
+| TAA, trails | No ghost outside moving mobs, but their texture smears (the eyes in the figure). After a block is removed, the uncovered area stays worse than FXAA for four frames. |
+| Alpha-to-coverage with MSAA | Not built. HDR color and depth need 226.8 MiB at 3440x1440 for 4x and 113.4 MiB for 2x. Both exceed the 16 MiB margin. With about 107 MiB of existing targets, 4x also exceeds the 256 MiB ceiling. |
+| Coverage-preserving alpha mips | Already in use (`TextureMips`). |
+
+TAA also loses 38% of the detail of distant foliage in motion against FXAA, and
+a still view never repeats exactly, which the visual harness requires.
+
+To reopen this, a version for players needs at least:
+
+1. Motion vectors for mobs, dropped items and wind.
+2. A memory-neutral layout. After composite the HDR target is free, so it can
+   hold the resolved image, and a single history is enough. That still adds
+   18.9 MiB at 3440x1440 unless another target is reused.
+3. Rejection of history on block edits and streamed chunks. Streaming was not
+   captured here.
+
+Measured on an RTX 4070 Ti only.
+
+## Bloom chain (issue #570)
+
+Bloom halves the extracted light 3 to 5 times below half size, depending on
+the preset, then comes back up. Each upsample is a 3x3 tent, averaged with the
+level kept on the way down (60% for the wider level). All filters are
+normalized, so the level count changes the width of a halo, not its energy.
+
+The extraction averages four samples and gives bright ones less weight, to
+limit flicker from emitters smaller than a pixel. The knee is unchanged, but
+the threshold is now 1.10 on Medium and above (1.30 on Low), and intensity went
+from 0.06 / 0.12 / 0.16 / 0.20 to 0.15 / 0.35 / 0.45 / 0.55. With the old values
+the wider halos were too faint to see. A threshold of 1.0 or less brightened
+snow at noon. The moon stays below any usable threshold: its glow comes from
+the sky shader.
+
+This adds about 0.02 ms to the Post pass at 1080p (RTX 4070 Ti), 0.6 MiB at
+1080p and 1.1 MiB at 3440x1440.
+
 ## GPU measurements from the initial Phase H build
+
+This section describes the earlier three-draw bloom.
 
 The continuous quadratic knee now thresholds the maximum channel. One
 scalar gain preserves channel ratios. A normalized half-to-quarter tent

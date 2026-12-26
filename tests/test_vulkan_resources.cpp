@@ -85,7 +85,14 @@ int main(int argc, char **argv)
             GpuResourceRetire retire;
             retire.init(context.getAllocator(), 2);
             retire.retireBuffer(std::move(buffer));
-            buffer = {};
+            if (buffer.buffer != VK_NULL_HANDLE || buffer.allocation != nullptr)
+                throw std::runtime_error("retireBuffer must clear source handles on transfer");
+            // Reinitialization while pending buffers exist must throw instead of leaking.
+            bool rejectedReinit = false;
+            try { retire.init(context.getAllocator(), 2); }
+            catch (const std::logic_error &) { rejectedReinit = true; }
+            if (!rejectedReinit)
+                throw std::runtime_error("GpuResourceRetire::init must reject reinit with pending buffers");
             auto pending = t.snapshot();
             retire.beginFrame(1);
             const auto early = t.snapshot();
@@ -182,6 +189,31 @@ int main(int argc, char **argv)
 			throw std::runtime_error(
 				"VSync-off policy accepted MAILBOX/FIFO without IMMEDIATE");
 
+		// Issue #497: capability-checked composite alpha & pre-selection device filter.
+		if (VkSwapchain::selectCompositeAlpha(VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) !=
+		    VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
+			throw std::runtime_error("compositeAlpha did not select supported PRE_MULTIPLIED mode");
+		bool rejectedEmptyAlpha = false;
+		try
+		{
+			(void)VkSwapchain::selectCompositeAlpha(0);
+		}
+		catch (const SwapchainConfigurationError &)
+		{
+			rejectedEmptyAlpha = true;
+		}
+		if (!rejectedEmptyAlpha)
+			throw std::runtime_error("compositeAlpha accepted empty capability mask");
+		if (VkContext::checkRequiredCapabilities(VK_API_VERSION_1_1, true, true, true, true, true))
+			throw std::runtime_error("device filter accepted pre-1.2 Vulkan API version");
+		if (VkContext::checkRequiredCapabilities(VK_API_VERSION_1_2, true, true, true, false, true))
+			throw std::runtime_error("device filter accepted missing drawIndirectFirstInstance");
+		if (VkContext::checkRequiredCapabilities(VK_API_VERSION_1_2, true, true, true, true, false))
+			throw std::runtime_error("device filter accepted missing dynamicRendering feature");
+		if (!VkContext::checkRequiredCapabilities(VK_API_VERSION_1_2, true, true, true, true, true))
+			throw std::runtime_error("device filter rejected fully capable Vulkan 1.2 device");
+		std::cout << "PASS: compositeAlpha capability selection and pre-selection device filter\n";
+
 		VkSwapchain swapchain;
 		swapchain.init(context, 64, 64, true);
 		if (swapchain.getPresentMode() != VK_PRESENT_MODE_FIFO_KHR)
@@ -274,7 +306,19 @@ int main(int argc, char **argv)
 			gpu.onSlotReady(0);
 			if (!gpu.latest().serial || gpu.historyCount() != 1)
 				throw std::runtime_error("fresh capture did not resume after OFF/ON");
-			std::cout << "PASS: GPU timestamp recycling, partial queries, reset and toggle\n";
+			// Issue #497: begun-but-never-ended pass must NOT publish a partial sample.
+			const uint64_t serialBeforeUnmatched = gpu.latest().serial;
+			commands.submitAndWait([&](VkCommandBuffer cmd) {
+				gpu.beginRecording(cmd, 1, 99);
+				gpu.beginPass(cmd, GpuPass::Shadow);
+				// Intentionally omit endPass(cmd, GpuPass::Shadow).
+				gpu.endRecording(cmd);
+			});
+			gpu.markSubmitted(1);
+			gpu.onSlotReady(1);
+			if (gpu.latest().serial != serialBeforeUnmatched)
+				throw std::runtime_error("GPU profiler published partial sample after unmatched beginPass");
+			std::cout << "PASS: GPU timestamp recycling, partial queries, unmatched pass rejection, reset and toggle\n";
 		}
 		else std::cout << "SKIP: GPU timestamps unsupported\n";
 		gpu.shutdown();

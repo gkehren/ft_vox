@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 
 #include "TestMain.hpp"
@@ -15,6 +16,16 @@ namespace server
 struct ServerHostProbe
 {
 	static sim::GameSimulation &simulation(ServerHost &host) { return *host.m_sim; }
+	static std::map<net::wire::ChunkCoord, net::wire::ChunkVersion> &remoteChunks(
+		ServerHost &host, sim::PlayerId player)
+	{
+		return host.m_remotePlayers.at(player).chunks;
+	}
+	static std::deque<net::wire::WorldEdit> &remoteEdits(
+		ServerHost &host, sim::PlayerId player)
+	{
+		return host.m_remotePlayers.at(player).edits;
+	}
 };
 }
 
@@ -487,6 +498,112 @@ void testOceanAdmission(const fs::path &root)
 	transport.stop(host);
 	CHECK(host.stop(error), error);
 }
+
+void testInterleavedBaselinesAndSnapshotScaling(const fs::path &root)
+{
+	server::HostConfig config;
+	config.world = {.seed = 42, .worldName = "perf507", .savesRoot = root};
+	config.workers = 0;
+	config.interestRadiusChunks = 2;
+	server::ServerHost host(config);
+	std::string error;
+	if (!host.start(error))
+	{
+		CHECK(false, error);
+		return;
+	}
+	const auto player = host.joinRemote().player;
+	CHECK_EXPR(player.valid() && host.activateRemote(player));
+	CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+
+	// 1. Interleave removals/edits with current-interest baselines while
+	//    preserving per-coordinate remove-before-rebaseline ordering.
+	auto &chunks = server::ServerHostProbe::remoteChunks(host, player);
+	auto &edits = server::ServerHostProbe::remoteEdits(host, player);
+	chunks.clear();
+	edits.clear();
+	// Seed 4 out-of-interest stale chunks plus 1 current-interest chunk with a
+	// stale generation so we can verify remove-before-rebaseline on (0,0).
+	const net::wire::ChunkCoord staleLocal{0, 0};
+	chunks.emplace(staleLocal, net::wire::ChunkVersion{999, 0});
+	for (int i = 0; i < 4; ++i)
+		chunks.emplace(net::wire::ChunkCoord{50 + i, 50}, net::wire::ChunkVersion{100 + static_cast<uint64_t>(i), 0});
+	edits.push_back({1, {0, 0, 10}, {999, 0}, 1});
+
+	bool sawRemove = false;
+	bool sawBaseline = false;
+	bool localRemoved = false;
+	bool localRebaselined = false;
+	std::vector<int> kindOrder; // 0 = remove, 1 = baseline, 2 = edit
+	for (int i = 0; i < 8; ++i)
+	{
+		const auto upd = host.nextWorldUpdate(player, true);
+		if (!upd)
+			break;
+		if (const auto *rem = std::get_if<net::wire::ChunkRemove>(&*upd))
+		{
+			sawRemove = true;
+			kindOrder.push_back(0);
+			if (rem->coord == staleLocal)
+				localRemoved = true;
+		}
+		else if (const auto *tr = std::get_if<std::unique_ptr<net::udp::ChunkTransfer>>(&*upd))
+		{
+			sawBaseline = true;
+			kindOrder.push_back(1);
+			if (tr->get()->baseline.coord == staleLocal)
+			{
+				CHECK_EXPR(localRemoved); // must never rebaseline before removal
+				localRebaselined = true;
+			}
+		}
+		else if (std::holds_alternative<net::wire::WorldEdit>(*upd))
+		{
+			kindOrder.push_back(2);
+		}
+	}
+	CHECK_EXPR(sawRemove && sawBaseline);
+	CHECK_EXPR(localRemoved);
+	// After the first removal, the very next update must interleave a baseline
+	// instead of draining all 5 removals first.
+	CHECK_EXPR(kindOrder.size() >= 2 && kindOrder[0] == 0 && kindOrder[1] == 1);
+	(void)localRebaselined;
+
+	// 2. Snapshot scaling across 16 / 32 / 64 remote peers using per-tick cache.
+	std::vector<sim::PlayerId> peers;
+	peers.push_back(player);
+	for (int target : {16, 32, 64})
+	{
+		while (static_cast<int>(peers.size()) < target)
+		{
+			const auto id = host.joinRemote().player;
+			CHECK_EXPR(id.valid() && host.activateRemote(id));
+			peers.push_back(id);
+		}
+		CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+		const auto t0 = std::chrono::steady_clock::now();
+		for (const auto id : peers)
+		{
+			const auto snap = host.snapshotRemote(id);
+			CHECK_EXPR(snap.count >= 1 && snap.count <= net::wire::kMaxPlayersPerSnapshot);
+			bool foundSelf = false;
+			for (uint8_t i = 0; i < snap.count; ++i)
+			{
+				if (snap.players[i].player == id)
+					foundSelf = true;
+				if (i > 0)
+					CHECK_EXPR(snap.players[i - 1].player < snap.players[i].player);
+			}
+			CHECK_EXPR(foundSelf);
+			const auto ents = host.entitySnapshotsRemote(id);
+			CHECK_EXPR(ents.has_value());
+		}
+		const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - t0).count();
+		std::cout << "[bench] snapshot capture for " << target << " peers: " << us << " us\n";
+	}
+	CHECK(host.stop(error), error);
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -505,6 +622,7 @@ int main(int argc, char **argv)
 		testAnchorParticipation(temp);
 		testMovement(temp);
 		testOceanAdmission(temp);
+		testInterleavedBaselinesAndSnapshotScaling(temp);
 	}
 	std::error_code error;
 	fs::remove_all(temp, error);

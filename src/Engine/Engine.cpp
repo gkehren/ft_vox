@@ -63,16 +63,20 @@ Engine::Engine(std::string resourcePackRoot)
 {
 	if (!SDL_Init(SDL_INIT_VIDEO))
 		throw std::runtime_error(std::string("Failed to initialize SDL: ") + SDL_GetError());
-	// Developer capture is explicit. SDL auto-capture would otherwise
-	// retain the window after the router quarantines a physical button.
-	SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE);
-
-	// Shared loader probe (VkLoadLibrary.hpp) — same path used by test_vulkan_resources.
-	if (!loadVulkanLibrary(&std::cout))
+	m_sdlInitialized = true;
+	try
 	{
-		throw std::runtime_error(std::string("Failed to load Vulkan library: ") + SDL_GetError() + "\n" +
-								 vulkanLibraryLoadHint());
-	}
+		// Developer capture is explicit. SDL auto-capture would otherwise
+		// retain the window after the router quarantines a physical button.
+		SDL_SetHintWithPriority(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE);
+
+		// Shared loader probe (VkLoadLibrary.hpp) — same path used by test_vulkan_resources.
+		if (!loadVulkanLibrary(&std::cout))
+		{
+			throw std::runtime_error(std::string("Failed to load Vulkan library: ") + SDL_GetError() + "\n" +
+									 vulkanLibraryLoadHint());
+		}
+		m_vulkanLibLoaded = true;
 
 	windowWidth = gameui::kDefaultWindowSize.width;
 	windowHeight = gameui::kDefaultWindowSize.height;
@@ -167,10 +171,22 @@ Engine::Engine(std::string resourcePackRoot)
 	std::cout << "  WASD move · Space jump/swim up · Shift sprint/swim down · V flight\n";
 	std::cout << "  Mouse look · LMB/RMB break/place · 1-9 hotbar · Q drop · B borders\n";
 	std::cout << "  C free mouse · E inventory · F1 Developer UI · F5 developer controls · F6 HUD hints · F10 VSync\n";
-	std::cout << "  ThreadPool workers: " << hw << "\n";
+		std::cout << "  ThreadPool workers: " << hw << "\n";
+	}
+	catch (...)
+	{
+		// ~Engine() does not run when the constructor throws (issue #508).
+		cleanup();
+		throw;
+	}
 }
 
 Engine::~Engine()
+{
+	cleanup();
+}
+
+void Engine::cleanup()
 {
 	// CPU session work owns its simulation until completion and uses the
 	// Engine worker pool. Finish it before tearing that pool down.
@@ -198,7 +214,16 @@ Engine::~Engine()
 	// device creation; a constructor that threw earlier must not crash the
 	// destructor here.
 	if (sim && sim->isWorldOpen())
-		sim->savePlayerState(camera.getYaw(), camera.getPitch());
+	{
+		if (!sim->savePlayerState(camera.getYaw(), camera.getPitch()))
+		{
+			std::cerr << "[world] shutdown fallback: savePlayerState failed";
+			if (const WorldPersistence *p = sim->world() ? sim->world()->worldPersistence() : nullptr)
+				if (const std::string err = p->status().lastError; !err.empty())
+					std::cerr << ": " << err;
+			std::cerr << std::endl;
+		}
+	}
 
 	// Reset order matters (issue #109): chunk/world teardown returns arena
 	// ranges, which can retire whole arena pages into the retire queue.
@@ -239,8 +264,16 @@ Engine::~Engine()
 		window = nullptr;
 	}
 
-	SDL_Vulkan_UnloadLibrary();
-	SDL_Quit();
+	if (m_vulkanLibLoaded)
+	{
+		SDL_Vulkan_UnloadLibrary();
+		m_vulkanLibLoaded = false;
+	}
+	if (m_sdlInitialized)
+	{
+		SDL_Quit();
+		m_sdlInitialized = false;
+	}
 }
 
 void Engine::resetWorldProjection()
@@ -635,8 +668,10 @@ bool Engine::reloadWorld(int newSeed)
 	if (showDemoPlayers && worldRenderer)
 		worldRenderer->overlays().setPlayers(demoPlayers);
 
+	// Preserve enabled/paused profiler state across world reloads (tool reloads
+	// must not silently resume a paused capture). Benchmarks explicitly enable
+	// profiling when starting a run.
 	GetProfiler().clearHistory();
-	GetProfiler().setEnabled(true);
 
 	// Capture-local gauges (chunks.active/deferred, staging.slice.bytes) are
 	// zeroed by beginCapture() and re-published by the first measured frame.
@@ -702,7 +737,7 @@ bool Engine::recreateSwapchainIfNeeded(uint32_t width, uint32_t height)
 	}
 	catch (const SwapchainConfigurationError &e)
 	{
-		if (!preview && !m_playerVSyncRequest)
+		if (!preview && !m_playerVSyncRequest && desiredVSync == previousVSync)
 			throw;
 		if (preview)
 		{
@@ -729,7 +764,10 @@ bool Engine::recreateSwapchainIfNeeded(uint32_t width, uint32_t height)
 		std::cerr << "[ui] " << e.what() << '\n';
 		renderSettings.vsyncEnabled = previousVSync;
 		m_pendingVSync.reset();
-		finishPlayerVSync(false);
+		if (m_playerVSyncRequest)
+			finishPlayerVSync(false);
+		if (m_benchmark.isActive() && m_benchmark.needsVsyncRestore() && desiredVSync != previousVSync)
+			m_benchmark.clearVsyncRestore();
 		if (currentSwapchain && swapchain->getSwapchain())
 			return true;
 		swapchain->recreate(width, height, previousVSync);
@@ -1477,6 +1515,7 @@ void Engine::tickBenchmark(double dt)
 		m_benchmark.cancel();
 		return;
 	}
+		GetProfiler().setEnabled(true);
 		m_benchmark.onWorldReady(camera.getPosition());
 		// Place camera on first path point
 		m_benchmark.tick(0.0, camera);
@@ -1928,7 +1967,8 @@ void Engine::applyOverlayToggles()
 		return;
 	worldRenderer->overlays().setShowChunkBorders(showChunkBorders);
 	if (!m_remote)
-		worldRenderer->overlays().setPlayers(showDemoPlayers ? demoPlayers : std::vector<OverlayPlayer>{});
+		worldRenderer->overlays().setPlayers(
+			showDemoPlayers ? std::span<const OverlayPlayer>(demoPlayers) : std::span<const OverlayPlayer>{});
 }
 
 void Engine::updateDisplayRefreshRate()
@@ -2370,13 +2410,19 @@ void Engine::run()
 			}
 		}
 
-		// (4) Frame clock: paced dt from the acquire-to-acquire interval.
+		// (4) Frame clock: paced dt from the acquire-to-acquire interval,
+		// excluding slow successful WSI acquires so presentation stalls do not
+		// inject large steps into gameplay simulation.
 		const uint64_t currentPerfCounter = SDL_GetPerformanceCounter();
 		const double currentFrame = static_cast<double>(currentPerfCounter) / static_cast<double>(m_perfFrequency);
+		const double acquireDuration = (currentPerfCounter >= preAcquireCounter)
+			? static_cast<double>(currentPerfCounter - preAcquireCounter) / static_cast<double>(m_perfFrequency)
+			: 0.0;
 
-		const double rawDt = (m_lastPerfCounter > 0)
+		const double elapsedDt = (m_lastPerfCounter > 0)
 			? static_cast<double>(currentPerfCounter - m_lastPerfCounter) / static_cast<double>(m_perfFrequency)
 			: (1.0 / 60.0);
+		const double rawDt = frame_pacing::computeFrameRawDelta(elapsedDt, acquireDuration);
 		m_lastPerfCounter = currentPerfCounter;
 		lastFrame = currentFrame;
 
@@ -2485,7 +2531,7 @@ void Engine::run()
 
 		GetProfiler().endFrame();
 		if (m_remote && m_remote->motionTrace)
-			traceRemoteMotion(rawDt);
+			traceRemoteMotion(elapsedDt);
 
 		// Sync legacy RenderTiming from the frame we just closed (Streaming panel).
 		renderTiming.frustumCulling = GetProfiler().lastScopeMs("Visibility");
@@ -2504,7 +2550,16 @@ void Engine::run()
 			const std::string path =
 				m_benchmark.saveReportToFile("benchmark-results");
 			if (!path.empty())
+			{
+				m_benchmarkSaveFailed = false;
 				std::cout << "Benchmark saved: " << path << '\n';
+			}
+			else
+			{
+				m_benchmarkSaveFailed = true;
+				std::cerr << "[benchmark] Failed to save report: "
+						  << m_benchmark.lastSaveError() << '\n';
+			}
 			running = false;
 		}
 	}

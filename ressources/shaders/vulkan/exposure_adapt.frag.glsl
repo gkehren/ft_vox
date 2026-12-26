@@ -47,38 +47,75 @@ layout(push_constant) uniform PC
 {
     vec4 p0; // x=dt (s, clamped CPU-side), y=speedUp, z=speedDown, w=useSeed
     vec4 p1; // x=seedExposure, y=target pre-tonemap luminance, z=compensationEv, w=minEv
-    vec4 p2; // x=maxEv, yzw unused
+    vec4 p2; // x=maxEv, y=probeOnly (1.0 leaves persistent history untouched), zw unused
 } pc;
 
-const float kMinLuminanceEps = 1e-4; // autoexposure::kMinLuminanceEps
+const float kMinMeteredLogLum = -8.0; // autoexposure::kMinMeteredLogLum
+const float kMinLuminanceEps = 1e-4;  // autoexposure::kMinLuminanceEps
+
+bool isFiniteFloat(float v)
+{
+    return !isnan(v) && !isinf(v);
+}
 
 void main()
 {
-    // Exact average of the 4x4 log-luminance texture (every texel exactly
-    // once).
+    const bool isProbe = pc.p2.y > 0.5;
+
+    // Sanitize existing history before use so prior corruption cannot linger.
+    float prevHistoryExp = history.adaptedExposure;
+    float safeSeedExp = isFiniteFloat(pc.p1.x) ? max(pc.p1.x, kMinLuminanceEps) : 1.0;
+    if (!isFiniteFloat(prevHistoryExp) || prevHistoryExp < kMinLuminanceEps)
+        prevHistoryExp = safeSeedExp;
+
+    // Exact average of valid finite texels from the 4x4 log-luminance texture.
     float sum = 0.0;
+    float validCount = 0.0;
     for (int y = 0; y < 4; ++y)
+    {
         for (int x = 0; x < 4; ++x)
-            sum += texelFetch(srcTexture, ivec2(x, y), 0).r;
-    float meteredLogLum = sum * 0.0625;
+        {
+            // m_lum[*] is R32F: invalid blocks carry an out-of-range sentinel in .r.
+            vec4 tex = texelFetch(srcTexture, ivec2(x, y), 0);
+            if (isFiniteFloat(tex.r) && tex.r >= (kMinMeteredLogLum - 1.0))
+            {
+                sum += tex.r;
+                validCount += 1.0;
+            }
+        }
+    }
 
-    // The key is a pre-tonemap luminance, not display white. The shipped
-    // 0.18 key and +1 EV ceiling arrive from PostProcessSettings; do not
-    // hard-code a second gain here or in composite (manual mode stays exact).
-    float targetLogEv = log2(max(pc.p1.y, kMinLuminanceEps)) - meteredLogLum + pc.p1.z;
-    uint clampState = 0;
-    if (targetLogEv <= pc.p1.w)
-        clampState = 1;
-    else if (targetLogEv >= pc.p2.x)
-        clampState = 2;
-    targetLogEv = clamp(targetLogEv, pc.p1.w, pc.p2.x);
+    float curLogEv = (!isProbe && pc.p0.w > 0.5)
+                         ? log2(safeSeedExp) // re-engage from manual exposure
+                         : log2(prevHistoryExp);
 
-    float curLogEv = pc.p0.w > 0.5
-                         ? log2(max(pc.p1.x, kMinLuminanceEps)) // re-engage from manual exposure
-                         : log2(max(history.adaptedExposure, kMinLuminanceEps));
+    bool meterValid = validCount > 0.0 && isFiniteFloat(sum);
+    float meteredLogLum = meterValid ? (sum / validCount) : history.meteredLogLum;
+    if (!isFiniteFloat(meteredLogLum))
+        meteredLogLum = 0.0;
+
+    float targetLogEv = curLogEv;
+    uint clampState = history.clampState;
+    if (meterValid)
+    {
+        float rawTarget = log2(max(pc.p1.y, kMinLuminanceEps)) - meteredLogLum + pc.p1.z;
+        if (isFiniteFloat(rawTarget))
+        {
+            clampState = 0;
+            if (rawTarget <= pc.p1.w)
+                clampState = 1;
+            else if (rawTarget >= pc.p2.x)
+                clampState = 2;
+            targetLogEv = clamp(rawTarget, pc.p1.w, pc.p2.x);
+        }
+        else
+        {
+            meterValid = false;
+        }
+    }
 
     float newLogEv = curLogEv;
-    if (pc.p0.x > 0.0) // dt <= 0: paused frame, leave the exposure unchanged
+    if (!isProbe && meterValid && pc.p0.x > 0.0) // dt <= 0 or invalid meter: leave adapted exposure unchanged
     {
         float speed = targetLogEv < curLogEv ? pc.p0.y : pc.p0.z;
         float alpha = 1.0 - exp(-speed * pc.p0.x);
@@ -87,14 +124,20 @@ void main()
             newLogEv = targetLogEv; // arrived: settle exactly, no micro-drift
     }
 
-    history.adaptedExposure = exp2(newLogEv);
-    history.targetExposure = exp2(targetLogEv);
-    history.meteredLogLum = meteredLogLum;
-    history.clampState = clampState;
-    snapshot.adaptedExposure = history.adaptedExposure;
-    snapshot.targetExposure = history.targetExposure;
-    snapshot.meteredLogLum = history.meteredLogLum;
-    snapshot.clampState = history.clampState;
+    float finalAdapted = isFiniteFloat(newLogEv) ? exp2(newLogEv) : prevHistoryExp;
+    float finalTarget = isFiniteFloat(targetLogEv) ? exp2(targetLogEv) : finalAdapted;
 
-    outColor = vec4(history.adaptedExposure, history.targetExposure, meteredLogLum, 1.0);
+    if (!isProbe)
+    {
+        history.adaptedExposure = finalAdapted;
+        history.targetExposure = finalTarget;
+        history.meteredLogLum = meteredLogLum;
+        history.clampState = clampState;
+    }
+    snapshot.adaptedExposure = finalAdapted;
+    snapshot.targetExposure = finalTarget;
+    snapshot.meteredLogLum = meteredLogLum;
+    snapshot.clampState = clampState;
+
+    outColor = vec4(finalAdapted, finalTarget, meteredLogLum, 1.0);
 }

@@ -13,7 +13,7 @@
 namespace voxel_draw
 {
 /// Per-pass indirect-command budget: also the allocation size of each pass's
-/// host-visible indirect buffer (kCommandsPerPass * 16 bytes per frame).
+/// host-visible indirect buffer (kCommandsPerPass * sizeof(VkDrawIndexedIndirectCommand) bytes per frame; 20 bytes/cmd).
 inline constexpr uint32_t kCommandsPerPass = 65536;
 
 inline constexpr uint32_t kOpaqueBase = 0;

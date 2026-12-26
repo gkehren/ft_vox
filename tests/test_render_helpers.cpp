@@ -14,6 +14,9 @@
 #include <Renderer/ColorSpace.hpp>
 #include <Renderer/ScreenSpace.hpp>
 #include <Renderer/TextureMips.hpp>
+#include <Vulkan/VkBounds.hpp>
+#include <Renderer/GameUiDrawList.hpp>
+#include <Engine/PlayerUi.hpp>
 #include <Renderer/SurfaceDetail.hpp>
 // stb_image decodes bundled pack PNGs byte-exactly for the glass/ice mip
 // contract (mip block 13). This test owns the IMPLEMENTATION translation
@@ -468,15 +471,50 @@ int main()
 
 	// --- Bias / blend pure helpers (shader contract) ---
 	{
-		const float b0 = shadow::shadowDepthBias(1.0f);
-		const float b1 = shadow::shadowDepthBias(0.0f);
-		if (!(b1 > b0 && b0 >= 0.003f))
-			ok = fail("shadowDepthBias must increase as N·L drops, floor ~0.0035");
+		// Issue #565: a tilted plane must clear the whole filter disk, and a
+		// one-block caster must stay taller than the bias on near cascades.
+		for (const float texel : {0.03f, 0.0625f, 0.125f, 0.25f, 1.f})
+		{
+			const float radius = shadow::receiverFilterTexels(texel);
+			if (radius < shadow::kMinFilterTexels || radius > shadow::kMaxFilterTexels)
+				ok = fail("receiverFilterTexels must stay inside its texel clamp");
+			for (const float ndl : {0.02f, 0.3f, 0.7f, 1.f})
+			{
+				const float sinLight = std::sqrt(1.f - ndl * ndl);
+				if (shadow::receiverNormalOffset(texel, radius, ndl) < texel * radius * sinLight)
+					ok = fail("normal offset must clear the PCF disk on a tilted plane");
+			}
+			if (shadow::receiverNormalOffset(texel, radius, 1.f) > 1e-6f)
+				ok = fail("a surface facing the light needs no normal offset");
+			if (texel <= 0.125f && shadow::kReceiverBiasTexels * texel +
+										   shadow::receiverNormalOffset(texel, radius, 0.f) > 0.5f)
+				ok = fail("near-cascade bias must stay below half a block");
+		}
+		// Medium and High cascade 0 texels must give the same world penumbra.
+		if (std::abs(shadow::receiverFilterTexels(0.0625f) * 0.0625f -
+					 shadow::receiverFilterTexels(0.125f) * 0.125f) > 1e-4f)
+			ok = fail("near-cascade penumbra must not depend on shadow resolution");
 
-		// Issue #137 receiver-bias contract: dimensionless factors applied to
-		// FrameUBO::cascadeBiasScales (normalized depth per world texel).
-		if (!(shadow::kReceiverBiasSlope > shadow::kReceiverBiasBase && shadow::kReceiverBiasBase > 0.f))
-			ok = fail("kReceiverBiasSlope/Base must be positive with slope > base");
+		// The GLSL mirror must carry the same constants.
+		{
+			std::ifstream in(std::filesystem::path(FT_VOX_SOURCE_DIR) / "ressources/shaders/vulkan/csm.inc.glsl");
+			const std::string csm{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+			const std::pair<const char *, float> mirrored[] = {
+				{"CSM_BIAS_TEXELS", shadow::kReceiverBiasTexels},
+				{"CSM_NORMAL_OFFSET_PAD", shadow::kNormalOffsetPadTexels},
+				{"CSM_PENUMBRA_RADIUS", shadow::kPenumbraRadius},
+				{"CSM_MIN_FILTER_TEXELS", shadow::kMinFilterTexels},
+				{"CSM_MAX_FILTER_TEXELS", shadow::kMaxFilterTexels},
+				{"CSM_TRANSMISSION_DEPTH", shadow::kTransmissionDepth}};
+			for (const auto &[name, value] : mirrored)
+			{
+				const std::string prefix = std::string("const float ") + name + " = ";
+				const auto at = csm.find(prefix);
+				if (at == std::string::npos ||
+					std::abs(std::strtof(csm.c_str() + at + prefix.size(), nullptr) - value) > 1e-6f)
+					ok = fail(std::string("csm.inc.glsl out of sync with ShadowCascades.hpp: ") + name);
+			}
+		}
 
 		const float wFull = shadow::cascadeBlendWeight(10.f, 50.f, 0.1f, 0.12f);
 		const float wEdge = shadow::cascadeBlendWeight(48.f, 50.f, 0.1f, 0.12f);
@@ -1010,7 +1048,7 @@ int main()
 		// Horizon-AO estimator: composite uses a safety-only floor (0.62 was
 		// compensating the old depth-difference estimator — no longer needed).
 		if (std::abs(lighting::kSsaoAoFloor - 0.10f) > 1e-5f)
-			ok = fail("kSsaoAoFloor must be 0.10 (safety-only clamp, must match composite.frag)");
+			ok = fail("kSsaoAoFloor must be 0.10 (safety-only clamp, must match surface_lighting.inc)");
 		// Edge-aware SSAO normal axis selection (mirrors ssao.frag.glsl):
 		// both valid -> smaller |dz| (tie -> A); single valid side wins;
 		// none valid -> no delta (safe fallback). Guards the regression where
@@ -1255,15 +1293,17 @@ int main()
                     if (surfaceLighting.find("applyAtmosphereFog") != std::string::npos ||
                         surfaceLighting.find("packSurface(tag") == std::string::npos)
                         ok = fail("water history must contain untransported surface radiance");
-                    // The composite applies SSAO through the surface tag. Lava contributes a
-                    // reduced diffuse term, so the gate must list it. The material probe cannot
-                    // reach that branch: with outdoor ambient disabled lava has no diffuse left
-                    // to subtract, so a removed lava tag would pass it silently.
+                    // AO belongs to the lit pass, on indirect diffuse only (issue #575).
                     const std::string composite = readSource("composite.frag.glsl");
                     if (composite.find("applyAtmosphereFog(hdrColor, fog)") == std::string::npos ||
-                        composite.find("surfaceTag == kSurfaceDiffuse") == std::string::npos ||
-                        composite.find("surfaceTag == kSurfaceLava") == std::string::npos)
-                        ok = fail("composite must apply SSAO to diffuse and lava surface tags");
+                        surfaceLighting.find("min(vertexVisibility, screenVisibility())") == std::string::npos ||
+                        surfaceLighting.find("indirect * visibility + other") == std::string::npos ||
+                        surfaceLighting.find("intensity), 0.10)") == std::string::npos)
+                        ok = fail("the lit pass must apply AO to indirect diffuse, with the shared floor");
+                    // The lit pass tests EQUAL against the prepass depth.
+                    for (const char *vertex : {"terrain.vert.glsl", "mob.vert.glsl", "item.vert.glsl"})
+                        if (readSource(vertex).find("invariant gl_Position;") == std::string::npos)
+                            ok = fail(std::string(vertex) + " must keep an invariant position");
                     for (const char *family : {"terrain", "water", "mob", "item"})
                     {
                         const std::string filename = std::string(family) + ".frag.glsl";
@@ -1584,8 +1624,7 @@ int main()
 				const std::string name = shaderPath.filename().string();
 				const std::string shaderSrc{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 				const bool gradePolicy = name == "material_grade.inc.glsl";
-                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl" ||
-                                              name == "terrain_indirect.frag.glsl" || name == "mob_indirect.frag.glsl";
+                const bool expectedConsumer = name == "terrain.frag.glsl" || name == "mob.frag.glsl";
                 const bool includesGradePolicy = shaderSrc.find("#include \"material_grade.inc.glsl\"") != std::string::npos;
                 const bool callsGradeSurfaceAlbedo = !gradePolicy && shaderSrc.find("gradeSurfaceAlbedo(") != std::string::npos;
                 if (includesGradePolicy != expectedConsumer)
@@ -3076,6 +3115,103 @@ int main()
 		    std::abs(lerpMid.blockRgb.g - 0.5f) > 1e-6f ||
 		    std::abs(lerpMid.blockRgb.b - 0.5f) > 1e-6f)
 			ok = fail("lerpLocalVoxelLight at t=0.5 must return midpoint");
+	}
+
+	// Issue #489: TextureMips, DrawList::icon, and worldToBlockAxis boundary validation.
+	{
+		if (texture_mips::mipLevelCount(0u) != 0u)
+			ok = fail("mipLevelCount(0) must return 0");
+		if (texture_mips::mipLevelCount(1u << 31) != 32u)
+			ok = fail("mipLevelCount(2^31) must return 32 without shifting by 32");
+		if (texture_mips::mipDim(16u, 32u) != 1u || texture_mips::mipDim(16u, 100u) != 1u)
+			ok = fail("mipDim with level >= 32 must return 1");
+
+		auto expectThrow = [&](auto fn, const char *label) {
+			bool threw = false;
+			try { fn(); }
+			catch (const std::exception &) { threw = true; }
+			if (!threw)
+				ok = fail(label);
+		};
+		expectThrow([] { (void)texture_mips::mipLevelBytes(0, 16, 0); }, "mipLevelBytes zero dim must throw");
+		expectThrow([] { (void)texture_mips::mipLevelBytes(1u << 16, 1u << 16, 0); }, "mipLevelBytes overflow must throw");
+		expectThrow([] { (void)texture_mips::chainOffset(16, 16, 10); }, "chainOffset out-of-range level must throw");
+		expectThrow([] { texture_mips::generateLayerChain(16, 16, nullptr, nullptr); }, "generateLayerChain null must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			texture_mips::generateLayerChainRects(16, 16, px.data(), nullptr, 1, out.data());
+		}, "generateLayerChainRects null rects with nonzero count must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			const texture_mips::MipRect bad{0, 0, 0, 4};
+			texture_mips::generateLayerChainRects(16, 16, px.data(), &bad, 1, out.data());
+		}, "generateLayerChainRects zero-area rect must throw");
+		expectThrow([] {
+			std::vector<uint8_t> px(16 * 16 * 4, 0), out(texture_mips::chainBytes(16, 16), 0);
+			const texture_mips::MipRect bad{12, 0, 8, 4};
+			texture_mips::generateLayerChainRects(16, 16, px.data(), &bad, 1, out.data());
+		}, "generateLayerChainRects out-of-bounds rect must throw");
+
+		// DrawList::icon must reject layers >= TextureType::COUNT.
+		gameui::DrawList list;
+		list.reset({800.f, 600.f}, 7u);
+		const gameui::Clip full = gameui::rectangle({0.f, 0.f}, {800.f, 600.f});
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, static_cast<uint32_t>(TextureType::COUNT)}, {1.f, 1.f, 1.f, 1.f}, full);
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, UINT32_MAX}, {1.f, 1.f, 1.f, 1.f}, full);
+		if (!list.quads().empty())
+			ok = fail("DrawList::icon must reject out-of-range atlas layers");
+		list.icon({0.f, 0.f, 16.f, 16.f}, {7u, static_cast<uint32_t>(STONE)}, {1.f, 1.f, 1.f, 1.f}, full);
+		if (list.quads().size() != 1)
+			ok = fail("DrawList::icon must accept valid atlas layer");
+
+		// worldToBlockAxis handles NaN/Inf/extreme values cleanly.
+		const float nan = std::numeric_limits<float>::quiet_NaN();
+		const float pinf = std::numeric_limits<float>::infinity();
+		const float ninf = -std::numeric_limits<float>::infinity();
+		if (playerui::worldToBlockAxis(nan) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(ninf) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(pinf) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(1e30f) != std::numeric_limits<int>::max() ||
+		    playerui::worldToBlockAxis(-1e30f) != std::numeric_limits<int>::min() ||
+		    playerui::worldToBlockAxis(-0.5f) != -1)
+			ok = fail("worldToBlockAxis boundary check failed");
+	}
+
+	// Issue #496: overflow-safe alignment and range helpers for Vulkan staging/uploads.
+	{
+		if (vkbounds::checkedAlignUp(0, 256) != 0u)
+			ok = fail("checkedAlignUp(0, 256) must return 0");
+		if (vkbounds::checkedAlignUp(1, 256) != 256u)
+			ok = fail("checkedAlignUp(1, 256) must return 256");
+		if (vkbounds::checkedAlignUp(256, 256) != 256u)
+			ok = fail("checkedAlignUp(256, 256) must return 256");
+		if (vkbounds::checkedAlignUp(13, 12) != 24u)
+			ok = fail("checkedAlignUp(13, 12) must handle non-power-of-two alignment");
+		if (vkbounds::checkedAlignUp(100, 0).has_value())
+			ok = fail("checkedAlignUp with alignment 0 must return nullopt");
+		if (vkbounds::checkedAlignUp(UINT64_MAX - 10, 256).has_value())
+			ok = fail("checkedAlignUp near UINT64_MAX must reject overflow");
+		if (vkbounds::checkedAlignUp(UINT64_MAX, 2).has_value())
+			ok = fail("checkedAlignUp(UINT64_MAX, 2) must reject overflow");
+		if (!vkbounds::checkedRangeFits(0, 0, 0))
+			ok = fail("checkedRangeFits(0, 0, 0) must fit");
+		if (!vkbounds::checkedRangeFits(4, 6, 10))
+			ok = fail("checkedRangeFits(4, 6, 10) must fit");
+		if (vkbounds::checkedRangeFits(UINT64_MAX - 4, 16, 100))
+			ok = fail("checkedRangeFits must reject uint64 wrap");
+		if (vkbounds::checkedRangeFits(10, UINT64_MAX, 100))
+			ok = fail("checkedRangeFits must reject UINT64_MAX size");
+	}
+
+	// Issue #505: cached 256-entry sRGB byte-to-linear LUT must be bit-exact.
+	{
+		for (int v = 0; v < 256; ++v)
+		{
+			const float lut = colorspace::srgbByteToLinear(static_cast<uint8_t>(v));
+			const float ref = colorspace::srgbToLinear(static_cast<float>(v) / 255.0f);
+			if (lut != ref)
+				ok = fail("srgbByteToLinear mismatch at byte " + std::to_string(v));
+		}
 	}
 
 	if (!ok)

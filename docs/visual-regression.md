@@ -75,6 +75,7 @@ toggle described in §4.)
 | `sunset` | Low sun angle, god rays, fog/horizon gradient |
 | `fog_frost_dawn` | Cold morning haze over snowy terrain at 128 blocks of view distance |
 | `fog_cave_entrance` | Outdoor view into a 22-block tunnel, checking that the unlit back wall receives distance fog |
+| `skylight_overhang` | Roof on posts across chunk borders: skylight falls off smoothly toward the center of the floor |
 | `fog_dry_sunset` | Warm forward scattering toward sunset in a dry biome at the same distance |
 | `midnight` | Moon/stars, night exposure |
 | `mob_lighting` | Entity vs terrain lighting consistency |
@@ -88,6 +89,8 @@ toggle described in §4.)
 | `water_deep_horizon` | Open water to the horizon from just above the surface: far field stays water (never overwritten sky) and the field is continuous toward the horizon (water surface rework) |
 | `water_flight` | Night flight above the ocean on seed 863251. Checks distant seabed continuity, screen edges and the transition to surface-only water. The optical diagnostic also compares a fixed lake column from 40 and 120 blocks above it. |
 | `water_reflect_edge` | The audit-lake cliff + oak reflected at grazing incidence with the mirrored geometry running off the frame edge: SSR edge confidence fades without black bands (water surface rework) |
+| `lod_relief` | Wooded slope with LOD meshes from 48 blocks on: trunks, canopies and steps have no holes |
+| `water_sky_gap` | A wall floating over a pool on High: its reflection survives the open sky below it |
 | `deep_cave_lake` | Natural v2 cavern in seed 863251 with an elevated lake, ore-lit terraces and a dry lower gallery at fixed exposure 4 |
 | `cave_basin` | Generated pool and moss bank near (504, 36, 14) on seed 863251 at fixed exposure 6, without fixture edits |
 | `river_steps` | Elevated stepped channel and plunge pool viewed upstream on seed 1337 |
@@ -253,6 +256,42 @@ reviewer sees exactly what moved without re-running anything.
 
 ### Reference refresh log
 
+- **Issues #481 and #485 (stale references)** refreshed only `water_shore`,
+  `river_lake`, `cave_emissive`, `water_cave_lava`, `cave_submerged_lava`,
+  `deep_cave_lake` and `cave_basin`. These changes were intended, but their
+  references were not refreshed when they landed. Rendering the scenes commit
+  by commit on one machine and driver gives the cause:
+  - #481 (`5706fa7`) breaks `water_shore` and `river_lake`. The sides of grass
+    blocks show dirt with a grass fringe instead of the top texture.
+  - #485 (`dc551b8`) breaks the five cave scenes. Block light now fades from
+    its first step and no longer crosses solid blocks. In `cave_basin`, the red
+    glow on the left wall came from a redstone ore buried behind it, so it is
+    gone.
+  - The refresh also takes in later intended changes: shadows (#565, the
+    largest part of the `river_lake` difference), AO (#566), corner sky light
+    (#567), output dither (#568) and bloom (#570).
+
+  Tolerances are unchanged.
+- **Issue #572 (LOD side faces)** added `lod_relief`, the first scene with LOD
+  meshes. No other reference changed.
+- **Issue #571 (reflections behind a sky gap)** added `water_sky_gap`.
+- **Issue #568 (output dither)** refreshed only `midnight`, whose sky no
+  longer shows bands.
+- **Issue #567 (corner sky light)** added `skylight_overhang` and refreshed
+  only `sunset` and `water_cave_pool`. Cave walls lose their one-block light
+  steps. In `sunset`, a leaf face seen edge-on bends differently in the wind
+  because it merges differently; without wind the two meshers match. The
+  harness now remeshes edited chunks with the light of all eight neighbors,
+  as the game does.
+- **Issue #566 (AO on merged quads)** refreshed only `aa_silhouette_off`,
+  `aa_closeup`, `aa_closeup_off` and `water_shallow_top`. AO no longer
+  stretches over merged quads, which removes false gradients on the wall and
+  floor, and hard-edged dark panels on the shallow bed.
+- **Issue #565 (shadow bias and penumbra)** refreshed only `river_confluence`,
+  `river_steps`, `river_mouth` and `water_shallow_top`. Tree and bank shadows
+  now reach the water and ground next to their casters, and distant shadows are
+  narrower and darker. `water_shallow_top` also gains a thin contact shadow at
+  the foot of its underwater step. Tolerances are unchanged.
 - **Phase H (#357)** refreshed only `sunset`, `item_entities`, `item_population`,
   `water_shallow_top` and `river_steps`. See the [previous, new and amplified
   difference sheet](images/rendering-post/references.png) in that order.
@@ -355,8 +394,8 @@ ft_vox_visual_tests [--update-references] [--smoke] [--strict]
 ```
 
 - `--strict` forces strict tolerances even when `FT_VOX_VISUAL_SMOKE=1`.
-- A `--scene` filter matching no scene is an error (exit 1), never a
-  vacuous pass.
+- A `--scene` filter matching no scene reports an error and exits 1 (validated
+  after filtering/run aggregation), never a vacuous pass.
 - Artifacts dir defaults to `build/visual-qa` (relative to the working
   directory).
 
@@ -374,7 +413,7 @@ Exit codes:
 |------|---------|
 | 0 | Pass |
 | 1 | Failure (metrics, invariant, self-determinism, or missing reference) |
-| 77 | Environment skip — no Vulkan device / no surface; ctest reports SKIP (`SKIP_RETURN_CODE 77`) |
+| 77 | Environment skip — no Vulkan device / surface, SDL/loader/window init failure, or swapchain extent/format contract mismatch (`VisualHarness.cpp`); ctest reports SKIP (`SKIP_RETURN_CODE 77`) |
 
 ## 10. Adding a scene
 

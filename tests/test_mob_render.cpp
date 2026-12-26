@@ -304,9 +304,9 @@ struct Fixture
     ImmediateCommands imm;
     MobRenderer renderer;
     VkGpuProfiler gpu;
-    AllocatedImage color{}, diffuse{}, depth{}, shadow{};
+    AllocatedImage color{}, occlusion{}, depth{}, shadow{};
     std::array<VkImageView, 3> shadowViews{};
-    VkSampler shadowSampler{};
+    VkSampler shadowSampler{}, nearestSampler{};
     VkDescriptorSetLayout frameLayout{};
     VkDescriptorPool pool{};
     VkDescriptorSet set{};
@@ -339,18 +339,26 @@ struct Fixture
         si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         if (vkCreateSampler(device, &si, nullptr, &shadowSampler) != VK_SUCCESS)
             throw std::runtime_error("sampler");
-        VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
-                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        const VkSamplerCreateInfo nearest{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        if (vkCreateSampler(device, &nearest, nullptr, &nearestSampler) != VK_SUCCESS)
+            throw std::runtime_error("sampler");
+        // Binding 3 is the AO image of the production frame set. These frames
+        // leave its intensity (moonDir.w) at zero, so it is never read.
+        const std::array<VkDescriptorSetLayoutBinding, 2> b{
+            {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+              nullptr},
+             {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}}};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 1;
-        li.pBindings = &b;
+        li.bindingCount = uint32_t(b.size());
+        li.pBindings = b.data();
         if (vkCreateDescriptorSetLayout(device, &li, nullptr, &frameLayout) != VK_SUCCESS)
             throw std::runtime_error("layout");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+        const std::array<VkDescriptorPoolSize, 2> ps{{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+                                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 1;
-        pi.poolSizeCount = 1;
-        pi.pPoolSizes = &ps;
+        pi.poolSizeCount = uint32_t(ps.size());
+        pi.pPoolSizes = ps.data();
         if (vkCreateDescriptorPool(device, &pi, nullptr, &pool) != VK_SUCCESS)
             throw std::runtime_error("pool");
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -380,8 +388,8 @@ struct Fixture
         auto device = context.getDevice();
         if (color.image)
             destroyImage(allocator, device, color);
-        if (diffuse.image)
-            destroyImage(allocator, device, diffuse);
+        if (occlusion.image)
+            destroyImage(allocator, device, occlusion);
         if (depth.image)
             destroyImage(allocator, device, depth);
         if (readback.buffer)
@@ -390,8 +398,15 @@ struct Fixture
         height = h;
         color = createImage2D(allocator, device, w, h, VK_FORMAT_R8G8B8A8_UNORM,
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        diffuse = createImage2D(allocator, device, std::max(1u, w / 2), std::max(1u, h / 2),
-                                VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        occlusion = createImage2D(allocator, device, w, h, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT);
+        const VkDescriptorImageInfo ii{nearestSampler, occlusion.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.dstBinding = 3;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &ii;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
         depth = createImage2D(
             allocator, device, w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -454,6 +469,9 @@ struct Fixture
                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 3);
+            vkbar::cmdTransitionColor(cmd, occlusion.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             cmdTransitionImageLayout(cmd, color.image, VK_IMAGE_LAYOUT_UNDEFINED,
                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             vkbar::cmdTransitionDepth(
@@ -544,10 +562,12 @@ struct Fixture
             vkDestroyDescriptorSetLayout(d, frameLayout, nullptr);
         if (shadowSampler)
             vkDestroySampler(d, shadowSampler, nullptr);
+        if (nearestSampler)
+            vkDestroySampler(d, nearestSampler, nullptr);
         destroyBuffer(a, uniform);
         destroyBuffer(a, readback);
         destroyImage(a, d, color);
-        destroyImage(a, d, diffuse);
+        destroyImage(a, d, occlusion);
         destroyImage(a, d, depth);
         destroyImage(a, d, shadow);
         imm.shutdown();

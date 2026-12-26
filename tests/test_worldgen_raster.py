@@ -1,5 +1,6 @@
 """WG-J5: exercise the analyzer's block raster on the four Phase D anchors."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,13 +13,15 @@ WINDOWS = ((202607, -2962, 1143, 7), (42, 797, -514, 3),
 
 
 def measure(terrain: Path) -> bool:
+    timeout_s = float(os.environ.get("FT_VOX_SUBPROCESS_TIMEOUT_S", "600"))
     connected = tested = 0
     passed = True
     for seed, x, z, minimum in WINDOWS:
         with tempfile.TemporaryDirectory() as output:
             subprocess.run([str(terrain.resolve()), "--analyze", "--seed", str(seed),
                             "--center", str(x), str(z), "--size", "1024", "--step", "1",
-                            "--no-maps", "--out-dir", output], check=True, stdout=subprocess.DEVNULL)
+                            "--no-maps", "--out-dir", output],
+                           check=True, stdout=subprocess.DEVNULL, timeout=timeout_s)
             report = json.loads((Path(output) / "report.json").read_text(encoding="utf-8"))
         window = report["window"]
         if [window[k] for k in ("seed", "center_x", "center_z", "width", "height",

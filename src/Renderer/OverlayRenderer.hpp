@@ -8,6 +8,7 @@
 #include "utils.hpp"
 
 #include <glm/glm.hpp>
+#include <span>
 #include <vector>
 #include <volk.h>
 
@@ -32,6 +33,10 @@ class OverlayRenderer
 public:
 	OverlayRenderer() = default;
 	~OverlayRenderer();
+	OverlayRenderer(const OverlayRenderer &) = delete;
+	OverlayRenderer &operator=(const OverlayRenderer &) = delete;
+	OverlayRenderer(OverlayRenderer &&) = delete;
+	OverlayRenderer &operator=(OverlayRenderer &&) = delete;
 
 	void init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameSetLayout,
 			  VkFormat colorFormat, VkFormat depthFormat);
@@ -42,9 +47,9 @@ public:
 	bool showChunkBorders() const { return m_showChunkBorders; }
 
 	void setHighlight(const OverlayHighlight &h) { m_highlight = h; }
-	void setPlayers(std::vector<OverlayPlayer> players, bool opaque = false)
+	void setPlayers(std::span<const OverlayPlayer> players, bool opaque = false)
 	{
-		m_players = std::move(players);
+		m_players.assign(players.begin(), players.end());
 		m_opaquePlayers = opaque;
 	}
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "VoxelCollision.hpp"
+#include <utils.hpp>
 
 namespace physics
 {
@@ -96,7 +97,11 @@ public:
         }
         if (accumulator + 1e-12 >= fixedStep)
         {
-            const auto dropped = static_cast<uint64_t>((accumulator + 1e-12) / fixedStep);
+            // Issue #476 (review finding 1): the double->uint64_t conversion
+            // is UB for huge finite values. clampDoubleToUint64 saturates
+            // via an exact 2^64 branch (see utils.hpp).
+            const uint64_t dropped = clampDoubleToUint64((accumulator + 1e-12) / fixedStep,
+                                                         std::numeric_limits<uint64_t>::max());
             metrics.droppedSteps += dropped;
             accumulator = std::max(0.0, accumulator - dropped * fixedStep);
         }
@@ -160,7 +165,8 @@ private:
         }
         body.velocity.y = std::max(body.velocity.y, -settings.terminalSpeed);
         const auto recovered = body.position;
-        move(world, body, body.velocity * fixedStep, metrics.queries);
+        // body was already recovered at the top of tick() (issue #504).
+        moveRecovered(world, body, body.velocity * fixedStep, metrics.queries);
         // Recovery is a discontinuity, not a path through solid geometry.
         if (recovered != previous) previous = body.position;
     }

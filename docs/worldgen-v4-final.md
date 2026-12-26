@@ -1437,17 +1437,19 @@ here, and that is recorded as a limitation rather than claimed.
 5. **Censored patch statistics** — publish an area-weighted, uncensored patch
    distribution before using p50/p90 as a quality statement. **WG-J4**.
 6. **Protocol local windows no longer contain drainage links** — connectivity is
-   proven by `test_terrain` traces and the Phase E review, not by the analyzer.
-   **WG-J5**. The target audit carries this as `external_validation` (R24), never as
-   a measured 100 %.
-7. **Landform extent is not measured** — §4 asks for basins ≥ 1.5 km across and
-   continents ≥ 2 km across; the analyzer emits component *area* only. Needs a
-   largest-component extent metric per landform (cross-window), then R3/R4 can leave
-   `not_measured`. **WG-J8**.
-8. **Lowland slope p50 is not measured** — §4 asks for a 0.5 b/b median on lowlands
-   (walkability); only an all-land slope distribution is emitted, and land-dominated
-   windows are not a plains proxy. Needs a per-biome (or explicitly lowland-selected)
-   slope population. **WG-J9**.
+   proven by `test_terrain` traces, the Phase E review, and the supplementary
+   raster report [`worldgen-raster-supplement.md`](worldgen-raster-supplement.md)
+   (**WG-J5**: 13/13 selected links connected; population limited to the chosen
+   Phase D anchor windows). The target audit carries this as
+   `external_validation` (R24), never as a global 100 %.
+7. **Landform extent is not measured by the analyzer alone** — §4 asks for
+   basins ≥ 1.5 km across and continents ≥ 2 km across; see the observed-width
+   supplement method in [`terrain-generation.md`](terrain-generation.md)
+   (**WG-J8**; bounded by sampled window size).
+8. **Lowland slope p50 supplementary measurement** — §4 asks for a 0.5 b/b median
+   on lowlands (walkability); see [`worldgen-lowland-slope.md`](worldgen-lowland-slope.md)
+   (**WG-J9**: pooled Plains p50 = 0 over 31,389 observations across the
+   selected step-1 baseline windows, rather than an all-seed population claim).
 9. **Human visual sign-off (WG-J7)** — **resolved on `2026-12-16`.** The maintainer
    scored the six axes of §6.2 on the version-11 evidence (mean **4.17/5**, minimum
    **4/5**) and accepted the finishing defects of §6.3, so the four `visual_rubric`

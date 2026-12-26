@@ -1,7 +1,10 @@
 #include <Engine/BenchmarkDistance.hpp>
 #include <Engine/Benchmark.hpp>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 static void require(bool condition, const char *message)
@@ -316,6 +319,60 @@ int main()
                         "configured but unapplied switch is not reported");
                 require(benchmark.formatReportText().find("View switch ->") == std::string::npos,
                         "report does not claim an unapplied switch");
+            }
+
+            // Issue #491: non-finite BenchmarkConfig values must be sanitized
+            // before clamp/reserve (never UB float-to-size_t cast).
+            {
+                const float nonFinite[] = {
+                    std::numeric_limits<float>::quiet_NaN(),
+                    std::numeric_limits<float>::infinity(),
+                    -std::numeric_limits<float>::infinity()
+                };
+                for (const float bad : nonFinite)
+                {
+                    benchmark.cancel();
+                    benchmark.config().durationSec = bad;
+                    benchmark.config().warmupSec = bad;
+                    benchmark.requestStart();
+                    require(std::isfinite(benchmark.config().durationSec) &&
+                                benchmark.config().durationSec >= 5.f &&
+                                benchmark.config().durationSec <= 300.f,
+                            "non-finite durationSec sanitized to finite [5, 300]");
+                    require(std::isfinite(benchmark.config().warmupSec) &&
+                                benchmark.config().warmupSec >= 0.f &&
+                                benchmark.config().warmupSec <= benchmark.config().durationSec,
+                            "non-finite warmupSec sanitized to finite [0, duration]");
+                    benchmark.cancel();
+                }
+            }
+
+            // Issue #491: saveReportToFile must fail cleanly with a diagnostic
+            // error when the target directory is not a writable directory.
+            {
+                benchmark.config().durationSec = 5.f;
+                benchmark.config().warmupSec = 0.f;
+                benchmark.requestStart();
+                benchmark.onWorldReady(glm::vec3(0.f));
+                sampleGrow(0.f);
+                benchmark.tick(6., camera);
+                require(benchmark.report().valid, "benchmark report valid before save test");
+
+                const std::filesystem::path blocker =
+                    std::filesystem::temp_directory_path() / "ft_vox_bench_save_blocker.tmp";
+                {
+                    std::ofstream f(blocker, std::ios::out | std::ios::trunc);
+                    f << "blocker";
+                }
+                const std::string saved = benchmark.saveReportToFile(blocker.string());
+                std::error_code ec;
+                std::filesystem::remove(blocker, ec);
+
+                require(saved.empty(), "saveReportToFile fails when target dir is a regular file");
+                require(benchmark.lastSavedPath().empty(),
+                        "lastSavedPath remains empty on failed save");
+                require(!benchmark.lastSaveError().empty(),
+                        "lastSaveError reports diagnostic on failed save");
             }
         }
 

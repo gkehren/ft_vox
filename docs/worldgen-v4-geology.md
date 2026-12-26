@@ -70,8 +70,10 @@ render-free geological model exposed through
   deep basement (`y < 24`, preserving `DEEPSLATE_*_ORE` bounds), deep
   `blockIsOreHost` coverage across all altitudes and provinces (without widening
   `blockIsOreHost`), `blockIsPlantableSurface`, underground cave decorations,
-  water sealing, and v7's gravel-dominant `BIOME_CORAL_REEF` bed (~68% gravel,
-  ~18% sand, ~14% clay via continuous opposing-tail `lens` fields).
+  water sealing, and v7's gravel-dominant `BIOME_CORAL_REEF` bed
+  (`lens < -0.46` clay, `lens > 0.32` sand, gravel otherwise via continuous
+  opposing-tail `lens` fields — exact percentages depend on the seed/window
+  and are not enforced constants).
 - **Surface & subsurface composition:** replaces 4×4 square-grid `cellAt` /
   `floorDiv4` hashes and per-column modulo noise with multi-scale continuous
   patches (`macroPatch`, `mesoPatch`, `finePatch`) driven by geology, slope,

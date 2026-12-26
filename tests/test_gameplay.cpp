@@ -526,8 +526,7 @@ void testLifecycleResets(ThreadPool &pool)
 		CHECK(!sim.reload(44), "reload refused while edits are stranded");
 		CHECK(sameSnapshot(snap(sim), before), "refused reload keeps the old inventory authoritative");
 		// Resolve the strand: the reload now succeeds AND resets.
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(*sim.terrainGenerator());
+		CHECK(sim.world()->prepareAndGenerateChunk(c, *sim.terrainGenerator()), "stranded prepare + generate");
 		sim.pumpWorld();
 		CHECK(sim.reload(44), "reload succeeds after resolution");
 		CHECK(emptyInventory(sim), "resolved reload resets the inventory");
@@ -1230,8 +1229,7 @@ void testItemLifecycleResets(ThreadPool &pool)
 		sim.itemSnapshots(after);
 		CHECK(before == after && sim.itemIdHighWater() == 1,
 			  "refused reload keeps the dropped-item population + ids");
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(*sim.terrainGenerator());
+		CHECK(sim.world()->prepareAndGenerateChunk(c, *sim.terrainGenerator()), "stranded prepare + generate");
 		sim.pumpWorld();
 		CHECK(sim.reload(44), "reload succeeds after resolution");
 		CHECK(sim.itemEntities().size() == 0 && sim.itemIdHighWater() == 0,
@@ -2460,8 +2458,7 @@ void testGameplayPersistenceContracts(ThreadPool &pool)
 		CHECK(!sim.reload(44), "reload refused while edits are stranded");
 		checkRestoredInventory(sim, invBefore); // live state unchanged
 		checkRestoredItems(sim, itemsBefore);
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(*sim.terrainGenerator());
+		CHECK(sim.world()->prepareAndGenerateChunk(c, *sim.terrainGenerator()), "stranded prepare + generate");
 		sim.pumpWorld();
 		CHECK(sim.reload(44), "reload succeeds after resolution");
 		CHECK(emptyInventory(sim) && sim.itemEntities().size() == 0 && sim.itemIdHighWater() == 0,
@@ -2763,8 +2760,7 @@ void testCheckpointRecoveryIntegration(ThreadPool &pool)
 		CHECK(!sim.reload(44), "reload refused while edits are stranded");
 		CHECK(sim.worldPersistence()->checkpointGeneration() == gen,
 			  "refused close committed no checkpoint");
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(*sim.terrainGenerator());
+		CHECK(sim.world()->prepareAndGenerateChunk(c, *sim.terrainGenerator()), "stranded prepare + generate");
 		sim.pumpWorld();
 		CHECK(sim.reload(44), "reload succeeds after resolution");
 		sim.shutdown();

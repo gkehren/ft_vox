@@ -89,6 +89,17 @@ public:
 	/// Wait for the device to become idle (shutdown / resize only — not per-frame).
 	void waitIdle() const;
 
+	/// Pure capability filter used before physical-device scoring/selection (issue #497).
+	static bool checkRequiredCapabilities(
+		uint32_t apiVersion,
+		bool hasRequiredQueues,
+		bool hasRequiredExts,
+		bool hasSurfaceSupport,
+		bool drawIndirectFirstInstance,
+		bool dynamicRenderingFeature);
+
+	static constexpr uint32_t kApiVersion = VK_API_VERSION_1_2;
+
 private:
 	static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
 		VkDebugUtilsMessageTypeFlagsEXT types, const VkDebugUtilsMessengerCallbackDataEXT *callbackData,
@@ -125,6 +136,4 @@ private:
 	bool m_fragmentStoresAndAtomics{false};
 
 	std::unique_ptr<VkAllocator> m_allocator;
-
-	static constexpr uint32_t kApiVersion = VK_API_VERSION_1_2;
 };

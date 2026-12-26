@@ -23,7 +23,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # behavior; CI enables them explicitly.
 # ---------------------------------------------------------------------------
 option(FT_VOX_WARNINGS_AS_ERRORS "Treat first-party compiler warnings as errors" OFF)
-option(FT_VOX_SANITIZERS "ASan + UBSan on first-party targets (GCC/Clang/MSVC)" OFF)
+option(FT_VOX_SANITIZERS "ASan + UBSan on GCC/Clang; ASan only on MSVC" OFF)
 option(FT_VOX_TSAN "TSan on first-party targets (GCC/Clang only)" OFF)
 option(FT_VOX_LTO "Link-time optimization for Release configurations" OFF)
 
@@ -49,6 +49,7 @@ add_library(ft_vox_sanitizers INTERFACE)
 if(FT_VOX_SANITIZERS)
     if(MSVC)
         target_compile_options(ft_vox_sanitizers INTERFACE /fsanitize=address)
+        target_link_options(ft_vox_sanitizers INTERFACE /INCREMENTAL:NO)
     else()
         target_compile_options(ft_vox_sanitizers INTERFACE
             -fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -209,7 +210,9 @@ ft_vox_compile_shader(vert smoke.vert.glsl smoke.vert.spv)
 ft_vox_compile_shader(frag smoke.frag.glsl smoke.frag.spv)
 ft_vox_compile_shader(vert terrain.vert.glsl terrain.vert.spv)
 ft_vox_compile_shader(frag terrain.frag.glsl terrain.frag.spv)
-ft_vox_compile_shader(frag terrain_indirect.frag.glsl terrain_indirect.frag.spv)
+ft_vox_compile_shader(frag terrain_depth.frag.glsl terrain_depth.frag.spv)
+ft_vox_compile_shader(vert occlusion_box.vert.glsl occlusion_box.vert.spv)
+ft_vox_compile_shader(frag occlusion_box.frag.glsl occlusion_box.frag.spv)
 ft_vox_compile_shader(vert water.vert.glsl water.vert.spv)
 ft_vox_compile_shader(frag water.frag.glsl water.frag.spv)
 ft_vox_compile_shader(vert shadow.vert.glsl shadow.vert.spv)
@@ -233,10 +236,8 @@ ft_vox_compile_shader(frag exposure_adapt.frag.glsl exposure_adapt.frag.spv)
 ft_vox_compile_shader(vert mob.vert.glsl mob.vert.spv)
 ft_vox_compile_shader(frag mob.frag.glsl mob.frag.spv)
 ft_vox_compile_shader(frag mob_shadow.frag.glsl mob_shadow.frag.spv)
-ft_vox_compile_shader(frag mob_indirect.frag.glsl mob_indirect.frag.spv)
 ft_vox_compile_shader(vert item.vert.glsl item.vert.spv)
 ft_vox_compile_shader(frag item.frag.glsl item.frag.spv)
-ft_vox_compile_shader(frag item_indirect.frag.glsl item_indirect.frag.spv)
 ft_vox_compile_shader(vert overlay.vert.glsl overlay.vert.spv)
 ft_vox_compile_shader(frag overlay.frag.glsl overlay.frag.spv)
 ft_vox_compile_shader(vert game_ui.vert.glsl game_ui.vert.spv)
@@ -326,6 +327,7 @@ set(FT_VOX_RENDERER_SOURCES
     ${CMAKE_SOURCE_DIR}/src/Renderer/OverlayRenderer.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/ShadowPass.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/OpaquePass.cpp
+    ${CMAKE_SOURCE_DIR}/src/Renderer/SectionOcclusion.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/WaterPass.cpp
     ${CMAKE_SOURCE_DIR}/src/Renderer/SkyPass.cpp
 )
@@ -721,6 +723,32 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         $<TARGET_FILE_DIR:${PROJECT_NAME}>/ressources/shaders/spv
 )
 endif() # FT_VOX_GRAPHICS (game target)
+
+include(GNUInstallDirs)
+install(TARGETS ft_vox_headless ft_vox_server
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT ft_vox
+)
+install(FILES
+    ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
+    ${CMAKE_SOURCE_DIR}/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}
+    COMPONENT ft_vox
+)
+if(FT_VOX_GRAPHICS)
+    install(TARGETS ${PROJECT_NAME}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        COMPONENT ft_vox
+    )
+    install(DIRECTORY ${CMAKE_SOURCE_DIR}/ressources/
+        DESTINATION ${CMAKE_INSTALL_BINDIR}/ressources
+        COMPONENT ft_vox
+    )
+    install(FILES ${FT_VOX_SPV_FILES}
+        DESTINATION ${CMAKE_INSTALL_BINDIR}/ressources/shaders/spv
+        COMPONENT ft_vox
+    )
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,6 +1,7 @@
 """WG-J9: independently recompute exact Plains slopes from the analyzer CSV."""
 import csv
 import json
+import os
 from pathlib import Path
 from statistics import median_low
 import subprocess
@@ -26,6 +27,7 @@ def slopes(path: Path, size: int, plains_id: int) -> list[int]:
 
 
 def measure(terrain: Path) -> bool:
+    timeout_s = float(os.environ.get("FT_VOX_SUBPROCESS_TIMEOUT_S", "600"))
     fixture = Path(__file__).parent / "fixtures/worldgen-v4-baseline.json"
     windows = json.loads(fixture.read_text(encoding="utf-8"))["windows"]
     pooled = []
@@ -37,7 +39,8 @@ def measure(terrain: Path) -> bool:
             subprocess.run([str(terrain.resolve()), "--analyze", "--seed", str(w["seed"]),
                             "--center", str(w["center_x"]), str(w["center_z"]),
                             "--size", str(w["width"]), "--step", "1", "--no-maps",
-                            "--csv", "--out-dir", output], check=True, stdout=subprocess.DEVNULL)
+                            "--csv", "--out-dir", output],
+                           check=True, stdout=subprocess.DEVNULL, timeout=timeout_s)
             report = json.loads((Path(output) / "report.json").read_text(encoding="utf-8"))
             values = slopes(Path(output) / "samples.csv", w["width"], report["biomes"]["Plains"]["id"])
         result = report["relief"]["plains_slope_max_delta_step1"]

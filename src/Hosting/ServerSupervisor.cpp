@@ -297,6 +297,8 @@ std::vector<std::string> listWorlds(const fs::path &root)
 	return worlds;
 }
 
+ServerSupervisor::ServerSupervisor(std::chrono::milliseconds notice) : m_notice(notice) {}
+
 ServerSupervisor::~ServerSupervisor()
 {
 	stop();
@@ -308,8 +310,17 @@ bool ServerSupervisor::start(Options options, fs::path executable, fs::path save
 	std::optional<OwnerProfile> owner)
 {
 	std::lock_guard lock(m_mutex);
-	if (m_snapshot.active())
+	reapDetachedLocked();
+	if (m_snapshot.active() || !m_detachedChildren.empty())
+	{
+		if (!m_detachedChildren.empty() && !m_snapshot.active())
+		{
+			m_snapshot.state = State::Failed;
+			m_snapshot.message = "Previous server process is still exiting. Wait before launching another.";
+			m_revision.fetch_add(1, std::memory_order_release);
+		}
 		return false;
+	}
 	m_snapshot = {};
 	m_adminRequest.reset();
 	m_adminInFlight = false;
@@ -374,6 +385,7 @@ bool ServerSupervisor::administer(uint64_t launch, AdminAction action)
 Snapshot ServerSupervisor::snapshot() const
 {
 	std::lock_guard lock(m_mutex);
+	reapDetachedLocked();
 	return m_snapshot;
 }
 
@@ -382,9 +394,35 @@ std::optional<Snapshot> ServerSupervisor::snapshotIfChanged(uint64_t &revision) 
 	if (m_revision.load(std::memory_order_acquire) == revision)
 		return std::nullopt;
 	std::lock_guard lock(m_mutex);
+	reapDetachedLocked();
 	Snapshot next = m_snapshot;
 	revision = m_revision.load(std::memory_order_relaxed);
 	return next;
+}
+
+void ServerSupervisor::retainDetached(std::unique_ptr<ChildProcess> child)
+{
+	if (!child)
+		return;
+	std::lock_guard lock(m_mutex);
+	reapDetachedLocked();
+	m_detachedChildren.push_back(std::move(child));
+}
+
+void ServerSupervisor::reapDetachedLocked() const
+{
+	std::erase_if(m_detachedChildren, [](const std::unique_ptr<ChildProcess> &child) {
+		if (!child)
+			return true;
+		try
+		{
+			return child->pollExit().has_value();
+		}
+		catch (const std::exception &)
+		{
+			return false;
+		}
+	});
 }
 
 void ServerSupervisor::publish(const Snapshot &next)
@@ -400,6 +438,7 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 	if (lifetime.stop_requested())
 		return;
 	Snapshot next = snapshot();
+	std::unique_ptr<ChildProcess> child;
 	try
 	{
 		if (!fs::is_regular_file(executable))
@@ -422,11 +461,11 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 				throw std::runtime_error("Could not read or create the owner credential. Use a profile folder that supports private file permissions.");
 			bootstrap = localcontrol::encodeBootstrap(request);
 		}
-		ChildProcess child(fs::absolute(executable), launchArguments(options, savesRoot, next.address, bootstrap.has_value()), true);
-		if (bootstrap && !child.writeControl(*bootstrap))
+		child = std::make_unique<ChildProcess>(fs::absolute(executable), launchArguments(options, savesRoot, next.address, bootstrap.has_value()), true);
+		if (bootstrap && !child->writeControl(*bootstrap))
 		{
 			// Let the child report its own startup error and reap it normally.
-			child.closeControl();
+			child->closeControl();
 		}
 		bootstrap.reset();
 		ServerOutput output;
@@ -451,7 +490,7 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 				ownerGone = now;
 			if ((command != Command::None || ownerGone) && !stopping)
 			{
-				child.closeControl();
+				child->closeControl();
 				stopping = now;
 				next.state = State::Stopping;
 				next.status.reset();
@@ -459,8 +498,8 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 				next.delayed = false;
 				publish(next);
 			}
-			bool changed = output.drain(child, next, options.port, 4);
-			changed |= monitor.drain(child, next, options.playerSlots);
+			bool changed = output.drain(*child, next, options.port, 4);
+			changed |= monitor.drain(*child, next, options.playerSlots);
 			if (auto reply = std::exchange(monitor.reply, std::nullopt); owner && reply)
 			{
 				if (!next.administration && !reply->sequence && reply->result == localcontrol::Result::Ready)
@@ -517,7 +556,7 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 				}
 				if (!next.adminResult)
 				{
-					if (request.sequence && child.writeControl(localcontrol::encodeRequest(request)))
+					if (request.sequence && child->writeControl(localcontrol::encodeRequest(request)))
 					{
 						adminSequence = request.sequence;
 						adminDeadline = now + m_notice;
@@ -534,11 +573,12 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 			if (!stopping && next.state == State::Stopping)
 			{
 				stopping = now;
-				child.closeControl();
+				child->closeControl();
 			}
-			if (const auto exit = child.pollExit())
+			if (const auto exit = child->pollExit())
 			{
-				output.drain(child, next, options.port, 64);
+				output.drain(*child, next, options.port, 64);
+				child.reset();
 				next.checkpoint = output.committed ? output.checkpoint : next.checkpoint;
 				next.state = !forced && output.committed && *exit == 0 ? State::Stopped : State::Failed;
 				if (next.adminPending)
@@ -558,7 +598,7 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 			}
 			if (command == Command::Force && stopping && !forced)
 			{
-				forced = child.forceStop();
+				forced = child->forceStop();
 				if (!forced)
 					m_command.store(Command::Stop);
 				next.message = forced ? "Waiting for the force-stopped server to exit." :
@@ -576,12 +616,27 @@ void ServerSupervisor::run(std::stop_token lifetime, const Options &options, con
 			if (changed)
 				publish(next);
 			if (ownerGone && now - *ownerGone >= 3s)
+			{
+				retainDetached(std::move(child));
 				return; // An unresponsive child keeps its save lock. Never force it here.
+			}
 			std::this_thread::sleep_for(15ms);
 		}
 	}
 	catch (const std::exception &error)
 	{
+		if (child)
+		{
+			child->closeControl();
+			bool exited = false;
+			try
+			{
+				exited = child->pollExit().has_value();
+			}
+			catch (const std::exception &) {}
+			if (!exited)
+				retainDetached(std::move(child));
+		}
 		next.state = State::Failed;
 		next.message = error.what();
 		if (next.adminPending)

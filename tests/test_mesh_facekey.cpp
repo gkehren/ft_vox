@@ -7,20 +7,25 @@
 //   test_mesh_facekey --hash-corpus [chunks] [stride]   per-chunk mesh hashes
 //   test_mesh_facekey --bench-corpus [chunks] [stride] [repeats]  halo timings + geometry
 #include <Chunk/Chunk.hpp>
+#include <Chunk/ChunkLightHalo.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
+#include <Chunk/ChunkMeshScratch.hpp>
 #include <Chunk/TerrainGenerator.hpp>
 #include <Renderer/Lighting.hpp>
 #include <Renderer/MinecraftTextures.hpp>
+#include <Renderer/TextureManager.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
 #include <algorithm>
 #include <functional>
 #include <array>
+#include <set>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -276,6 +281,14 @@ static void fillSlab(Chunk &chunk, int x0, int z0, int w, int d, int y, TextureT
 			chunk.setVoxel(x, y, z, type);
 }
 
+// Sky light varies around a floating fixture and splits its quads (issue
+// #567). A roof in section 2 keeps everything below it at level 0, for the
+// tests that check block identity and not light.
+static void sealFromSky(Chunk &chunk)
+{
+	fillSlab(chunk, -1, -1, CHUNK_SIZE + 2, CHUNK_SIZE + 2, 40, BEDROCK);
+}
+
 // ---------------------------------------------------------------------------
 
 static void testUniformSlabMerges()
@@ -284,10 +297,11 @@ static void testUniformSlabMerges()
 	// and four 4x1 sides); every AO corner is unoccluded.
 	Scene s;
 	fillSlab(s.chunk, 0, 0, 4, 4, 8, STONE);
+	sealFromSky(s.chunk);
 
 	BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
-	CHECK(totalOpaqueVertices(*m.result) == 24, "slab: 6 quads x 4 vertices");
-	CHECK(totalOpaqueIndices(*m.result) == 36, "slab: 6 quads x 6 indices");
+	CHECK(m.result->sections[0].opaqueVertices.size() == 24, "slab: 6 quads x 4 vertices");
+	CHECK(m.result->sections[0].opaqueIndices.size() == 36, "slab: 6 quads x 6 indices");
 	CHECK(totalWaterVertices(*m.result) == 0 && totalWaterIndices(*m.result) == 0,
 		  "slab: no water geometry");
 
@@ -318,6 +332,7 @@ static void testBlockTypeBoundary()
 	Scene s;
 	fillSlab(s.chunk, 0, 0, 2, 4, 8, STONE);
 	fillSlab(s.chunk, 2, 0, 2, 4, 8, BRICKS);
+	sealFromSky(s.chunk);
 
 	BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
 	const QuadView *topStone = findQuad(m.opaque, 2, STONE, glm::ivec3(0, 9, 0));
@@ -451,12 +466,13 @@ static void testWater()
 		Scene s;
 		fillSlab(s.chunk, 0, 0, 4, 4, 7, STONE);
 		fillSlab(s.chunk, 0, 0, 4, 4, 8, WATER);
+		sealFromSky(s.chunk);
 
 		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
 		const QuadView *stoneTop = findQuad(m.opaque, 2, STONE, glm::ivec3(0, 8, 0));
 		CHECK(stoneTop != nullptr && stoneTop->mx == glm::ivec3(4, 8, 4),
 			  "water|stone: stone +Y face exists under water");
-		CHECK(m.opaque.size() == 6,
+		CHECK(m.result->sections[0].opaqueVertices.size() == 24,
 			  "water|stone: slab keeps all six faces (stone visible through water)");
 		CHECK(findQuad(m.water, 3, WATER, glm::ivec3(0, 8, 0)) == nullptr,
 			  "water|stone: water emits no -Y face against stone");
@@ -678,7 +694,8 @@ static void testAoCornerSampling()
 			const auto &vertices = fluid ? section.waterVertices : section.opaqueVertices;
 			CHECK(localPos(vertices[quad->firstVertex], s.chunk) == minCorner,
 				  "ao: sample the minimum-position vertex");
-			CHECK(vAo(vertices[quad->firstVertex]) == expected,
+			// The water shaders never read vertex AO: fluid quads stay at 3.
+			CHECK(vAo(vertices[quad->firstVertex]) == (fluid ? 3u : expected),
 				  "ao: minimum corner matches exact independent tangent samples");
 		}
 		m.release();
@@ -696,6 +713,394 @@ static void testAoCornerSampling()
 					probe(ownerType, origin, d, sign, AIR, AIR, STONE, 2);
 					probe(ownerType, origin, d, sign, STONE, STONE, AIR, 0);
 				}
+}
+
+// Reference AO of one unit face at lattice corner (cu, cv), sampled straight
+// from the voxels. `cell` is the face cell on the plane axes; `layer` is the
+// voxel layer on the open side of the face.
+static float referenceAo(const Chunk &chunk, int d, int layer, glm::ivec2 cell, glm::ivec2 corner)
+{
+	const auto solid = [&](int cu, int cv) {
+		glm::ivec3 p;
+		p[d] = layer;
+		p[(d + 1) % 3] = cu;
+		p[(d + 2) % 3] = cv;
+		const TextureType type = chunk.sampleForMeshing(p.x, p.y, p.z);
+		return type != AIR && !blockIsSmallDetail(type) && !TextureManager::isTransparent(type);
+	};
+	const int ou = corner.x == cell.x ? cell.x - 1 : cell.x + 1;
+	const int ov = corner.y == cell.y ? cell.y - 1 : cell.y + 1;
+	const bool side1 = solid(ou, cell.y), side2 = solid(cell.x, ov);
+	return side1 && side2 ? 0.f : 3.f - float(side1 + side2 + solid(ou, ov));
+}
+
+// Reference sky light of one unit face at a lattice corner: the mean of the
+// open cells around it, taken from the light field of the last build on this
+// thread. The diagonal cell counts only if a side cell connects it.
+static float referenceSky(const Chunk &chunk, int d, int layer, glm::ivec2 cell, glm::ivec2 corner)
+{
+	const auto at = [&](int cu, int cv) {
+		glm::ivec3 p;
+		p[d] = layer;
+		p[(d + 1) % 3] = cu;
+		p[(d + 2) % 3] = cv;
+		return p;
+	};
+	const auto open = [&](glm::ivec3 p) {
+		return p.y >= 0 && blockTransmitsSkyLight(chunk.sampleForMeshing(p.x, p.y, p.z));
+	};
+	const auto sky = [](glm::ivec3 p) {
+		if (p.y < 0 || p.y >= CHUNK_HEIGHT)
+			return p.y < 0 ? 0 : 15;
+		return int(chunk_detail::s_skyLight[ChunkLightHalo::hidx(p.x, p.y, p.z)]);
+	};
+	const int ou = corner.x == cell.x ? cell.x - 1 : cell.x + 1;
+	const int ov = corner.y == cell.y ? cell.y - 1 : cell.y + 1;
+	const glm::ivec3 side1 = at(ou, cell.y), side2 = at(cell.x, ov), diagonal = at(ou, ov);
+	int sum = sky(at(cell.x, cell.y)), count = 1;
+	if (open(side1)) { sum += sky(side1); ++count; }
+	if (open(side2)) { sum += sky(side2); ++count; }
+	if ((open(side1) || open(side2)) && open(diagonal)) { sum += sky(diagonal); ++count; }
+	return std::floor(float(sum) / float(count) + 0.5f);
+}
+
+static uint32_t vSky(const Vertex &v) { return (v.packedData >> 14) & 0xFu; }
+
+// Value the rasterizer produces at a point of the quad plane, from the quad's
+// own two indexed triangles. Negative when no triangle covers the point.
+static float rasterized(const SectionMeshPayload &payload, size_t firstIndex, int d, glm::vec2 at,
+						uint32_t (*attribute)(const Vertex &))
+{
+	for (size_t t = 0; t < 6; t += 3)
+	{
+		glm::vec2 p[3];
+		float value[3];
+		for (size_t i = 0; i < 3; ++i)
+		{
+			const Vertex &v = payload.opaqueVertices[payload.opaqueIndices[firstIndex + t + i]];
+			const glm::vec3 pos = v.decodePosition();
+			p[i] = {pos[(d + 1) % 3], pos[(d + 2) % 3]};
+			value[i] = float(attribute(v));
+		}
+		const auto cross = [](glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; };
+		const float area = cross(p[1] - p[0], p[2] - p[0]);
+		const float w1 = cross(at - p[0], p[2] - p[0]) / area;
+		const float w2 = cross(p[1] - p[0], at - p[0]) / area;
+		if (w1 >= -1e-4f && w2 >= -1e-4f && w1 + w2 <= 1.0001f)
+			return value[0] + w1 * (value[1] - value[0]) + w2 * (value[2] - value[0]);
+	}
+	return -1.f;
+}
+
+// Unit faces the block pass must emit: one per open pair of cells, owned by
+// the lower cell when both could own it.
+static size_t countVisibleFaces(const Chunk &chunk)
+{
+	const auto inside = [](glm::ivec3 p) {
+		return p.x >= 0 && p.x < CHUNK_SIZE && p.y >= 0 && p.y < CHUNK_HEIGHT && p.z >= 0 && p.z < CHUNK_SIZE;
+	};
+	const auto visible = [](TextureType owner, TextureType other) {
+		return owner != AIR && (other == AIR || (TextureManager::isTransparent(other) && owner != other));
+	};
+	size_t faces = 0;
+	for (int d = 0; d < 3; ++d)
+		for (int y = -1; y < CHUNK_HEIGHT; ++y)
+			for (int z = -1; z < CHUNK_SIZE; ++z)
+				for (int x = -1; x < CHUNK_SIZE; ++x)
+				{
+					const glm::ivec3 a(x, y, z);
+					glm::ivec3 b = a;
+					++b[d];
+					const TextureType ta = chunk.sampleForMeshing(a.x, a.y, a.z);
+					const TextureType tb = chunk.sampleForMeshing(b.x, b.y, b.z);
+					faces += (inside(a) && visible(ta, tb)) || (inside(b) && visible(tb, ta));
+				}
+	return faces;
+}
+
+// Issues #566 and #567: every merged quad must interpolate the AO and the sky
+// light of the unit faces it replaced, at the four corners and the center of
+// each of them. Returns the number of faces with a sky light gradient.
+static size_t checkMergedShading(const char *label, Chunk &chunk, MeshResultPool &pool)
+{
+	BuiltMesh m = buildWithMetadataBounds(chunk, pool);
+	size_t faces = 0, mergedFaces = 0, wrong = 0, wrongSky = 0, gradients = 0, backfacing = 0;
+	std::set<std::array<int, 4>> unique;
+	for (const SectionMeshPayload &payload : m.result->sections)
+		for (size_t first = 0; first + 6 <= payload.opaqueIndices.size(); first += 6)
+		{
+			glm::vec3 corner[6];
+			glm::ivec3 mn(std::numeric_limits<int>::max()), mx(std::numeric_limits<int>::lowest());
+			for (size_t i = 0; i < 6; ++i)
+			{
+				const Vertex &v = payload.opaqueVertices[payload.opaqueIndices[first + i]];
+				corner[i] = v.decodePosition();
+				mn = glm::min(mn, localPos(v, chunk));
+				mx = glm::max(mx, localPos(v, chunk));
+			}
+			const uint32_t normal = vNormal(payload.opaqueVertices[payload.opaqueIndices[first]]);
+			const int d = int(normal / 2), u = (d + 1) % 3, v = (d + 2) % 3;
+			const float sign = normal % 2 == 0 ? 1.f : -1.f;
+			for (size_t t = 0; t < 6; t += 3)
+				backfacing += glm::cross(corner[t + 1] - corner[t], corner[t + 2] - corner[t])[d] * sign <= 0.f;
+			const int layer = sign > 0.f ? mn[d] : mn[d] - 1;
+			const bool merged = (mx[u] - mn[u]) * (mx[v] - mn[v]) > 1;
+			for (int cu = mn[u]; cu < mx[u]; ++cu)
+				for (int cv = mn[v]; cv < mx[v]; ++cv)
+				{
+					++faces;
+					unique.insert({int(normal), mn[d], cu, cv});
+					mergedFaces += merged;
+					float sum = 0.f, skySum = 0.f, skyMin = 15.f, skyMax = 0.f;
+					for (const glm::ivec2 o : {glm::ivec2(0, 0), glm::ivec2(1, 0), glm::ivec2(1, 1), glm::ivec2(0, 1)})
+					{
+						const glm::ivec2 at(cu + o.x, cv + o.y);
+						const float expected = referenceAo(chunk, d, layer, {cu, cv}, at);
+						sum += expected;
+						wrong += std::abs(rasterized(payload, first, d, glm::vec2(at), vAo) - expected) > 1e-3f;
+						const float expectedSky = referenceSky(chunk, d, layer, {cu, cv}, at);
+						skySum += expectedSky;
+						skyMin = std::min(skyMin, expectedSky);
+						skyMax = std::max(skyMax, expectedSky);
+						wrongSky += std::abs(rasterized(payload, first, d, glm::vec2(at), vSky) - expectedSky) > 1e-3f;
+					}
+					// Merged faces are planar, so their center is the mean.
+					gradients += skyMin < skyMax;
+					if (merged)
+					{
+						const glm::vec2 center(cu + 0.5f, cv + 0.5f);
+						wrong += std::abs(rasterized(payload, first, d, center, vAo) - sum / 4.f) > 1e-3f;
+						wrongSky += std::abs(rasterized(payload, first, d, center, vSky) - skySum / 4.f) > 1e-3f;
+					}
+				}
+		}
+	const size_t visible = countVisibleFaces(chunk);
+	CHECK(faces == visible, label << ": " << faces << " unit faces emitted, " << visible << " visible");
+	CHECK(unique.size() == faces, label << ": quads overlap");
+	CHECK(faces > 0 && mergedFaces > 0, label << ": scene exercises merged faces");
+	CHECK(wrong == 0, label << ": " << wrong << " AO samples differ from the unit faces");
+	CHECK(wrongSky == 0, label << ": " << wrongSky << " sky samples differ from the unit faces");
+	CHECK(backfacing == 0, label << ": " << backfacing << " triangles face away from their normal");
+	m.release();
+	return gradients;
+}
+
+static void testMergedAoMatchesUnitFaces()
+{
+	{
+		// A wall on a floor: the floor strip along the wall keeps one
+		// gradient and still merges along it.
+		Scene s;
+		fillSlab(s.chunk, 0, 0, 8, 8, 8, STONE);
+		for (int z = 0; z < 8; ++z)
+			s.chunk.setVoxel(3, 9, z, BRICKS);
+		checkMergedShading("ao merge wall", s.chunk, s.pool);
+		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+		const QuadView *strip = findQuad(m.opaque, 2, STONE, glm::ivec3(4, 9, 1));
+		CHECK(strip != nullptr && strip->mx == glm::ivec3(5, 9, 7),
+			  "ao merge wall: the contact strip merges along the wall");
+		m.release();
+	}
+	{
+		// Pits, pillars, cutouts and details, crossing the chunk borders and
+		// the y=15/16 section seam.
+		Scene s;
+		uint32_t rng = 0x5EED566u;
+		const auto next = [&rng] { rng = rng * 1664525u + 1013904223u; return rng >> 16; };
+		const TextureType palette[] = {STONE, STONE, BRICKS, GLASS, OAK_LEAVES, AIR};
+		for (int x = -1; x <= CHUNK_SIZE; ++x)
+			for (int z = -1; z <= CHUNK_SIZE; ++z)
+			{
+				for (int y = 10; y < 15; ++y)
+					s.chunk.setVoxel(x, y, z, STONE);
+				for (int y = 15; y < 19; ++y)
+					if (next() % 7 == 0)
+						s.chunk.setVoxel(x, y, z, palette[next() % std::size(palette)]);
+			}
+		checkMergedShading("ao merge rubble", s.chunk, s.pool);
+	}
+}
+
+static void testSkyLightOccluders()
+{
+	// The mesher reuses its AO occluder bits to skip cells without sky light.
+	for (int i = 0; i < 256; ++i)
+	{
+		const auto type = static_cast<TextureType>(i);
+		const bool occludes = type != AIR && !blockIsSmallDetail(type) && !TextureManager::isTransparent(type);
+		CHECK(occludes != blockTransmitsSkyLight(type), "sky corners: AO occluders are the sky light blockers, type " << i);
+	}
+}
+
+// Rubble under a roof with holes, repeated in world space so that neighbors
+// agree. It crosses the y=15/16 section seam and the chunk borders.
+static TextureType skyFixture(int x, int y, int z)
+{
+	if (y == 10)
+		return STONE;
+	if (y == 22)
+		return (x * 7 + z * 13 + 400) % 29 < 3 ? AIR : STONE;
+	if (y < 11 || y > 18)
+		return AIR;
+	const uint32_t h = (uint32_t(x + 64) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z + 64) * 83492791u) >> 7;
+	return h % 9 != 0 ? AIR : h % 4 == 0 ? OAK_LEAVES : h % 4 == 1 ? GLASS : STONE;
+}
+
+static std::unique_ptr<Chunk> makeSkyChunk(int cx, int cz, MeshResultPool *pool)
+{
+	auto chunk = std::make_unique<Chunk>(glm::vec3(float(cx * CHUNK_SIZE), 0.f, float(cz * CHUNK_SIZE)),
+		ChunkState::UNLOADED, nullptr, nullptr, pool);
+	for (int x = 0; x < CHUNK_SIZE; ++x)
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int y = 10; y <= 22; ++y)
+				if (const TextureType type = skyFixture(cx * CHUNK_SIZE + x, y, cz * CHUNK_SIZE + z); type != AIR)
+					chunk->setVoxel(x, y, z, type);
+	chunk->setState(ChunkState::GENERATED);
+	return chunk;
+}
+
+static void testSkyLightCorners()
+{
+	{
+		// A closed corner: bright shaft and dark room touch only along an edge.
+		Scene s;
+		fillSlab(s.chunk, 1, 1, 10, 10, 8, STONE);
+		for (int y = 9; y <= 12; ++y)
+			fillSlab(s.chunk, 1, 1, 10, 10, y, STONE);
+		s.chunk.setVoxel(5, 9, 5, AIR); // sealed cell
+		for (int y = 9; y <= 12; ++y)
+			s.chunk.setVoxel(6, y, 6, AIR); // open shaft
+		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+		const QuadView *dark = findQuad(m.opaque, 2, STONE, glm::ivec3(5, 9, 5));
+		const QuadView *lit = findQuad(m.opaque, 2, STONE, glm::ivec3(6, 9, 6));
+		CHECK(dark && lit, "sky corners: both floors exist");
+		if (dark && lit)
+			for (int i = 0; i < 4; ++i)
+			{
+				CHECK(vSky(sectionVertex(*m.result, *dark, i)) == 0, "sky corners: no leak through a closed corner");
+				CHECK(vSky(sectionVertex(*m.result, *lit, i)) == 15, "sky corners: walls do not darken a lit floor");
+			}
+		m.release();
+	}
+	{
+		// The bottom layer has no open cells below it.
+		Scene s;
+		s.chunk.setVoxel(5, 0, 5, STONE);
+		BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+		const QuadView *side = findQuad(m.opaque, 0, STONE, glm::ivec3(6, 0, 5));
+		CHECK(side != nullptr, "sky corners: world floor side exists");
+		if (side)
+			for (int i = 0; i < 4; ++i)
+				CHECK(vSky(sectionVertex(*m.result, *side, i)) == 15, "sky corners: the void does not darken the world floor");
+		m.release();
+	}
+
+	// Two adjacent chunks with their real neighbors.
+	MeshResultPool pool;
+	std::unique_ptr<Chunk> grid[4][3];
+	for (int x = 0; x < 4; ++x)
+		for (int z = 0; z < 3; ++z)
+			grid[x][z] = makeSkyChunk(x - 1, z - 1, &pool);
+	std::vector<uint8_t> fields[2];
+	for (int i = 0; i < 2; ++i)
+	{
+		const int x = i + 1;
+		Chunk &c = *grid[x][1];
+		ChunkLightHalo halo;
+		c.rebuildBordersFromNeighbors(grid[x - 1][1].get(), grid[x + 1][1].get(), grid[x][0].get(), grid[x][2].get());
+		fillLightHaloFromNeighbors(halo, &c, grid[x - 1][1].get(), grid[x + 1][1].get(), grid[x][0].get(), grid[x][2].get(),
+			grid[x - 1][0].get(), grid[x + 1][0].get(), grid[x - 1][2].get(), grid[x + 1][2].get());
+		c.setLightHalo(&halo);
+		CHECK(checkMergedShading("sky corners halo", c, pool) > 100, "sky corners: the fixture has light gradients");
+		fields[i] = chunk_detail::s_skyLight;
+		c.setLightHalo(nullptr);
+	}
+	// Every corner on the shared border averages cells of these two columns
+	// (z = 0 and 16 also use the diagonal chunks).
+	size_t mismatches = 0;
+	for (int y = 0; y < CHUNK_HEIGHT; ++y)
+		for (int z = -1; z <= CHUNK_SIZE; ++z)
+			for (int x = CHUNK_SIZE - 1; x <= CHUNK_SIZE; ++x)
+				mismatches += fields[0][ChunkLightHalo::hidx(x, y, z)] != fields[1][ChunkLightHalo::hidx(x - CHUNK_SIZE, y, z)];
+	CHECK(mismatches == 0, "sky corners: " << mismatches << " border cells differ between neighbors");
+}
+
+static void testSkyLightEditInvalidation()
+{
+	// Sections outside the dirty mask must already hold the right corners.
+	const auto same = [](const SectionMeshPayload &a, const SectionMeshPayload &b) {
+		return a.opaqueIndices == b.opaqueIndices && a.opaqueVertices.size() == b.opaqueVertices.size() &&
+			   (a.opaqueVertices.empty() || std::memcmp(a.opaqueVertices.data(), b.opaqueVertices.data(),
+														a.opaqueVertices.size() * sizeof(Vertex)) == 0);
+	};
+	for (const int roof : {47, 48, 49, 62, 63, 64})
+		for (const bool dig : {true, false})
+		{
+			// A sealed hall with a central column that crosses three sections.
+			Scene s;
+			for (int y = 4; y <= roof; ++y)
+				for (int x = -1; x <= CHUNK_SIZE; ++x)
+					for (int z = -1; z <= CHUNK_SIZE; ++z)
+						if (y == 4 || y == roof || x < 2 || x > 13 || z < 2 || z > 13 || (x == 7 && z == 7))
+							s.chunk.setVoxel(x, y, z, STONE);
+			if (!dig)
+				s.chunk.setVoxel(9, roof, 9, AIR);
+			BuiltMesh before = buildWithMetadataBounds(s.chunk, s.pool);
+			s.chunk.takeDirtySections();
+			s.chunk.setVoxel(9, roof, 9, dig ? AIR : STONE);
+			const uint16_t mask = s.chunk.dirtySections();
+			BuiltMesh after = buildWithMetadataBounds(s.chunk, s.pool);
+			int changed = 0;
+			for (size_t i = 0; i < size_t(kChunkSectionCount); ++i)
+				if (!same(before.result->sections[i], after.result->sections[i]))
+				{
+					++changed;
+					CHECK((mask >> i) & 1u, "sky corners: edit at y=" << roof << " leaves section " << i << " stale");
+				}
+			CHECK(changed > 1, "sky corners: the edit changes light in several sections");
+			before.release();
+			after.release();
+		}
+}
+
+static void testAoDiagonal()
+{
+	// One dark corner must stay inside a single triangle, whichever quad
+	// vertex, axis or sign it lands on: inside the chunk, on its borders and
+	// on both sides of a section seam.
+	for (int d = 0; d < 3; ++d)
+		for (int sign : {-1, 1})
+			for (const auto owner : {glm::ivec3(5, 8, 5), glm::ivec3(0, 8, 0),
+									 glm::ivec3(CHUNK_SIZE - 1, 8, CHUNK_SIZE - 1),
+									 glm::ivec3(5, 15, 5), glm::ivec3(5, 16, 5)})
+				for (int cu : {-1, 1})
+					for (int cv : {-1, 1})
+					{
+						Scene s;
+						glm::ivec3 occluder = owner;
+						occluder[d] += sign;
+						occluder[(d + 1) % 3] += cu;
+						occluder[(d + 2) % 3] += cv;
+						s.chunk.setVoxel(owner.x, owner.y, owner.z, STONE);
+						s.chunk.setVoxel(occluder.x, occluder.y, occluder.z, BRICKS);
+						BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
+						glm::ivec3 minCorner = owner;
+						if (sign > 0) ++minCorner[d];
+						const QuadView *quad = findQuad(m.opaque, 2 * d + (sign < 0), STONE, minCorner);
+						CHECK(quad != nullptr, "ao diagonal: probed face emitted");
+						if (quad)
+						{
+							const auto &indices = m.result->sections[size_t(quad->section)].opaqueIndices;
+							int darkUses = 0;
+							for (size_t i = 0; i < 6; ++i)
+							{
+								const uint32_t index = indices[quad->firstVertex / 4 * 6 + i];
+								darkUses += vAo(m.result->sections[size_t(quad->section)].opaqueVertices[index]) == 2;
+							}
+							CHECK(darkUses == 1, "ao diagonal: the split avoids the dark corner");
+						}
+						m.release();
+					}
 }
 
 // ---------------------------------------------------------------------------
@@ -753,6 +1158,7 @@ static void checkSeamInterface(const char *label, TextureType below,
 			s.chunk.setVoxel(x, 15, z, below);
 			s.chunk.setVoxel(x, 16, z, above);
 		}
+	sealFromSky(s.chunk);
 	BuiltMesh m = buildWithMetadataBounds(s.chunk, s.pool);
 
 	const LegacyFace expected = classifyLegacyInterface(below, above);
@@ -1099,6 +1505,161 @@ static int runHashCorpus(int argc, char **argv)
 	return testmain::exitCode();
 }
 
+// ---------------------------------------------------------------------------
+// LOD side faces (issue #572).
+// ---------------------------------------------------------------------------
+
+// Unit faces of one stream, keyed by (axis * 2 + negative, cell). Also checks
+// that every triangle winds toward its normal.
+static std::map<std::array<int, 4>, uint32_t> lodUnitFaces(const std::vector<Vertex> &vertices,
+														   const std::vector<uint32_t> &indices)
+{
+	std::map<std::array<int, 4>, uint32_t> faces;
+	CHECK(indices.size() == vertices.size() / 4 * 6, "LOD quads own four vertices and six indices");
+	for (size_t i = 0; i + 5 < indices.size(); i += 6)
+	{
+		const Vertex &first = vertices[indices[i]];
+		const int normal = int(vNormal(first)), axis = normal / 2;
+		glm::vec3 mn(1e9f), mx(-1e9f);
+		for (size_t k = i; k < i + 6; ++k)
+		{
+			const glm::vec3 p = vertices[indices[k]].decodePosition();
+			mn = glm::min(mn, p);
+			mx = glm::max(mx, p);
+		}
+		for (size_t t = i; t < i + 6; t += 3)
+		{
+			const glm::vec3 a = vertices[indices[t]].decodePosition(), b = vertices[indices[t + 1]].decodePosition(),
+							c = vertices[indices[t + 2]].decodePosition();
+			CHECK(glm::cross(b - a, c - a)[axis] * (normal & 1 ? -1.f : 1.f) > 0.f, "LOD winding matches its normal");
+		}
+		CHECK(mn[axis] == mx[axis], "LOD quads are flat");
+		glm::ivec3 lo(mn), hi(mx);
+		if (!(normal & 1))
+			--lo[axis];
+		hi[axis] = lo[axis] + 1;
+		for (int x = lo.x; x < hi.x; ++x)
+			for (int y = lo.y; y < hi.y; ++y)
+				for (int z = lo.z; z < hi.z; ++z)
+					CHECK(faces.emplace(std::array<int, 4>{normal, x, y, z}, vTexture(first)).second,
+						  "LOD faces do not overlap");
+	}
+	return faces;
+}
+
+struct LodFaces
+{
+	std::map<std::array<int, 4>, uint32_t> opaque, water;
+};
+
+static LodFaces buildLodFaces(Scene &s)
+{
+	MeshBuildResult *r = s.pool.acquire();
+	s.chunk.buildLODMesh(*r, s.chunk.meshGeneration(), s.chunk.meshRevision());
+	s.pool.finishBuild(r);
+	LodFaces f{lodUnitFaces(r->opaqueVertices, r->opaqueIndices), lodUnitFaces(r->waterVertices, r->waterIndices)};
+	s.pool.release(r);
+	return f;
+}
+
+// Ground at `height` everywhere, neighbors included unless `borders` is false.
+static void fillLodGround(Scene &s, int height, bool borders = true)
+{
+	const int lo = borders ? -1 : 0, hi = borders ? CHUNK_SIZE : CHUNK_SIZE - 1;
+	for (int x = lo; x <= hi; ++x)
+		for (int z = lo; z <= hi; ++z)
+			for (int y = 0; y < height; ++y)
+				s.chunk.setVoxel(x, y, z, STONE);
+}
+
+static void testLodSideFaces()
+{
+	using Key = std::array<int, 4>;
+	const auto count = [](const auto &faces, auto &&match) {
+		return std::count_if(faces.begin(), faces.end(), [&](const auto &f) { return match(f.first); });
+	};
+	{
+		// Flat ground with known neighbors: tops only.
+		Scene s;
+		fillLodGround(s, 20);
+		CHECK(buildLodFaces(s).opaque.size() == 256, "flat LOD ground has only top faces");
+
+		// A cliff closes down to the lower columns, with side textures.
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int y = 20; y < 40; ++y)
+				s.chunk.setVoxel(5, y, z, y == 39 ? GRASS_TOP : DIRT);
+		const LodFaces f = buildLodFaces(s);
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			for (int y = 20; y < 40; ++y)
+				for (int normal : {0, 1})
+				{
+					const auto it = f.opaque.find(Key{normal, 5, y, z});
+					CHECK(it != f.opaque.end() && it->second == uint32_t(y == 39 ? GRASS_SIDE : DIRT),
+						  "LOD cliffs have textured sides");
+				}
+		CHECK(!f.opaque.count(Key{0, 5, 19, 3}), "LOD sides stop at the neighbor's top");
+		// The ends of the ridge face lower neighbor chunks.
+		CHECK(f.opaque.count(Key{5, 5, 30, 0}) && f.opaque.count(Key{4, 5, 30, 15}), "LOD sides cover chunk borders");
+	}
+	{
+		// A cave is filled: no face below the surface.
+		Scene s;
+		fillLodGround(s, 40);
+		for (int y = 10; y < 20; ++y)
+			s.chunk.setVoxel(8, y, 8, AIR);
+		CHECK(buildLodFaces(s).opaque.size() == 256, "LOD fills caves");
+	}
+	{
+		// Unknown neighbors: a skirt of 16 blocks.
+		Scene s;
+		fillLodGround(s, 40, false);
+		s.chunk.setVoxel(0, 39, 0, STONE);
+		const LodFaces f = buildLodFaces(s);
+		CHECK(f.opaque.size() == 256 + 4 * 16 * 16, "a missing neighbor gets a bounded skirt");
+		CHECK(f.opaque.count(Key{1, 0, 24, 4}) && !f.opaque.count(Key{1, 0, 23, 4}), "the skirt is 16 blocks deep");
+	}
+	{
+		// Canopy: real shape, open below, ground kept.
+		Scene s;
+		fillLodGround(s, 20);
+		for (int x = 4; x <= 8; ++x)
+			for (int z = 4; z <= 8; ++z)
+				for (int y = 26; y < 28; ++y)
+					s.chunk.setVoxel(x, y, z, OAK_LEAVES);
+		for (int y = 20; y < 26; ++y)
+			s.chunk.setVoxel(6, y, 6, OAK_LOG);
+		const LodFaces f = buildLodFaces(s);
+		CHECK(f.opaque.count(Key{1, 4, 26, 6}) && f.opaque.count(Key{3, 4, 26, 6}), "a LOD canopy has sides and an underside");
+		CHECK(!f.opaque.count(Key{1, 4, 25, 6}), "a LOD canopy is not a pillar");
+		CHECK(f.opaque.count(Key{2, 4, 19, 6}), "the ground below a LOD canopy is kept");
+		CHECK(f.opaque.count(Key{0, 6, 22, 6}) && f.opaque.at(Key{0, 6, 22, 6}) == uint32_t(OAK_LOG), "LOD trunks have sides");
+	}
+	{
+		// Water: surface, bed, and a side only above a lower known neighbor.
+		Scene s;
+		fillLodGround(s, 10);
+		for (int x = -1; x <= CHUNK_SIZE; ++x)
+			for (int z = -1; z <= CHUNK_SIZE; ++z)
+				for (int y = 10; y < 14; ++y)
+					s.chunk.setVoxel(x, y, z, WATER);
+		LodFaces f = buildLodFaces(s);
+		CHECK(f.water.size() == 256 && f.opaque.size() == 256, "LOD water has a surface and a bed, and no walls");
+		for (int y = 10; y < 14; ++y)
+			s.chunk.setVoxel(7, y, 7, AIR);
+		f = buildLodFaces(s);
+		CHECK(count(f.water, [](const Key &k) { return k[0] != 2; }) == 4 * 4, "LOD water has sides next to a dry column");
+	}
+	{
+		// A full mesh next door can have an opening the LOD fills: the border
+		// face behind it is kept.
+		Scene s;
+		fillLodGround(s, 40);
+		for (int y = 26; y < 30; ++y)
+			s.chunk.setVoxel(-1, y, 5, AIR);
+		CHECK(buildLodFaces(s).opaque.count(Key{1, 0, 27, 5}), "LOD closes behind openings of a full neighbor");
+	}
+}
+
 static double percentile(std::vector<double> &v, double p)
 {
 	if (v.empty())
@@ -1118,7 +1679,8 @@ static int runBenchCorpus(int argc, char **argv)
 
 	telemetry::registry().beginCapture();
 	MeshResultPool pool;
-	std::vector<double> meshMs;
+	std::vector<double> meshMs, lodMs;
+	size_t lodIndices = 0;
 	for (const int seed : kSeeds)
 	{
 		TerrainGenerator gen(seed);
@@ -1154,6 +1716,15 @@ static int runBenchCorpus(int argc, char **argv)
 				chunkMs.push_back(ms);
 				perSeed.push_back(ms);
 				meshMs.push_back(ms);
+
+				r = pool.acquire();
+				const auto lod0 = std::chrono::steady_clock::now();
+				cc.center->buildLODMesh(*r, cc.center->meshGeneration(), cc.center->meshRevision());
+				lodMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lod0).count());
+				if (repeat == 0)
+					lodIndices += r->opaqueIndices.size() + r->waterIndices.size();
+				pool.finishBuild(r);
+				pool.release(r);
 			}
 			std::cout << "MESHCHUNK seed=" << seed << " x=" << gx * stride << " z=" << gz * stride
 			          << " undergroundAir=" << undergroundAir << " vertices=" << vertices
@@ -1163,6 +1734,8 @@ static int runBenchCorpus(int argc, char **argv)
 				  << " ms p95=" << percentile(perSeed, 0.95) << " ms\n";
 	}
 
+	std::cout << "LOD median=" << percentile(lodMs, 0.5) << " ms p95=" << percentile(lodMs, 0.95)
+			  << " ms triangles/chunk=" << lodIndices / 3 / (size_t(chunks) * std::size(kSeeds)) << "\n";
 	const telemetry::Snapshot snap = telemetry::registry().snapshot();
 	std::cout << "STAGES";
 	for (size_t s = 0; s < telemetry::StageCount; ++s)
@@ -1488,11 +2061,12 @@ static void testSmallPlantGeometry()
         if (blockContainedMedium(type) == BlockMedium::None)
         {
             for (const auto &v : r->opaqueVertices)
-                CHECK(vTexture(v) == STONE && v.decodePosition().y == 16.f, "LOD omits the plant and preserves its support");
+                CHECK(vTexture(v) == STONE && v.decodePosition().y <= 16.f, "LOD omits the plant and preserves its support");
         }
         else
         {
-            CHECK(r->opaqueVertices.empty(), "LOD omits detail geometry for underwater plant");
+            for (const auto &v : r->opaqueVertices)
+                CHECK(vTexture(v) == STONE, "LOD omits detail geometry for underwater plant");
             CHECK(!r->waterVertices.empty(), "LOD preserves water volume for underwater plant");
             for (const auto &v : r->waterVertices)
                 CHECK(vTexture(v) == WATER && v.decodePosition().y == 17.f, "LOD water top quad sits at top of water cell");
@@ -1616,7 +2190,7 @@ static void testWaterWithEmbeddedDetails()
           "LOD water vertices match between pure water and water+seagrass");
     CHECK(rLodA->waterIndices.size() == rLodB->waterIndices.size(),
           "LOD water indices match between pure water and water+seagrass");
-    CHECK(rLodB->opaqueVertices.empty(), "LOD omits small detail geometry");
+    CHECK(rLodA->opaqueVertices == rLodB->opaqueVertices, "LOD omits small detail geometry");
 
     // Clean up acquired results
     sA.pool.release(rA);
@@ -1762,7 +2336,7 @@ static void testWaterFilledKelpVariants()
 		CHECK(lodRef->waterVertices == lodTop->waterVertices &&
 				  lodRef->waterIndices == lodTop->waterIndices,
 			  "water-filled variants: LOD keeps the exact water surface under KELP_TOP");
-		CHECK(lodTop->opaqueVertices.empty(),
+		CHECK(lodRef->opaqueVertices == lodTop->opaqueVertices,
 			  "water-filled variants: LOD omits the KELP_TOP detail geometry");
 		sRef->pool.release(lodRef);
 		sTop->pool.release(lodTop);
@@ -1883,9 +2457,15 @@ int main(int argc, char **argv)
 	testChunkBorders();
 	testOccupiedSpanEdges();
 	testAoCornerSampling();
+	testMergedAoMatchesUnitFaces();
+	testSkyLightOccluders();
+	testSkyLightCorners();
+	testSkyLightEditInvalidation();
+	testAoDiagonal();
 	testCaveBorderSkylight();
 	testEmissiveVertexLightFloor();
 	testSectionSeamOwnership();
+	testLodSideFaces();
 
 	// Every scene must also build identically through the forced full-range
 	// path (exercises the clamped classification rect of the key mesher).

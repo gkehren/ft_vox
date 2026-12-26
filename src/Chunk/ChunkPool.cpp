@@ -101,6 +101,7 @@ Chunk *ChunkPool::acquire(const glm::vec3 &worldPosition)
 
 	Chunk *chunk = m_freeList.back();
 	m_freeList.pop_back();
+	m_acquired.insert(chunk);
 	chunk->reset(worldPosition, Chunk::ResetMode::ForGeneration);
 	m_acquiredCount.fetch_add(1, std::memory_order_relaxed);
 	publishTelemetry();
@@ -128,28 +129,41 @@ void ChunkPool::release(Chunk *chunk)
 		return;
 	}
 
-	// Drop GPU / CPU mesh data while not holding the pool mutex (can be heavy).
-	chunk->reset(glm::vec3(0.0f));
-
-	bool stray = false;
+	// Validate ownership AND active acquisition BEFORE resetting the chunk or
+	// touching counters (issue #485): rejects both foreign pointers and double
+	// releases deterministically (fatal in Debug, refused without mutation in
+	// Release, matching VoxelPool and BorderPool).
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		if (std::binary_search(m_owned.begin(), m_owned.end(), chunk))
+		const bool owned = std::binary_search(m_owned.begin(), m_owned.end(), chunk);
+		if (!owned)
 		{
-			m_freeList.push_back(chunk);
+			std::cerr << "ChunkPool: release refused — foreign Chunk* returned to wrong pool\n";
+			assert(false && "ChunkPool::release on a foreign Chunk*");
+			telemetry::registry().add(telemetry::PoolRejected);
+			return;
 		}
-		else
+		if (m_acquired.erase(chunk) == 0)
 		{
-			stray = true;
+			std::cerr << "ChunkPool: release refused — double release of Chunk* detected\n";
+			assert(false && "Double release of Chunk detected");
+			telemetry::registry().add(telemetry::PoolRejected);
+			return;
 		}
+	}
+
+	// Drop GPU (frame-aware deferred) / CPU mesh data while not holding the
+	// pool mutex (can be heavy). Because chunk was removed from m_acquired
+	// above, any concurrent duplicate release is rejected immediately.
+	chunk->reset(glm::vec3(0.0f));
+
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_freeList.push_back(chunk);
 		const size_t acq = m_acquiredCount.load(std::memory_order_relaxed);
+		assert(acq > 0 && "ChunkPool acquired count underflow");
 		if (acq > 0)
 			m_acquiredCount.fetch_sub(1, std::memory_order_relaxed);
 		publishTelemetry();
 	}
-	// Stray pointer (legacy overflow or bug) — free to avoid leak, OUTSIDE
-	// the pool mutex (review M12: the delete used to run under the lock,
-	// contradicting the heavy-work-outside-the-lock contract above).
-	if (stray)
-		delete chunk;
 }

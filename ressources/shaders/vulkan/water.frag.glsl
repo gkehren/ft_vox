@@ -205,7 +205,14 @@ vec3 sceneReflection(vec3 R, float surfaceDepth, float roughness, vec3 fallback,
         vec2 uv;
         if (!projectWaterRay(ray, uv)) break;
         float raw = rawOpaqueDepth(uv);
-        if (isSkyDepth(raw)) break;
+        if (isSkyDepth(raw))
+        {
+            // Nothing was hit here, but geometry may follow the gap (issue
+            // #571). The dense march halves its samples while it sees sky.
+            if (steps > 16) ++i;
+            previousT = t;
+            continue;
+        }
         if (ray.z >= raw * ray.w)
         {
             float lo = previousT, hi = t;

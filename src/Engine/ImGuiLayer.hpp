@@ -76,6 +76,7 @@ private:
 	void stopTextInput();
 	void finishKeyboardYield();
 
+	bool m_contextCreated{false};
 	bool m_initialized{false};
 	bool m_vulkanInitialized{false};
 	VkDevice m_device{VK_NULL_HANDLE};

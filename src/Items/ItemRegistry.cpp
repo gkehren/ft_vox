@@ -353,12 +353,24 @@ constexpr bool blockCoverageTotal()
     for (std::size_t i = 0; i < static_cast<std::size_t>(COUNT); ++i)
     {
         const TextureType type = static_cast<TextureType>(i);
-        if (isFaceVariant(type) || isFluidBlock(type))
+        if (isFluidBlock(type))
+        {
+            if (kBlockItem[i] != ItemId::None)
+                return false; // fluids have no hand-breakable item in v1
             continue;
+        }
+        if (isFaceVariant(type))
+        {
+            const TextureType canon = canonicalBlock(type);
+            if (isFaceVariant(canon) || isFluidBlock(canon))
+                return false; // canonical target must be a canonical non-fluid block
+            if (kBlockItem[i] == ItemId::None ||
+                kBlockItem[i] != kBlockItem[static_cast<std::size_t>(canon)])
+                return false; // every face variant aliases its canonical block's item
+            continue;
+        }
         if (kBlockItem[i] == ItemId::None)
             return false; // every canonical block (incl. BEDROCK) has an item
-        if (kBlockItem[i] != kBlockItem[static_cast<std::size_t>(canonicalBlock(type))])
-            return false; // variants alias their canonical block
     }
     return true;
 }

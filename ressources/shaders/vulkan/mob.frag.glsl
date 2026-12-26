@@ -26,6 +26,5 @@ void main() {
     vec3 albedo = gradeSurfaceAlbedo(texel.rgb);
     vec3 indirect = nightAdapt(albedo * light.indirect);
     vec3 other = nightAdapt(albedo * (directDiffuse(light) + light.local));
-    vec4 aoDiffuse;
-    composeSurface(worldPosition, sky, indirect, other, 1.0, kSurfaceDiffuse, outColor, aoDiffuse);
+    outColor = composeSurface(sky, indirect, other, 1.0, kSurfaceDiffuse);
 }

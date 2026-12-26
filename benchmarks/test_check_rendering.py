@@ -54,6 +54,19 @@ class RenderingTests(unittest.TestCase):
         self.write()
         self.assertEqual(len(check.load(self.csv).rows), 16 * (15 + 3 * 17))
 
+    def test_depth_prepass_contract(self):
+        self.m["intervals"] = 2
+        self.write()
+        with self.assertRaisesRegex(ValueError, "Depth prepass.*missing interval"):
+            check.load(self.csv)
+        prepass = [[*r[:5], "Depth prepass", *r[6:]] for r in self.rows if r[5] == "Opaque"]
+        self.write(self.rows + prepass)
+        self.assertEqual(len(check.load(self.csv).rows), 16 * (16 + 3 * 18))
+        self.m["intervals"] = 1
+        self.write(self.rows + prepass)
+        with self.assertRaisesRegex(ValueError, "unknown or forbidden"):
+            check.load(self.csv)
+
     def test_historical(self):
         for size in (1080, 1440, 3440):
             p = Path(__file__).parent / "results" / f"rendering-v2-{size}.csv"

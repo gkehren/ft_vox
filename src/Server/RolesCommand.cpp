@@ -42,12 +42,9 @@ std::optional<RoleOperation> parseOperation(std::string_view operation)
 
 std::optional<net::wire::PlayerKey> readProfile(const fs::path &path)
 {
-	std::error_code ec;
-	if (fs::symlink_status(path, ec).type() != fs::file_type::regular || ec)
-		return std::nullopt;
 	std::vector<uint8_t> bytes;
 	net::wire::PlayerKey key{};
-	if (ws::readFileInto(path, bytes, key.size()) != ws::SaveStatus::Ok || bytes.size() != key.size())
+	if (!localcontrol::readPrivateFile(path, bytes, key.size()) || bytes.size() != key.size())
 		return std::nullopt;
 	std::ranges::copy(bytes, key.begin());
 	return key == net::wire::PlayerKey{} ? std::nullopt : std::optional{key};

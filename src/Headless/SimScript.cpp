@@ -109,9 +109,11 @@ bool parseBlockName(const std::string &token, TextureType &out)
 		out = AIR;
 		return true;
 	}
-	// Numeric ordinal (append-only enum; AIR sits after COUNT).
+	// Numeric ordinal (append-only enum; AIR sits after COUNT — never accept
+	// the COUNT sentinel itself, matching isPersistableBlockType(), issue #482).
 	int ordinal = 0;
-	if (parseInt(token, ordinal) && ordinal >= 0 && ordinal <= static_cast<int>(AIR))
+	if (parseInt(token, ordinal) &&
+		((ordinal >= 0 && ordinal < static_cast<int>(COUNT)) || ordinal == static_cast<int>(AIR)))
 	{
 		out = static_cast<TextureType>(ordinal);
 		return true;
@@ -566,19 +568,37 @@ bool parseSimScript(const std::filesystem::path &path, SimScript &out, std::stri
 		}
 		out.actions.push_back(std::move(action));
 	}
+	if (file.bad())
+	{
+		error = "I/O error while reading script '" + path.string() + "'";
+		return false;
+	}
+	// Issue #476: validate ALL teleport positions (not just multiplayer)
+	// against the supported world envelope. parseDouble already rejects
+	// NaN/inf, but a finite huge value (e.g. 1e30) would overflow the
+	// double->float conversion at the sim boundary and reach UB floor->int
+	// conversions downstream. Y is bounded to the player vertical envelope
+	// (review finding 3: the previous multiplayer-only check covered Y via
+	// the vec3 comparison; the X/Z-only rewrite had dropped it).
+	for (const ScriptAction &action : out.actions)
+	{
+		if (action.op == ScriptOp::Teleport)
+		{
+			if (action.position.x < kWorldEnvelopeMinXZ || action.position.x >= kWorldEnvelopeMaxXZ ||
+				action.position.z < kWorldEnvelopeMinXZ || action.position.z >= kWorldEnvelopeMaxXZ ||
+				action.position.y < kPlayerYMin || action.position.y > kPlayerYMax)
+			{
+				error = failAt(action.line, "teleport coordinates must be in the supported world envelope");
+				return false;
+			}
+		}
+	}
 	if (out.multiplayer)
 		for (const ScriptAction &action : out.actions)
 		{
 			if (action.op == ScriptOp::Interest || action.op == ScriptOp::InterestFollow)
 			{
 				error = failAt(action.line, "multiplayer uses body-centered 'interest radius'");
-				return false;
-			}
-			if (action.op == ScriptOp::Teleport &&
-				(glm::any(glm::lessThan(action.position, glm::dvec3(-32768.0))) ||
-				 glm::any(glm::greaterThanEqual(action.position, glm::dvec3(32767.0)))))
-			{
-				error = failAt(action.line, "multiplayer teleport coordinates must be in [-32768, 32767)");
 				return false;
 			}
 		}

@@ -1,5 +1,6 @@
 #include <Network/ClientTransport.hpp>
 #include <Network/ServerTransport.hpp>
+#include <Network/UdpLink.hpp>
 
 #include <Chunk/TerrainGenerator.hpp>
 
@@ -466,6 +467,178 @@ void testMovementAdmission()
 		"old generation drove the replacement session");
 	loop.server.stop(loop.owner);
 }
+void testOwnerNulloptSynthesizesActionResult()
+{
+	struct NulloptOwner : Owner
+	{
+		unsigned actionCalls{};
+		std::optional<wire::ActionResult> receiveRemote(sim::PlayerId /*player*/, const udp::SessionIntents &work) override
+		{
+			if (!work.action)
+				return std::nullopt;
+			++actionCalls;
+			if (actionCalls == 1)
+				return std::nullopt; // must synthesize Unavailable instead of wedging
+			return wire::ActionResult{work.action->actionId, ticks, 2, 1,
+				work.action->operation, wire::ActionCode::Accepted};
+		}
+	};
+
+	NulloptOwner owner;
+	udp::ServerTransport server(loopback, 1, world);
+	Clock::time_point now{};
+	auto step = [&](Clock::duration elapsed = 0ms) {
+		now += elapsed;
+		server.poll(now);
+		owner.ticks++;
+		server.serviceOwner(owner, owner.ticks);
+		server.poll(now);
+	};
+
+	udp::ClientTransport client(server.address());
+	client.connect(now);
+	client.poll(now);
+	step();
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "nullopt test client failed to connect");
+
+	const wire::Action action1{.operation = wire::ActionKind::Break, .target = {0, 0, 10}, .expected = {1, 0}};
+	const auto id1 = client.sendAction(action1, now);
+	require(id1.has_value(), "first action was not sent");
+	client.poll(now);
+	step();
+	client.poll(now);
+	const auto res1 = client.takeActionResult();
+	require(res1 && res1->actionId == *id1 && res1->code == wire::ActionCode::Unavailable,
+		"owner nullopt did not synthesize Unavailable ActionResult");
+
+	const wire::Action action2{.operation = wire::ActionKind::Break, .target = {0, 0, 11}, .expected = {1, 0}};
+	const auto id2 = client.sendAction(action2, now);
+	require(id2.has_value(), "second action wedged after owner nullopt");
+	client.poll(now);
+	step();
+	client.poll(now);
+	const auto res2 = client.takeActionResult();
+	require(res2 && res2->actionId == *id2 && res2->code == wire::ActionCode::Accepted,
+		"second action did not complete after synthesized result");
+	server.stop(owner);
+}
+
+void testStaleBaseline()
+{
+	udp::Socket fakeServer(loopback);
+	udp::ClientTransport client(fakeServer.address());
+	Clock::time_point now{};
+	client.connect(now);
+	client.poll(now);
+
+	udp::Received frame;
+	require(fakeServer.receive(frame), "missing Hello");
+	wire::Packet helloPkt;
+	require(wire::decode(wire::Endpoint::Client, {frame.bytes.data(), frame.size}, helloPkt) ==
+		wire::CodecStatus::Ok, "bad Hello");
+	const auto &hello = std::get<wire::Hello>(helloPkt.payload);
+	const wire::SessionScope scope{77, 1};
+	auto sendFromServer = [&](const wire::Packet &pkt) {
+		wire::Datagram bytes;
+		require(wire::encode(wire::Endpoint::Server, pkt, bytes) == wire::CodecStatus::Ok,
+			"encode server pkt failed");
+		require(fakeServer.send(frame.from, bytes.view()), "send server pkt failed");
+	};
+	const wire::Welcome welcome{hello.nonce, 1, {2}, 42, TerrainGenerator::kGeneratorVersion,
+		wire::localCompatibility(), 10, 10};
+	sendFromServer({scope, 0, welcome});
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "client did not accept Welcome");
+
+	auto sendChunk = [&](uint64_t transferId, wire::ChunkCoord coord,
+	                     wire::ChunkVersion ver, uint64_t nextEditId, uint64_t &seq) {
+		std::array<uint8_t, wire::kChunkBytes> materials{};
+		std::array<uint8_t, wire::kChunkBytes> payload{};
+		const uint16_t encodedSize = wire::packChunk(materials, payload);
+		const wire::ChunkBaseline baseline{transferId, coord, ver, nextEditId,
+			wire::chunkChecksum(materials), encodedSize};
+		const size_t count = wire::fragmentCount(encodedSize);
+		for (size_t i = 0; i < count; ++i)
+		{
+			wire::ChunkFragment part{baseline, static_cast<uint8_t>(i), {}};
+			const size_t n = wire::fragmentSize(part.index, encodedSize);
+			std::copy_n(payload.begin() + i * wire::kFragmentBytes, n, part.data.begin());
+			sendFromServer({scope, seq++, part});
+		}
+	};
+
+	uint64_t seq = 1;
+	sendChunk(1, {0, 0}, {1, 0}, 10, seq);
+	client.poll(now);
+	require(client.chunks().contains({0, 0}), "initial baseline missing");
+
+	// Apply an edit advancing global lastEditId to 12.
+	wire::WorldEdit edit{12, {0, 0, 10}, {1, 0}, 1};
+	sendFromServer({scope, seq++, edit});
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Connected, "valid edit unexpectedly resynced");
+
+	// Fresh transfer on a NEW coordinate with nextEditId <= lastEditId (12) must resync!
+	sendChunk(2, {1, 0}, {1, 0}, 11, seq);
+	client.poll(now);
+	require(client.status() == udp::ClientStatus::Resyncing,
+		"stale baseline on new coordinate did not trigger resync");
+}
+
+void testTransactionalRateAndHeartbeat()
+{
+	udp::Socket senderSock(loopback), sink(loopback);
+	const auto target = sink.address();
+	const auto now = Clock::time_point{} + 10s;
+	const wire::SessionScope scope{1, 1};
+	const wire::Packet heartbeat{scope, 1, wire::Heartbeat{}};
+
+	// 1. Transactional rate rollback: when global bucket denies send, peer
+	//    family and traffic buckets must remain completely intact.
+	udp::Rate peer;
+	udp::Traffic exhaustedGlobal, freshGlobal;
+	for (int i = 0; i < 256; ++i)
+		require(exhaustedGlobal.take(now, 0, true), "global frame bucket drain");
+	udp::Sender blocked{senderSock, target, wire::Endpoint::Server, peer, exhaustedGlobal, nullptr};
+	require(!blocked.send(now, heartbeat), "send must fail when global bucket is exhausted");
+
+	udp::Sender open{senderSock, target, wire::Endpoint::Server, peer, freshGlobal, nullptr};
+	// Heartbeat burst is 2; both must succeed if the denied send rolled back.
+	require(open.send(now, heartbeat), "first heartbeat after rollback failed");
+	require(open.send(now, {scope, 2, wire::Heartbeat{}}), "second heartbeat after rollback failed");
+	require(!open.send(now, {scope, 3, wire::Heartbeat{}}), "third heartbeat should hit peer burst=2");
+
+	// 2. ACK-only flush advances nextHeartbeat so flush() at deadline does not
+	//    immediately emit a redundant Heartbeat.
+	udp::Link ackLink(scope, now);
+	const wire::Packet incomingRel{scope, 1, wire::Disconnect{wire::DisconnectReason::Leaving}};
+	require(ackLink.incoming.admit(incomingRel) == wire::ReceiveStatus::Accepted, "admit reliable packet");
+	ackLink.ack = true;
+	ackLink.nextHeartbeat = now;
+	udp::Rate ackPeer;
+	udp::Traffic ackGlobal;
+	udp::Sender ackSender{senderSock, target, wire::Endpoint::Server, ackPeer, ackGlobal, nullptr};
+	require(!ackLink.flush(ackSender, now), "ACK-only flush should not report reliable send");
+	require(!ackLink.ack, "ACK should have been flushed");
+	require(ackLink.freshSent == 0, "ACK-only flush must not emit immediate heartbeat");
+	require(ackLink.nextHeartbeat == now + udp::kHeartbeatInterval,
+		"ACK-only flush must advance nextHeartbeat by kHeartbeatInterval");
+
+	// 3. Failed reliable send and failed heartbeat back off by kReliableRetry.
+	udp::Link retryLink(scope, now);
+	retryLink.queue(wire::Endpoint::Server, wire::Resync{wire::ResyncReason::Baseline}, now);
+	retryLink.nextHeartbeat = now;
+	udp::Rate retryPeer;
+	udp::Sender failSender{senderSock, target, wire::Endpoint::Server, retryPeer, exhaustedGlobal, nullptr};
+	require(!retryLink.flush(failSender, now), "flush must fail when global bucket is exhausted");
+	require(retryLink.pending && !retryLink.pending->sent, "failed reliable send must stay unsent");
+	require(retryLink.pending->retry == now + udp::kReliableRetry,
+		"failed reliable send must back off by kReliableRetry");
+	require(retryLink.nextHeartbeat == now + udp::kReliableRetry,
+		"failed heartbeat send must back off by kReliableRetry");
+}
+
 } // namespace
 
 int main()
@@ -478,6 +651,9 @@ int main()
 		testAdmission();
 		testMovementAdmission();
 		testThreadedShutdown();
+		testOwnerNulloptSynthesizesActionResult();
+		testStaleBaseline();
+		testTransactionalRateAndHeartbeat();
 	}
 	catch (const std::exception &error)
 	{

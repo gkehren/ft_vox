@@ -29,10 +29,10 @@ MobRenderer::Textures::~Textures()
 std::unique_ptr<MobRenderer::Textures> MobRenderer::prepareTextures(ImmediateCommands &imm,
                                                                     const std::string &pack, SamplerPolicy policy)
 {
-    const auto cpu = loadMobTextures(pack, resourceRootPath() + "default-resource-pack.zip");
+    ResourcePackReader customPack(pack);
+    ResourcePackReader defaultPack(resourceRootPath() + "default-resource-pack.zip");
     auto result = std::make_unique<Textures>();
     result->context = m_context;
-    result->report = cpu.report;
     VkDevice device = m_context->getDevice();
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     // Pixel-art contract (issue #160): NEAREST magnification keeps close-range
@@ -72,9 +72,17 @@ std::unique_ptr<MobRenderer::Textures> MobRenderer::prepareTextures(ImmediateCom
     pi.pPoolSizes = &ps;
     if (vkCreateDescriptorPool(device, &pi, nullptr, &result->pool) != VK_SUCCESS)
         throw std::runtime_error("Mob descriptor pool failed");
+
+    // Stream-decode, mip-generate, and upload one mob texture at a time so
+    // CPU pixels are released immediately after upload (no stb-to-vector copy
+    // and no 6-image CPU peak). Enforce aggregate live+staging+chain budget
+    // before allocating each GPU image or mip buffer (issue #487).
+    const size_t oldGpuBytes = textureTexelBytes();
+    size_t newGpuBytes = 0;
+    std::vector<uint8_t> chain;
     for (size_t i = 0; i < 6; ++i)
     {
-        const auto &pixels = cpu.images[i];
+        DecodedMobImage pixels = loadSingleMobTexture(i, customPack, defaultPack, !pack.empty(), result->report);
         auto &img = result->images[i];
         const uint32_t width = uint32_t(pixels.width), height = uint32_t(pixels.height);
         // Full CPU-generated mip chain (issue #160): the same linear-light,
@@ -82,22 +90,32 @@ std::unique_ptr<MobRenderer::Textures> MobRenderer::prepareTextures(ImmediateCom
         // face rectangle so neighboring box faces never blend into each other
         // on the CPU side and each face keeps its own alpha coverage.
         const uint32_t mips = texture_mips::mipLevelCount(width, height);
+        const size_t chainSize = texture_mips::chainBytes(width, height);
+        if (chainSize > kMaxMobReloadAggregateBytes ||
+            newGpuBytes > kMaxMobReloadAggregateBytes - chainSize ||
+            oldGpuBytes > kMaxMobReloadAggregateBytes - (newGpuBytes + chainSize))
+        {
+            throw std::runtime_error("Mob texture reload exceeds aggregate CPU/GPU memory budget");
+        }
         img = createImage2D(m_context->getAllocator(), device, width, height,
                             colorspace::kAlbedoTextureFormat,
                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, mips);
-        std::vector<uint8_t> chain(texture_mips::chainBytes(width, height));
+        chain.resize(chainSize);
         const auto faceRects = entities::mobTextureFaceRects(m_models, uint32_t(i), width, height);
         std::vector<texture_mips::MipRect> rects;
         rects.reserve(faceRects.size());
         for (const auto &r : faceRects)
             rects.push_back({r.x, r.y, r.w, r.h});
-        texture_mips::generateLayerChainRects(width, height, pixels.rgba.data(), rects.data(), rects.size(),
+        texture_mips::generateLayerChainRects(width, height, pixels.pixels.get(), rects.data(), rects.size(),
                                               chain.data());
+        // Release decoded CPU pixels before uploading the mip chain.
+        pixels.pixels.reset();
         // Every level is resident before the descriptor set is written, and a
         // failure here unwinds the whole staging Textures bundle — the live
         // set committed by commitTextures() is never touched.
         uploadRgba8Image2DMipChain(m_context->getAllocator(), imm, img, chain.data(), VkDeviceSize(chain.size()));
+        newGpuBytes += chainSize;
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = result->pool;
         ai.descriptorSetCount = 1;
@@ -235,11 +253,11 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
     const auto device = m_context->getDevice();
     if (m_color)
         vkDestroyPipeline(device, m_color, nullptr);
-    if (m_indirect)
-        vkDestroyPipeline(device, m_indirect, nullptr);
+    if (m_depth)
+        vkDestroyPipeline(device, m_depth, nullptr);
     if (m_shadow)
         vkDestroyPipeline(device, m_shadow, nullptr);
-    m_color = m_indirect = m_shadow = VK_NULL_HANDLE;
+    m_color = m_depth = m_shadow = VK_NULL_HANDLE;
     std::array<VkVertexInputBindingDescription, 2> vb{
         {{0, sizeof(entities::MobVertex), VK_VERTEX_INPUT_RATE_VERTEX},
          {1, sizeof(Instance), VK_VERTEX_INPUT_RATE_INSTANCE}}};
@@ -262,10 +280,9 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
         for (int kind = 0; kind < 3; ++kind)
         {
             const bool shadowPass = (kind == 1);
-            const bool indirectPass = (kind == 2);
-            const char *fragSpv = shadowPass ? "mob_shadow.frag.spv"
-                                             : (indirectPass ? "mob_indirect.frag.spv" : "mob.frag.spv");
-            auto frag = loadShaderModule(device, resolveSpvPath(fragSpv));
+            // The depth prepass (kind 2) and the shadow casters share the alpha test.
+            const bool depthOnly = kind != 0;
+            auto frag = loadShaderModule(device, resolveSpvPath(depthOnly ? "mob_shadow.frag.spv" : "mob.frag.spv"));
             try
             {
                 VkPipelineShaderStageCreateInfo stages[2] = {
@@ -294,11 +311,11 @@ void MobRenderer::recreatePipelines(VkFormat color, VkFormat depth)
                     .setVertexInput(&vi)
                     .setRaster(rs)
                     .setDepth(ds);
-                if (shadowPass)
+                if (depthOnly)
                     builder.setNoColorAttachments().setRenderingFormats(nullptr, 0, depth);
                 else
                     builder.setColorBlendAttachments(&blend, 1).setRenderingFormats(&color, 1, depth);
-                VkPipeline &target = kind == 0 ? m_color : (kind == 1 ? m_shadow : m_indirect);
+                VkPipeline &target = kind == 0 ? m_color : (kind == 1 ? m_shadow : m_depth);
                 target = builder.build(device);
             }
             catch (...)
@@ -325,8 +342,8 @@ void MobRenderer::shutdown()
     m_textures.reset();
     if (m_color)
         vkDestroyPipeline(device, m_color, nullptr);
-    if (m_indirect)
-        vkDestroyPipeline(device, m_indirect, nullptr);
+    if (m_depth)
+        vkDestroyPipeline(device, m_depth, nullptr);
     if (m_shadow)
         vkDestroyPipeline(device, m_shadow, nullptr);
     if (m_layout)
@@ -338,7 +355,7 @@ void MobRenderer::shutdown()
     for (auto &b : m_instances)
         if (b.buffer)
             destroyBuffer(m_context->getAllocator(), b);
-    m_color = m_indirect = m_shadow = VK_NULL_HANDLE;
+    m_color = m_depth = m_shadow = VK_NULL_HANDLE;
     m_layout = VK_NULL_HANDLE;
     m_textureLayout = VK_NULL_HANDLE;
     m_context = nullptr;
@@ -362,6 +379,8 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
                           const std::vector<entities::MobRenderState> &mobs, bool directionalShadows)
 {
     PROFILE_SCOPE("MobPrepare");
+    if (frame >= m_instances.size() || !m_context || !m_instances[frame].info.pMappedData || !m_textures)
+        return;
     // Clamp + one-shot log instead of a frame-aborting throw (review §4.6):
     // the sim's population cap makes this unreachable, but a presentation
     // surface must degrade gracefully, not kill the frame. With the count
@@ -405,8 +424,11 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
             ++m_visible;
         if (!mask)
             continue;
-        const uint32_t begin = m_batchBegin[size_t(mob.species)];
-        const uint32_t end = begin + m_batchPartCount[size_t(mob.species)];
+        const size_t speciesIdx = static_cast<size_t>(mob.species);
+        if (speciesIdx >= entities::kMobSpeciesCount)
+            continue;
+        const uint32_t begin = m_batchBegin[speciesIdx];
+        const uint32_t end = begin + m_batchPartCount[speciesIdx];
         for (uint32_t batch = begin; batch < end; ++batch)
             for (uint32_t pass = 0; pass < passCount; ++pass)
                 if (mask & (1 << pass))
@@ -455,10 +477,13 @@ void MobRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         const uint8_t mask = m_masks[i];
         if (!mask)
             continue;
-        const uint32_t begin = m_batchBegin[size_t(mob.species)];
+        const size_t speciesIdx = static_cast<size_t>(mob.species);
+        if (speciesIdx >= entities::kMobSpeciesCount)
+            continue;
+        const uint32_t begin = m_batchBegin[speciesIdx];
         const float sky = (mob.localSkylight < 0.0f) ? 1.0f : std::clamp(mob.localSkylight, 0.0f, 1.0f);
         uint32_t batch = begin;
-        for (const auto &part : m_models.models[size_t(mob.species)].parts)
+        for (const auto &part : m_models.models[speciesIdx].parts)
         {
             const Instance instance{entities::mobPartTransform(mob, part), m_uvScales[batch],
                                     {sky, mob.localBlockRgb.r, mob.localBlockRgb.g, mob.localBlockRgb.b}};
@@ -486,12 +511,14 @@ MobRenderer::BatchInfo MobRenderer::batchInfo(uint32_t batch) const
     throw std::runtime_error("Mob batch table is inconsistent");
 }
 
-void MobRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet)
+void MobRenderer::recordDepth(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet)
 {
+    if (frame >= m_draws.size() || !m_textures)
+        return;
     const auto &draws = m_draws[frame][0];
     if (draws.empty())
         return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_indirect);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_depth);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &frameSet, 0, nullptr);
     vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4),
                        &m_matrices[frame][0]);
@@ -513,6 +540,8 @@ void MobRenderer::recordIndirect(VkCommandBuffer cmd, uint32_t frame, VkDescript
 
 void MobRenderer::record(VkCommandBuffer cmd, uint32_t frame, VkDescriptorSet frameSet, int cascade)
 {
+    if (frame >= m_draws.size() || cascade < -1 || cascade >= int(kMobPassCount) - 1 || !m_textures)
+        return;
     const uint32_t pass = uint32_t(cascade + 1);
     const auto &draws = m_draws[frame][pass];
     if (draws.empty())

@@ -1,6 +1,8 @@
 #include "Vulkan/MeshArena.hpp"
+#include "Vulkan/VkBounds.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <cassert>
 #include <iostream>
@@ -9,6 +11,12 @@ void MeshArena::init(VmaAllocator allocator, GpuResourceRetire &retire, VkDevice
 					 VkBufferUsageFlags usage, uint32_t alignment, telemetry::Gauge gauge,
 					 uint32_t framesInFlight)
 {
+	if (allocator == VK_NULL_HANDLE)
+		throw std::invalid_argument("MeshArena::init: allocator must be valid");
+	if (pageSize == 0 || pageSize > std::numeric_limits<uint32_t>::max())
+		throw std::invalid_argument("MeshArena::init: pageSize must be in [1, UINT32_MAX]");
+	if (alignment == 0)
+		throw std::invalid_argument("MeshArena::init: alignment must be nonzero");
 	m_allocator = allocator;
 	m_retire = &retire;
 	m_pageSize = pageSize;
@@ -30,7 +38,10 @@ void MeshArena::shutdown()
 		p = {};
 	}
 	m_pages.clear();
+	m_retiringPages.clear();
+	m_reusablePages.clear();
 	m_pending.clear();
+	m_pendingKeys.clear();
 	m_frame = 0;
 	m_highWater = 0;
 	m_liveBytes = 0;
@@ -39,19 +50,30 @@ void MeshArena::shutdown()
 	m_failNextAllocs = 0;
 }
 
-bool MeshArena::createPage(uint32_t atLeastBytes)
+uint32_t MeshArena::createPage(uint32_t atLeastBytes)
 {
 	// Deterministic test hook: fail exactly as a VMA OOM would.
 	if (m_failNextPages > 0)
 	{
 		--m_failNextPages;
-		return false;
+		return kNoPage;
 	}
 	// Dedicated oversize pages round up to whole m_pageSize units so the
 	// arena keeps a predictable page quantum.
+	if (m_pageSize == 0)
+		return kNoPage;
 	VkDeviceSize size = m_pageSize;
 	while (size < atLeastBytes)
+	{
+		if (size > std::numeric_limits<uint32_t>::max() / 2)
+		{
+			size = std::numeric_limits<uint32_t>::max();
+			if (size < atLeastBytes)
+				return kNoPage;
+			break;
+		}
 		size *= 2;
+	}
 
 	Page p;
 	try
@@ -65,16 +87,24 @@ bool MeshArena::createPage(uint32_t atLeastBytes)
 	{
 		// VMA could not back the page: report the failure to the caller
 		// instead of propagating - the upload retries next frame.
-		return false;
+		return kNoPage;
 	}
 	if (p.buf.buffer == VK_NULL_HANDLE)
-		return false;
+		return kNoPage;
 	trackMeshBuffer(p.buf, m_gauge);
 	telemetry::registry().add(telemetry::ArenaGrow);
 	p.alive = true;
 	p.freeList.emplace_back(0, static_cast<uint32_t>(size));
+	if (!m_reusablePages.empty())
+	{
+		const uint32_t slot = m_reusablePages.back();
+		m_reusablePages.pop_back();
+		m_pages[static_cast<size_t>(slot)] = std::move(p);
+		return slot;
+	}
+	const uint32_t slot = static_cast<uint32_t>(m_pages.size());
 	m_pages.push_back(std::move(p));
-	return true;
+	return slot;
 }
 
 bool MeshArena::allocate(uint32_t bytes, Range &out)
@@ -87,8 +117,10 @@ bool MeshArena::allocate(uint32_t bytes, Range &out)
 		--m_failNextAllocs;
 		return false;
 	}
-	const uint32_t aligned =
-		(bytes + m_alignment - 1) / m_alignment * m_alignment;
+	const auto aligned64 = vkbounds::checkedAlignUp(bytes, m_alignment);
+	if (!aligned64 || *aligned64 > std::numeric_limits<uint32_t>::max())
+		return false;
+	const uint32_t aligned = static_cast<uint32_t>(*aligned64);
 
 	for (size_t pi = 0; pi < m_pages.size(); ++pi)
 	{
@@ -98,10 +130,12 @@ bool MeshArena::allocate(uint32_t bytes, Range &out)
 		for (size_t bi = 0; bi < p.freeList.size(); ++bi)
 		{
 			const auto [off, cap] = p.freeList[bi];
-			const uint32_t alignedOff =
-				(off + m_alignment - 1) / m_alignment * m_alignment;
+			const auto alignedOff64 = vkbounds::checkedAlignUp(off, m_alignment);
+			if (!alignedOff64 || *alignedOff64 > std::numeric_limits<uint32_t>::max())
+				continue;
+			const uint32_t alignedOff = static_cast<uint32_t>(*alignedOff64);
 			const uint32_t pad = alignedOff - off;
-			if (pad + aligned > cap)
+			if (pad > cap || aligned > cap - pad)
 				continue;
 			// First fit: shrink or remove the block, keeping the list
 			// sorted by offset for O(1) coalescing on free.
@@ -136,10 +170,11 @@ bool MeshArena::allocate(uint32_t bytes, Range &out)
 
 	// No existing block fits: grow by adding a page (never a blocking
 	// realloc; issue #109 arena requirements).
-	if (!createPage(aligned))
+	const uint32_t slot = createPage(aligned);
+	if (slot == kNoPage)
 		return false;
-	Page &p = m_pages.back();
-	out.page = static_cast<uint32_t>(m_pages.size() - 1);
+	Page &p = m_pages[static_cast<size_t>(slot)];
+	out.page = slot;
 	out.offset = 0;
 	out.bytes = aligned;
 	p.freeList.clear();
@@ -179,20 +214,16 @@ void MeshArena::retire(const Range &range)
 {
 	if (range.empty())
 		return;
-	// Double-retire detector (review §4.7): freeImmediate had one, this
-	// path did not. A duplicate would insert the same block twice when the
-	// delay expires and silently corrupt the free list in Release — refuse
-	// it in every build, loudly.
-	for (const auto &pending : m_pending)
+	// Double-retire detector (review §4.7, issue #506): O(1) lookup via
+	// m_pendingKeys prevents duplicate insertion into the free list when
+	// the delay expires — refuse it loudly in every build.
+	const uint64_t key = rangeKey(range.page, range.offset);
+	if (m_pendingKeys.contains(key))
 	{
-		if (pending.range.page == range.page && pending.range.offset == range.offset &&
-			pending.range.bytes == range.bytes)
-		{
-			std::cerr << "MeshArena double-retire refused: page=" << range.page
-			          << " offset=" << range.offset << " bytes=" << range.bytes << std::endl;
-			assert(false && "MeshArena::retire on an already-retired range");
-			return;
-		}
+		std::cerr << "MeshArena double-retire refused: page=" << range.page
+		          << " offset=" << range.offset << " bytes=" << range.bytes << std::endl;
+		assert(false && "MeshArena::retire on an already-retired range");
+		return;
 	}
 #ifndef NDEBUG
 	// A range already fully covered by a free block is a double free too
@@ -209,6 +240,7 @@ void MeshArena::retire(const Range &range)
 		}
 	}
 #endif
+	m_pendingKeys.insert(key);
 	m_pending.push_back({range, m_frame + m_retireDelay});
 }
 
@@ -236,19 +268,22 @@ void MeshArena::freeImmediate(const Range &range)
 	m_liveBytes -= range.bytes;
 	insertFree(range.page, range.offset, range.bytes);
 	if (p.freeList.size() == 1 && p.freeList.front() == std::make_pair(0u, static_cast<uint32_t>(p.buf.size)))
-		releasePage(p);
+		releasePage(range.page);
 }
 
 void MeshArena::beginFrame(uint64_t frameNumber)
 {
 	m_frame = frameNumber;
-	// Release delayed frees whose safety delay has elapsed.
-	for (size_t i = m_pending.size(); i-- > 0;)
+	// Release delayed frees whose safety delay has elapsed using O(N)
+	// in-place compaction (issue #506).
+	size_t writePending = 0;
+	for (size_t i = 0; i < m_pending.size(); ++i)
 	{
-		if (m_pending[static_cast<size_t>(i)].frame <= frameNumber)
+		const PendingFree entry = m_pending[i];
+		if (entry.frame <= frameNumber)
 		{
-			const Range r = m_pending[static_cast<size_t>(i)].range;
-			m_pending.erase(m_pending.begin() + static_cast<long>(i));
+			const Range r = entry.range;
+			m_pendingKeys.erase(rangeKey(r.page, r.offset));
 			Page &p = m_pages[static_cast<size_t>(r.page)];
 			if (!p.alive)
 				continue;
@@ -257,7 +292,26 @@ void MeshArena::beginFrame(uint64_t frameNumber)
 			m_liveBytes -= r.bytes;
 			insertFree(r.page, r.offset, r.bytes);
 		}
+		else
+		{
+			m_pending[writePending++] = entry;
+		}
 	}
+	m_pending.resize(writePending);
+
+	// Promote retired page slots once their safety window has elapsed so
+	// m_pages stays bounded under repeated grow/drain streaming.
+	size_t writeRetire = 0;
+	for (size_t i = 0; i < m_retiringPages.size(); ++i)
+	{
+		const RetiringPage entry = m_retiringPages[i];
+		if (entry.readyFrame <= frameNumber)
+			m_reusablePages.push_back(entry.page);
+		else
+			m_retiringPages[writeRetire++] = entry;
+	}
+	m_retiringPages.resize(writeRetire);
+
 	// Pages whose whole capacity is back in one free block have no live
 	// range left; hand the buffer to the frame-aware retire queue.
 	for (size_t pi = 0; pi < m_pages.size(); ++pi)
@@ -266,7 +320,7 @@ void MeshArena::beginFrame(uint64_t frameNumber)
 		if (p.alive && p.freeList.size() == 1 &&
 			p.freeList.front() == std::make_pair(0u, static_cast<uint32_t>(p.buf.size)))
 		{
-			releasePage(p);
+			releasePage(static_cast<uint32_t>(pi));
 		}
 	}
 
@@ -274,8 +328,9 @@ void MeshArena::beginFrame(uint64_t frameNumber)
 	// aggregate over the four streams.
 }
 
-void MeshArena::releasePage(Page &p)
+void MeshArena::releasePage(uint32_t pageIndex)
 {
+	Page &p = m_pages[static_cast<size_t>(pageIndex)];
 	// The retire queue delays the actual destruction past the frames that
 	// may still bind this page.
 	if (m_retire)
@@ -283,7 +338,9 @@ void MeshArena::releasePage(Page &p)
 	else
 		destroyBuffer(m_allocator, p.buf);
 	p.buf = {};
+	p.freeList.clear();
 	p.alive = false;
+	m_retiringPages.push_back({pageIndex, m_frame + m_retireDelay});
 }
 
 VkBuffer MeshArena::pageBuffer(uint32_t page) const

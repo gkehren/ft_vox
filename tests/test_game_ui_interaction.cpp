@@ -1,3 +1,4 @@
+#include <Engine/GameUiCopy.hpp>
 #include <Engine/PlayerUiText.hpp>
 #include <Engine/PlayerUiWidgets.hpp>
 #include <Engine/UiWorkspace.hpp>
@@ -612,10 +613,10 @@ void textInput()
 	std::string trees;
 	for (int i = 0; i < 2; ++i)
 	{
-		trees.push_back(char(0xf0));
-		trees.push_back(char(0x9f));
-		trees.push_back(char(0x8c));
-		trees.push_back(char(0xb2));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0xf0)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0x9f)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0x8c)));
+		trees.push_back(static_cast<char>(static_cast<unsigned char>(0xb2)));
 	}
 	const auto utf16Range = compositionRange(trees, 1, 2, CompositionUnit::Utf16);
 	const auto scalarRange = compositionRange(trees, 1, 2, CompositionUnit::Scalar);
@@ -787,6 +788,47 @@ void changeNotifications()
 	CHECK(set.commitText(2, "stale").action == WidgetAction::None &&
 		set.completeCut(2).action == WidgetAction::None && second.value() == "paste", "disabled binding rejects delayed completion");
 }
+
+void localizationAndLatin1Glyphs()
+{
+	// Issue #512: Latin-1 UTF-8 scalars (0x00A0..0x00FF) must decode to their
+	// own glyph slot rather than collapsing to '?'.
+	std::array<Glyph, 256> glyphs{};
+	for (size_t i = 0; i < glyphs.size(); ++i)
+	{
+		glyphs[i].advance = (i == static_cast<size_t>('?')) ? 99.f : 7.f;
+		glyphs[i].visible = true;
+	}
+	glyphs[0xE9].advance = 11.f; // 'é'
+	glyphs[0xEF].advance = 5.f;  // 'ï'
+	const FontView font{glyphs};
+
+	const float cafeWidth = font.measure("Caf\xC3\xA9", 1.f); // "Café"
+	CHECK(std::abs(cafeWidth - (7.f + 7.f + 7.f + 11.f)) < 0.001f,
+		"UTF-8 Latin-1 scalar 'é' resolves to glyph 0xE9 instead of fallback '?'");
+
+	const float naiveWidth = font.measure("na\xC3\xAFve", 1.f); // "naïve"
+	CHECK(std::abs(naiveWidth - (7.f + 7.f + 5.f + 7.f + 7.f)) < 0.001f,
+		"UTF-8 Latin-1 scalar 'ï' resolves to glyph 0xEF instead of fallback '?'");
+
+	// Scalar outside ASCII + Latin-1 (U+2014 em dash) still renders as one '?'.
+	const float fallbackWidth = font.measure("\xE2\x80\x94", 1.f);
+	CHECK(std::abs(fallbackWidth - 99.f) < 0.001f,
+		"non-Latin-1 scalar still falls back to a single '?' glyph");
+
+	// Copy catalog and pseudo-localization produce valid expanded strings that
+	// fitText() handles cleanly without crashing or dropping content.
+	const std::string pseudo = localizedCopy(CopyId::MultiplayerLanHint, LocaleMode::Pseudo);
+	const std::string_view base = copy(CopyId::MultiplayerLanHint);
+	CHECK(pseudo.front() == '[' && pseudo.back() == ']' && pseudo.size() > base.size(),
+		"pseudo-localized copy expands and wraps strings");
+	const float baseW = font.measure(base, 1.f);
+	const float pseudoW = font.measure(pseudo, 1.f);
+	CHECK(pseudoW > baseW, "pseudo-localized string measures wider than English source");
+	const auto fitted = fitText(font, pseudo, style::TextRole::Body, 1.f, baseW);
+	CHECK(fitted.elided && fitted.bytes < pseudo.size(),
+		"fitText elides expanded pseudo-localized copy cleanly");
+}
 } // namespace
 
 int main()
@@ -804,5 +846,6 @@ int main()
 	selectionAndSliderClipping();
 	textInput();
 	changeNotifications();
+	localizationAndLatin1Glyphs();
 	return testmain::exitCode();
 }

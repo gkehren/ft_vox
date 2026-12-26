@@ -6,6 +6,8 @@ void Engine::loadHosting()
 {
 	try
 	{
+		// In SDL3, SDL_GetBasePath() returns an SDL-owned cached const char*
+		// that must NOT be passed to SDL_free() (issue #508).
 		if (const char *base = SDL_GetBasePath())
 		{
 			m_hostExecutable = std::filesystem::path(reinterpret_cast<const char8_t *>(base)) /
@@ -115,8 +117,13 @@ void Engine::tickHosting()
 
 void Engine::requestExit()
 {
-	if (m_playerUi && !m_uiSpike && !m_inspectionView && !m_benchmark.isActive())
+	if (m_playerUi &&
+		((!m_uiSpike && !m_inspectionView && !m_benchmark.isActive()) || (sim && sim->isWorldOpen())))
 	{
+		if (m_benchmark.isActive())
+			m_benchmark.cancel();
+		m_uiSpike = false;
+		m_inspectionView = false;
 		if (!m_playerSessionRequest || m_playerSessionRequest->action != gameui::SessionAction::Quit)
 			m_deferredQuit = true;
 		return;

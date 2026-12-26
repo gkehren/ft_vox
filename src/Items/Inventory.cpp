@@ -41,6 +41,10 @@ AddResult Inventory::addStack(ItemStack stack)
     if (capacity == 0)
         return {ItemResult::InvalidItem, stack};
 
+    const std::size_t ord = static_cast<std::size_t>(stack.item);
+    if (ord < 256 && (m_fullItemsMask[ord >> 6] & (uint64_t{1} << (ord & 63u))) != 0)
+        return {ItemResult::Full, stack};
+
     uint32_t remaining = stack.count;
 
     // Phase 1 — hotbar-first MERGE into same-item stacks. Ascending slot
@@ -72,7 +76,11 @@ AddResult Inventory::addStack(ItemStack stack)
     if (remaining == 0)
         return {ItemResult::Ok, remainder};
     if (remaining == stack.count)
+    {
+        if (ord < 256)
+            m_fullItemsMask[ord >> 6] |= (uint64_t{1} << (ord & 63u));
         return {ItemResult::Full, remainder};
+    }
     return {ItemResult::Partial, remainder};
 }
 
@@ -86,6 +94,8 @@ RemoveResult Inventory::removeCount(int slot, uint16_t count)
     const uint16_t taken = count < held.count ? count : held.count;
     const ItemStack removed = makeStack(held.item, taken);
     held = makeStack(held.item, static_cast<uint16_t>(held.count - taken));
+    if (taken > 0)
+        m_fullItemsMask.fill(0);
     return {ItemResult::Ok, removed};
 }
 
@@ -102,6 +112,7 @@ ItemResult Inventory::moveStack(int from, int to)
     {
         m_slots[static_cast<std::size_t>(from)] = transferred.source;
         m_slots[static_cast<std::size_t>(to)] = transferred.destination;
+        m_fullItemsMask.fill(0);
     }
     return transferred.result;
 }
@@ -113,6 +124,7 @@ ItemResult Inventory::swapStacks(int a, int b)
     if (a == b)
         return ItemResult::Ok;
     std::swap(m_slots[static_cast<std::size_t>(a)], m_slots[static_cast<std::size_t>(b)]);
+    m_fullItemsMask.fill(0);
     return ItemResult::Ok;
 }
 
@@ -132,6 +144,7 @@ ItemResult Inventory::splitStack(int from, int to)
     {
         m_slots[static_cast<std::size_t>(from)] = transferred.source;
         m_slots[static_cast<std::size_t>(to)] = transferred.destination;
+        m_fullItemsMask.fill(0);
     }
     return transferred.result;
 }
@@ -148,6 +161,7 @@ void Inventory::clear()
 {
     m_slots = {};
     m_selectedSlot = 0;
+    m_fullItemsMask.fill(0);
 }
 
 void Inventory::restore(const std::array<ItemStack, kInventorySize> &slots, int selectedSlot)
@@ -160,6 +174,7 @@ void Inventory::restore(const std::array<ItemStack, kInventorySize> &slots, int 
     }
     m_slots = slots;
     m_selectedSlot = selectedSlot;
+    m_fullItemsMask.fill(0);
 }
 
 } // namespace items

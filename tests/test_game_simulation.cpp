@@ -686,8 +686,7 @@ void testReloadAndPersistence(ThreadPool &pool)
 		CHECK(sim.seed() == 42, "refused reload keeps the old seed");
 		CHECK(sim.isWorldOpen(), "refused reload keeps persistence alive");
 		// Resolve the strand, then the reload succeeds.
-		CHECK(c->prepareVoxelStorageForGeneration(), "stranded prepare");
-		c->generateTerrain(*sim.terrainGenerator());
+		CHECK(sim.world()->prepareAndGenerateChunk(c, *sim.terrainGenerator()), "stranded prepare + generate");
 		sim.pumpWorld();
 		CHECK(!sim.world()->hasPendingLogicalEdits(), "stranded edit landed");
 		CHECK(sim.reload(44), "reload succeeds after resolution");

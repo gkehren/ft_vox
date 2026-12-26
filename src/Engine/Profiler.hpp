@@ -94,7 +94,8 @@ public:
 	void endFrame();
 
 	/// Main-thread only. String literals recommended (name pointer identity).
-	void push(const char *name);
+	/// Returns true only if a scope was actually opened and must be popped.
+	bool push(const char *name);
 	void pop();
 
 	using CaptureEpoch = uint64_t;
@@ -166,7 +167,7 @@ private:
 		return std::chrono::duration<float, std::milli>(Clock::now() - m_frameStart).count();
 	}
 
-	void openScope(const char *name);
+	bool openScope(const char *name);
 	void closeScope();
 	void finalizeFrame(float frameMs);
 	void updateAverages(float frameMs);
@@ -222,10 +223,9 @@ Profiler &GetProfiler();
 class ProfileScope
 {
 public:
-	explicit ProfileScope(const char *name) : m_active(GetProfiler().enabled())
+	explicit ProfileScope(const char *name)
+		: m_active(GetProfiler().enabled() && GetProfiler().push(name))
 	{
-		if (m_active)
-			GetProfiler().push(name);
 	}
 	~ProfileScope()
 	{

@@ -14,7 +14,7 @@ The control for this Phase C comparison is the Phase B merge on main, `a17b41a`.
 | Area | Finding and decision |
 |---|---|
 | Live HDR and history | RGBA16F stores radiance and the opaque optical coefficient in alpha. The two water history targets remain allocated so captures can start or stop drawing water without reallocation or descriptor mutation. A skipped 1080p pass avoids copying 23.73 MiB of image payload, or 47.46 MiB of nominal read plus write traffic before compression. |
-| Bloom and god rays | The two half-size bloom targets, half-size ray target and full-size sky ray source use RGBA16F. Consumers read RGB. A 32-bit RGB float format could save 13.84 MiB at 1080p across these images. A format trial needs color-attachment, sampled-image and linear-filter support with RGBA16F fallback, as well as comparison of bright halos and low-intensity gradients. The current attachment formats and shader interfaces remain the tested path. |
+| Bloom and god rays | The two bloom targets and the half-size ray target use RGBA16F. The full-size sky ray source is allocated only while the legacy radial comparison is enabled (issue #576). Consumers read RGB. A 32-bit RGB float format could save 13.84 MiB at 1080p across these images, counting the ray source. A format trial needs color-attachment, sampled-image and linear-filter support with RGBA16F fallback, as well as comparison of bright halos and low-intensity gradients. The current attachment formats and shader interfaces remain the tested path. |
 | Fullscreen geometry | Post uses six vertices from a shared immutable VBO. A fullscreen triangle would save one primitive per pass and remove its shared diagonal. The candidate retains the existing overscan and UV behavior while testing the water and shadow changes. |
 | SPIR-V | The configured Windows glslang 16.4 tool refuses `-Os` because its optimizer is absent. Applying the flag globally would break the configured Release build. An optimized artifact comparison needs an optimizer-enabled toolchain before changing Release defaults. |
 | Caster variants | The shadow fragment shader still alpha-tests the active atlas. A depth-only batch needs an opacity guarantee for every selected texture mip, including after a custom resource pack reload. A section can contain both kinds of faces, so partitioning could add indirect commands or require more mesh ranges. This change keeps the same uploaded mesh and front-face culling and measures conservative section rejection first. |
@@ -68,6 +68,53 @@ mostly visible control; repeat visual comparisons with `FT_VOX_DRAW_DIRECT=1`.
 Include seam edits during remeshing, negative coordinates, and both camera
 projections. Check draw and index counts, CPU Visibility/Record, GPU Opaque
 and total frame percentiles before considering a default change.
+
+## Hidden-section culling (#577)
+
+Hidden share of the sections inside the camera frustum, measured with one
+occlusion query per draw:
+
+| View | Sections | Hidden sections | Hidden triangles |
+|---|---:|---:|---:|
+| Live, plains at eye level | 3,548 | 75% | 74% |
+| Live, mountains | 3,709 | 72% | 69% |
+| Live, cave | 3,320 | 99% | 99% |
+| Harness `plains` | 908 | 73% | 72% |
+| Harness `mountains` | 1,041 | 87% | 84% |
+| Harness `water_cave_lava` | 107 | 95% | 91% |
+
+Live views use the High preset at a view distance of 512 blocks. Two designs
+were built:
+
+- **Section connectivity.** A flood fill through air links the faces of each
+  section, and a CPU sweep outward from the camera keeps what a line of sight
+  can reach. It was rejected: it saved 0.06 to 0.41 ms of GPU time for 0.06 to
+  0.12 ms of CPU time, because open caves connect most of the underground.
+- **Box test in the depth prepass**, adopted. The first pass draws the sections
+  seen a few frames ago. The box of every candidate is then tested against that
+  depth, and the visible ones are drawn before AO and lighting. A box encloses
+  its geometry, so the test can only keep too much.
+
+Medians of a fixed live view that alternates the culling every 40 frames,
+RTX 4070 Ti, High preset, default window, no VSync. Times in ms:
+
+| Live view | Depth prepass | Opaque | GPU Frame | CPU draw collection |
+|---|---|---|---|---|
+| Plains | 0.340 → 0.179 | 0.639 → 0.228 | 2.369 → 1.906 (−20%) | 0.046 → 0.094 |
+| Mountains | 0.337 → 0.185 | 0.604 → 0.202 | 2.361 → 1.935 (−18%) | 0.056 → 0.107 |
+| Cave | 0.454 → 0.091 | 0.437 → 0.094 | 2.382 → 1.724 (−28%) | 0.054 → 0.104 |
+| Ground, seed 42 | 0.416 → 0.233 | 0.593 → 0.286 | 3.231 → 2.399 (−26%) | 0.059 → 0.118 |
+
+The harness has four to thirty times fewer sections. At 1080p on Medium,
+median GPU Frame p50 of three alternating runs changes from 0.988 to 0.889 ms
+in `mountains`, 0.949 to 0.907 in `plains` and 0.547 to 0.544 in
+`water_cave_lava`. CPU Record rises by 0.012 to 0.028 ms. Device-local memory
+rises by 3.6 MiB.
+
+All 576 images of the rendering baseline (16 scenes, four tiers, nine frames)
+are identical to `main`. The `hidden_sections` check of the visual harness
+compares culled and complete frames after sharp turns, teleports and an edit
+that opens a cave to the sky.
 
 ## Reproduce the comparison
 
