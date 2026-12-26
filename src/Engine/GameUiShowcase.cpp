@@ -1125,9 +1125,10 @@ void GameUiSample::paintSessionScreen()
 			constexpr std::array<TextureType, 8> kWorldBlocks{
 				GRASS_SIDE, STONE_BRICKS, OAK_LOG, SAND, SNOW, COBBLESTONE, BIRCH_LOG, SPRUCE_LOG};
 			uint64_t hash = 14695981039346656037ull;
-			const auto idx = size_t(m_worldList.selection.selected);
-			if (idx < m_worldCatalog.details.size() && m_worldCatalog.details[idx].hasSeed)
-				hash = static_cast<uint64_t>(m_worldCatalog.details[idx].seed);
+			if (m_worldList.selection.selected >= 0 &&
+				static_cast<size_t>(m_worldList.selection.selected) < m_worldCatalog.details.size() &&
+				m_worldCatalog.details[static_cast<size_t>(m_worldList.selection.selected)].hasSeed)
+				hash = static_cast<uint64_t>(m_worldCatalog.details[static_cast<size_t>(m_worldList.selection.selected)].seed);
 			else
 				for (unsigned char c : page.selectedName.text)
 					hash = (hash ^ c) * 1099511628211ull;

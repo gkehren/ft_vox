@@ -753,7 +753,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 					const Clip keyRect = anchor(
 						{{targetRow.rect.x + 8.f * s, targetRow.rect.y,
 							targetRow.rect.x + 8.f * s + keyW, targetRow.rect.w}},
-						{keyW, std::max(2.f, keyH)}, {0.f, 0.5f});
+						{keyW, std::max(2.f, keyH)}, {0.f, 0.5f}).intersect(targetRow);
 					surface.keycap(keyRect, detail->text);
 					const Clip actionRect{{std::min(targetRow.rect.z, targetRow.rect.x + 8.f * s + keyColW + 10.f * s),
 						targetRow.rect.y, std::max(targetRow.rect.x, targetRow.rect.z - 6.f * s), targetRow.rect.w}};
