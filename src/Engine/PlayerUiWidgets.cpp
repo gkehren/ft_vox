@@ -718,6 +718,8 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				std::max(0, total - geometry.rows));
 			const bool hasScroll = total > geometry.rows && size(rowsClip).x > 16.f * s;
 			const float scrollReserve = hasScroll ? 7.f * s : 0.f;
+			const float rowPadX = size(rowsClip).x > 24.f * s ? 2.f * s : 0.f;
+			const float rowPadY = size(rowsClip).y > 16.f * s ? 1.f * s : 0.f;
 			for (int i = 0; i < geometry.rows && first + i < total; ++i)
 			{
 				auto row = listRowRect(geometry, i);
@@ -725,6 +727,9 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				const auto clippedRow = row.intersect(rowsClip);
 				if (clippedRow.empty())
 					continue;
+				const Clip paintedRow = Clip{{clippedRow.rect.x + rowPadX, clippedRow.rect.y + rowPadY,
+					clippedRow.rect.z - rowPadX, clippedRow.rect.w - rowPadY}}.intersect(clippedRow);
+				const Clip targetRow = paintedRow.empty() ? clippedRow : paintedRow;
 				const bool selected = first + i == list->selection.selected;
 				const bool rowHovered = hit(clippedRow, pointer.position);
 				const auto index = size_t(first + i);
@@ -734,23 +739,23 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 					const auto rowState = style::interactiveState(widget.enabled, rowHovered, false, false, selected);
 					const auto tokens = style::rowTokens(theme, rowState);
 					if (tokens.face.a > 0.f)
-						surface.fill(clippedRow, tokens.face, theme.size.radiusSmall * s);
+						surface.fill(targetRow, tokens.face, theme.size.radiusSmall * s);
 					if (selected)
-						surface.fill({{clippedRow.rect.x + s, clippedRow.rect.y + 3.f * s,
-							clippedRow.rect.x + 3.f * s, clippedRow.rect.w - 3.f * s}}, p.borderStrong, s);
+						surface.fill({{targetRow.rect.x + s, targetRow.rect.y + 3.f * s,
+							targetRow.rect.x + 3.f * s, targetRow.rect.w - 3.f * s}}, p.borderStrong, s);
 					// Tabular keycap column so all action labels align cleanly down the list.
-					const float keyColW = std::min(size(clippedRow).x * 0.36f, 114.f * s);
+					const float keyColW = std::min(size(targetRow).x * 0.36f, 114.f * s);
 					const float keyTextW = font.forRole(style::TextRole::Count).measure(
 						detail->text, surface.glyphScale(style::TextRole::Count));
 					const float keyW = std::min(keyColW, std::max(28.f * s, keyTextW + 14.f * s));
-					const float keyH = std::min(size(clippedRow).y - 4.f * s, 19.f * s);
+					const float keyH = std::min(size(targetRow).y - 3.f * s, 19.f * s);
 					const Clip keyRect = anchor(
-						{{clippedRow.rect.x + 8.f * s, clippedRow.rect.y,
-							clippedRow.rect.x + 8.f * s + keyW, clippedRow.rect.w}},
+						{{targetRow.rect.x + 8.f * s, targetRow.rect.y,
+							targetRow.rect.x + 8.f * s + keyW, targetRow.rect.w}},
 						{keyW, std::max(2.f, keyH)}, {0.f, 0.5f});
 					surface.keycap(keyRect, detail->text);
-					const Clip actionRect{{std::min(clippedRow.rect.z, clippedRow.rect.x + 8.f * s + keyColW + 10.f * s),
-						clippedRow.rect.y, std::max(clippedRow.rect.x, clippedRow.rect.z - 6.f * s), clippedRow.rect.w}};
+					const Clip actionRect{{std::min(targetRow.rect.z, targetRow.rect.x + 8.f * s + keyColW + 10.f * s),
+						targetRow.rect.y, std::max(targetRow.rect.x, targetRow.rect.z - 6.f * s), targetRow.rect.w}};
 					surface.fittedLabel(actionRect, list->items[index], style::TextRole::Body,
 						selected ? p.ink : p.inkMuted, 0.f);
 				}
@@ -758,7 +763,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				{
 					const std::string_view trailing = detail ? std::string_view(detail->text) :
 						(list->labelSelection && selected ? "Selected" : "");
-					surface.listRow(clippedRow, list->items[index], trailing,
+					surface.listRow(targetRow, list->items[index], trailing,
 						style::interactiveState(widget.enabled, rowHovered, false, false, selected),
 						detail ? detail->status : std::nullopt);
 				}

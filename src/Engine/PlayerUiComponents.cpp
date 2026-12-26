@@ -577,16 +577,20 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 
 	if (focused)
 	{
-		const float focusInset = variant == style::ButtonVariant::DangerOutline
-			? px(m_theme.size.borderStrongWidth + m_theme.size.borderWidth) : borderW;
-		Clip focus = inset(rect, focusInset);
-		const float focusR = std::max(0.f, radius - focusInset);
 		if (filled)
 		{
-			ring(focus, palette.surfaceSunken, px(m_theme.size.borderStrongWidth + m_theme.size.focusRing), focusR);
-			focus = inset(focus, borderW);
+			// Clean flush dark keyline + crisp warm-ivory ring with zero outer fringe.
+			ring(rect, palette.surfaceSunken, px(m_theme.size.borderWidth + m_theme.size.focusRing), radius);
+			const Clip innerFocus = inset(rect, borderW);
+			ring(innerFocus, palette.focus, px(m_theme.size.focusRing), std::max(0.f, radius - borderW));
 		}
-		ring(focus, palette.focus, px(m_theme.size.focusRing), std::max(0.f, focusR - (filled ? borderW : 0.f)));
+		else
+		{
+			const float focusInset = variant == style::ButtonVariant::DangerOutline
+				? px(m_theme.size.borderStrongWidth + m_theme.size.borderWidth) : borderW;
+			const Clip focus = inset(rect, focusInset);
+			ring(focus, palette.focus, px(m_theme.size.focusRing), std::max(0.f, radius - focusInset));
+		}
 	}
 
 	const float pad = std::min(px(m_theme.space.md), size(rect).x * 0.25f);
@@ -599,10 +603,10 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 		fill(rectangle({rect.rect.x + railLeft, rect.rect.y + railInsetY},
 			{rail, size(rect).y - 2.f * railInsetY}), feedbackInk, 0.f);
 
-	// Slight upward optical nudge when button has a 3px raised bottom lip; sinks 1px when pressed.
-	const float liftOffset = (!isDisabled && variant != style::ButtonVariant::Quiet)
-		? (pressed ? px(0.5f) : -px(1.f)) : 0.f;
-	Clip label{{rect.rect.x + pad, rect.rect.y + liftOffset, rect.rect.z - pad, rect.rect.w + liftOffset}};
+	// Optically center cap-height at rest (+0.5px) and sink +1.5px when physically pressed.
+	const float shiftY = (!isDisabled && variant != style::ButtonVariant::Quiet)
+		? (pressed ? px(1.5f) : px(0.5f)) : 0.f;
+	Clip label = Clip{{rect.rect.x + pad, rect.rect.y + shiftY, rect.rect.z - pad, rect.rect.w + shiftY}}.intersect(rect);
 	if (!value.empty())
 	{
 		const bool isBooleanToggle = (value == "On" || value == "Off") && size(label).x >= px(120.f);
@@ -613,7 +617,7 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 			const float textW = m_font.forRole(style::TextRole::Caption).measure(value, glyphScale(style::TextRole::Caption));
 			const float gap = px(m_theme.space.sm);
 			const float totalRight = switchW + gap + textW + px(m_theme.space.xs);
-			const Clip switchRect{{label.rect.z - switchW, label.rect.y, label.rect.z, label.rect.w}};
+			const Clip switchRect{{label.rect.z - switchW, rect.rect.y, label.rect.z, rect.rect.w}};
 			const Clip stateTextRect{{label.rect.z - totalRight, label.rect.y, switchRect.rect.x - gap, label.rect.w}};
 			label.rect.z = std::max(label.rect.x, stateTextRect.rect.x - pad);
 			fittedLabel(stateTextRect, value, style::TextRole::Caption,
@@ -622,11 +626,11 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 		}
 		else
 		{
-			const float pillPad = px(m_theme.space.sm);
+			const float pillPad = px(m_theme.space.md);
 			const float measured = m_font.forRole(style::TextRole::Action).measure(value, glyphScale(style::TextRole::Action));
 			const float valueWidth = std::min(size(label).x * 0.52f, measured + 2.f * pillPad + px(m_theme.space.xxs));
-			const float pillH = std::min(size(label).y - px(7.f), px(19.f));
-			const Clip valueBounds{{label.rect.z - valueWidth, label.rect.y, label.rect.z, label.rect.w}};
+			const float pillH = std::min(size(rect).y - px(7.f), px(20.f));
+			const Clip valueBounds{{label.rect.z - valueWidth, rect.rect.y, label.rect.z, rect.rect.w}};
 			label.rect.z = std::max(label.rect.x, valueBounds.rect.x - pad);
 			if (pillH >= px(13.f) && size(valueBounds).x >= px(24.f) && !filled)
 			{
@@ -846,8 +850,9 @@ void Surface::toast(Clip rect, const Toast &entry) const
 	{
 		const float remaining = std::clamp(1.f - entry.age / entry.lifetime, 0.f, 1.f);
 		const float barH = std::max(1.5f, px(2.f));
-		const float padX = std::min(radius, size(rect).x * 0.2f);
-		const Clip track{{rect.rect.x + padX, rect.rect.w - barH - px(1.f), rect.rect.z - padX, rect.rect.w - px(1.f)}};
+		const float leftX = std::min(rect.rect.z, rect.rect.x + px(2.f) + accent + px(4.f));
+		const float rightX = std::max(leftX, rect.rect.z - std::min(radius, size(rect).x * 0.2f));
+		const Clip track{{leftX, rect.rect.w - barH - px(2.f), rightX, rect.rect.w - px(2.f)}};
 		if (!track.empty())
 			fill(progressFill(track, remaining), style::withAlpha(tone, 0.72f), barH * 0.5f);
 	}
@@ -888,12 +893,17 @@ void Surface::confirmation(const ConfirmationLayout &layout, std::string_view ti
 		layout.title.rect.w + px(m_theme.space.sm));
 	if (headerBottom > layout.panel.rect.y + bw)
 	{
+		const float headerR = std::max(0.f, radius - bw);
 		const Clip headerBand{{layout.panel.rect.x + bw, layout.panel.rect.y + bw,
 			layout.panel.rect.z - bw, headerBottom}};
 		const glm::vec4 headerFace = destructive
 			? style::mixColor(p.surfaceRaised, p.error, 0.08f)
 			: p.surfaceRaised;
-		fill(headerBand, headerFace, std::max(0.f, radius - bw));
+		fill(headerBand, headerFace, headerR);
+		// Square off the bottom corners of the header band so it meets the divider flush edge-to-edge.
+		const float squareTop = std::max(headerBand.rect.y + headerR, headerBottom - std::max(headerR, px(4.f)));
+		if (squareTop < headerBottom)
+			fill({{headerBand.rect.x, squareTop, headerBand.rect.z, headerBottom}}, headerFace, 0.f);
 		fill({{layout.panel.rect.x + bw, headerBottom - bw, layout.panel.rect.z - bw, headerBottom}},
 			style::withAlpha(p.divider, 0.85f), 0.f);
 	}

@@ -831,11 +831,20 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		}
 		if (populated)
 		{
+			const float summaryPadX = px(6.f);
+			const float summaryPadY = px(2.f);
 			if (m_worldSummary.width != bodyWidth || m_worldSummary.scale != scale)
 			{
 				m_worldSummary = {bodyWidth, scale, 0.f};
+				const float innerW = std::max(1.f, bodyWidth - 2.f * summaryPadX);
+				const float advance = paint.wrappedLineHeight(Body);
+				const Clip measure = rectangle({}, {innerW, advance * float(kMaxWrappedLines)});
 				for (const auto name : m_worldNames)
-					m_worldSummary.height = std::max(m_worldSummary.height, textHeight(name, Body, kMaxWrappedLines));
+				{
+					const int lines = paint.layoutTextBlock(measure, name, Body, kMaxWrappedLines, true).page.count;
+					const float h = lines ? px(style::lineHeight(Body)) + float(lines - 1) * advance : 0.f;
+					m_worldSummary.height = std::max(m_worldSummary.height, h + 2.f * summaryPadY);
+				}
 			}
 			const float summaryCaption = px(style::lineHeight(Caption));
 			const float captionHeight = px(style::lineHeight(Caption) + theme.space.xxs);
@@ -1092,7 +1101,10 @@ void GameUiSample::paintSessionScreen()
 	if (!page.selectedName.text.empty())
 	{
 		const auto nameBox = viewport.place(page.selectedName.bounds);
-		paint.wrappedLabel(nameBox, page.selectedName.text, style::TextRole::Body, palette.ink, kMaxWrappedLines);
+		paint.fill(nameBox, style::withAlpha(palette.surfaceSunken, 0.55f), paint.px(paint.theme().size.radiusSmall));
+		const Clip nameInner{{nameBox.rect.x + paint.px(6.f), nameBox.rect.y + paint.px(2.f),
+			nameBox.rect.z - paint.px(6.f), nameBox.rect.w - paint.px(2.f)}};
+		paint.wrappedLabel(nameInner, page.selectedName.text, style::TextRole::Body, palette.ink, kMaxWrappedLines);
 	}
 	if (!page.diagnosticCaption.empty())
 	{

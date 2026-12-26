@@ -22,11 +22,12 @@ float sdRoundedBox(vec2 p, vec2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Subtle deterministic micro-grain so carved stone surfaces feel physical, never plastic.
-float stoneGrain(vec2 fragCoord) {
-    vec2 cell = floor(fragCoord * 0.5);
-    float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
-    return (h - 0.5) * 0.012;
+// Precision-clean matte dither in sRGB space (~0.5/255) — eliminates 8-bit banding with zero visible noise.
+float stoneGrainSrgb(vec2 fragCoord) {
+    vec2 p = fract(floor(fragCoord) * vec2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    float h = fract((p.x + p.y) * p.x);
+    return (h - 0.5) * 0.0035;
 }
 
 vec3 applyFoliageTint(vec3 texLinear, float mode) {
@@ -175,39 +176,42 @@ void main() {
 
     float ty = clamp(localPos.y / max(quadSize.y, 1.0), 0.0, 1.0);
     vec4 fillSrgb = mix(tint, tint2, ty);
-    vec3 fillLin = srgbToLinear(fillSrgb.rgb);
     float fillAlpha = fillSrgb.a;
+    // Apply silky micro-grain in sRGB space on architectural panels before linearizing.
+    if (fillAlpha > 0.001 && bevel > 0.0 && bevel < 0.65)
+        fillSrgb.rgb = clamp(fillSrgb.rgb + vec3(stoneGrainSrgb(gl_FragCoord.xy)), 0.0, 1.0);
+    vec3 fillLin = srgbToLinear(fillSrgb.rgb);
 
     float clampedBw = (bw > 0.001 && borderTint.a > 0.001) ? min(bw, min(halfSize.x, halfSize.y)) : 0.0;
 
-    // Tactile voxel/hardware bevels instead of glossy web gradients:
-    //   bevel >= 0.65: pressable 3D block-button (crisp light top rim + solid 3px bottom lip)
-    //   0 < bevel < 0.65: architectural stone panel (subtle grain + crisp 1px top catch + 2px base)
-    //   bevel < 0: carved recessed well (crisp dark top/left shadow + faint bottom inner catch)
+    // Tactile voxel/hardware bevels scaled proportionally across 100%-200% UI zoom:
+    //   bevel >= 0.65: pressable 3D block-button (natural top catch-light + solid underside lip)
+    //   0 < bevel < 0.65: matte basalt architectural panel (subtle top rim + grounded base)
+    //   bevel < 0: carved recessed well (soft inner top/left shadow + faint bottom catch)
     if (fillAlpha > 0.001 && abs(bevel) > 0.001) {
         float topEdge = max(localPos.y - clampedBw, 0.0);
         float bottomEdge = max(quadSize.y - localPos.y - clampedBw, 0.0);
         float leftEdge = max(localPos.x - clampedBw, 0.0);
         if (bevel >= 0.65) {
-            // Minecraft Ore UI / Factorio physical pressable tile lip.
-            float lipDepth = clamp(quadSize.y * 0.11, 2.0, 3.2);
-            float topCatch = 1.0 - smoothstep(0.0, 1.4, topEdge);
-            float bottomLip = 1.0 - smoothstep(lipDepth - 0.6, lipDepth + 0.4, bottomEdge);
-            fillLin += vec3(0.095, 0.092, 0.082) * topCatch * min(bevel, 1.0);
-            fillLin *= mix(1.0, 0.62, bottomLip * min(bevel, 1.0));
+            float strength = min(bevel, 1.0);
+            float lipDepth = clamp(quadSize.y * 0.105, 2.0, 5.5);
+            float topWidth = clamp(quadSize.y * 0.045, 1.1, 2.2);
+            float topCatch = (1.0 - smoothstep(0.0, topWidth, topEdge)) * strength;
+            float bottomLip = (1.0 - smoothstep(lipDepth - 0.6, lipDepth + 0.4, bottomEdge)) * strength;
+            fillLin = fillLin * (1.0 + 0.30 * topCatch) + vec3(0.018, 0.017, 0.015) * topCatch;
+            fillLin *= mix(1.0, 0.64, bottomLip);
         } else if (bevel > 0.0) {
-            float topCatch = (1.0 - smoothstep(0.0, 1.3, topEdge)) * bevel;
-            float botWeight = (1.0 - smoothstep(0.0, 2.0, bottomEdge)) * bevel;
-            fillLin += vec3(stoneGrain(gl_FragCoord.xy));
-            fillLin += vec3(0.055, 0.052, 0.046) * topCatch;
-            fillLin *= (1.0 - 0.24 * botWeight);
+            float topCatch = (1.0 - smoothstep(0.0, 1.4, topEdge)) * bevel;
+            float botWeight = (1.0 - smoothstep(0.0, 2.2, bottomEdge)) * bevel;
+            fillLin = fillLin * (1.0 + 0.20 * topCatch) + vec3(0.012, 0.011, 0.010) * topCatch;
+            fillLin *= (1.0 - 0.16 * botWeight);
         } else {
             float s = -bevel;
             float innerTop = (1.0 - smoothstep(0.0, 2.6, topEdge)) * s;
-            float innerLeft = (1.0 - smoothstep(0.0, 2.0, leftEdge)) * s * 0.45;
+            float innerLeft = (1.0 - smoothstep(0.0, 2.0, leftEdge)) * s * 0.42;
             float botRim = (1.0 - smoothstep(0.0, 1.2, bottomEdge)) * s;
-            fillLin *= (1.0 - min(0.45, 0.34 * innerTop + 0.16 * innerLeft));
-            fillLin += vec3(0.028, 0.026, 0.024) * botRim;
+            fillLin *= (1.0 - min(0.38, 0.28 * innerTop + 0.12 * innerLeft));
+            fillLin += vec3(0.012, 0.011, 0.010) * botRim;
         }
     }
 

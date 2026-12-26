@@ -250,9 +250,14 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 			col.next(theme.space.xs * scale);
 
 		textIn(col, "Input", {Section});
-		buttonIn(col, Sensitivity, "Mouse sensitivity", true, Secondary, std::to_string(view.sensitivity) + "%",
+		const Clip sensBtn = col.next(theme.size.buttonHeight * scale);
+		addButton(sensBtn, Sensitivity, "Mouse sensitivity", true, Secondary, std::to_string(view.sensitivity) + "%",
 			"Click or use Left/Right arrows to step mouse sensitivity.");
-		m_settingsSensitivityBar = col.next(5.f * scale);
+		// Law of proximity: hug the sensitivity gauge tightly under Mouse sensitivity, then add breathing room before Invert Y.
+		const float gaugeSlotH = 7.f * scale;
+		const Clip gaugeBand = col.next(gaugeSlotH);
+		const float gaugeTop = sensBtn.rect.w + 2.f * scale;
+		m_settingsSensitivityBar = {{gaugeBand.rect.x, gaugeTop, gaugeBand.rect.z, gaugeTop + 5.f * scale}};
 		buttonIn(col, Invert, "Invert vertical mouse look", true, Secondary, onOff(view.invertY));
 	};
 
