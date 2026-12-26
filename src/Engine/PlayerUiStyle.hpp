@@ -110,9 +110,10 @@ inline constexpr float kMinIndicatorContrast = 3.f;
 
 // --- Palette ---------------------------------------------------------------
 
-/// Foreground/background/status tokens. One accent (cool mint) separates the
-/// player interface from the blue developer chrome (Engine/UiTheme.hpp) while
-/// keeping the same cool-dark base.
+/// Foreground/background/status tokens for Carved Stone & Meadow: warm basalt
+/// surfaces, meadow-emerald primary actions and parchment-sand selection cues
+/// separate the player interface from the cool-blue developer chrome
+/// (Engine/UiTheme.hpp).
 struct Palette
 {
 	glm::vec4 ink;          // primary text on player surfaces

@@ -36,8 +36,8 @@ verified in `GameUiStyle`).
 | `canvas`, `surface`, `surfaceRaised`, `control`, `surfaceSunken` | `#141311`, `#211F1C`, `#2C2925`, `#332F2A`, `#171513` | Deep basalt backdrop, carved stone card, elevated panel, tactile stone control and recessed inset well |
 | `border`, `borderStrong`, `divider` | `#827A6E`, `#E8D49E`, `#3F3A34` | Dressed stone edge, warm parchment-sand selection rim and carved seam rule |
 | `accent`, `accentPressed`, `focus` | `#63BD78`, `#499C5D`, `#FFFDF5` | Tactile meadow-emerald primary fill, pressed emerald fill and warm ivory focus ring |
-| `scrim`, `hudScrim` | `#0C0B09` at 78%, opaque `#171513` | Modal dimming (34% on Main Menu so the voxel sky breathes) and HUD label plates |
-| `ok`, `warning`, `error`, `info`, `pending` | `#6CC47E`, `#E5BE66`, `#EE8980`, `#80BEE6`, `#BBA9EE` | Emerald, warm ochre, terracotta-red, sky-blue and lavender feedback tokens |
+| `scrim`, `hudScrim` | `#0E0D0B` at 78%, opaque `#171513` | Modal dimming (34% on Main Menu so the voxel sky breathes) and HUD label plates |
+| `ok`, `warning`, `error`, `info`, `pending` | `#73CC87`, `#EBC670`, `#ED857E`, `#85C0E6`, `#C3B1ED` | Meadow green, wheat ochre, terracotta coral, sky blue and soft lavender feedback tokens |
 
 | Role | Size / line at 100% | Weight | Use |
 | --- | --- | --- | --- |
@@ -64,9 +64,12 @@ focus ring. Form validation retains its border during focus. List
 selection keeps its separate leading mark.
 
 `style::slotTokens` selects the outer edge by rejected, pending, selected
-and rest. The selection tab, three-dot pending mark or rejection mark,
-interaction slash or tick, and complete inner focus ring occupy separate
-regions. The geometry resolver reserves a rail only for visible cues.
+and rest. Ordinary selected and hovered slots omit the left rail so 3D voxel
+icons remain dead-center; when a semantic mark (`Pending` or `Error`) owns the
+outer border on a selected slot, a centered lower-edge parchment selection tab
+keeps selection legible alongside the three-dot pending mark or rejection mark,
+interaction slash/tick, and complete inner focus ring in disjoint regions.
+The geometry resolver reserves lanes only for visible cues.
 Ordinary icons use 26 units in a 36-unit slot. The opaque quantity badge
 can cover the lower-right corner of the item. Status, interaction and
 focus cannot cover either. Progress and durability use a separate lower
@@ -204,10 +207,11 @@ displays.
 ### GameUI v2 visual & UX upgrades
 
 - **Carved Stone & Meadow visual craft**: Analytical GPU SDF surfaces in
-  `game_ui.frag.glsl` render tactile physical 3D block-button bevels (1.5 px top
-  catch-light + 2–3 px underside lip that compresses on press), subtle
-  procedural stone micro-grain on panels, carved recessed wells and soft outer
-  drop shadows — eliminating glossy gradients and generic web tropes.
+  `game_ui.frag.glsl` render tactile physical 3D block-button bevels
+  (scale-proportional top catch-light + underside lip that compresses on press),
+  precision-clean matte sRGB dithering (`~0.5/255`) on panels, carved recessed
+  wells and soft outer drop shadows — eliminating glossy gradients and generic
+  web tropes.
 - **3D isometric voxel block icons**: Cube blocks in the HUD hotbar, Inventory,
   Crafting preview and Main Menu 3-block voxel crest render analytically as lit
   30° isometric cubes using the borrowed block atlas (`blockTopFace` + side
@@ -398,9 +402,30 @@ Screenshots (canonical physical GPU, Vulkan validation on):
 The gallery captures above were regenerated after the round-2 corrections
 (danger confirmation action, shared slider geometry, slot tokens).
 
-Not executed here: a physical cross-monitor DPI change, macOS/MoltenVK capture,
-an OS-driven IME session (still tracked in [#314](https://github.com/gkehren/ft_vox/issues/314))
-and hands-on multiplayer/save flows (unchanged by this issue).
+Not executed here: a physical cross-monitor DPI change, an OS-driven IME
+session (still tracked in [#314](https://github.com/gkehren/ft_vox/issues/314))
+and live multi-host network gameplay.
+
+### GameUI v2 verification (macOS Apple M1 Pro / MoltenVK)
+
+Executed on `feat/game-ui-v2` (Apple M1 Pro, AppleClang, Vulkan 1.2 / MoltenVK,
+both graphical and `-DFT_VOX_GRAPHICS=OFF` Release builds):
+
+- **SPIR-V**: `spirv-val --target-env vulkan1.2` passes on `game_ui.vert.spv`
+  and `game_ui.frag.spv`.
+- **Unit suites**: 13/13 graphical tests and 10/10 CPU-only tests passed
+  (`GameUiDrawList`, `GameUiInteraction`, `GameUiStyle`, `GameUiComponents`,
+  `CoreIncludeGuard`, `HeadlessDeps`, `HeadlessSmoke`, `InputRouting`,
+  `UiShell`, `DebugUiCore`, `EngineReload`, `MultiplayerUi`, `MultiplayerJoin`,
+  `MultiplayerIntents`).
+- **Vulkan GPU proofs**: `--game-ui-screenshot` (25 checks),
+  `--session-menu-proof` (1,461 checks, 0 validation errors),
+  `--player-hud-proof` (87 checks, 0 validation errors),
+  `--player-inventory-proof` (74 checks, 0 validation errors),
+  `--game-ui-feedback` (43 checks), plus visual inspection of live MoltenVK
+  captures across Main Menu, Local Worlds, Create World, Pause, Settings
+  (2-column), Display Preview, Join Server (2-column), Confirm Exit, Error,
+  Loading, Day/Night HUD, Inventory (16:9 / 21:9 / 200%), Gallery and Crafting.
 
 ## 7. Review corrections
 

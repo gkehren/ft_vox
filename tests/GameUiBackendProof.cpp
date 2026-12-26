@@ -749,10 +749,10 @@ struct GameUiBackendProbe
 			"catalog failure exposes recovery");
 		engine.setSavesRootForTests(out / "saves");
 		sample.setWorldCatalog({{"Birch-Valley-at-the-edge-of-the-northern-ridge",
-			"Coast-42", "Mesa-27", "Snowfield"}});
+			"Coast-42", "Mesa-27", "Snowfield"}, {}, {}, {}});
 		shot("worlds-long-name.png");
 		const std::string longest(gameui::TextField::kMaxBytes, 'W');
-		sample.setWorldCatalog({{longest, "Coast-42", "Mesa-27", "Snowfield"}});
+		sample.setWorldCatalog({{longest, "Coast-42", "Mesa-27", "Snowfield"}, {}, {}, {}});
 		verifyLayouts();
 		scaledShot("worlds-ultrawide-150.png", {2520, 1080}, 1.5f);
 		shot("worlds-legacy-name.png");
@@ -767,7 +767,7 @@ struct GameUiBackendProbe
 		engine.handleEvents();
 		CHECK(sample.m_worldList.selection.selected == 1, "keyboard moves to the next world");
 		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 2.f});
-		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}});
+		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}, {}, {}, {}});
 		shot("worlds-compact-short.png");
 		const auto rowCenter = [&](int visible) {
 			const auto geometry = gameui::listGeometry(sample.m_widgets.bounds(control("Saved worlds")),
@@ -848,7 +848,7 @@ struct GameUiBackendProbe
 			!control("Open world").enabled, "a populated catalog needs a valid selection to enable Open");
 
 		sample.m_scale.setPolicy({gameui::ScaleMode::Fixed, 1.f});
-		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}});
+		sample.setWorldCatalog({{"Birch", "Coast", "Mesa", longest, "Snowfield", "Valley"}, {}, {}, {}});
 		prepareSession();
 		engine.noteUiFramePresented();
 		const int wideRows = sample.m_worldList.visibleRows;
@@ -862,11 +862,11 @@ struct GameUiBackendProbe
 
 		const std::string word(23, 'W');
 		const std::string wrappedLegacyName = word + " " + word + " " + word + " " + word;
-		sample.setWorldCatalog({{wrappedLegacyName, "Coast", "Mesa", "Snowfield"}});
+		sample.setWorldCatalog({{wrappedLegacyName, "Coast", "Mesa", "Snowfield"}, {}, {}, {}});
 		verifyLayouts();
 
 		const std::string cappedLegacyName = wrappedLegacyName + 'W';
-		gameui::WorldCatalog capped{{cappedLegacyName}, std::string(catalogLimitNotice)};
+		gameui::WorldCatalog capped{{cappedLegacyName}, std::string(catalogLimitNotice), {}, {}};
 		for (int i = 1; i < 64; ++i)
 			capped.names.emplace_back("World-" + std::to_string(i));
 		checked(cappedLegacyName.size() == gameui::TextField::kMaxBytes, "capped catalog uses a maximum-length name");

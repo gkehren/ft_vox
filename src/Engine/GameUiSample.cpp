@@ -87,20 +87,23 @@ void GameUiSample::advancePresentation()
 	m_lastFrame = now;
 	m_presentationStep = gameui::presentationStep(elapsed);
 	m_toasts.advance(m_presentationStep);
-	const auto easeToggle = [&](gameui::Toggle &t) {
-		const float target = t.value ? 1.f : 0.f;
-		if (t.visual < 0.f || m_motion == gameui::style::Motion::Instant)
-			t.visual = target;
+	const auto easeBool = [&](float &visual, bool value) {
+		const float target = value ? 1.f : 0.f;
+		if (visual < 0.f || m_motion == gameui::style::Motion::Instant)
+			visual = target;
 		else
 		{
 			const float alpha = 1.f - std::exp(-m_presentationStep * 22.f);
-			t.visual += (target - t.visual) * alpha;
-			if (std::abs(target - t.visual) < 0.004f)
-				t.visual = target;
+			visual += (target - visual) * alpha;
+			if (std::abs(target - visual) < 0.004f)
+				visual = target;
 		}
 	};
 	for (auto *toggle : {&m_hostLan, &m_autoJoin, &m_feature, &m_enableSecond, &m_galleryToggle})
-		easeToggle(*toggle);
+		easeBool(toggle->visual, toggle->value);
+	easeBool(m_vsyncVisual, m_settingsView.vsync);
+	easeBool(m_fxaaVisual, m_settingsView.fxaa);
+	easeBool(m_invertYVisual, m_settingsView.invertY);
 	if (m_motion == gameui::style::Motion::Instant)
 		m_uiPhase = 0.5f;
 	else

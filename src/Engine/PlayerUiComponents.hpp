@@ -254,7 +254,7 @@ public:
 
 	// Containers
 	void backdrop(Clip bounds, glm::vec4 color) const;
-	void card(Clip rect, bool raised = false, bool accentTop = true) const;
+	void card(Clip rect, bool raised = false) const;
 	void well(Clip rect, float radius = -1.f) const;
 	void shadow(Clip rect, float radius, float spread, float alpha = 0.48f) const;
 	Clip cardContent(Clip rect) const;
@@ -268,7 +268,7 @@ public:
 
 	// Controls
 	void button(Clip rect, std::string_view label, style::ButtonVariant variant, style::State state,
-		std::string_view value = {}, float hoverFeedback = 1.f) const;
+		std::string_view value = {}, float hoverFeedback = 1.f, float toggleKnobPos = -1.f) const;
 	void listRow(Clip rect, std::string_view label, std::string_view trailing, style::State state,
 		std::optional<style::Status> status = {}) const;
 	ListRowTextLayout listRowTextLayout(Clip rect, std::string_view trailing, bool semanticMarker) const;

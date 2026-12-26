@@ -118,18 +118,21 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 		textIn(target, label, {Notice, status});
 	};
 	const auto addButton = [&](Clip rect, ControlId id, std::string_view label, bool enabled,
-		style::ButtonVariant variant, std::string value = {}, std::string_view tooltip = {}) {
+		style::ButtonVariant variant, std::string value = {}, std::string_view tooltip = {},
+		float toggleVisual = -1.f) {
 		std::string_view valueText;
 		if (!value.empty())
 		{
 			m_settingsLabels.push_back(std::move(value));
 			valueText = m_settingsLabels.back();
 		}
-		m_widgets.add({id, rect, label, tooltip, Button{valueText}, enabled, variant});
+		m_widgets.add({id, rect, label, tooltip, Button{valueText, toggleVisual}, enabled, variant});
 	};
 	const auto buttonIn = [&](StackLayout &target, ControlId id, std::string_view label, bool enabled = true,
-		style::ButtonVariant variant = Secondary, std::string value = {}, std::string_view tooltip = {}) {
-		addButton(target.next(theme.size.buttonHeight * scale), id, label, enabled, variant, std::move(value), tooltip);
+		style::ButtonVariant variant = Secondary, std::string value = {}, std::string_view tooltip = {},
+		float toggleVisual = -1.f) {
+		addButton(target.next(theme.size.buttonHeight * scale), id, label, enabled, variant,
+			std::move(value), tooltip, toggleVisual);
 	};
 
 	m_settingsLabels.clear();
@@ -234,9 +237,9 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 	const auto buildGraphicsAndInput = [&](StackLayout &col, bool addGroupGap) {
 		textIn(col, "Graphics", {Section});
 		buttonIn(col, VSync, "VSync", !view.vsyncOverridden && !view.pendingVSync, Secondary, onOff(view.vsync),
-			"Synchronize presentation to the display. Off requires immediate presentation.");
+			"Synchronize presentation to the display. Off requires immediate presentation.", m_vsyncVisual);
 		buttonIn(col, Fxaa, "Anti-aliasing (FXAA)", !view.fxaaOverridden, Secondary, onOff(view.fxaa),
-			"Smooth jagged edges in the rendered scene.");
+			"Smooth jagged edges in the rendered scene.", m_fxaaVisual);
 		if (view.pendingVSync)
 		{
 			m_settingsLabels.push_back("Applying VSync " + onOff(*view.pendingVSync) + "...");
@@ -258,7 +261,7 @@ void GameUiSample::buildSettingsScreen(Screen screen, StackLayout &column)
 		const Clip gaugeBand = col.next(gaugeSlotH);
 		const float gaugeTop = sensBtn.rect.w + 2.f * scale;
 		m_settingsSensitivityBar = {{gaugeBand.rect.x, gaugeTop, gaugeBand.rect.z, gaugeTop + 5.f * scale}};
-		buttonIn(col, Invert, "Invert vertical mouse look", true, Secondary, onOff(view.invertY));
+		buttonIn(col, Invert, "Invert vertical mouse look", true, Secondary, onOff(view.invertY), {}, m_invertYVisual);
 	};
 
 	// Non-scrolling two-column studio layout on wide viewports; graceful 1-column fallback on narrow/compact views.

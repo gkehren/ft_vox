@@ -417,9 +417,8 @@ void Surface::backdrop(Clip bounds, glm::vec4 color) const
 	fill(bounds, color, 0.f);
 }
 
-void Surface::card(Clip rect, bool raised, bool accentTop) const
+void Surface::card(Clip rect, bool raised) const
 {
-	(void)accentTop;
 	if (rect.empty())
 		return;
 	const auto &p = m_theme.palette;
@@ -529,7 +528,8 @@ void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused,
 }
 
 void Surface::button(Clip rect, std::string_view text, style::ButtonVariant variant,
-					 style::State state, std::string_view value, float hoverFeedback) const
+					 style::State state, std::string_view value, float hoverFeedback,
+					 float toggleKnobPos) const
 {
 	if (rect.empty())
 		return;
@@ -627,7 +627,7 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 			label.rect.z = std::max(label.rect.x, stateTextRect.rect.x - pad);
 			fittedLabel(stateTextRect, value, style::TextRole::Caption,
 				isDisabled ? palette.inkDisabled : (isOn ? palette.accent : palette.inkMuted), 1.f);
-			toggleSwitch(switchRect, isOn, settled, false);
+			toggleSwitch(switchRect, isOn, settled, false, toggleKnobPos);
 		}
 		else
 		{

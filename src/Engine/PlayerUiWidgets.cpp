@@ -582,7 +582,8 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 			const bool inside = hover == &widget;
 			const auto buttonState = style::interactiveState(widget.enabled, inside && !pointer.primaryHeld,
 				inside && pointer.primaryHeld && m_pressed == widget.id, focused, false);
-			surface.button(rect, widget.label, widget.variant, buttonState, button->value, hoverFeedback);
+			surface.button(rect, widget.label, widget.variant, buttonState, button->value,
+				hoverFeedback, button->toggleVisual);
 			continue;
 		}
 		if (const auto *field = binding<TextField>(widget))

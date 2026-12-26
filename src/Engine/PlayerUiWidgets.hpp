@@ -150,7 +150,7 @@ struct Label
 	LabelStyle presentation{LabelStyle::Heading};
 	style::Status status{style::Status::Info};
 };
-struct Button { std::string_view value{}; };
+struct Button { std::string_view value{}; float toggleVisual{-1.f}; };
 struct PointerPresentation
 {
 	glm::vec2 position;

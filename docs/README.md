@@ -43,10 +43,10 @@ This index maps every document under `docs/`. Two kinds of documents live here:
 
 ## Game UI
 
-- [Game UI interaction](game-ui-interaction.md) — controls and interaction model *(reference)*
-- [Player design system](game-ui-design-system.md) — theme tokens, type roles, components *(reference)*
-- [Game UI renderer](game-ui-renderer.md) — native UI renderer *(reference)*
-- [Player UI visual direction](game-ui-visual-direction.md) — approved art direction *(reference)*
+- [Game UI interaction](game-ui-interaction.md) — controls, layouts and interaction model *(reference)*
+- [Player design system](game-ui-design-system.md) — live **GameUI v2 (Carved Stone & Meadow)** theme tokens, type roles, SDF components and micro-animations *(reference)*
+- [Game UI renderer](game-ui-renderer.md) — native Vulkan SDF / 3D block-icon UI renderer *(reference)*
+- [Player UI visual direction](game-ui-visual-direction.md) — historical Phase A (Slate) visual direction *(evidence, superseded by [game-ui-design-system.md](game-ui-design-system.md))*
 - [Game UI migration and parity](game-ui-migration.md) — migration matrix, ownership, bindings *(reference + evidence)*
 - [Game UI and Developer UI verification](game-ui-closure.md) — Epic #298 closure *(evidence)*
 - [Slate player UI verification](game-ui-slate-verification.md) — Slate capture validation *(evidence)*

@@ -303,6 +303,7 @@ private:
 	float m_uiPhase{};
 	float m_hotbarVisualSlot{-1.f};
 	float m_sensitivityVisualFrac{-1.f};
+	float m_vsyncVisual{-1.f}, m_fxaaVisual{-1.f}, m_invertYVisual{-1.f};
 	uint32_t m_toastSerial{};
 	std::optional<std::chrono::steady_clock::time_point> m_lastFrame;
 	gameui::TextField m_galleryName;
