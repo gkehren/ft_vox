@@ -427,6 +427,14 @@ both graphical and `-DFT_VOX_GRAPHICS=OFF` Release builds):
   (2-column), Display Preview, Join Server (2-column), Confirm Exit, Error,
   Loading, Day/Night HUD, Inventory (16:9 / 21:9 / 200%), Gallery and Crafting.
 
+GameUI v2 reference captures (Apple M1 Pro / MoltenVK):
+[Design system gallery](images/game-ui-v2/gallery.webp),
+[Main menu](images/game-ui-v2/launch.webp),
+[Settings (2-column)](images/game-ui-v2/settings.webp),
+[Join server (2-column)](images/game-ui-v2/join-server.webp),
+[Inventory (16:9)](images/game-ui-v2/inventory.webp),
+[Live HUD (daylight)](images/game-ui-v2/hud-day.webp).
+
 ## 7. Review corrections
 
 The first review of the design system found eight functional and nine
