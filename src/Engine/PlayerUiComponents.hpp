@@ -264,7 +264,7 @@ public:
 	void pill(Clip rect, glm::vec4 face, glm::vec4 border, std::string_view text,
 		style::TextRole role, glm::vec4 textColor) const;
 	void keycap(Clip rect, std::string_view keyText) const;
-	void toggleSwitch(Clip rect, bool on, style::State state, bool focused = false) const;
+	void toggleSwitch(Clip rect, bool on, style::State state, bool focused = false, float knobPos = -1.f) const;
 
 	// Controls
 	void button(Clip rect, std::string_view label, style::ButtonVariant variant, style::State state,

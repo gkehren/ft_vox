@@ -196,8 +196,11 @@ void GameUiSample::buildAuxiliaryScreen(Screen screen, Clip scene, float offset)
 		const float padding = (compact ? theme.space.lg : theme.space.xl) * scale;
 		const float gap = (compact ? theme.space.xs : theme.space.sm) * scale;
 		const bool dialog = screen == Screen::MultiplayerConfirm || (settings && m_settingsView.display);
-		const bool wideSettings = screen == Screen::Settings && !dialog && !compact && size(bounds).x >= 680.f * scale;
-		const float width = std::min(size(bounds).x, (dialog ? 460.f : (wideSettings ? 740.f : 552.f)) * scale);
+		const bool wideAux = !dialog && !compact && size(bounds).x >= 680.f * scale &&
+			(screen == Screen::Settings || screen == Screen::JoinServer ||
+			screen == Screen::HostServer || screen == Screen::HostOptions ||
+			screen == Screen::MultiplayerAdmin);
+		const float width = std::min(size(bounds).x, (dialog ? 460.f : (wideAux ? 760.f : 552.f)) * scale);
 		const Clip body = inset(anchor(bounds, {width, size(bounds).y}, {0.5f, 0.5f}), padding);
 		constexpr float unmeasured = std::numeric_limits<float>::infinity();
 		m_widgets.reset(body, unmeasured, offset);
@@ -303,7 +306,7 @@ void GameUiSample::paintScreen(PointerPresentation pointer)
 		const float frac = std::clamp(float(m_settingsView.display->seconds) / 15.f, 0.f, 1.f);
 		surface(viewport.clip).progress(viewport.place(m_displayCountdownBar), frac, false, 0.f);
 	}
-	if (screen == Screen::Settings && !m_settingsView.display)
+	if ((screen == Screen::Settings && !m_settingsView.display) || multiplayerScreen(screen))
 	{
 		auto bodyPaint = surface(viewport.clip);
 		const auto &p = theme.palette;
@@ -311,24 +314,33 @@ void GameUiSample::paintScreen(PointerPresentation pointer)
 			bodyPaint.fill(viewport.place(m_settingsColumnDivider), style::withAlpha(p.divider, 0.78f), 0.f);
 		if (!m_settingsFooterDivider.empty())
 			bodyPaint.fill(viewport.place(m_settingsFooterDivider), style::withAlpha(p.divider, 0.85f), 0.f);
-		if (!m_settingsSensitivityBar.empty())
+		if (screen == Screen::Settings && !m_settingsSensitivityBar.empty())
 		{
 			const Clip bar = viewport.place(m_settingsSensitivityBar);
 			const auto it = std::ranges::lower_bound(kSensitivitySteps, m_settingsView.sensitivity);
-			float frac = 0.f;
+			float targetFrac = 0.f;
 			if (kSensitivitySteps.size() > 1)
 			{
 				const size_t idx = static_cast<size_t>(std::distance(kSensitivitySteps.begin(), it));
 				if (it != kSensitivitySteps.end() && *it == m_settingsView.sensitivity)
-					frac = float(idx) / float(kSensitivitySteps.size() - 1);
+					targetFrac = float(idx) / float(kSensitivitySteps.size() - 1);
 				else
-					frac = std::clamp(float(m_settingsView.sensitivity - kSensitivitySteps.front()) /
+					targetFrac = std::clamp(float(m_settingsView.sensitivity - kSensitivitySteps.front()) /
 						float(kSensitivitySteps.back() - kSensitivitySteps.front()), 0.f, 1.f);
+			}
+			if (m_sensitivityVisualFrac < 0.f || m_motion == style::Motion::Instant)
+				m_sensitivityVisualFrac = targetFrac;
+			else
+			{
+				const float alpha = 1.f - std::exp(-m_presentationStep * 20.f);
+				m_sensitivityVisualFrac += (targetFrac - m_sensitivityVisualFrac) * alpha;
+				if (std::abs(targetFrac - m_sensitivityVisualFrac) < 0.003f)
+					m_sensitivityVisualFrac = targetFrac;
 			}
 			const float r = std::min(bodyPaint.px(theme.size.radiusSmall), size(bar).y * 0.5f);
 			bodyPaint.box(bar, p.surfaceSunken, p.surfaceSunken, p.divider,
 				bodyPaint.px(theme.size.borderWidth), r, -0.55f);
-			const Clip fill = progressFill(bar, std::max(0.04f, frac));
+			const Clip fill = progressFill(bar, std::max(0.04f, m_sensitivityVisualFrac));
 			if (!fill.empty())
 				bodyPaint.box(fill, p.accent, p.accent, {}, 0.f, r, 0.35f);
 		}
@@ -831,19 +843,21 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		}
 		if (populated)
 		{
-			const float summaryPadX = px(6.f);
-			const float summaryPadY = px(2.f);
+			const float summaryPadX = px(compact ? 4.f : 8.f);
+			const float summaryPadY = px(compact ? 1.f : 4.f);
+			const float iconReserve = !compact && bodyWidth >= px(240.f) ? px(30.f) : 0.f;
 			if (m_worldSummary.width != bodyWidth || m_worldSummary.scale != scale)
 			{
 				m_worldSummary = {bodyWidth, scale, 0.f};
-				const float innerW = std::max(1.f, bodyWidth - 2.f * summaryPadX);
+				const float innerW = std::max(1.f, bodyWidth - 2.f * summaryPadX - iconReserve);
 				const float advance = paint.wrappedLineHeight(Body);
 				const Clip measure = rectangle({}, {innerW, advance * float(kMaxWrappedLines)});
 				for (const auto name : m_worldNames)
 				{
 					const int lines = paint.layoutTextBlock(measure, name, Body, kMaxWrappedLines, true).page.count;
 					const float h = lines ? px(style::lineHeight(Body)) + float(lines - 1) * advance : 0.f;
-					m_worldSummary.height = std::max(m_worldSummary.height, h + 2.f * summaryPadY);
+					m_worldSummary.height = std::max(m_worldSummary.height,
+						std::max(h + 2.f * summaryPadY, iconReserve > 0.f ? px(32.f) : 0.f));
 				}
 			}
 			const float summaryCaption = px(style::lineHeight(Caption));
@@ -1101,10 +1115,50 @@ void GameUiSample::paintSessionScreen()
 	if (!page.selectedName.text.empty())
 	{
 		const auto nameBox = viewport.place(page.selectedName.bounds);
-		paint.fill(nameBox, style::withAlpha(palette.surfaceSunken, 0.55f), paint.px(paint.theme().size.radiusSmall));
-		const Clip nameInner{{nameBox.rect.x + paint.px(6.f), nameBox.rect.y + paint.px(2.f),
-			nameBox.rect.z - paint.px(6.f), nameBox.rect.w - paint.px(2.f)}};
-		paint.wrappedLabel(nameInner, page.selectedName.text, style::TextRole::Body, palette.ink, kMaxWrappedLines);
+		const bool compactCard = size(inset(m_draws.bounds(), paint.theme().space.md)).y < paint.px(300.f);
+		const float padX = paint.px(compactCard ? 4.f : 8.f);
+		const float padY = paint.px(compactCard ? 1.f : 4.f);
+		const float r = paint.px(paint.theme().size.radiusSmall);
+		paint.box(nameBox, palette.surfaceSunken, palette.surfaceSunken,
+			style::withAlpha(palette.divider, 0.75f), paint.px(paint.theme().size.borderWidth), r, -0.45f);
+		const bool showIcon = !compactCard && size(nameBox).x >= paint.px(240.f);
+		const float iconReserve = showIcon ? paint.px(30.f) : 0.f;
+		if (showIcon && m_atlasLayers >= static_cast<uint32_t>(TextureType::COUNT))
+		{
+			// Deterministic iconic 3D biome block derived from the selected world's seed (or name hash).
+			constexpr std::array<TextureType, 8> kWorldBlocks{
+				GRASS_SIDE, STONE_BRICKS, OAK_LOG, SAND, SNOW, COBBLESTONE, BIRCH_LOG, SPRUCE_LOG};
+			uint64_t hash = 14695981039346656037ull;
+			const auto idx = size_t(m_worldList.selection.selected);
+			if (idx < m_worldCatalog.details.size() && m_worldCatalog.details[idx].hasSeed)
+				hash = static_cast<uint64_t>(m_worldCatalog.details[idx].seed);
+			else
+				for (unsigned char c : page.selectedName.text)
+					hash = (hash ^ c) * 1099511628211ull;
+			const TextureType block = kWorldBlocks[hash % kWorldBlocks.size()];
+			const TextureType topFace = blockTopFace(block);
+			const float tintFlags = topFace == GRASS_TOP ? 1.f : 0.f;
+			const float cube = std::min(paint.px(22.f), size(nameBox).y - paint.px(6.f));
+			if (cube >= 8.f)
+			{
+				const float ix = nameBox.rect.x + paint.px(7.f);
+				const float iy = nameBox.rect.y + (size(nameBox).y - cube) * 0.5f;
+				m_draws.blockIcon({ix, iy, ix + cube, iy + cube},
+					{m_draws.atlasGeneration(), static_cast<uint32_t>(block)},
+					static_cast<uint32_t>(topFace), tintFlags, glm::vec4(1.f), viewport.clip);
+			}
+		}
+		const Clip nameInner{{nameBox.rect.x + padX + iconReserve, nameBox.rect.y + padY,
+			nameBox.rect.z - padX, nameBox.rect.w - padY}};
+		const auto block = paint.layoutTextBlock(nameInner, page.selectedName.text,
+			style::TextRole::Body, kMaxWrappedLines, true);
+		const float lineH = paint.px(style::lineHeight(style::TextRole::Body));
+		const float textH = block.page.count > 0
+			? lineH + float(block.page.count - 1) * paint.wrappedLineHeight(style::TextRole::Body) : lineH;
+		const float centerOff = std::max(0.f, (size(nameInner).y - textH) * 0.5f);
+		const Clip centeredInner{{nameInner.rect.x, nameInner.rect.y + centerOff,
+			nameInner.rect.z, nameInner.rect.w}};
+		paint.paintTextBlock(centeredInner, page.selectedName.text, style::TextRole::Body, palette.ink, block);
 	}
 	if (!page.diagnosticCaption.empty())
 	{

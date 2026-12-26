@@ -453,6 +453,41 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 			paint.paintTextBlock(message, view.feedback, Caption, theme.palette.ink, summary);
 			paint.paintTextBlock(layout.recovery, view.recovery, Caption, theme.palette.inkMuted, recovery);
 		}
+		else if (!layout.compact && size(layout.instructions).x >= paint.px(310.f))
+		{
+			// Crisp beveled keycap control legend (Factorio/Hytale ergonomics).
+			struct HintPair { std::string_view key; std::string_view verb; };
+			constexpr std::array<HintPair, 4> kHints{{
+				{"LMB", "Move"}, {"RMB", "Split"}, {"1-9", "Select"}, {"Q", "Drop"}
+			}};
+			const auto keyFont = paint.font().forRole(Count);
+			const auto verbFont = paint.font().forRole(Caption);
+			const float keyScale = paint.glyphScale(Count);
+			const float verbScale = paint.glyphScale(Caption);
+			const float keyPad = paint.px(8.f);
+			const float keyH = std::min(size(layout.instructions).y, paint.px(17.f));
+			const float innerGap = paint.px(4.f);
+			const float pairGap = paint.px(11.f);
+			float totalW = 0.f;
+			std::array<float, 4> keyWidths{}, verbWidths{};
+			for (size_t i = 0; i < kHints.size(); ++i)
+			{
+				keyWidths[i] = std::max(paint.px(20.f), keyFont.measure(kHints[i].key, keyScale) + keyPad);
+				verbWidths[i] = verbFont.measure(kHints[i].verb, verbScale);
+				totalW += keyWidths[i] + innerGap + verbWidths[i] + (i + 1 < kHints.size() ? pairGap : 0.f);
+			}
+			float x = layout.instructions.rect.x + std::max(0.f, (size(layout.instructions).x - totalW) * 0.5f);
+			const float rowTop = layout.instructions.rect.y + std::max(0.f, (size(layout.instructions).y - keyH) * 0.5f);
+			for (size_t i = 0; i < kHints.size(); ++i)
+			{
+				const Clip keyRect = rectangle({x, rowTop}, {keyWidths[i], keyH}).intersect(layout.instructions);
+				paint.keycap(keyRect, kHints[i].key);
+				x += keyWidths[i] + innerGap;
+				const Clip verbRect = rectangle({x, rowTop}, {verbWidths[i] + paint.px(2.f), keyH}).intersect(layout.instructions);
+				paint.fittedLabel(verbRect, kHints[i].verb, Caption, theme.palette.inkMuted, 0.f);
+				x += verbWidths[i] + pairGap;
+			}
+		}
 		else
 			paint.wrappedLabel(layout.instructions,
 				"LMB / Enter: move  |  RMB / Shift+Enter: split  |  1-9: select  |  Q: drop",

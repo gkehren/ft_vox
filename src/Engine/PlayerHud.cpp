@@ -210,11 +210,13 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 	const float insetX = surface.px(theme.space.md);
 	const float pillR = surface.px(theme.size.radiusMedium);
 	const glm::vec4 plateFace = p.hudScrim;
-	const auto plate = [&](Clip band, glm::vec4 rimColor = {}) {
+	const auto plate = [&](Clip band, glm::vec4 rimColor = {}, bool quiet = false) {
 		if (band.empty())
 			return;
-		const glm::vec4 border = rimColor.a > 0.f ? rimColor : style::withAlpha(p.divider, 0.85f);
-		surface.shadow(band, pillR, surface.px(5.f), 0.28f);
+		const glm::vec4 border = rimColor.a > 0.f ? rimColor
+			: style::withAlpha(p.divider, quiet ? 0.38f : 0.80f);
+		if (!quiet)
+			surface.shadow(band, pillR, surface.px(5.f), 0.24f);
 		surface.box(band, plateFace, plateFace, border,
 			surface.px(theme.size.borderWidth), pillR, 0.0f);
 	};
@@ -222,14 +224,18 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 		return Clip{{band.rect.x + amount, band.rect.y, band.rect.z - amount, band.rect.w}};
 	};
 	const auto caption = [&](Clip band, std::string_view text, style::TextRole role,
-		glm::vec4 inkColor, glm::vec4 rimColor = {}) {
+		glm::vec4 inkColor, glm::vec4 rimColor = {}, bool quiet = false) {
 		if (text.empty() || band.empty())
 			return;
+		const float padX = quiet ? surface.px(theme.space.sm + 2.f) : insetX;
 		const float width = std::min(size(band).x,
-			surface.font().forRole(role).measure(text, surface.glyphScale(role)) + 2.f * insetX);
-		const auto backing = anchor(band, {width, size(band).y}, {0.5f, 0.5f});
-		plate(backing, rimColor);
-		surface.fittedLabel(padded(backing, insetX), text, role, inkColor, 0.5f, true);
+			surface.font().forRole(role).measure(text, surface.glyphScale(role)) + 2.f * padX);
+		const float height = quiet
+			? std::min(size(band).y, surface.px(style::lineHeight(role) + 2.f * theme.space.xxs))
+			: size(band).y;
+		const auto backing = anchor(band, {width, height}, {0.5f, quiet ? 1.f : 0.5f});
+		plate(backing, rimColor, quiet);
+		surface.fittedLabel(padded(backing, padX), text, role, inkColor, 0.5f, !quiet);
 	};
 
 	if (paint.reticle)
@@ -269,19 +275,33 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 			style::mixColor(p.border, p.divider, 0.45f), surface.px(theme.size.borderWidth), trayR, 0.72f);
 	}
 	surface.slotGrid(layout.hotbar, view.hotbar.slots);
-	// Warm parchment indicator bar on the lower chassis rim beneath the selected slot.
+	// Smooth gliding warm-parchment indicator bar on the lower chassis rim beneath the selected slot.
+	int activeSlot = -1;
 	for (int i = 0; i < items::kHotbarSize; ++i)
 		if (style::has(view.hotbar.slots[size_t(i)].state, style::State::Selected))
 		{
-			const Clip cell = slotCell(layout.hotbar, i, 0);
-			const float barH = std::max(2.f, surface.px(2.f));
-			const float barInset = size(cell).x * 0.22f;
-			const float barY = std::min(tray.rect.w - barH - surface.px(1.f), cell.rect.w + surface.px(1.5f));
-			if (barY >= cell.rect.w && barY + barH <= tray.rect.w)
-				surface.fill({{cell.rect.x + barInset, barY, cell.rect.z - barInset, barY + barH}},
-					p.borderStrong, barH * 0.5f);
+			activeSlot = i;
 			break;
 		}
+	if (activeSlot >= 0)
+	{
+		const float pos = view.visualSelectedSlot >= 0.f
+			? std::clamp(view.visualSelectedSlot, 0.f, float(items::kHotbarSize - 1))
+			: float(activeSlot);
+		const int lo = std::clamp(int(std::floor(pos)), 0, items::kHotbarSize - 1);
+		const int hi = std::clamp(lo + 1, 0, items::kHotbarSize - 1);
+		const float frac = pos - float(lo);
+		const Clip cLo = slotCell(layout.hotbar, lo, 0);
+		const Clip cHi = slotCell(layout.hotbar, hi, 0);
+		const float cellX = cLo.rect.x + (cHi.rect.x - cLo.rect.x) * frac;
+		const float cellW = size(cLo).x;
+		const float barH = std::max(2.f, surface.px(2.f));
+		const float barInset = cellW * 0.22f;
+		const float barY = std::min(tray.rect.w - barH - surface.px(1.f), cLo.rect.w + surface.px(1.5f));
+		if (barY >= cLo.rect.w && barY + barH <= tray.rect.w)
+			surface.fill({{cellX + barInset, barY, cellX + cellW - barInset, barY + barH}},
+				p.borderStrong, barH * 0.5f);
+	}
 
 	if (paint.selection && !layout.selection.empty())
 	{
@@ -289,8 +309,9 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 		const auto label = view.creative ? creativeLabel(view.creativeBlock, buffer)
 										 : view.hotbar.selectedName;
 		const glm::vec4 ink = view.creative ? p.accent : p.ink;
-		const glm::vec4 rim = view.creative ? style::withAlpha(p.accent, 0.65f) : style::withAlpha(p.border, 0.55f);
-		caption(layout.selection, label, Action, ink, rim);
+		const glm::vec4 rim = view.creative ? style::withAlpha(p.accent, 0.65f)
+			: (view.hotbar.canPlace ? style::withAlpha(p.borderStrong, 0.45f) : style::withAlpha(p.divider, 0.65f));
+		caption(layout.selection, label, Action, ink, rim, false);
 	}
 	if (paint.hint && !layout.hint.empty())
 	{
@@ -306,7 +327,7 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 			else
 				hint = "1-9 / wheel select  |  E inventory";
 		}
-		caption(layout.hint, hint, Caption, p.inkMuted);
+		caption(layout.hint, hint, Caption, p.inkMuted, {}, true);
 	}
 }
 } // namespace gameui

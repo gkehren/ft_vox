@@ -216,28 +216,34 @@ displays.
 - **Editorial Title Screen & World Management UX**: On wide viewports, the Main
   Menu anchors to the left third over a light `0.34` scrim so the live voxel sky
   and clouds breathe across the viewport. Local Worlds reads each world's stored
-  seed via `WorldPersistence::peekStoredSeed()` to display `"Seed <n>"` metadata
-  and supports double-clicking a world row to open it. Create World provides an
-  inline `Random` seed roller beside the seed input and live contextual
-  validation feedback.
-- **Non-scrolling two-column Settings & keyboard ergonomics**: On wide viewports,
-  Settings arranges **Display** (left) beside **Graphics & Input** (right) with
-  a carved column divider, inline sensitivity gauge bar, and a 3-button footer
-  (`Controls reference`, `Reset to defaults`, `Back`), falling back cleanly to
-  1 column on narrow/compact screens. `Window size`, `UI scale`, and `Mouse
-  sensitivity` support **Left / Right arrow** stepping in both directions.
-  Display preview includes a live draining countdown progress bar.
+  seed via `WorldPersistence::peekStoredSeed()` to display `"Seed <n>"` metadata,
+  presents a recessed Selected World card with a deterministic 3D isometric
+  biome block icon, and supports double-clicking a world row to open it. Create
+  World provides an inline `Random` seed roller beside the seed input and live
+  contextual validation feedback.
+- **Non-scrolling two-column Settings, Multiplayer & keyboard ergonomics**: On
+  wide viewports, Settings (`Display` | `Graphics & Input`) and operational
+  Multiplayer screens (`Join server`, `Host server`, `Host options`,
+  `Local administration`) use a balanced two-column layout with a carved column
+  divider and clean 1-column compact fallback. `Window size`, `UI scale`, and
+  `Mouse sensitivity` support **Left / Right arrow** stepping in both directions
+  with a smoothly animated sensitivity gauge bar. Display preview includes a
+  live draining countdown progress bar.
 - **Tabular Controls & tactile widgets**: `Controls` aligns beveled keycaps in a
   dedicated left column so every action description lines up cleanly; boolean
-  Settings rows and `Toggle` widgets use tactile rounded-square switches;
-  `Slider` uses a carved track with a rounded-square stone handle; destructive
-  multiplayer/hosting actions (`Disconnect`, `Stop and save server...`, `Kick`,
-  `Ban`) use `DangerOutline` for clear error prevention.
-- **Uncluttered HUD & Inventory**: The live HUD frames its nine slots in a warm
-  carved-stone hotbar chassis with `1`–`9` shortcut indices and parchment active
-  indicator over calm flat HUD plates. Inventory replaces double-bordered trays
-  with quiet borderless recessed surfaces behind the 3×9 backpack, 1×9 hotbar,
-  and focused-item readout.
+  Settings rows and `Toggle` widgets use tactile rounded-square switches with
+  smooth slide interpolation; `Slider` uses a carved track with a rounded-square
+  stone handle; destructive multiplayer/hosting actions (`Disconnect`,
+  `Stop and save server...`, `Kick`, `Ban`) use `DangerOutline` for clear error
+  prevention.
+- **Uncluttered HUD, Keycap Inventory & Smooth Game Feel**: The live HUD frames
+  its nine slots in a warm carved-stone hotbar chassis with centered 3D voxel
+  blocks, `1`–`9` shortcut indices, a smoothly gliding parchment active
+  indicator, prominent item pill, and a whisper-quiet hint strip. Inventory
+  replaces double-bordered trays with quiet borderless recessed surfaces and a
+  beveled `[LMB] / [RMB] / [1-9] / [Q]` keycap footer. All micro-animations
+  (button hover illumination, toggle slide, sensitivity gauge, hotbar indicator)
+  respect `FT_VOX_UI_MOTION=0`.
 
 ### Player navigation
 
@@ -278,15 +284,17 @@ and presence. Ping describes the client's connection.
 
 ### Interaction feedback
 
-Native screen buttons show a fixed rail inside the existing left padding on
-pointer hover. It starts at 80% ink opacity and reaches full opacity over
-100 ms with quadratic ease-out. Pressing shows full ink immediately. Dragging
-off an armed button clears its pressed appearance. While the pointer is held,
-other buttons keep their resting appearance. Keyboard focus continues to use
-the existing focus outline.
+Native screen buttons smoothly illuminate their face and warm their border on
+pointer hover, starting at 80% intensity on entry and settling to full hover
+lighting over 100 ms with quadratic ease-out without adding extra quads.
+Pressing compresses the 3D bevel and sinks the label immediately. Dragging off
+an armed button clears its pressed appearance. While the pointer is held, other
+buttons keep their resting appearance. Keyboard focus uses a flush dark keyline
+and warm-ivory focus ring.
 
-Set `FT_VOX_UI_MOTION=0` before launch to show the rail at full opacity on
-entry and keep the indeterminate loading marker stationary. The selector is
+Set `FT_VOX_UI_MOTION=0` before launch to make hover illumination, toggle
+slides, sensitivity gauge updates, and the hotbar indicator snap immediately
+and keep the indeterminate loading marker stationary. The selector is
 process-local. Selection, focus, tooltips, dialogs and authority-driven
 notifications use immediate updates. See the
 [Phase E verification](game-ui-feedback-verification.md) for captures,

@@ -238,18 +238,32 @@ struct GameUiBackendProbe
 		};
 		const auto cue = [&](std::string_view label) {
 			const auto middle = center(label);
-			const auto button = sample.m_widgets.bounds(*sample.m_widgets.at(middle));
+			const auto *widget = sample.m_widgets.at(middle);
+			const auto button = sample.m_widgets.bounds(*widget);
 			const auto &theme = style::baseline();
-			const float s = sample.m_screenScale;
-			const float rail = s * theme.size.borderWidth;
-			const glm::vec2 origin{button.rect.x + s * theme.space.xs + rail, button.rect.y + s * theme.space.sm};
-			const auto region = rectangle(origin, {rail, size(button).y - 2.f * s * theme.space.sm});
+			const auto restTokens = style::buttonTokens(theme, widget->variant, style::State::Rest);
+			const auto pressTokens = style::buttonTokens(theme, widget->variant, style::State::Pressed);
+			const glm::vec4 hoverTarget = widget->variant == style::ButtonVariant::Primary ||
+				widget->variant == style::ButtonVariant::Danger
+				? style::scaleRgb(restTokens.face, 1.09f)
+				: (widget->variant == style::ButtonVariant::Secondary
+					? style::scaleRgb(theme.palette.control, 1.18f) : restTokens.face);
 			for (const auto &quad : sample.m_draws.quads())
-				if (quad.layer == -1 && quad.rect == region.rect)
-					return quad.color.a;
+				if (quad.layer == -1 && quad.rect == button.rect && quad.color.a > 0.f)
+				{
+					if (glm::length(glm::vec3(quad.color) - glm::vec3(pressTokens.face)) < 0.002f)
+						return 1.f;
+					const float span = glm::length(glm::vec3(hoverTarget) - glm::vec3(restTokens.face));
+					if (span > 0.001f)
+					{
+						const float progress = glm::length(glm::vec3(quad.color) - glm::vec3(restTokens.face)) / span;
+						return progress > 0.01f ? std::clamp(progress, 0.f, 1.f) : 0.f;
+					}
+				}
 			return 0.f;
 		};
 		const float entry = expectInstant ? 1.f : style::kButtonHoverEntryOpacity;
+		const auto approx = [](float a, float b) { return std::abs(a - b) < 0.015f; };
 		const auto primary = center("Local worlds");
 		const auto secondary = center("Multiplayer");
 		button(SDL_EVENT_MOUSE_BUTTON_DOWN, 1.f, 1.f);
@@ -262,26 +276,26 @@ struct GameUiBackendProbe
 		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
 		engine.handleEvents();
 		shot(nullptr, primary, 100ms);
-		CHECK(cue("Local worlds") == entry && !sample.takeSessionRequest(),
+		CHECK(approx(cue("Local worlds"), entry) && !sample.takeSessionRequest(),
 			"release from outside starts a fresh hover and dispatches no action");
 		shot("rest.png", {-1.f, -1.f}, 0ms);
 		CHECK(cue("Local worlds") == 0.f, "focus alone has no pointer cue");
 		const auto restQuads = sample.m_draws.quads().size();
 		const auto restBatches = sample.m_draws.batches().size();
 		shot("hover-enter.png", primary, 0ms);
-		CHECK(cue("Local worlds") == entry, "hover is immediately visible");
-		CHECK(sample.m_draws.quads().size() == restQuads + 1 && sample.m_draws.batches().size() == restBatches,
-			"feedback adds one quad within the existing batches");
+		CHECK(approx(cue("Local worlds"), entry), "hover is immediately visible");
+		CHECK(sample.m_draws.quads().size() == restQuads && sample.m_draws.batches().size() == restBatches,
+			"hover illumination reuses the existing button quad within the existing batches");
 		shot("hover-mid.png", primary, 45ms);
 		const auto mid = cue("Local worlds");
-		CHECK(expectInstant ? mid == 1.f : (mid > entry && mid < 1.f), "only the rail color settles");
+		CHECK(expectInstant ? approx(mid, 1.f) : (mid > entry + 0.01f && mid < 0.99f), "only the button hover lighting settles");
 		shot("hover-settled.png", primary, 65ms);
-		CHECK(cue("Local worlds") == 1.f, "hover settles by the end of its timing window");
+		CHECK(approx(cue("Local worlds"), 1.f), "hover settles by the end of its timing window");
 		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
 		engine.handleEvents();
 		CHECK(sample.hasArmedPress(), "native pointer captures the original button");
 		shot("pressed.png", primary, 0ms);
-		CHECK(cue("Local worlds") == 1.f, "press feedback is immediate");
+		CHECK(approx(cue("Local worlds"), 1.f), "press feedback is immediate");
 		motion(secondary.x, secondary.y);
 		engine.handleEvents();
 		shot("drag-away.png", secondary, 45ms);
@@ -290,7 +304,7 @@ struct GameUiBackendProbe
 		motion(primary.x, primary.y);
 		engine.handleEvents();
 		shot(nullptr, primary, 45ms);
-		CHECK(sample.hasArmedPress() && cue("Local worlds") == 1.f,
+		CHECK(sample.hasArmedPress() && approx(cue("Local worlds"), 1.f),
 			"dragging back inside a valid capture restores pressed feedback");
 		button(SDL_EVENT_MOUSE_BUTTON_UP, secondary.x, secondary.y);
 		engine.handleEvents();
@@ -305,7 +319,7 @@ struct GameUiBackendProbe
 		tap(SDLK_ESCAPE);
 		engine.handleEvents();
 		shot(nullptr, primary, 200ms);
-		CHECK(cue("Local worlds") == entry, "screen replacement begins a fresh hover");
+		CHECK(approx(cue("Local worlds"), entry), "screen replacement begins a fresh hover");
 		shot(nullptr, primary, 120ms);
 		clickAt(center("Exit to desktop"));
 		engine.handleEvents();
@@ -317,7 +331,7 @@ struct GameUiBackendProbe
 		tap(SDLK_ESCAPE);
 		engine.handleEvents();
 		shot(nullptr, primary, 120ms);
-		CHECK(cue("Local worlds") == entry, "modal dismissal cannot revive a prior cue");
+		CHECK(approx(cue("Local worlds"), entry), "modal dismissal cannot revive a prior cue");
 		shot(nullptr, primary, 120ms);
 		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
 		engine.handleEvents();
@@ -331,7 +345,7 @@ struct GameUiBackendProbe
 		windowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
 		engine.handleEvents();
 		shot(nullptr, primary, 120ms);
-		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Local worlds") == entry,
+		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && approx(cue("Local worlds"), entry),
 			"focus gain recovers a missed release and starts a new cue");
 		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
 		engine.handleEvents();
@@ -351,7 +365,7 @@ struct GameUiBackendProbe
 		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
 		engine.handleEvents();
 		shot(nullptr, primary, 120ms);
-		CHECK(!sample.takeSessionRequest() && cue("Local worlds") == entry,
+		CHECK(!sample.takeSessionRequest() && approx(cue("Local worlds"), entry),
 			"a stale resize release dispatches nothing and starts a fresh hover");
 
 		button(SDL_EVENT_MOUSE_BUTTON_DOWN, primary.x, primary.y);
@@ -367,7 +381,7 @@ struct GameUiBackendProbe
 		windowEvent(SDL_EVENT_WINDOW_MOUSE_ENTER);
 		engine.handleEvents();
 		shot(nullptr, secondary, 120ms);
-		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && cue("Multiplayer") == entry,
+		CHECK(!engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT) && approx(cue("Multiplayer"), entry),
 			"mouse enter reconciles a release outside the window");
 		button(SDL_EVENT_MOUSE_BUTTON_UP, primary.x, primary.y);
 		engine.handleEvents();
@@ -377,14 +391,14 @@ struct GameUiBackendProbe
 		++next.sessionEpoch;
 		sample.setMultiplayerView(next);
 		shot(nullptr, primary, 120ms);
-		CHECK(cue("Local worlds") == entry, "a session epoch clears the transient cue");
+		CHECK(approx(cue("Local worlds"), entry), "a session epoch clears the transient cue");
 		shot(nullptr, primary, 120ms);
 		const auto generation = engine.m_atlasVersion;
 		CHECK(engine.applyResourcePack("").atlasOk && engine.m_atlasVersion != generation,
 			"the resource reload publishes a fresh atlas generation");
 		sample.prepare(engine.window, 0, extent, {}, world.getTextureManager(), engine.m_atlasVersion);
 		shot(nullptr, primary, 0ms);
-		CHECK(cue("Local worlds") == entry, "atlas replacement clears the previous hover");
+		CHECK(approx(cue("Local worlds"), entry), "atlas replacement clears the previous hover");
 
 		for (const auto viewport : {glm::vec2{960.f, 540.f}, glm::vec2{1920.f, 1080.f}, glm::vec2{2520.f, 1080.f}})
 			for (float zoom : {1.f, 1.5f, 2.f})
@@ -396,7 +410,7 @@ struct GameUiBackendProbe
 				checked(control != nullptr, "matrix button has a hitbox");
 				const auto bounds = sample.m_widgets.bounds(*control);
 				sample.paintScreen({point, engine.m_inputRouter.buttonHeld(SDL_BUTTON_LEFT)});
-				CHECK(cue("Local worlds") >= entry && sample.m_widgets.bounds(*control) == bounds &&
+				CHECK(cue("Local worlds") >= entry - 0.015f && sample.m_widgets.bounds(*control) == bounds &&
 					sample.m_widgets.at(point) == control, "cue stays inside the same hit-tested control across scales");
 			}
 		sample.resetScreens(Screen::Loading);

@@ -191,7 +191,7 @@ private:
 	std::optional<ButtonHoverTarget> m_target;
 	float m_age{};
 };
-struct Toggle { bool value{}; };
+struct Toggle { bool value{}; float visual{-1.f}; };
 struct Slider { float value{}; };
 struct ListBox
 {

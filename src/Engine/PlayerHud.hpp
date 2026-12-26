@@ -33,6 +33,7 @@ struct HudView
 	style::Status statusKind{style::Status::Info};
 	bool aim{}, target{}, creative{}, hints{true}, captured{};
 	std::string_view actionHint{};
+	float visualSelectedSlot{-1.f};
 };
 
 /// Body lines the HUD reserves for the status detail (bounded multiline).

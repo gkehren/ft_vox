@@ -651,7 +651,7 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 			const auto indicator = rectangle({left, rect.rect.y + (size(rect).y - switchH) * 0.5f},
 				{switchW, switchH});
 			if (switchH > 0.f && switchW > 0.f)
-				surface.toggleSwitch(indicator, toggle->value, state, focused);
+				surface.toggleSwitch(indicator, toggle->value, state, focused, toggle->visual);
 			const float labelLeft = std::min(rect.rect.z, rect.rect.x + theme.space.xs * s);
 			const float labelRight = std::max(labelLeft,
 				std::min(indicator.rect.x, rect.rect.z) - theme.space.sm * s);

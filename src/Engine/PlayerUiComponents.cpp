@@ -496,7 +496,7 @@ void Surface::keycap(Clip rect, std::string_view keyText) const
 		keyText, style::TextRole::Count, p.ink, 0.5f, false);
 }
 
-void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused) const
+void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused, float knobPos) const
 {
 	if (rect.empty())
 		return;
@@ -508,17 +508,22 @@ void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused)
 	if (trackH < 4.f || trackW < trackH)
 		return;
 	const Clip track = anchor(rect, {trackW, trackH}, {1.f, 0.5f});
-	// Tactile rounded-square hardware switch (Minecraft Ore UI / Factorio feel).
+	const float pos = (knobPos >= 0.f && knobPos <= 1.f) ? knobPos : (on ? 1.f : 0.f);
+	// Tactile rounded-square hardware switch with smooth slide interpolation.
 	const float radius = std::min(px(3.f), trackH * 0.30f);
-	const glm::vec4 trackFace = style::toggleFace(m_theme, settled, on);
-	const glm::vec4 trackRim = focused ? p.focus : (on && !isDisabled ? style::scaleRgb(p.accent, 0.78f) : p.border);
-	box(track, trackFace, trackFace, trackRim, px(m_theme.size.borderWidth), radius, on && !isDisabled ? 0.25f : -0.65f);
+	const glm::vec4 offFace = style::toggleFace(m_theme, settled, false);
+	const glm::vec4 onFace = style::toggleFace(m_theme, settled, true);
+	const glm::vec4 trackFace = isDisabled ? offFace : style::mixColor(offFace, onFace, pos);
+	const glm::vec4 trackRim = focused ? p.focus
+		: (isDisabled ? p.border : style::mixColor(p.border, style::scaleRgb(p.accent, 0.78f), pos));
+	const float trackBevel = isDisabled ? -0.65f : (-0.65f + 0.90f * pos);
+	box(track, trackFace, trackFace, trackRim, px(m_theme.size.borderWidth), radius, trackBevel);
 
 	const float pad = std::max(2.f, px(2.f));
 	const float knobSize = std::max(2.f, trackH - 2.f * pad);
-	const float knobX = on ? (track.rect.z - pad - knobSize) : (track.rect.x + pad);
+	const float knobX = track.rect.x + pad + (trackW - 2.f * pad - knobSize) * pos;
 	const Clip knob = rectangle({knobX, track.rect.y + pad}, {knobSize, knobSize});
-	const glm::vec4 knobFace = isDisabled ? p.inkDisabled : (on ? p.ink : p.inkMuted);
+	const glm::vec4 knobFace = isDisabled ? p.inkDisabled : style::mixColor(p.inkMuted, p.ink, pos);
 	box(knob, knobFace, knobFace, style::withAlpha(p.surfaceSunken, 0.55f),
 		px(0.75f), std::max(1.f, radius - 1.f), 0.75f);
 }
@@ -540,6 +545,10 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 	const float radius = px(m_theme.size.radiusMedium);
 	const float borderW = px(m_theme.size.borderWidth);
 
+	const float hoverAmt = (!isDisabled && hovered && !pressed)
+		? style::kButtonHoverEntryOpacity + (1.f - style::kButtonHoverEntryOpacity) * std::clamp(hoverFeedback, 0.f, 1.f)
+		: 0.f;
+
 	if (tokens.face.a > 0.f || tokens.border.a > 0.f)
 	{
 		glm::vec4 face = tokens.face;
@@ -548,30 +557,35 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 			bevel = -0.35f;
 		else if (variant == style::ButtonVariant::Quiet)
 		{
-			face = style::withAlpha(palette.surfaceRaised, pressed ? 0.80f : 0.58f);
-			bevel = pressed ? -0.30f : 0.20f;
+			face = style::withAlpha(palette.surfaceRaised, pressed ? 0.80f : 0.62f * hoverAmt);
+			bevel = pressed ? -0.30f : 0.22f * hoverAmt;
 		}
 		else if (filled)
 		{
-			// Crisp physical 3D block-button lip (Minecraft Ore UI / Factorio feel).
-			face = hovered && !pressed ? style::scaleRgb(tokens.face, 1.05f) : tokens.face;
+			// Crisp physical 3D block-button lip with smooth hover illumination.
+			face = hoverAmt > 0.f ? style::mixColor(tokens.face, style::scaleRgb(tokens.face, 1.09f), hoverAmt) : tokens.face;
 			bevel = pressed ? -0.45f : 0.88f;
 		}
 		else if (variant == style::ButtonVariant::DangerOutline)
 		{
-			face = hovered ? style::mixColor(palette.surfaceSunken, palette.error, 0.14f) : tokens.face;
+			face = hoverAmt > 0.f ? style::mixColor(palette.surfaceSunken, palette.error, 0.16f * hoverAmt) : tokens.face;
 			bevel = pressed ? -0.45f : 0.70f;
 		}
 		else // Secondary carved stone button
 		{
-			face = hovered ? style::scaleRgb(palette.control, 1.12f) : tokens.face;
+			face = hoverAmt > 0.f ? style::mixColor(palette.control, style::scaleRgb(palette.control, 1.18f), hoverAmt) : tokens.face;
 			bevel = pressed ? -0.45f : 0.78f;
 		}
 		glm::vec4 rim = tokens.border;
 		if (variant == style::ButtonVariant::Quiet && (hovered || pressed))
-			rim = style::withAlpha(palette.divider, 0.80f);
+			rim = style::withAlpha(palette.divider, pressed ? 0.85f : 0.85f * hoverAmt);
 		else if (filled && !isDisabled)
-			rim = style::scaleRgb(tokens.face, 0.68f);
+		{
+			const glm::vec4 baseRim = style::scaleRgb(tokens.face, 0.68f);
+			rim = hoverAmt > 0.f ? style::mixColor(baseRim, palette.borderStrong, 0.65f * hoverAmt) : baseRim;
+		}
+		else if (!isDisabled && variant == style::ButtonVariant::Secondary && hoverAmt > 0.f)
+			rim = style::mixColor(palette.border, palette.borderStrong, hoverAmt);
 		box(rect, face, face, rim, borderW, radius, bevel);
 	}
 
@@ -594,15 +608,6 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 	}
 
 	const float pad = std::min(px(m_theme.space.md), size(rect).x * 0.25f);
-	const auto feedbackInk = style::buttonFeedbackInk(tokens, settled, hoverFeedback);
-	const float rail = borderW;
-	const float railLeft = px(m_theme.space.xs) + rail;
-	const float railInsetY = px(m_theme.space.sm);
-	if (feedbackInk.a > 0.f && railLeft + rail + px(m_theme.space.xxs) <= pad &&
-		size(rect).y > 2.f * railInsetY)
-		fill(rectangle({rect.rect.x + railLeft, rect.rect.y + railInsetY},
-			{rail, size(rect).y - 2.f * railInsetY}), feedbackInk, 0.f);
-
 	// Optically center cap-height at rest (+0.5px) and sink +1.5px when physically pressed.
 	const float shiftY = (!isDisabled && variant != style::ButtonVariant::Quiet)
 		? (pressed ? px(1.5f) : px(0.5f)) : 0.f;
@@ -940,22 +945,19 @@ SlotGeometry resolveSlotGeometry(Clip bounds, const style::Theme &theme, const S
 	if (body.empty())
 		return result;
 
-	// The rail only claims space for cues that are actually present.
-	if (details && (state.mark != style::SlotMark::None || state.selected ||
-		state.interaction != style::SlotInteraction::None))
+	// Reserve the left semantic/interaction rail only for status marks, disabled or pressed cues
+	// so ordinary selected and hovered slots keep their 3D voxel cubes dead-center.
+	const bool showInteractionMark = state.interaction == style::SlotInteraction::Disabled ||
+		state.interaction == style::SlotInteraction::Pressed;
+	if (details && (state.mark != style::SlotMark::None || showInteractionMark))
 	{
-		const bool fullRail = state.mark != style::SlotMark::None ||
-			state.interaction == style::SlotInteraction::Disabled ||
-			state.interaction == style::SlotInteraction::Pressed;
-		const float rail = (fullRail ? Art::rail : Art::compactRail) * unit;
+		const float rail = Art::rail * unit;
 		const float row = size(body).y / 3.f;
 		const glm::vec2 origin(body.rect);
 		if (state.mark != style::SlotMark::None)
 			result.semantic = rectangle(origin, {rail - unit, row});
-		if (state.interaction != style::SlotInteraction::None)
+		if (showInteractionMark)
 			result.interaction = rectangle(origin + glm::vec2(0.f, row), {rail - unit, row});
-		if (state.selected)
-			result.selection = rectangle({origin.x, body.rect.w - row}, {3.f * unit, row});
 		body.rect.x += rail;
 	}
 	if (details && (slot.progress || slot.durability))
@@ -963,6 +965,16 @@ SlotGeometry resolveSlotGeometry(Clip bounds, const style::Theme &theme, const S
 		const float height = Art::progressHeight * unit;
 		result.progress = {{body.rect.x, body.rect.w - height, body.rect.z, body.rect.w}};
 		body.rect.w -= height + unit;
+	}
+	// When a semantic status owns the outer border (Pending / Error), reserve a sleek
+	// centered horizontal parchment selection bar along the lower edge inside the slot.
+	if (details && state.selected && state.mark != style::SlotMark::None)
+	{
+		const float selH = 2.f * unit;
+		const float selW = std::max(selH, size(body).x * 0.46f);
+		const float selX = body.rect.x + (size(body).x - selW) * 0.5f;
+		result.selection = {{selX, body.rect.w - selH, selX + selW, body.rect.w}};
+		body.rect.w -= selH + unit;
 	}
 	if (body.empty() || slot.empty())
 		return result;
@@ -1101,7 +1113,7 @@ void Surface::slot(Clip rect, const SlotView &entry) const
 			mark(geometry.interaction, 0.f, 0.44f,
 				tokens.interaction == style::SlotInteraction::Pressed ? 1.f : 0.5f, 0.21f, p.ink);
 	}
-	fill(geometry.selection, p.accent, std::min(1.5f * unit, size(geometry.selection).x * 0.5f));
+	fill(geometry.selection, p.borderStrong, std::min(unit, size(geometry.selection).y * 0.5f));
 	ring(geometry.focus, p.focus, geometry.focusWidth, std::max(0.f, radius - unit));
 }
 
