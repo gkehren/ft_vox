@@ -419,27 +419,16 @@ void Surface::backdrop(Clip bounds, glm::vec4 color) const
 
 void Surface::card(Clip rect, bool raised, bool accentTop) const
 {
+	(void)accentTop;
 	if (rect.empty())
 		return;
 	const auto &p = m_theme.palette;
 	const float radius = px(raised ? m_theme.size.radiusMedium : m_theme.size.radiusLarge);
-	shadow(rect, radius, px(raised ? 6.f : 14.f), raised ? 0.26f : 0.54f);
+	shadow(rect, radius, px(raised ? 5.f : 9.f), raised ? 0.22f : 0.40f);
 	glm::vec4 base = raised ? p.surfaceRaised : p.surface;
 	base.a = raised ? m_theme.overlay.raised : m_theme.overlay.card;
-	const glm::vec4 top = style::scaleRgb(base, raised ? 1.08f : 1.13f);
-	const glm::vec4 bottom = style::scaleRgb(base, raised ? 0.92f : 0.88f);
-	const glm::vec4 rim = raised ? p.divider : style::mixColor(p.border, p.divider, 0.25f);
-	box(rect, top, bottom, rim, px(m_theme.size.borderWidth), radius, raised ? 0.35f : 0.48f);
-	if (accentTop && !raised && size(rect).y >= px(44.f) && size(rect).x > 2.f * radius + px(16.f))
-	{
-		// Signature forged amber-gold crown strip across the top of major windows.
-		const float barH = std::max(2.f, px(2.f));
-		const float marginX = std::max(radius, px(m_theme.space.md));
-		const Clip crown{{rect.rect.x + marginX, rect.rect.y + px(m_theme.size.borderWidth),
-			rect.rect.z - marginX, rect.rect.y + px(m_theme.size.borderWidth) + barH}};
-		if (!crown.empty())
-			fill(crown, style::withAlpha(p.accent, 0.88f), barH * 0.5f);
-	}
+	const glm::vec4 rim = raised ? style::withAlpha(p.divider, 0.85f) : style::mixColor(p.divider, p.border, 0.35f);
+	box(rect, base, base, rim, px(m_theme.size.borderWidth), radius, raised ? 0.25f : 0.38f);
 }
 
 void Surface::well(Clip rect, float radius) const
@@ -447,10 +436,9 @@ void Surface::well(Clip rect, float radius) const
 	if (rect.empty())
 		return;
 	const auto &p = m_theme.palette;
-	const float r = radius >= 0.f ? radius : px(m_theme.size.radiusMedium);
-	const glm::vec4 top = style::scaleRgb(p.surfaceSunken, 0.94f);
-	const glm::vec4 bottom = style::scaleRgb(p.surfaceSunken, 1.12f);
-	box(rect, top, bottom, style::withAlpha(p.divider, 0.85f), px(m_theme.size.borderWidth), r, -0.80f);
+	const float r = radius >= 0.f ? radius : px(m_theme.size.radiusSmall);
+	box(rect, p.surfaceSunken, p.surfaceSunken, style::withAlpha(p.divider, 0.65f),
+		px(m_theme.size.borderWidth), r, -0.75f);
 }
 
 Clip Surface::cardContent(Clip rect) const
@@ -464,31 +452,15 @@ void Surface::sectionHeader(Clip rect, std::string_view title, style::TextRole r
 		return;
 	const auto &p = m_theme.palette;
 	const bool isTitle = role == style::TextRole::Title;
-	Clip line = {{rect.rect.x, rect.rect.y, rect.rect.z,
+	const Clip line{{rect.rect.x, rect.rect.y, rect.rect.z,
 		std::min(rect.rect.w, rect.rect.y + style::lineHeight(role) * m_scale)}};
-	if (!isTitle && size(line).x > px(14.f))
-	{
-		// Subtle forged amber accent pip on section headings (Factorio/Hytale cue).
-		const float pipW = std::max(2.f, px(3.f));
-		const float pipH = std::min(size(line).y * 0.62f, px(13.f));
-		const float pipY = line.rect.y + (size(line).y - pipH) * 0.5f;
-		fill(rectangle({line.rect.x, pipY}, {pipW, pipH}), p.accent, pipW * 0.5f);
-		line.rect.x = std::min(line.rect.z, line.rect.x + pipW + px(m_theme.space.sm));
-	}
-	fittedLabel(line, title, role, p.ink, 0.f, isTitle);
+	const glm::vec4 ink = isTitle ? p.ink : style::mixColor(p.ink, p.borderStrong, 0.22f);
+	fittedLabel(line, title, role, ink, 0.f, isTitle);
 	const float ruleWidth = px(m_theme.size.borderWidth);
 	const float rule = std::min(rect.rect.w - ruleWidth, line.rect.w + px(m_theme.space.xs));
 	if (rule >= rect.rect.y)
-	{
-		fill({{rect.rect.x, rule, rect.rect.z, rule + ruleWidth}}, p.divider, 0.f);
-		if (isTitle)
-		{
-			const float accentSpan = std::min(size(rect).x * 0.32f, px(54.f));
-			if (accentSpan > px(4.f))
-				fill({{rect.rect.x, rule, rect.rect.x + accentSpan, rule + std::max(ruleWidth, px(1.5f))}},
-					style::withAlpha(p.accent, 0.85f), 0.f);
-		}
-	}
+		fill({{rect.rect.x, rule, rect.rect.z, rule + ruleWidth}},
+			isTitle ? style::withAlpha(p.divider, 0.90f) : style::withAlpha(p.divider, 0.55f), 0.f);
 }
 
 void Surface::divider(Clip rect) const
@@ -497,7 +469,7 @@ void Surface::divider(Clip rect) const
 	if (size(rect).y < thickness)
 		return;
 	const float y = std::min(rect.rect.y + size(rect).y * 0.5f, rect.rect.w - thickness);
-	fill({{rect.rect.x, y, rect.rect.z, y + thickness}}, m_theme.palette.divider, 0.f);
+	fill({{rect.rect.x, y, rect.rect.z, y + thickness}}, style::withAlpha(m_theme.palette.divider, 0.70f), 0.f);
 }
 
 void Surface::pill(Clip rect, glm::vec4 face, glm::vec4 border, std::string_view text,
@@ -505,9 +477,8 @@ void Surface::pill(Clip rect, glm::vec4 face, glm::vec4 border, std::string_view
 {
 	if (rect.empty())
 		return;
-	const float r = std::min(px(m_theme.size.radiusSmall), size(rect).y * 0.5f);
-	box(rect, style::scaleRgb(face, 1.06f), style::scaleRgb(face, 0.94f), border,
-		border.a > 0.f ? px(m_theme.size.borderWidth) : 0.f, r, -0.35f);
+	const float r = std::min(px(m_theme.size.radiusSmall), size(rect).y * 0.35f);
+	box(rect, face, face, border, border.a > 0.f ? px(m_theme.size.borderWidth) : 0.f, r, -0.35f);
 	const float pad = std::min(px(m_theme.space.sm), size(rect).x * 0.25f);
 	fittedLabel({{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}}, text, role, textColor, 0.5f);
 }
@@ -517,12 +488,12 @@ void Surface::keycap(Clip rect, std::string_view keyText) const
 	if (rect.empty())
 		return;
 	const auto &p = m_theme.palette;
-	const float r = std::min(px(m_theme.size.radiusSmall), size(rect).y * 0.4f);
-	box(rect, style::scaleRgb(p.control, 1.15f), style::scaleRgb(p.surface, 0.95f),
-		style::mixColor(p.border, p.divider, 0.35f), px(m_theme.size.borderWidth), r, 0.65f);
+	const float r = std::min(px(m_theme.size.radiusSmall), size(rect).y * 0.30f);
+	box(rect, p.control, p.control, style::mixColor(p.divider, p.border, 0.45f),
+		px(m_theme.size.borderWidth), r, 0.85f);
 	const float pad = std::min(px(m_theme.space.xs), size(rect).x * 0.2f);
-	fittedLabel({{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}},
-		keyText, style::TextRole::Count, p.ink, 0.5f, true);
+	fittedLabel({{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w - px(1.5f)}},
+		keyText, style::TextRole::Count, p.ink, 0.5f, false);
 }
 
 void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused) const
@@ -533,25 +504,23 @@ void Surface::toggleSwitch(Clip rect, bool on, style::State state, bool focused)
 	const auto settled = style::settleState(state);
 	const bool isDisabled = style::disabled(settled);
 	const float trackH = std::min(size(rect).y, px(16.f));
-	const float trackW = std::min(size(rect).x, trackH * 1.85f);
+	const float trackW = std::min(size(rect).x, trackH * 1.90f);
 	if (trackH < 4.f || trackW < trackH)
 		return;
 	const Clip track = anchor(rect, {trackW, trackH}, {1.f, 0.5f});
-	const float radius = trackH * 0.5f;
+	// Tactile rounded-square hardware switch (Minecraft Ore UI / Factorio feel).
+	const float radius = std::min(px(3.f), trackH * 0.30f);
 	const glm::vec4 trackFace = style::toggleFace(m_theme, settled, on);
-	const glm::vec4 trackTop = on && !isDisabled ? style::scaleRgb(trackFace, 1.06f) : style::scaleRgb(trackFace, 0.92f);
-	const glm::vec4 trackBot = on && !isDisabled ? style::scaleRgb(trackFace, 0.88f) : style::scaleRgb(trackFace, 1.08f);
-	const glm::vec4 trackRim = focused ? p.focus : (on && !isDisabled ? p.borderStrong : p.border);
-	box(track, trackTop, trackBot, trackRim, px(m_theme.size.borderWidth), radius, on && !isDisabled ? 0.35f : -0.65f);
+	const glm::vec4 trackRim = focused ? p.focus : (on && !isDisabled ? style::scaleRgb(p.accent, 0.78f) : p.border);
+	box(track, trackFace, trackFace, trackRim, px(m_theme.size.borderWidth), radius, on && !isDisabled ? 0.25f : -0.65f);
 
 	const float pad = std::max(2.f, px(2.f));
 	const float knobSize = std::max(2.f, trackH - 2.f * pad);
 	const float knobX = on ? (track.rect.z - pad - knobSize) : (track.rect.x + pad);
 	const Clip knob = rectangle({knobX, track.rect.y + pad}, {knobSize, knobSize});
-	const glm::vec4 knobTop = isDisabled ? p.inkDisabled : (on ? p.ink : style::scaleRgb(p.inkMuted, 1.10f));
-	const glm::vec4 knobBot = isDisabled ? style::scaleRgb(p.inkDisabled, 0.85f)
-		: (on ? style::scaleRgb(p.ink, 0.88f) : style::scaleRgb(p.inkMuted, 0.85f));
-	box(knob, knobTop, knobBot, style::withAlpha(p.surfaceSunken, 0.45f), px(0.75f), knobSize * 0.5f, 0.7f);
+	const glm::vec4 knobFace = isDisabled ? p.inkDisabled : (on ? p.ink : p.inkMuted);
+	box(knob, knobFace, knobFace, style::withAlpha(p.surfaceSunken, 0.55f),
+		px(0.75f), std::max(1.f, radius - 1.f), 0.75f);
 }
 
 void Surface::button(Clip rect, std::string_view text, style::ButtonVariant variant,
@@ -573,45 +542,37 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 
 	if (tokens.face.a > 0.f || tokens.border.a > 0.f)
 	{
-		glm::vec4 top = tokens.face;
-		glm::vec4 bottom = tokens.face;
+		glm::vec4 face = tokens.face;
 		float bevel = 0.f;
 		if (isDisabled)
-		{
-			top = style::scaleRgb(tokens.face, 0.96f);
-			bottom = style::scaleRgb(tokens.face, 1.04f);
 			bevel = -0.35f;
-		}
 		else if (variant == style::ButtonVariant::Quiet)
 		{
-			top = style::withAlpha(palette.surfaceRaised, pressed ? 0.82f : 0.65f);
-			bottom = style::withAlpha(palette.surface, pressed ? 0.88f : 0.72f);
-			bevel = pressed ? -0.35f : 0.25f;
+			face = style::withAlpha(palette.surfaceRaised, pressed ? 0.80f : 0.58f);
+			bevel = pressed ? -0.30f : 0.20f;
 		}
 		else if (filled)
 		{
-			const float lift = hovered && !pressed ? 1.04f : 1.f;
-			top = hovered && !pressed ? style::scaleRgb(tokens.face, lift) : tokens.face;
-			bottom = style::scaleRgb(tokens.face, 0.84f * lift);
-			bevel = pressed ? -0.45f : 0.78f;
+			// Crisp physical 3D block-button lip (Minecraft Ore UI / Factorio feel).
+			face = hovered && !pressed ? style::scaleRgb(tokens.face, 1.05f) : tokens.face;
+			bevel = pressed ? -0.45f : 0.88f;
 		}
 		else if (variant == style::ButtonVariant::DangerOutline)
 		{
-			top = style::scaleRgb(tokens.face, hovered ? 1.15f : 1.05f);
-			bottom = style::scaleRgb(tokens.face, 0.90f);
-			bevel = pressed ? -0.50f : 0.35f;
+			face = hovered ? style::mixColor(palette.surfaceSunken, palette.error, 0.14f) : tokens.face;
+			bevel = pressed ? -0.45f : 0.70f;
 		}
-		else // Secondary
+		else // Secondary carved stone button
 		{
-			const glm::vec4 base = hovered ? style::mixColor(palette.control, palette.surfaceRaised, 0.25f) : tokens.face;
-			top = style::scaleRgb(base, hovered ? 1.18f : 1.12f);
-			bottom = style::scaleRgb(base, hovered ? 0.92f : 0.86f);
-			bevel = pressed ? -0.45f : 0.55f;
+			face = hovered ? style::scaleRgb(palette.control, 1.12f) : tokens.face;
+			bevel = pressed ? -0.45f : 0.78f;
 		}
 		glm::vec4 rim = tokens.border;
 		if (variant == style::ButtonVariant::Quiet && (hovered || pressed))
-			rim = style::withAlpha(palette.divider, 0.9f);
-		box(rect, top, bottom, rim, borderW, radius, bevel);
+			rim = style::withAlpha(palette.divider, 0.80f);
+		else if (filled && !isDisabled)
+			rim = style::scaleRgb(tokens.face, 0.68f);
+		box(rect, face, face, rim, borderW, radius, bevel);
 	}
 
 	if (focused)
@@ -638,7 +599,10 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 		fill(rectangle({rect.rect.x + railLeft, rect.rect.y + railInsetY},
 			{rail, size(rect).y - 2.f * railInsetY}), feedbackInk, 0.f);
 
-	Clip label{{rect.rect.x + pad, rect.rect.y, rect.rect.z - pad, rect.rect.w}};
+	// Slight upward optical nudge when button has a 3px raised bottom lip; sinks 1px when pressed.
+	const float liftOffset = (!isDisabled && variant != style::ButtonVariant::Quiet)
+		? (pressed ? px(0.5f) : -px(1.f)) : 0.f;
+	Clip label{{rect.rect.x + pad, rect.rect.y + liftOffset, rect.rect.z - pad, rect.rect.w + liftOffset}};
 	if (!value.empty())
 	{
 		const bool isBooleanToggle = (value == "On" || value == "Off") && size(label).x >= px(120.f);
@@ -661,13 +625,14 @@ void Surface::button(Clip rect, std::string_view text, style::ButtonVariant vari
 			const float pillPad = px(m_theme.space.sm);
 			const float measured = m_font.forRole(style::TextRole::Action).measure(value, glyphScale(style::TextRole::Action));
 			const float valueWidth = std::min(size(label).x * 0.52f, measured + 2.f * pillPad + px(m_theme.space.xxs));
-			const float pillH = std::min(size(label).y - px(6.f), px(20.f));
+			const float pillH = std::min(size(label).y - px(7.f), px(19.f));
 			const Clip valueBounds{{label.rect.z - valueWidth, label.rect.y, label.rect.z, label.rect.w}};
 			label.rect.z = std::max(label.rect.x, valueBounds.rect.x - pad);
-			if (pillH >= px(14.f) && size(valueBounds).x >= px(24.f) && !filled)
+			if (pillH >= px(13.f) && size(valueBounds).x >= px(24.f) && !filled)
 			{
 				const Clip badge = anchor(valueBounds, {size(valueBounds).x, pillH}, {1.f, 0.5f});
-				const glm::vec4 badgeBorder = hovered ? style::withAlpha(palette.borderStrong, 0.65f) : palette.divider;
+				const glm::vec4 badgeBorder = hovered ? style::withAlpha(palette.borderStrong, 0.55f)
+					: style::withAlpha(palette.divider, 0.85f);
 				pill(badge, palette.surfaceSunken, badgeBorder, value, style::TextRole::Action,
 					isDisabled ? palette.inkDisabled : palette.ink);
 			}
@@ -693,12 +658,12 @@ void Surface::listRow(Clip rect, std::string_view title, std::string_view traili
 	{
 		if (isSelected)
 		{
-			const glm::vec4 top = style::mixColor(p.surfaceRaised, p.accent, 0.14f);
-			const glm::vec4 bot = style::mixColor(p.surface, p.accent, 0.06f);
-			box(rect, top, bot, style::withAlpha(p.borderStrong, 0.42f), px(m_theme.size.borderWidth), radius, 0.25f);
+			const glm::vec4 fillFace = style::mixColor(p.surfaceRaised, p.accent, 0.12f);
+			box(rect, fillFace, fillFace, style::withAlpha(p.borderStrong, 0.40f),
+				px(m_theme.size.borderWidth), radius, 0.18f);
 		}
 		else if (isHovered)
-			box(rect, style::scaleRgb(p.surfaceRaised, 1.06f), p.surfaceRaised, {}, 0.f, radius, 0.18f);
+			box(rect, p.surfaceRaised, p.surfaceRaised, {}, 0.f, radius, 0.15f);
 		else
 			fill(rect, tokens.face, radius);
 	}
@@ -774,8 +739,7 @@ void Surface::formField(Clip rect, std::string_view label, std::string_view valu
 	const float radius = px(m_theme.size.radiusSmall);
 	const float borderWidth = validation != style::Validation::None || focused
 		? px(m_theme.size.borderStrongWidth) : px(m_theme.size.borderWidth);
-	box(well, style::scaleRgb(tokens.face, 0.92f), style::scaleRgb(tokens.face, 1.12f),
-		tokens.border, borderWidth, radius, -0.78f);
+	box(well, tokens.face, tokens.face, tokens.border, borderWidth, radius, -0.78f);
 	if (focused && validation != style::Validation::None)
 		ring(inset(well, borderWidth + px(m_theme.size.borderWidth)), m_theme.palette.focus,
 			px(m_theme.size.focusRing), std::max(0.f, radius - borderWidth));
@@ -825,8 +789,8 @@ void Surface::progress(Clip rect, float value, bool pending, float phase) const
 		return;
 	const auto &p = m_theme.palette;
 	const float radius = std::min(px(m_theme.size.radiusSmall), size(rect).y * 0.5f);
-	box(rect, style::scaleRgb(p.surfaceSunken, 0.90f), style::scaleRgb(p.surfaceSunken, 1.12f),
-		p.divider, px(m_theme.size.borderWidth), radius, -0.70f);
+	box(rect, p.surfaceSunken, p.surfaceSunken,
+		p.divider, px(m_theme.size.borderWidth), radius, -0.65f);
 	const Clip inner = inset(rect, px(m_theme.size.borderWidth));
 	if (inner.empty())
 		return;
@@ -835,14 +799,14 @@ void Surface::progress(Clip rect, float value, bool pending, float phase) const
 	{
 		const auto filled = progressFill(inner, value);
 		if (!filled.empty())
-			box(filled, p.accent, p.accentPressed, {}, 0.f, innerR, 0.55f);
+			box(filled, p.accent, p.accent, {}, 0.f, innerR, 0.35f);
 		return;
 	}
 	const float width = std::min(size(inner).x, std::max(px(12.f), size(inner).x * 0.30f));
 	const float travel = std::max(0.f, size(inner).x - width);
 	const float x = inner.rect.x + travel * std::clamp(phase, 0.f, 1.f);
 	box({{x, inner.rect.y, x + width, inner.rect.w}},
-		p.pending, style::scaleRgb(p.pending, 0.84f), {}, 0.f, innerR, 0.45f);
+		p.pending, p.pending, {}, 0.f, innerR, 0.35f);
 }
 
 void Surface::toast(Clip rect, const Toast &entry) const
@@ -854,8 +818,8 @@ void Surface::toast(Clip rect, const Toast &entry) const
 	shadow(rect, radius, px(10.f), 0.46f);
 	glm::vec4 face = p.surfaceRaised;
 	face.a = m_theme.overlay.toast;
-	box(rect, style::scaleRgb(face, 1.10f), style::scaleRgb(p.surface, 0.94f),
-		p.border, px(m_theme.size.borderWidth), radius, 0.40f);
+	box(rect, face, face, style::mixColor(p.divider, p.border, 0.45f),
+		px(m_theme.size.borderWidth), radius, 0.35f);
 	const float accent = std::min(px(m_theme.size.borderStrongWidth + m_theme.space.xxs), size(rect).x);
 	const glm::vec4 tone = style::statusColor(m_theme, entry.status);
 	if (accent > 0.f)
@@ -897,12 +861,11 @@ void Surface::tooltip(Clip bounds, glm::vec2 pointer, std::string_view text) con
 	if (layout.rect.empty())
 		return;
 	const float radius = px(m_theme.size.radiusMedium);
-	shadow(layout.rect, radius, px(8.f), 0.52f);
-	glm::vec4 top = style::scaleRgb(p.surfaceSunken, 1.25f);
-	glm::vec4 bot = style::scaleRgb(p.surfaceSunken, 0.90f);
-	top.a = bot.a = m_theme.overlay.card;
-	const glm::vec4 rim = style::mixColor(p.border, p.borderStrong, 0.45f);
-	box(layout.rect, top, bot, rim, px(m_theme.size.borderWidth), radius, 0.30f);
+	shadow(layout.rect, radius, px(7.f), 0.44f);
+	glm::vec4 tipFace = p.surfaceSunken;
+	tipFace.a = m_theme.overlay.card;
+	const glm::vec4 rim = style::mixColor(p.border, p.borderStrong, 0.35f);
+	box(layout.rect, tipFace, tipFace, rim, px(m_theme.size.borderWidth), radius, 0.20f);
 	fittedLabel(inset(layout.rect, px(m_theme.space.xs)), text, style::TextRole::Caption,
 		p.ink, 0.5f, true);
 }
@@ -912,26 +875,30 @@ void Surface::confirmation(const ConfirmationLayout &layout, std::string_view ti
 {
 	const auto &p = m_theme.palette;
 	const float radius = px(m_theme.size.radiusLarge);
-	shadow(layout.panel, radius, px(16.f), 0.60f);
-	glm::vec4 top = style::scaleRgb(p.surface, 1.14f);
-	glm::vec4 bot = style::scaleRgb(p.surface, 0.88f);
-	top.a = bot.a = m_theme.overlay.card;
-	const glm::vec4 accent = destructive ? p.error : p.borderStrong;
-	const glm::vec4 rim = style::mixColor(p.border, accent, 0.48f);
+	shadow(layout.panel, radius, px(10.f), 0.45f);
+	glm::vec4 face = p.surface;
+	face.a = m_theme.overlay.card;
+	const glm::vec4 rim = destructive
+		? style::mixColor(p.divider, p.error, 0.55f)
+		: style::mixColor(p.divider, p.border, 0.45f);
 	const float bw = px(m_theme.size.borderWidth);
-	box(layout.panel, top, bot, rim, bw, radius, 0.50f);
-	if (size(layout.panel).x > 2.f * radius + px(16.f))
+	box(layout.panel, face, face, rim, bw, radius, 0.38f);
+	// Integrated subtle header band (Factorio/Hytale window architecture, no floating neon stripe).
+	const float headerBottom = std::min(layout.body.rect.y - px(m_theme.space.xs),
+		layout.title.rect.w + px(m_theme.space.sm));
+	if (headerBottom > layout.panel.rect.y + bw)
 	{
-		const float barH = std::max(2.5f, px(2.5f));
-		const float insetX = std::max(radius, px(m_theme.space.md));
-		const float topY = layout.panel.rect.y + bw;
-		fill({{layout.panel.rect.x + insetX, topY, layout.panel.rect.z - insetX, topY + barH}},
-			style::withAlpha(accent, 0.94f), barH * 0.5f);
+		const Clip headerBand{{layout.panel.rect.x + bw, layout.panel.rect.y + bw,
+			layout.panel.rect.z - bw, headerBottom}};
+		const glm::vec4 headerFace = destructive
+			? style::mixColor(p.surfaceRaised, p.error, 0.08f)
+			: p.surfaceRaised;
+		fill(headerBand, headerFace, std::max(0.f, radius - bw));
+		fill({{layout.panel.rect.x + bw, headerBottom - bw, layout.panel.rect.z - bw, headerBottom}},
+			style::withAlpha(p.divider, 0.85f), 0.f);
 	}
-	fittedLabel(layout.title, title, style::TextRole::Heading, p.ink, 0.f, true);
-	const float ruleY = layout.title.rect.w + px(m_theme.space.xs);
-	if (ruleY + px(1.f) < layout.body.rect.y)
-		fill({{layout.title.rect.x, ruleY, layout.title.rect.z, ruleY + bw}}, p.divider, 0.f);
+	fittedLabel(layout.title, title, style::TextRole::Heading,
+		destructive ? style::mixColor(p.ink, p.error, 0.25f) : p.ink, 0.f, true);
 	if (bodyLines == 1)
 		fittedLabel(layout.body, body, style::TextRole::Body, p.inkMuted, 0.f);
 	else
@@ -1006,24 +973,21 @@ void Surface::slot(Clip rect, const SlotView &entry) const
 	const float unit = geometry.unit;
 	const float radius = std::min(m_theme.size.radiusSmall * unit, size(geometry.frame).x * 0.18f);
 
-	// Sculpted recessed stone-slate slot well; selected slots carry a warm amber glow.
-	glm::vec4 faceTop = style::scaleRgb(tokens.face, 0.92f);
-	glm::vec4 faceBot = style::scaleRgb(tokens.face, 1.14f);
+	// Carved stone slot well; selected slots warm softly with parchment highlight.
+	glm::vec4 face = tokens.face;
 	float bevel = -0.82f;
 	if (tokens.selected)
 	{
-		faceTop = style::mixColor(faceTop, p.accent, 0.16f);
-		faceBot = style::mixColor(faceBot, p.accent, 0.08f);
+		face = style::mixColor(tokens.face, p.borderStrong, 0.14f);
 		bevel = -0.45f;
 	}
 	else if (tokens.interaction == style::SlotInteraction::Hover ||
 		tokens.interaction == style::SlotInteraction::Pressed)
 	{
-		faceTop = style::scaleRgb(p.control, 1.16f);
-		faceBot = style::scaleRgb(p.control, 0.94f);
+		face = p.control;
 		bevel = tokens.interaction == style::SlotInteraction::Pressed ? -0.60f : 0.25f;
 	}
-	box(geometry.frame, faceTop, faceBot, tokens.border, geometry.borderWidth, radius, bevel);
+	box(geometry.frame, face, face, tokens.border, geometry.borderWidth, radius, bevel);
 
 	const auto font = m_font.forRole(style::TextRole::Count);
 	const float authored = style::typeScale(style::TextRole::Count) * unit * m_fontScale;

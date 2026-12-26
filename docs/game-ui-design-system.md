@@ -19,39 +19,41 @@ Engine/PlayerUiGallery.*     -> gallery/HUD-mock layout (pure) + section table
 Engine/PlayerUiFonts.*       -> the audited face bake (graphics-scoped TU)
 ```
 
-## 1. One baseline theme (GameUI v2 — Forged Slate & Amber)
+## 1. One baseline theme (GameUI v2 — Carved Stone & Meadow)
 
-`gameui::style::baseline()` uses the **GameUI v2 ("Forged Slate & Amber")**
-palette inspired by Minecraft, Hytale and Factorio: deep obsidian-slate
-surfaces, forged iron borders, warm burnished amber-gold primary/selection
-accents, tactile top-light bevels, recessed inset wells and soft outer drop
-shadows. Tokens are sRGB colors with linear alpha, and every foreground/surface
-and operative-edge pair exceeds WCAG AA contrast thresholds (`>= 4.5:1` text,
-`>= 3.0:1` operative cues, verified in `GameUiStyle`).
+`gameui::style::baseline()` uses the **GameUI v2 ("Carved Stone & Meadow")**
+palette inspired by Minecraft Ore UI, Hytale and Factorio: warm basalt-stone
+surfaces with subtle procedural micro-grain, tactile meadow-emerald primary
+CTAs, warm parchment-sand selection rims, physical 3D block-button bevels,
+recessed carved wells and soft grounded drop shadows. Tokens are sRGB colors
+with linear alpha, and every foreground/surface and operative-edge pair exceeds
+WCAG AA contrast thresholds (`>= 4.5:1` text, `>= 3.0:1` operative cues,
+verified in `GameUiStyle`).
 
 | Token | Value | Application |
 | --- | --- | --- |
-| `ink`, `inkMuted`, `inkDisabled`, `inkOnAccent` | `#F5F1E6`, `#BAC3D1`, `#9BA6B8`, `#11151C` | Warm ivory primary, silver-slate secondary, accessible disabled and obsidian filled-action text |
-| `canvas`, `surface`, `surfaceRaised`, `control`, `surfaceSunken` | `#0E1117`, `#191E27`, `#252D3A`, `#2B3442`, `#11151C` | Obsidian backdrop, forged slate card, elevated surface, tactile steel control and carved inset well |
-| `border`, `borderStrong`, `divider` | `#74839B`, `#F0C05E`, `#364152` | Forged iron edge, burnished gold active/selected rim and carved seam rule |
-| `accent`, `accentPressed`, `focus` | `#EBB652`, `#CA9436`, `#FFF8E6` | Burnished amber primary/selection fill, hammered pressed fill and warm ivory focus ring |
-| `scrim`, `hudScrim` | `#080B10` at 78%, opaque `#11151C` | Modal dimming and HUD label plates |
-| `ok`, `warning`, `error`, `info`, `pending` | `#7AD999`, `#F5CA69`, `#F48B84`, `#82C6F2`, `#C2AEF5` | Emerald, warning gold, forged coral-crimson, sky-azure and amethyst feedback tokens |
+| `ink`, `inkMuted`, `inkDisabled`, `inkOnAccent` | `#F3EFE6`, `#C2BBB0`, `#A69F93`, `#131712` | Warm linen primary, soft stone secondary, accessible disabled and deep moss-charcoal filled-action text |
+| `canvas`, `surface`, `surfaceRaised`, `control`, `surfaceSunken` | `#141311`, `#211F1C`, `#2C2925`, `#332F2A`, `#171513` | Deep basalt backdrop, carved stone card, elevated panel, tactile stone control and recessed inset well |
+| `border`, `borderStrong`, `divider` | `#827A6E`, `#E8D49E`, `#3F3A34` | Dressed stone edge, warm parchment-sand selection rim and carved seam rule |
+| `accent`, `accentPressed`, `focus` | `#63BD78`, `#499C5D`, `#FFFDF5` | Tactile meadow-emerald primary fill, pressed emerald fill and warm ivory focus ring |
+| `scrim`, `hudScrim` | `#0C0B09` at 78%, opaque `#171513` | Modal dimming (34% on Main Menu so the voxel sky breathes) and HUD label plates |
+| `ok`, `warning`, `error`, `info`, `pending` | `#6CC47E`, `#E5BE66`, `#EE8980`, `#80BEE6`, `#BBA9EE` | Emerald, warm ochre, terracotta-red, sky-blue and lavender feedback tokens |
 
 | Role | Size / line at 100% | Weight | Use |
 | --- | --- | --- | --- |
 | Caption | 13 / 16 | Regular | Tooltips, secondary labels and feedback |
 | Body | 15 / 20 | Regular | Labels, editor, list rows and HUD |
-| Heading | 18 / 23 | Semibold | Section headings (with amber leading pip) and dialog titles |
-| Title | 24 / 30 | Semibold | Screen titles (with subtle drop shadow and amber-accented divider) |
+| Heading | 18 / 23 | Semibold | Section headings and dialog titles |
+| Title | 24 / 30 | Semibold | Screen titles (1.42× hero scale on Main Menu with 3-block voxel crest) |
 | Count | 14 / 17 | Semibold | Right-aligned stack counts and keycap legends |
 | Action | 15 / 20 | Semibold | Text on filled actions, selected rows and HUD item pills |
 
 Spacing is 2, 4, 6, 8, 12 and 16 logical units. Square slots are 36 units
 with a 4-unit gap. Operative borders use 1 unit at rest, semantic borders
 use 2 units and the HUD hotbar uses a 14-unit bottom inset where space
-allows. Rounded SDF corner radii are 3 (`radiusSmall`), 5 (`radiusMedium`) and
-8 (`radiusLarge`) logical units, rendered analytically in `game_ui.frag.glsl`.
+allows. Crisp architectural SDF corner radii are 2 (`radiusSmall`), 4
+(`radiusMedium`) and 6 (`radiusLarge`) logical units, rendered analytically in
+`game_ui.frag.glsl`.
 
 ### State precedence and contrast
 
@@ -201,25 +203,41 @@ displays.
 
 ### GameUI v2 visual & UX upgrades
 
+- **Carved Stone & Meadow visual craft**: Analytical GPU SDF surfaces in
+  `game_ui.frag.glsl` render tactile physical 3D block-button bevels (1.5 px top
+  catch-light + 2–3 px underside lip that compresses on press), subtle
+  procedural stone micro-grain on panels, carved recessed wells and soft outer
+  drop shadows — eliminating glossy gradients and generic web tropes.
 - **3D isometric voxel block icons**: Cube blocks in the HUD hotbar, Inventory,
-  Crafting preview and Main Menu voxel emblem render analytically as lit 30°
-  isometric cubes in `game_ui.frag.glsl` using the borrowed block atlas
-  (`blockTopFace` + side face + grayscale foliage/grass tinting + contact
-  shadow), while cross/flat plants remain crisp sprites.
-- **Hotbar chassis & shortcut badges**: The live HUD and Inventory group slots
-  into sculpted dark-slate trays with `1`–`9` hotbar shortcut indices, warm
-  amber selection frames and sleek rounded HUD pills.
-- **Tactile controls**: Boolean settings rows (`VSync`, `FXAA`, `Invert Y`)
-  and `Toggle` widgets paint rounded pill switches with beveled thumbs;
-  non-boolean Settings values render inside recessed value badges; `Slider`
-  adds a beveled draggable thumb; `ListBox` renders inside a carved well with
-  an integrated scrollbar thumb; `Controls` renders beveled keycap badges.
-- **Navigation & feedback polish**: Main Menu features a 3-cube 3D voxel header
-  emblem; Local Worlds supports double-clicking a world row to open it; Create
-  World highlights invalid world names and seeds inline as you type; Display
-  preview displays a live draining countdown progress bar; Pause dims the
-  background subtly and styles Exit with `DangerOutline`; Toast notifications
-  include a subtle expiry progress bar.
+  Crafting preview and Main Menu 3-block voxel crest render analytically as lit
+  30° isometric cubes using the borrowed block atlas (`blockTopFace` + side
+  face + grayscale foliage/grass tinting + contact shadow), while cross/flat
+  plants remain crisp sprites.
+- **Editorial Title Screen & World Management UX**: On wide viewports, the Main
+  Menu anchors to the left third over a light `0.34` scrim so the live voxel sky
+  and clouds breathe across the viewport. Local Worlds reads each world's stored
+  seed via `WorldPersistence::peekStoredSeed()` to display `"Seed <n>"` metadata
+  and supports double-clicking a world row to open it. Create World provides an
+  inline `Random` seed roller beside the seed input and live contextual
+  validation feedback.
+- **Non-scrolling two-column Settings & keyboard ergonomics**: On wide viewports,
+  Settings arranges **Display** (left) beside **Graphics & Input** (right) with
+  a carved column divider, inline sensitivity gauge bar, and a 3-button footer
+  (`Controls reference`, `Reset to defaults`, `Back`), falling back cleanly to
+  1 column on narrow/compact screens. `Window size`, `UI scale`, and `Mouse
+  sensitivity` support **Left / Right arrow** stepping in both directions.
+  Display preview includes a live draining countdown progress bar.
+- **Tabular Controls & tactile widgets**: `Controls` aligns beveled keycaps in a
+  dedicated left column so every action description lines up cleanly; boolean
+  Settings rows and `Toggle` widgets use tactile rounded-square switches;
+  `Slider` uses a carved track with a rounded-square stone handle; destructive
+  multiplayer/hosting actions (`Disconnect`, `Stop and save server...`, `Kick`,
+  `Ban`) use `DangerOutline` for clear error prevention.
+- **Uncluttered HUD & Inventory**: The live HUD frames its nine slots in a warm
+  carved-stone hotbar chassis with `1`–`9` shortcut indices and parchment active
+  indicator over calm flat HUD plates. Inventory replaces double-bordered trays
+  with quiet borderless recessed surfaces behind the 3×9 backpack, 1×9 hotbar,
+  and focused-item readout.
 
 ### Player navigation
 
@@ -579,8 +597,6 @@ showcase**. Set **Player UI scale** in **Settings** before opening the showcase.
 
 ## 8. Limitations and follow-ups
 
-- Rounded corners are a stepped octagon; a rounded/SDF UI primitive is a
-  renderer follow-up, not a design-system one.
 - The coverage atlas bakes both weights at a shared base size. Display roles
   scale those masks using the same text metric as layout.
 - The #303 live HUD uses the same slot components. #304 wires inventory slot

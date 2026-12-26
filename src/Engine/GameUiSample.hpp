@@ -139,6 +139,7 @@ private:
 	void paintSessionScreen();
 	void buildSettingsScreen(gameui::Screen screen, gameui::StackLayout &column);
 	bool activateSettingsControl(gameui::ControlId id);
+	bool stepSettingsControl(gameui::ControlId id, int dir);
 	gameui::SettingsView m_settingsView;
 	gameui::PreviewDisplay m_displayChoice;
 	gameui::ListBox m_controlsList;
@@ -147,6 +148,9 @@ private:
 	std::optional<gameui::SettingsRequest> m_settingsRequest;
 	std::deque<std::string> m_settingsLabels;
 	gameui::Clip m_displayCountdownBar{};
+	gameui::Clip m_settingsColumnDivider{};
+	gameui::Clip m_settingsFooterDivider{};
+	gameui::Clip m_settingsSensitivityBar{};
 	// --- Native multiplayer state (issue #306) ------------------------------
 	// Kept grouped here (correction F09): a future PR may extract a dedicated
 	// MultiplayerScreenController owning this block plus
@@ -215,6 +219,7 @@ private:
 	std::string_view selectedWorldName() const;
 	gameui::WorldCatalog m_worldCatalog;
 	std::vector<std::string_view> m_worldNames;
+	std::vector<gameui::ListBox::Detail> m_worldDetails;
 	gameui::ListBox m_worldList;
 	// The tallest catalog name reserves the same summary band for every row.
 	struct WorldSummaryMeasure
@@ -224,6 +229,7 @@ private:
 	bool m_revealWorldSelection{};
 	int m_lastWorldClickIndex{-1};
 	std::optional<std::chrono::steady_clock::time_point> m_lastWorldClickTime;
+	uint32_t m_seedRollCounter{1};
 	gameui::TextField m_worldName, m_worldSeed;
 	std::string m_sessionStatus;
 	std::optional<gameui::SessionAction> m_failedSessionAction;

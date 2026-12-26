@@ -389,13 +389,8 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 	{
 		const float ruleY = layout.title.rect.w + paint.px(theme.space.xs);
 		if (ruleY + paint.px(1.f) < layout.main.bounds.rect.y)
-		{
 			paint.fill({{layout.main.bounds.rect.x, ruleY, layout.main.bounds.rect.z,
-				ruleY + paint.px(theme.size.borderWidth)}}, theme.palette.divider, 0.f);
-			paint.fill({{layout.main.bounds.rect.x, ruleY,
-				layout.main.bounds.rect.x + std::min(size(layout.main.bounds).x * 0.25f, paint.px(44.f)),
-				ruleY + paint.px(1.5f)}}, style::withAlpha(theme.palette.accent, 0.85f), 0.f);
-		}
+				ruleY + paint.px(theme.size.borderWidth)}}, style::withAlpha(theme.palette.divider, 0.85f), 0.f);
 	}
 	paint.button(layout.close, "Close", style::ButtonVariant::Secondary, controlState(kClose, true));
 	paint.button(layout.drop, dropLabel(paint, layout.drop, selected, bool(snapshot), pendingDrop, dropEnabled, drop),
@@ -421,24 +416,18 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 	}
 	else
 	{
-		// Recessed trays group backpack vs hotbar visually (Factorio/Hytale compartmentalization).
+		// Quiet borderless recessed trays group backpack vs hotbar without double-border clutter.
 		const float trayPadX = paint.px(layout.compact ? 2.f : 4.f);
 		const float trayPadY = paint.px(layout.compact ? 2.f : 3.f);
 		const Clip mainTray = Clip{{layout.main.bounds.rect.x - trayPadX, layout.main.bounds.rect.y - trayPadY,
 			layout.main.bounds.rect.z + trayPadX, layout.main.bounds.rect.w + trayPadY}}.intersect(layout.panel);
-		const Clip hotbarTray = Clip{{layout.hotbar.bounds.rect.x - trayPadX, layout.hotbar.bounds.rect.y - trayPadY,
+		const float hotbarTop = std::max(layout.hotbar.bounds.rect.y - trayPadY,
+			layout.hotbarLabel.rect.w + paint.px(1.f));
+		const Clip hotbarTray = Clip{{layout.hotbar.bounds.rect.x - trayPadX, hotbarTop,
 			layout.hotbar.bounds.rect.z + trayPadX, layout.hotbar.bounds.rect.w + trayPadY}}.intersect(layout.panel);
-		paint.well(mainTray, paint.px(theme.size.radiusMedium));
-		paint.well(hotbarTray, paint.px(theme.size.radiusMedium));
-
-		// Subtle amber pip next to the Hotbar compartment caption.
-		const float pipW = std::max(2.f, paint.px(2.5f));
-		const float pipH = std::min(size(layout.hotbarLabel).y * 0.6f, paint.px(9.f));
-		const float pipY = layout.hotbarLabel.rect.y + (size(layout.hotbarLabel).y - pipH) * 0.5f;
-		paint.fill(rectangle({layout.hotbarLabel.rect.x, pipY}, {pipW, pipH}), theme.palette.accent, pipW * 0.5f);
-		const Clip hotbarTextRect{{std::min(layout.hotbarLabel.rect.z, layout.hotbarLabel.rect.x + pipW + paint.px(4.f)),
-			layout.hotbarLabel.rect.y, layout.hotbarLabel.rect.z, layout.hotbarLabel.rect.w}};
-		paint.label(hotbarTextRect, "Hotbar", Caption, theme.palette.inkMuted);
+		paint.fill(mainTray, style::withAlpha(theme.palette.surfaceSunken, 0.62f), paint.px(theme.size.radiusMedium));
+		paint.fill(hotbarTray, style::withAlpha(theme.palette.surfaceSunken, 0.72f), paint.px(theme.size.radiusMedium));
+		paint.label(layout.hotbarLabel, "Hotbar", Caption, theme.palette.inkMuted);
 
 		std::array<SlotView, kSlotCount> slots{};
 		for (int cell = 0; cell < kSlotCount; ++cell)
@@ -471,7 +460,7 @@ void GameUiSample::paintInventory(Clip scene, glm::vec2 pointer, std::optional<u
 
 		if (snapshot && focused.valid() && (!layout.compact || !feedback))
 		{
-			paint.well(layout.detail, paint.px(theme.size.radiusSmall));
+			paint.fill(layout.detail, style::withAlpha(theme.palette.surfaceSunken, 0.58f), paint.px(theme.size.radiusSmall));
 			char description[96];
 			const auto item = describeSlot(makeItemSlot(snapshot->slots[size_t(focused.index)], atlasGeneration), description);
 			char label[112];

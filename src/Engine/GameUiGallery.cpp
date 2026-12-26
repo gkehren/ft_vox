@@ -282,9 +282,9 @@ void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 		if (!tray.empty())
 		{
 			const float trayR = paint.px(theme.size.radiusLarge);
-			paint.shadow(tray, trayR, paint.px(12.f), 0.52f);
-			paint.box(tray, style::scaleRgb(p.surface, 1.15f), style::scaleRgb(p.surfaceSunken, 1.12f),
-				style::mixColor(p.border, p.divider, 0.25f), paint.px(theme.size.borderWidth), trayR, 0.45f);
+			paint.shadow(tray, trayR, paint.px(10.f), 0.42f);
+			paint.box(tray, p.surface, style::scaleRgb(p.surface, 0.92f),
+				style::mixColor(p.border, p.divider, 0.45f), paint.px(theme.size.borderWidth), trayR, 0.72f);
 		}
 		std::array<SlotView, 9> slots{};
 		for (size_t i = 0; i < slots.size(); ++i)
@@ -296,17 +296,17 @@ void GameUiSample::paintDesignSystem(PointerPresentation pointer)
 		paint.slotGrid(slotGrid(m_hudMock.hotbar, m_hudMock.hotbarSlots, 1, m_hudMock.hotbarGap),
 			slots, -1);
 		const float pillR = paint.px(theme.size.radiusMedium);
-		paint.shadow(m_hudMock.status, pillR, paint.px(6.f), 0.36f);
-		paint.box(m_hudMock.status, style::scaleRgb(p.hudScrim, 1.18f), p.hudScrim,
-			style::mixColor(p.divider, p.ok, 0.45f), paint.px(theme.size.borderWidth), pillR, 0.25f);
+		paint.shadow(m_hudMock.status, pillR, paint.px(5.f), 0.28f);
+		paint.box(m_hudMock.status, p.hudScrim, p.hudScrim,
+			style::mixColor(p.divider, p.ok, 0.45f), paint.px(theme.size.borderWidth), pillR, 0.0f);
 		paint.statusIndicator(inset(m_hudMock.status, paint.px(theme.space.sm)), style::Status::Ok, "60 fps - 12 ms");
 		if (const auto *toast = m_toasts.newest())
 			paint.toast(m_hudMock.toast, *toast);
 		const Clip promptBox{{m_hudMock.target.rect.x, m_hudMock.target.rect.y - trayPad - paint.px(2.f),
 			m_hudMock.target.rect.z, m_hudMock.target.rect.w - trayPad - paint.px(2.f)}};
-		paint.shadow(promptBox, pillR, paint.px(6.f), 0.36f);
-		paint.box(promptBox, style::scaleRgb(p.hudScrim, 1.18f), p.hudScrim,
-			style::withAlpha(p.divider, 0.90f), paint.px(theme.size.borderWidth), pillR, 0.25f);
+		paint.shadow(promptBox, pillR, paint.px(5.f), 0.28f);
+		paint.box(promptBox, p.hudScrim, p.hudScrim,
+			style::withAlpha(p.divider, 0.85f), paint.px(theme.size.borderWidth), pillR, 0.0f);
 		paint.fittedLabel(inset(promptBox, paint.px(theme.space.xs)), "Press E to open the inventory",
 			style::TextRole::Body, p.ink, 0.5f, true);
 		m_widgets.paint(m_draws, font(), m_screenScale, m_screens.focus(), pointer, theme,

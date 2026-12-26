@@ -14,7 +14,7 @@ namespace
 enum ScreenControl : ControlId
 {
 	Resume = 1, Showcase, Quit, Return, Confirm, Name, Option, Amount, Choices,
-	SecondaryName, EnableSecond, SecondaryAmount, SecondaryChoices, Disabled, Gallery, HudMock, ToggleHud, Worlds, NewWorld, OpenWorld, CreateWorld, WorldList, WorldName, WorldSeed,
+	SecondaryName, EnableSecond, SecondaryAmount, SecondaryChoices, Disabled, Gallery, HudMock, ToggleHud, Worlds, NewWorld, OpenWorld, CreateWorld, WorldList, WorldName, WorldSeed, RandomizeSeed,
 	Save, Leave, ConfirmLeave, Multiplayer, Settings, Retry, CancelFailure, ForceStop, ConfirmForceStop, FailedQuit, Refresh, ControlsReference
 };
 constexpr std::array<std::string_view, 8> kBiomes{
@@ -196,7 +196,8 @@ void GameUiSample::buildAuxiliaryScreen(Screen screen, Clip scene, float offset)
 		const float padding = (compact ? theme.space.lg : theme.space.xl) * scale;
 		const float gap = (compact ? theme.space.xs : theme.space.sm) * scale;
 		const bool dialog = screen == Screen::MultiplayerConfirm || (settings && m_settingsView.display);
-		const float width = (dialog ? 460.f : 552.f) * scale;
+		const bool wideSettings = screen == Screen::Settings && !dialog && !compact && size(bounds).x >= 680.f * scale;
+		const float width = std::min(size(bounds).x, (dialog ? 460.f : (wideSettings ? 740.f : 552.f)) * scale);
 		const Clip body = inset(anchor(bounds, {width, size(bounds).y}, {0.5f, 0.5f}), padding);
 		constexpr float unmeasured = std::numeric_limits<float>::infinity();
 		m_widgets.reset(body, unmeasured, offset);
@@ -206,12 +207,16 @@ void GameUiSample::buildAuxiliaryScreen(Screen screen, Clip scene, float offset)
 		else
 			buildMultiplayerScreen(screen, column);
 		const auto widgets = m_widgets.widgets();
-		const float height = widgets.empty() ? 0.f : widgets.back().bounds.rect.w - body.rect.y;
+		float height = 0.f;
+		for (const auto &widget : widgets)
+			height = std::max(height, widget.bounds.rect.w - body.rect.y);
 		m_panel = anchor(bounds, {width, height + 2.f * padding}, {0.5f, 0.5f});
 		const Clip nextClip = inset(m_panel, padding);
 		const glm::vec2 shift = glm::vec2(nextClip.rect) - glm::vec2(body.rect);
-		if (!m_displayCountdownBar.empty())
-			m_displayCountdownBar.rect += glm::vec4(shift, shift);
+		for (Clip *aux : {&m_displayCountdownBar, &m_settingsColumnDivider,
+			&m_settingsFooterDivider, &m_settingsSensitivityBar})
+			if (!aux->empty())
+				aux->rect += glm::vec4(shift, shift);
 		m_widgets.placeViewport(nextClip, height);
 		return;
 	}
@@ -258,7 +263,8 @@ void GameUiSample::addScreenLabel(StackLayout &column, std::string_view text, La
 	if (label.presentation == Paragraph || label.presentation == Notice)
 	{
 		const float pitch = paint.wrappedLineHeight(style::TextRole::Body);
-		auto measure = rectangle({}, {size(paint.clip()).x, pitch * float(kMaxWrappedLines)});
+		const float colWidth = size(column.bounds()).x > 0.f ? size(column.bounds()).x : size(paint.clip()).x;
+		auto measure = rectangle({}, {colWidth, pitch * float(kMaxWrappedLines)});
 		if (label.presentation == Notice)
 			measure = paint.noticeTextBounds(measure);
 		const auto block = paint.layoutTextBlock(measure, text, style::TextRole::Body, kMaxWrappedLines, true);
@@ -278,21 +284,54 @@ void GameUiSample::paintScreen(PointerPresentation pointer)
 		pointer.position = {-1.f, -1.f};
 	const auto &theme = style::baseline();
 	auto paint = surface(m_draws.bounds());
-	if (m_screens.suppressDeveloper())
+	const auto topScreen = m_screens.top();
+	if (topScreen == Screen::MainMenu)
+		paint.backdrop(m_draws.bounds(), style::withAlpha(theme.palette.scrim, 0.34f));
+	else if (m_screens.suppressDeveloper())
 		paint.backdrop(m_draws.bounds(), theme.palette.scrim);
 	else
-		paint.backdrop(m_draws.bounds(), style::withAlpha(theme.palette.scrim, 0.50f));
+		paint.backdrop(m_draws.bounds(), style::withAlpha(theme.palette.scrim, 0.44f));
 	if (!m_sessionPage.confirmation)
 		paint.card(m_panel);
 	if (!m_sessionPage.title.text.empty())
 		paintSessionScreen();
-	const auto screen = m_screens.top();
+	const auto screen = topScreen;
 	const auto &viewport = m_widgets.viewport();
 	if (screen == Screen::Settings && m_settingsView.display &&
 		m_settingsView.display->phase == DisplayPhase::Confirming && !m_displayCountdownBar.empty())
 	{
 		const float frac = std::clamp(float(m_settingsView.display->seconds) / 15.f, 0.f, 1.f);
 		surface(viewport.clip).progress(viewport.place(m_displayCountdownBar), frac, false, 0.f);
+	}
+	if (screen == Screen::Settings && !m_settingsView.display)
+	{
+		auto bodyPaint = surface(viewport.clip);
+		const auto &p = theme.palette;
+		if (!m_settingsColumnDivider.empty())
+			bodyPaint.fill(viewport.place(m_settingsColumnDivider), style::withAlpha(p.divider, 0.78f), 0.f);
+		if (!m_settingsFooterDivider.empty())
+			bodyPaint.fill(viewport.place(m_settingsFooterDivider), style::withAlpha(p.divider, 0.85f), 0.f);
+		if (!m_settingsSensitivityBar.empty())
+		{
+			const Clip bar = viewport.place(m_settingsSensitivityBar);
+			const auto it = std::ranges::lower_bound(kSensitivitySteps, m_settingsView.sensitivity);
+			float frac = 0.f;
+			if (kSensitivitySteps.size() > 1)
+			{
+				const size_t idx = static_cast<size_t>(std::distance(kSensitivitySteps.begin(), it));
+				if (it != kSensitivitySteps.end() && *it == m_settingsView.sensitivity)
+					frac = float(idx) / float(kSensitivitySteps.size() - 1);
+				else
+					frac = std::clamp(float(m_settingsView.sensitivity - kSensitivitySteps.front()) /
+						float(kSensitivitySteps.back() - kSensitivitySteps.front()), 0.f, 1.f);
+			}
+			const float r = std::min(bodyPaint.px(theme.size.radiusSmall), size(bar).y * 0.5f);
+			bodyPaint.box(bar, p.surfaceSunken, p.surfaceSunken, p.divider,
+				bodyPaint.px(theme.size.borderWidth), r, -0.55f);
+			const Clip fill = progressFill(bar, std::max(0.04f, frac));
+			if (!fill.empty())
+				bodyPaint.box(fill, p.accent, p.accent, {}, 0.f, r, 0.35f);
+		}
 	}
 	const float visibleHeight = size(viewport.clip).y;
 	if ((screen == Screen::Settings || screen == Screen::Controls || multiplayerScreen(screen) ||
@@ -511,6 +550,9 @@ GameUiSample::InputResult GameUiSample::handleScreenEvent(SDL_Window *window, co
 		// OS-managed preedit may be active with no local composition string.
 		if (cancelsComposition(key, shortcut) && m_sdlEditor && m_sdlEditor == m_widgets.editor(focus))
 			SDL_ClearComposition(window);
+		if (!shortcut && (key == NavKey::Left || key == NavKey::Right) &&
+			stepSettingsControl(focus, key == NavKey::Left ? -1 : 1))
+			return InputResult::Consumed;
 		result = m_widgets.key(focus, key, (event.key.mod & SDL_KMOD_SHIFT) != 0, shortcut, event.key.repeat);
 		break;
 	}
@@ -529,10 +571,20 @@ void GameUiSample::setWorldCatalog(WorldCatalog catalog)
 {
 	m_worldCatalog = std::move(catalog);
 	m_worldNames.clear();
+	m_worldDetails.clear();
 	if (m_worldCatalog.state == WorldCatalog::State::Ready)
-		for (const auto &name : m_worldCatalog.names)
-			m_worldNames.emplace_back(name);
+	{
+		for (size_t i = 0; i < m_worldCatalog.names.size(); ++i)
+		{
+			m_worldNames.emplace_back(m_worldCatalog.names[i]);
+			if (i < m_worldCatalog.details.size() && m_worldCatalog.details[i].hasSeed)
+				m_worldDetails.push_back({"Seed " + std::to_string(m_worldCatalog.details[i].seed), std::nullopt});
+			else
+				m_worldDetails.push_back({});
+		}
+	}
 	m_worldList.items = m_worldNames;
+	m_worldList.details = m_worldDetails;
 	m_worldList.selection = {};
 	m_worldSummary = {};
 	m_revealWorldSelection = false;
@@ -597,11 +649,13 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	float preferredWidth;
 	switch (screen)
 	{
-	case Screen::MainMenu: preferredWidth = 404.f; break;
-	case Screen::CreateWorld: preferredWidth = 456.f; break;
-	case Screen::Pause: case Screen::Worlds: case Screen::SessionError: preferredWidth = 496.f; break;
+	case Screen::MainMenu: preferredWidth = compact ? 376.f : 348.f; break;
+	case Screen::CreateWorld: preferredWidth = 464.f; break;
+	case Screen::Pause: preferredWidth = 460.f; break;
+	case Screen::Worlds: preferredWidth = 520.f; break;
+	case Screen::SessionError: preferredWidth = 480.f; break;
 	case Screen::Loading: case Screen::ConfirmLeave: case Screen::ConfirmExit:
-	case Screen::ConfirmForceStop: preferredWidth = 456.f; break;
+	case Screen::ConfirmForceStop: preferredWidth = 448.f; break;
 	default: return false;
 	}
 	const float width = std::min(size(bounds).x, px(preferredWidth));
@@ -720,16 +774,22 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	switch (screen)
 	{
 	case Screen::MainMenu:
-		header("ft_vox", "Play a local world or connect to a server.");
-		{
-			const float heroH = compact ? buttonHeight : px(34.f);
-			add({Worlds, row(heroH), "Local worlds", {}, Button{}, true, Primary});
-		}
-		actions({{Multiplayer, "Multiplayer"}});
-		actions({{Settings, "Settings"}});
+	{
+		const float heroTitleH = compact
+			? px(style::lineHeight(Title) + theme.space.xs) + dividerHeight
+			: px(style::lineHeight(Title) * 1.42f + theme.space.sm) + dividerHeight;
+		m_sessionPage.title = {row(heroTitleH), "ft_vox"};
+		m_sessionPage.description = {row(textHeight("Play a local world or connect to a server.", Body, 2)),
+			"Play a local world or connect to a server."};
+		const float heroBtnH = compact ? buttonHeight : px(36.f);
+		const float navBtnH = compact ? buttonHeight : px(30.f);
+		add({Worlds, row(heroBtnH), "Local worlds", {}, Button{}, true, Primary});
+		add({Multiplayer, row(navBtnH), "Multiplayer", {}, Button{}, true, Secondary});
+		add({Settings, row(navBtnH), "Settings", {}, Button{}, true, Secondary});
 		m_sessionPage.divider = row(dividerHeight);
 		actions({{Quit, "Exit to desktop", Quiet}});
 		break;
+	}
 	case Screen::Pause:
 		header(m_remoteSession ? "Game menu" : "Paused",
 			m_remoteSession ? "The server keeps running while this menu is open." : "Press Esc to return to your world.");
@@ -743,8 +803,6 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 			(m_persistentSession ? "Save and return to menu" : "Return to menu"), Secondary},
 			{Quit, "Exit to desktop", DangerOutline});
 		m_sessionPage.divider = row(dividerHeight);
-		if (!compact)
-			add({0, row(px(style::lineHeight(Heading) + theme.space.xs)), "Interface samples", {}, Label{LabelStyle::Section}});
 		pair({Showcase, "Widget showcase", Quiet}, {Gallery, "Design system", Quiet});
 		if (m_previewStrip)
 			actions({{HudMock, "HUD mock", Quiet}});
@@ -844,9 +902,27 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		}
 		add({WorldName, row(formFieldHeight(theme, scale)), "World name", {}, &m_worldName, true,
 			Secondary, badName ? style::Validation::Error : style::Validation::None});
-		add({WorldSeed, row(formFieldHeight(theme, scale)), "Seed (optional)", {}, &m_worldSeed, true,
-			Secondary, badSeed ? style::Validation::Error : style::Validation::None});
-		detail("Enter a whole number from 1 to 2147483647. Leave blank for a random seed.", 3);
+		{
+			const float fieldH = formFieldHeight(theme, scale);
+			const Clip seedBand = row(fieldH);
+			const float randW = px(82.f);
+			if (size(seedBand).x >= px(240.f))
+			{
+				const Clip fieldRect{{seedBand.rect.x, seedBand.rect.y,
+					seedBand.rect.z - randW - gap, seedBand.rect.w}};
+				const Clip randRect{{seedBand.rect.z - randW, seedBand.rect.w - buttonHeight,
+					seedBand.rect.z, seedBand.rect.w}};
+				add({WorldSeed, fieldRect, "Seed (optional)", {}, &m_worldSeed, true,
+					Secondary, badSeed ? style::Validation::Error : style::Validation::None});
+				add({RandomizeSeed, randRect, "Random", "Roll a random world seed.", Button{}, true, Secondary});
+			}
+			else
+				add({WorldSeed, seedBand, "Seed (optional)", {}, &m_worldSeed, true,
+					Secondary, badSeed ? style::Validation::Error : style::Validation::None});
+		}
+		detail(badName ? "World name must be 1-32 letters, digits, dashes or underscores."
+			: (badSeed ? "Seed must be a whole number from 1 to 2147483647."
+				: "Enter a whole number from 1 to 2147483647, or roll / leave blank for a random seed."), 3);
 		pair({CreateWorld, "Create and play", Primary}, {Return, "Back", Quiet});
 		break;
 	}
@@ -890,7 +966,14 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 		if (!m_sessionStatus.empty())
 		{
 			m_sessionPage.diagnosticCaption = row(px(style::lineHeight(Caption)));
-			m_sessionPage.diagnostic = {row(textHeight(m_sessionStatus, Caption, kDiagnosticLines)), m_sessionStatus};
+			const float diagPadX = px(6.f);
+			const float diagPadY = px(3.f);
+			const float diagAdvance = paint.wrappedLineHeight(Caption);
+			const Clip diagMeasure = rectangle({}, {std::max(1.f, bodyWidth - 2.f * diagPadX),
+				diagAdvance * float(kDiagnosticLines)});
+			const int diagLines = paint.layoutTextBlock(diagMeasure, m_sessionStatus, Caption, kDiagnosticLines, true).page.count;
+			const float diagTextH = diagLines ? px(style::lineHeight(Caption)) + float(diagLines - 1) * diagAdvance : px(style::lineHeight(Caption));
+			m_sessionPage.diagnostic = {row(diagTextH + 2.f * diagPadY), m_sessionStatus};
 		}
 		if (m_failedQuit)
 			pair({CancelFailure, "Stay in game"}, {FailedQuit, "Exit after server failure", Danger});
@@ -903,7 +986,11 @@ bool GameUiSample::buildSessionScreen(Screen screen, Clip scene, float offset)
 	default: break;
 	}
 
-	m_panel = anchor(bounds, {width, contentHeight + 2.f * padding}, {0.5f, 0.5f});
+	// Anchor the Main Menu to the left third on wide viewports so the live voxel sky
+	// breathes across the screen (Hytale / Valheim title composition).
+	const bool editorialMain = screen == Screen::MainMenu && size(bounds).x >= px(640.f) && !compact;
+	const glm::vec2 panelAlign = editorialMain ? glm::vec2{0.08f, 0.50f} : glm::vec2{0.5f, 0.5f};
+	m_panel = anchor(bounds, {width, contentHeight + 2.f * padding}, panelAlign);
 	const Clip viewport = inset(m_panel, padding);
 	const glm::vec2 origin(viewport.rect);
 	const auto translate = [&](Clip &rect) { rect.rect += glm::vec4(origin, origin); };
@@ -935,22 +1022,33 @@ void GameUiSample::paintSessionScreen()
 	const auto paint = surface(viewport.clip);
 	const auto &palette = paint.theme().palette;
 	const auto title = viewport.place(page.title.bounds);
-	paint.sectionHeader(title, page.title.text, style::TextRole::Title);
 	if (m_screens.top() == Screen::MainMenu)
 	{
-		// Voxel craft emblem in the header: three miniature 3D isometric blocks
-		// (Grass, Diamond Ore, Oak Log) when the atlas is loaded, or a forged
-		// stepped ridgeline fallback. Never overlaps the title text.
-		const float titleWidth = paint.font().forRole(style::TextRole::Title).measure(
-			page.title.text, paint.glyphScale(style::TextRole::Title));
-		const float cube = paint.px(18.f);
+		const bool largeHero = size(title).y >= paint.px(style::lineHeight(style::TextRole::Title) * 1.3f);
+		const float heroScale = largeHero ? 1.42f : 1.f;
+		const auto titleFont = paint.font().forRole(style::TextRole::Title);
+		const float glyphS = paint.glyphScale(style::TextRole::Title) * heroScale;
+		const float lineH = style::lineHeight(style::TextRole::Title) * paint.scale() * heroScale;
+		const float textY = title.rect.y + std::max(0.f, (size(title).y - paint.px(paint.theme().space.xs) - lineH) * 0.5f);
+		const float titleWidth = titleFont.measure(page.title.text, glyphS);
+		const float shadowOff = std::max(1.5f, paint.px(1.5f));
+		titleFont.paint(m_draws, {title.rect.x, textY + shadowOff}, page.title.text,
+			style::shadowColor(0.75f), glyphS, viewport.clip, title);
+		titleFont.paint(m_draws, {title.rect.x, textY}, page.title.text,
+			palette.ink, glyphS, viewport.clip, title);
+		const float ruleY = title.rect.w - paint.px(paint.theme().size.borderWidth);
+		paint.fill({{title.rect.x, ruleY, title.rect.z, title.rect.w}},
+			style::withAlpha(palette.divider, 0.85f), 0.f);
+
+		// Three miniature 3D isometric voxel cubes give the title a clean voxel emblem.
+		const float cube = paint.px(largeHero ? 22.f : 17.f);
 		const float clusterW = cube * 2.15f;
 		const float left = title.rect.z - clusterW;
 		if (left >= title.rect.x + titleWidth + paint.px(paint.theme().space.md))
 		{
 			if (m_atlasLayers >= static_cast<uint32_t>(TextureType::COUNT))
 			{
-				const float baseY = title.rect.y + paint.px(2.f);
+				const float baseY = title.rect.y + std::max(0.f, (size(title).y - cube * 1.35f) * 0.45f);
 				const auto drawCube = [&](float x, float y, TextureType type) {
 					const auto topFace = blockTopFace(type);
 					const float flags = topFace == GRASS_TOP ? 1.f : 0.f;
@@ -959,8 +1057,8 @@ void GameUiSample::paintSessionScreen()
 						static_cast<uint32_t>(topFace), flags, glm::vec4(1.f), viewport.clip);
 				};
 				drawCube(left, baseY + cube * 0.28f, STONE_BRICKS);
-				drawCube(left + cube * 1.10f, baseY + cube * 0.28f, DIAMOND_ORE);
-				drawCube(left + cube * 0.55f, baseY - cube * 0.05f, GRASS_SIDE);
+				drawCube(left + cube * 1.10f, baseY + cube * 0.28f, OAK_LOG);
+				drawCube(left + cube * 0.55f, baseY - cube * 0.06f, GRASS_SIDE);
 			}
 			else
 			{
@@ -977,6 +1075,8 @@ void GameUiSample::paintSessionScreen()
 			}
 		}
 	}
+	else
+		paint.sectionHeader(title, page.title.text, style::TextRole::Title);
 	if (!page.description.text.empty())
 		paint.wrappedLabel(viewport.place(page.description.bounds), page.description.text,
 			style::TextRole::Body, palette.inkMuted, 3);
@@ -1000,8 +1100,8 @@ void GameUiSample::paintSessionScreen()
 			palette.inkMuted, 0.f);
 		const auto diagBox = viewport.place(page.diagnostic.bounds);
 		paint.well(diagBox, paint.px(paint.theme().size.radiusSmall));
-		const Clip diagInner{{diagBox.rect.x + paint.px(6.f), diagBox.rect.y + paint.px(2.f),
-			diagBox.rect.z - paint.px(6.f), diagBox.rect.w - paint.px(2.f)}};
+		const Clip diagInner{{diagBox.rect.x + paint.px(6.f), diagBox.rect.y + paint.px(3.f),
+			diagBox.rect.z - paint.px(6.f), diagBox.rect.w - paint.px(3.f)}};
 		paint.wrappedLabel(diagInner, page.diagnostic.text, style::TextRole::Caption, palette.inkMuted, kDiagnosticLines);
 	}
 	paint.divider(viewport.place(page.divider));
@@ -1022,6 +1122,16 @@ bool GameUiSample::activateSessionControl(ControlId id)
 	case Worlds: openScreen(Screen::Worlds); request(SessionAction::List); break;
 	case Refresh: request(SessionAction::List); break;
 	case NewWorld: m_worldName = {}; m_worldSeed = {}; openScreen(Screen::CreateWorld); break;
+	case RandomizeSeed:
+	{
+		const auto ticks = static_cast<uint64_t>(
+			std::chrono::steady_clock::now().time_since_epoch().count());
+		const uint32_t mixed = static_cast<uint32_t>((ticks ^ (uint64_t(++m_seedRollCounter) * 2654435761ull)) & 0x7FFFFFFFu);
+		const uint32_t seed = std::max<uint32_t>(1u, mixed % 999999999u);
+		m_worldSeed = {};
+		m_worldSeed.insert(std::to_string(seed));
+		break;
+	}
 	case OpenWorld:
 		if (const auto selected = selectedWorldName(); !selected.empty())
 			request(SessionAction::Open, std::string(selected));

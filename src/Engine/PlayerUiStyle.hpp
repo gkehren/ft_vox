@@ -96,10 +96,10 @@ inline glm::vec4 withAlpha(glm::vec4 color, float alpha)
 	return {color.r, color.g, color.b, std::clamp(alpha, 0.f, 1.f)};
 }
 
-/// Soft ambient shadow tint in sRGB with caller-provided opacity.
+/// Grounded warm basalt shadow tint in sRGB with caller-provided opacity.
 inline constexpr glm::vec4 shadowColor(float alpha)
 {
-	return {0.015f, 0.022f, 0.036f, alpha};
+	return {0.030f, 0.026f, 0.022f, alpha};
 }
 
 /// WCAG AA floors used by the tests and the design-system gallery.
@@ -243,9 +243,10 @@ struct SlotArt
 	static constexpr float detailThreshold = 16.f;
 };
 
-/// GameUI v2 baseline theme ("Forged Slate & Amber"): deep obsidian-slate
-/// surfaces with warm burnished amber-gold accents, inspired by Minecraft,
-/// Hytale and Factorio. Authored at 100%; callers multiply by player UI scale.
+/// GameUI v2 baseline theme ("Carved Stone & Meadow"): warm basalt-stone
+/// architectural surfaces, physical block-button bevels, meadow emerald primary
+/// actions and warm parchment selection cues (Minecraft Ore UI / Hytale /
+/// Factorio). Authored at 100%; callers multiply by player UI scale.
 inline const Theme &baseline()
 {
 	static const Theme theme = [] {
@@ -254,28 +255,28 @@ inline const Theme &baseline()
 			return {float((hex >> 16) & 255) / 255.f, float((hex >> 8) & 255) / 255.f,
 				float(hex & 255) / 255.f, alpha};
 		};
-		t.palette.ink = srgb(0xF5F1E6);          // warm ivory primary text
-		t.palette.inkMuted = srgb(0xBAC3D1);     // cool silver-slate secondary text
-		t.palette.inkDisabled = srgb(0x9BA6B8);  // accessible muted disabled ink (>= 5.1:1)
-		t.palette.inkOnAccent = srgb(0x11151C);  // deep obsidian ink on gold/danger fills
-		t.palette.canvas = srgb(0x0E1117);       // deep obsidian backdrop
-		t.palette.surface = srgb(0x191E27);      // forged slate card base
-		t.palette.surfaceRaised = srgb(0x252D3A);// elevated header/hover surface
-		t.palette.control = srgb(0x2B3442);      // tactile forged steel control face
-		t.palette.divider = srgb(0x364152);      // carved slate seam divider
-		t.palette.surfaceSunken = srgb(0x11151C);// carved inset wells, slots, tracks
-		t.palette.border = srgb(0x74839B);       // forged iron operative border (>= 3.2:1)
-		t.palette.borderStrong = srgb(0xF0C05E); // burnished gold active/selected rim
-		t.palette.accent = srgb(0xEBB652);       // forged amber-gold primary action
-		t.palette.accentPressed = srgb(0xCA9436);// hammered amber pressed state
-		t.palette.focus = srgb(0xFFF8E6);        // crisp warm ivory keyboard focus ring
-		t.palette.scrim = srgb(0x080B10, 0.78f); // rich dark modal scrim
+		t.palette.ink = srgb(0xF3EFE6);          // warm linen primary text (14.3:1 on surface)
+		t.palette.inkMuted = srgb(0xC2BBB0);     // warm light stone secondary text
+		t.palette.inkDisabled = srgb(0xA69F93);  // accessible muted stone (>= 5.0:1)
+		t.palette.inkOnAccent = srgb(0x131712);  // deep forest charcoal on filled actions
+		t.palette.canvas = srgb(0x141311);       // warm basalt backdrop
+		t.palette.surface = srgb(0x211F1C);      // carved stone card base
+		t.palette.surfaceRaised = srgb(0x2C2925);// elevated stone header / hover face
+		t.palette.control = srgb(0x332F2A);      // tactile stone-iron button face
+		t.palette.divider = srgb(0x3F3A34);      // subtle carved stone seam
+		t.palette.surfaceSunken = srgb(0x171513);// recessed slots, inputs, tracks
+		t.palette.border = srgb(0x827A6E);       // warm pewter-stone edge (>= 3.1:1)
+		t.palette.borderStrong = srgb(0xE8D49E); // warm parchment-sand active rim
+		t.palette.accent = srgb(0x63BD78);       // tactile meadow emerald CTA (Ore UI inspired)
+		t.palette.accentPressed = srgb(0x499C5D);// compressed deep meadow emerald
+		t.palette.focus = srgb(0xFFFDF5);        // crisp warm ivory focus ring
+		t.palette.scrim = srgb(0x0E0D0B, 0.78f); // warm obsidian modal scrim
 		t.palette.hudScrim = t.palette.surfaceSunken;
-		t.palette.ok = srgb(0x7AD999);           // meadow emerald
-		t.palette.warning = srgb(0xF5CA69);      // warm warning gold
-		t.palette.error = srgb(0xF48B84);        // forged coral-crimson
-		t.palette.info = srgb(0x82C6F2);         // crisp sky-azure
-		t.palette.pending = srgb(0xC2AEF5);      // soft amethyst-lavender
+		t.palette.ok = srgb(0x73CC87);           // meadow green
+		t.palette.warning = srgb(0xEBC670);      // warm wheat ochre
+		t.palette.error = srgb(0xED857E);        // warm terracotta coral
+		t.palette.info = srgb(0x85C0E6);         // clear sky blue
+		t.palette.pending = srgb(0xC3B1ED);      // soft lavender
 
 		t.space = {2.f, 4.f, 6.f, 8.f, 12.f, 16.f};
 		t.size = {
@@ -290,9 +291,9 @@ inline const Theme &baseline()
 			.borderWidth = 1.f,
 			.borderStrongWidth = 2.f,
 			.focusRing = 2.f,
-			.radiusSmall = 3.f,
-			.radiusMedium = 5.f,
-			.radiusLarge = 8.f,
+			.radiusSmall = 2.f,
+			.radiusMedium = 4.f,
+			.radiusLarge = 6.f,
 		};
 		t.overlay = {.card = 1.f, .raised = 1.f, .scrim = t.palette.scrim.a,
 			.hudScrim = t.palette.hudScrim.a, .toast = 1.f, .textSelection = 0.22f};

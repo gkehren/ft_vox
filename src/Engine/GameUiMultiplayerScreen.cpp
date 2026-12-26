@@ -411,7 +411,8 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			detail(view.joinError);
 		button(Play, "Play", view.playable && available, view.playable ? Primary : Secondary);
 		if (view.disconnect)
-			button(Disconnect, view.playable ? "Disconnect" : "Cancel connection", available);
+			button(Disconnect, view.playable ? "Disconnect" : "Cancel connection", available,
+				view.playable ? DangerOutline : Secondary);
 		if (view.reconnect && view.returnToSolo)
 			pair(Reconnect, "Reconnect", available, Solo, "Return to solo / menu", available, Quiet);
 		else if (view.reconnect)
@@ -486,7 +487,7 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			button(AdminPage, "Administration");
 		}
 		if (view.hostState == hosting::State::Starting || view.hostState == hosting::State::Ready)
-			button(StopHost, "Stop and save server...", available);
+			button(StopHost, "Stop and save server...", available, DangerOutline);
 		if (view.hostState == hosting::State::Stopping && view.delayed)
 			button(ForceHost, "Force stop...", available, style::ButtonVariant::Danger);
 		if (!active(view.hostState))
@@ -673,8 +674,10 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 			const bool online = view.monitor && std::ranges::any_of(view.monitor->transport.roster(), [&](const auto &p) {
 				return p.id == row.id && p.state == monitoring::SessionState::Connected;
 			});
-			button(Kick, "Kick for 60 seconds...", canAct && online && localcontrol::permitted(admin->role, Operation::Kick, row.role));
-			button(Ban, row.banned ? "Unban..." : "Ban...", canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Ban, row.role));
+			button(Kick, "Kick for 60 seconds...", canAct && online && localcontrol::permitted(admin->role, Operation::Kick, row.role),
+				DangerOutline);
+			button(Ban, row.banned ? "Unban..." : "Ban...", canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Ban, row.role),
+				row.banned ? Secondary : DangerOutline);
 			button(Allow, row.allowed ? "Remove from allowlist..." : "Add to allowlist...",
 				canAct && localcontrol::permitted(admin->role, localcontrol::Operation::Allow, row.role));
 			if (localcontrol::permitted(admin->role, Operation::GrantAdmin, row.role))
@@ -692,7 +695,7 @@ void GameUiSample::buildMultiplayerScreen(Screen screen, StackLayout &column)
 		{
 			text("Server access", {Section});
 			button(Allowlist, admin->allowlist ? "Disable allowlist..." : "Enable allowlist...", canAct);
-			button(AdminStop, "Stop and save server...", canAct);
+			button(AdminStop, "Stop and save server...", canAct, DangerOutline);
 		}
 		break;
 	}

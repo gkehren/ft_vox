@@ -672,21 +672,20 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				widget.enabled ? p.accent : p.inkDisabled, 1.f);
 			const float trackR = std::min(theme.size.radiusSmall * s, size(geometry.track).y * 0.5f);
 			const glm::vec4 trackBase = style::sliderTrackFace(theme, state);
-			surface.box(geometry.track, style::scaleRgb(trackBase, 0.90f), style::scaleRgb(trackBase, 1.12f),
-				p.divider, theme.size.borderWidth * s, trackR, -0.65f);
+			surface.box(geometry.track, trackBase, trackBase,
+				p.divider, theme.size.borderWidth * s, trackR, -0.60f);
 			const auto filled = progressFill(geometry.track, clamped);
 			if (!filled.empty())
 			{
 				const glm::vec4 fillBase = style::sliderFill(theme, state);
-				surface.box(filled, style::scaleRgb(fillBase, 1.08f), style::scaleRgb(fillBase, 0.86f),
-					{}, 0.f, trackR, 0.50f);
+				surface.box(filled, fillBase, fillBase, {}, 0.f, trackR, 0.35f);
 			}
-			// Tactile thumb knob clamped inside the widget bounds.
+			// Tactile carved-stone rounded-square thumb handle clamped inside the widget bounds.
 			const float trackW = size(geometry.track).x;
 			const float trackH = size(geometry.track).y;
 			if (trackW >= 8.f && trackH >= 2.f)
 			{
-				const float knobSize = std::min({std::max(trackH + 4.f * s, 9.f * s), size(rect).y, trackW});
+				const float knobSize = std::min({std::max(trackH + 5.f * s, 10.f * s), size(rect).y, trackW});
 				const float centerX = std::clamp(geometry.track.rect.x + trackW * clamped,
 					geometry.track.rect.x + knobSize * 0.5f,
 					geometry.track.rect.z - knobSize * 0.5f);
@@ -695,8 +694,9 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 				const Clip knob = rectangle({centerX - knobSize * 0.5f, centerY - knobSize * 0.5f},
 					{knobSize, knobSize});
 				const glm::vec4 knobFace = widget.enabled ? p.ink : p.inkDisabled;
-				surface.box(knob, knobFace, style::scaleRgb(knobFace, 0.84f),
-					focused ? p.focus : p.surfaceSunken, theme.size.borderWidth * s, knobSize * 0.5f, 0.70f);
+				surface.box(knob, knobFace, knobFace,
+					focused ? p.focus : p.surfaceSunken, theme.size.borderWidth * s,
+					std::min(theme.size.radiusSmall * s, knobSize * 0.3f), 0.85f);
 			}
 			if (focused)
 				surface.ring(rect, p.focus, theme.size.borderWidth * s, theme.size.radiusSmall * s);
@@ -737,16 +737,19 @@ void WidgetSet::paint(DrawList &out, FontView font, float scale, ControlId focus
 						surface.fill(clippedRow, tokens.face, theme.size.radiusSmall * s);
 					if (selected)
 						surface.fill({{clippedRow.rect.x + s, clippedRow.rect.y + 3.f * s,
-							clippedRow.rect.x + 3.f * s, clippedRow.rect.w - 3.f * s}}, p.accent, s);
+							clippedRow.rect.x + 3.f * s, clippedRow.rect.w - 3.f * s}}, p.borderStrong, s);
+					// Tabular keycap column so all action labels align cleanly down the list.
+					const float keyColW = std::min(size(clippedRow).x * 0.36f, 114.f * s);
 					const float keyTextW = font.forRole(style::TextRole::Count).measure(
 						detail->text, surface.glyphScale(style::TextRole::Count));
-					const float keyW = std::min(size(clippedRow).x * 0.42f, keyTextW + 14.f * s);
+					const float keyW = std::min(keyColW, std::max(28.f * s, keyTextW + 14.f * s));
 					const float keyH = std::min(size(clippedRow).y - 4.f * s, 19.f * s);
 					const Clip keyRect = anchor(
-						{{clippedRow.rect.x + 8.f * s, clippedRow.rect.y, clippedRow.rect.x + 8.f * s + keyW, clippedRow.rect.w}},
+						{{clippedRow.rect.x + 8.f * s, clippedRow.rect.y,
+							clippedRow.rect.x + 8.f * s + keyW, clippedRow.rect.w}},
 						{keyW, std::max(2.f, keyH)}, {0.f, 0.5f});
 					surface.keycap(keyRect, detail->text);
-					const Clip actionRect{{std::min(clippedRow.rect.z, keyRect.rect.z + 10.f * s),
+					const Clip actionRect{{std::min(clippedRow.rect.z, clippedRow.rect.x + 8.f * s + keyColW + 10.f * s),
 						clippedRow.rect.y, std::max(clippedRow.rect.x, clippedRow.rect.z - 6.f * s), clippedRow.rect.w}};
 					surface.fittedLabel(actionRect, list->items[index], style::TextRole::Body,
 						selected ? p.ink : p.inkMuted, 0.f);

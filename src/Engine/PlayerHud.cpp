@@ -213,10 +213,10 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 	const auto plate = [&](Clip band, glm::vec4 rimColor = {}) {
 		if (band.empty())
 			return;
-		const glm::vec4 border = rimColor.a > 0.f ? rimColor : style::withAlpha(p.divider, 0.90f);
-		surface.shadow(band, pillR, surface.px(6.f), 0.36f);
-		surface.box(band, style::scaleRgb(plateFace, 1.18f), plateFace, border,
-			surface.px(theme.size.borderWidth), pillR, 0.25f);
+		const glm::vec4 border = rimColor.a > 0.f ? rimColor : style::withAlpha(p.divider, 0.85f);
+		surface.shadow(band, pillR, surface.px(5.f), 0.28f);
+		surface.box(band, plateFace, plateFace, border,
+			surface.px(theme.size.borderWidth), pillR, 0.0f);
 	};
 	const auto padded = [](Clip band, float amount) {
 		return Clip{{band.rect.x + amount, band.rect.y, band.rect.z - amount, band.rect.w}};
@@ -257,19 +257,19 @@ void paintHud(const Surface &surface, const HudLayout &layout, const HudView &vi
 	if (!view.hotbar.available)
 		return;
 
-	// Unified forged slate hotbar chassis framing the nine slots (Factorio/Hytale/Minecraft).
+	// Tactile carved-stone hotbar chassis framing the nine slots.
 	const float trayPad = surface.px(theme.space.xs + 1.f);
 	const Clip tray = Clip{{layout.hotbar.bounds.rect.x - trayPad, layout.hotbar.bounds.rect.y - trayPad,
 		layout.hotbar.bounds.rect.z + trayPad, layout.hotbar.bounds.rect.w + trayPad}}.intersect(layout.view);
 	if (!tray.empty())
 	{
 		const float trayR = surface.px(theme.size.radiusLarge);
-		surface.shadow(tray, trayR, surface.px(12.f), 0.52f);
-		surface.box(tray, style::scaleRgb(p.surface, 1.15f), style::scaleRgb(p.surfaceSunken, 1.12f),
-			style::mixColor(p.border, p.divider, 0.25f), surface.px(theme.size.borderWidth), trayR, 0.45f);
+		surface.shadow(tray, trayR, surface.px(10.f), 0.42f);
+		surface.box(tray, p.surface, style::scaleRgb(p.surface, 0.92f),
+			style::mixColor(p.border, p.divider, 0.45f), surface.px(theme.size.borderWidth), trayR, 0.72f);
 	}
 	surface.slotGrid(layout.hotbar, view.hotbar.slots);
-	// Subtle burnished-gold indicator pip on the lower chassis rim beneath the selected slot.
+	// Warm parchment indicator bar on the lower chassis rim beneath the selected slot.
 	for (int i = 0; i < items::kHotbarSize; ++i)
 		if (style::has(view.hotbar.slots[size_t(i)].state, style::State::Selected))
 		{

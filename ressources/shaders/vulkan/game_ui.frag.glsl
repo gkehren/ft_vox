@@ -22,14 +22,18 @@ float sdRoundedBox(vec2 p, vec2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// Subtle deterministic micro-grain so carved stone surfaces feel physical, never plastic.
+float stoneGrain(vec2 fragCoord) {
+    vec2 cell = floor(fragCoord * 0.5);
+    float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+    return (h - 0.5) * 0.012;
+}
+
 vec3 applyFoliageTint(vec3 texLinear, float mode) {
-    // Only tint grayscale pack layers (e.g. default grass_block_top / leaves);
-    // custom resource packs that author colored grass/leaves keep their hues.
     float maxC = max(texLinear.r, max(texLinear.g, texLinear.b));
     float minC = min(texLinear.r, min(texLinear.g, texLinear.b));
     float grayscale = 1.0 - smoothstep(0.04, 0.22, maxC - minC);
     float luma = dot(texLinear, vec3(0.2126, 0.7152, 0.0722));
-    // Lush meadow green for grass/foliage in linear space.
     vec3 meadow = mode > 1.5 ? srgbToLinear(vec3(0.42, 0.70, 0.28))
                              : srgbToLinear(vec3(0.49, 0.77, 0.31));
     return mix(texLinear, luma * meadow * 2.15, grayscale);
@@ -39,7 +43,7 @@ void main() {
     int mode = int(effectParams.w + 0.5);
     float aa = max(max(fwidth(localPos.x), fwidth(localPos.y)), 0.001);
 
-    // Mode 1: Soft outer drop shadow around a rounded box.
+    // Mode 1: Grounded outer drop shadow around a rounded box.
     if (mode == 1) {
         vec2 halfSize = quadSize * 0.5;
         float spread = max(effectParams.y, 1.0);
@@ -47,7 +51,6 @@ void main() {
         float r = clamp(effectParams.x, 0.0, min(innerHalf.x, innerHalf.y));
         float d = sdRoundedBox(localPos - halfSize, innerHalf, r);
         float falloff = smoothstep(spread, 0.0, max(d, 0.0));
-        // Smooth cubic-quadratic decay avoids muddy wide halos.
         float alpha = tint.a * falloff * falloff;
         outColor = vec4(srgbToLinear(tint.rgb) * alpha, alpha);
         return;
@@ -63,20 +66,17 @@ void main() {
             outColor = vec4(0.0);
             return;
         }
-        // Normalized quad coords p in [-1, 1], slightly shifted up for a ground shadow.
         vec2 norm = (localPos / max(quadSize, vec2(1.0))) * 2.0 - 1.0;
-        vec2 p = vec2(norm.x, norm.y + 0.04);
-        const float W = 0.78;
-        const float H = 0.45; // W / H ~= sqrt(3) -> true 30-degree isometric cube
+        vec2 p = vec2(norm.x, norm.y + 0.03);
+        const float W = 0.82;
+        const float H = 0.474; // true 30-degree isometric cube
         float nx = p.x / W;
         float ny = p.y / H;
 
-        // Soft contact shadow directly under the cube base.
-        vec2 shadowP = vec2(norm.x / 0.76, (norm.y - 0.76) / 0.24);
-        float shadowDist = length(shadowP);
-        float shadowA = smoothstep(1.0, 0.15, shadowDist) * 0.34 * tint.a;
+        // Grounding contact shadow directly beneath the cube.
+        vec2 shadowP = vec2(norm.x / 0.78, (norm.y - 0.78) / 0.22);
+        float shadowA = smoothstep(1.0, 0.15, length(shadowP)) * 0.30 * tint.a;
 
-        // Outer hexagon silhouette signed distance for smooth anti-aliased diagonal edges.
         float hexDist = max(abs(nx) - 1.0, max(abs(ny + nx) - 2.0, abs(ny - nx) - 2.0) * 0.5);
         float pxScale = max(fwidth(nx), fwidth(ny));
         float cov = 1.0 - smoothstep(-pxScale * 0.6, pxScale * 0.6, hexDist);
@@ -89,34 +89,29 @@ void main() {
             bool isTop = false;
             float edgeGlow = 0.0;
 
-            // Top face diamond: T=(0,-2H), UR=(W,-H), C=(0,0), UL=(-W,-H)
             float topU = 0.5 * ((ny + 2.0) + nx);
             float topV = 0.5 * ((ny + 2.0) - nx);
             if (topU >= -0.001 && topU <= 1.001 && topV >= -0.001 && topV <= 1.001) {
                 faceUv = clamp(vec2(topU, topV), vec2(0.001), vec2(0.999));
                 sampleLayer = topLayer;
-                faceLight = vec3(1.06, 1.05, 1.02);
+                faceLight = vec3(1.07, 1.05, 1.01);
                 isTop = true;
-                // Crisp subtle specular rim along the front-facing top edges.
-                float rim = max(smoothstep(0.86, 1.0, topU), smoothstep(0.86, 1.0, topV));
-                edgeGlow = rim * 0.07;
+                float rim = max(smoothstep(0.88, 1.0, topU), smoothstep(0.88, 1.0, topV));
+                edgeGlow = rim * 0.06;
             } else if (nx < 0.0) {
-                // Left face: UL=(-W,-H), C=(0,0), B=(0,2H), LL=(-W,H)
                 float lu = nx + 1.0;
                 float lv = 0.5 * ((ny + 1.0) - lu);
                 faceUv = clamp(vec2(lu, lv), vec2(0.001), vec2(0.999));
                 sampleLayer = sideLayer;
-                faceLight = vec3(0.82, 0.83, 0.85);
+                faceLight = vec3(0.83, 0.82, 0.80);
             } else {
-                // Right face: C=(0,0), UR=(W,-H), LR=(W,H), B=(0,2H)
                 float ru = nx;
                 float rv = 0.5 * (ny + ru);
                 faceUv = clamp(vec2(ru, rv), vec2(0.001), vec2(0.999));
                 sampleLayer = sideLayer;
-                faceLight = vec3(0.58, 0.61, 0.67);
+                faceLight = vec3(0.60, 0.59, 0.58);
             }
 
-            // Use mip 0 with crisp nearest magnification from the block atlas.
             vec4 tex = textureLod(atlas, vec3(faceUv, sampleLayer), 0.0);
             vec3 rgb = tex.rgb;
             if ((tintFlags & 2) != 0)
@@ -126,16 +121,14 @@ void main() {
 
             rgb = rgb * faceLight + vec3(edgeGlow);
             if ((tintFlags & 4) != 0) {
-                // Subtle glass/ice/water sheen so transparent cubes remain legible on dark slots.
                 float sheen = smoothstep(0.6, 1.0, 1.0 - abs(faceUv.x - faceUv.y));
-                rgb += vec3(0.10, 0.14, 0.18) * sheen;
-                tex.a = max(tex.a, 0.58);
+                rgb += vec3(0.10, 0.13, 0.15) * sheen;
+                tex.a = max(tex.a, 0.60);
             }
             float a = tex.a * tint.a * cov;
             cubeOut = vec4(srgbToLinear(tint.rgb) * rgb * a, a);
         }
 
-        // Composite cube over contact shadow (premultiplied source-over).
         vec4 shadowCol = vec4(0.0, 0.0, 0.0, shadowA);
         outColor = cubeOut + shadowCol * (1.0 - cubeOut.a);
         return;
@@ -149,7 +142,7 @@ void main() {
         return;
     }
 
-    // Flat block-atlas sprite icon (e.g. flowers, grass blades, or raw atlas preview).
+    // Flat block-atlas sprite icon.
     if (textureLayer >= 0) {
         vec4 art = textureLayer < textureSize(atlas, 0).z ? texture(atlas, vec3(uv, textureLayer)) : vec4(0.0);
         if (effectParams.z > 0.5)
@@ -159,7 +152,7 @@ void main() {
         return;
     }
 
-    // Solid / SDF rounded, gradient, beveled, bordered panel (layer == -1).
+    // Solid / SDF carved stone & tactile block-button primitive (layer == -1).
     float r = effectParams.x;
     float bw = effectParams.y;
     float bevel = effectParams.z;
@@ -187,28 +180,37 @@ void main() {
 
     float clampedBw = (bw > 0.001 && borderTint.a > 0.001) ? min(bw, min(halfSize.x, halfSize.y)) : 0.0;
 
-    // Tactile bevel (>0: raised stone/metal highlight + bottom shadow; <0: sunken carved well).
+    // Tactile voxel/hardware bevels instead of glossy web gradients:
+    //   bevel >= 0.65: pressable 3D block-button (crisp light top rim + solid 3px bottom lip)
+    //   0 < bevel < 0.65: architectural stone panel (subtle grain + crisp 1px top catch + 2px base)
+    //   bevel < 0: carved recessed well (crisp dark top/left shadow + faint bottom inner catch)
     if (fillAlpha > 0.001 && abs(bevel) > 0.001) {
         float topEdge = max(localPos.y - clampedBw, 0.0);
         float bottomEdge = max(quadSize.y - localPos.y - clampedBw, 0.0);
         float leftEdge = max(localPos.x - clampedBw, 0.0);
-        if (bevel > 0.0) {
-            float topHighlight = (1.0 - smoothstep(0.0, 1.6, topEdge)) * bevel;
-            float botShade = (1.0 - smoothstep(0.0, 2.0, bottomEdge)) * bevel;
-            // Subtle warm specular catch along the upper lip, gentle shade on the lower lip.
-            fillLin += vec3(0.09, 0.085, 0.075) * topHighlight;
-            fillLin *= (1.0 - 0.28 * botShade);
+        if (bevel >= 0.65) {
+            // Minecraft Ore UI / Factorio physical pressable tile lip.
+            float lipDepth = clamp(quadSize.y * 0.11, 2.0, 3.2);
+            float topCatch = 1.0 - smoothstep(0.0, 1.4, topEdge);
+            float bottomLip = 1.0 - smoothstep(lipDepth - 0.6, lipDepth + 0.4, bottomEdge);
+            fillLin += vec3(0.095, 0.092, 0.082) * topCatch * min(bevel, 1.0);
+            fillLin *= mix(1.0, 0.62, bottomLip * min(bevel, 1.0));
+        } else if (bevel > 0.0) {
+            float topCatch = (1.0 - smoothstep(0.0, 1.3, topEdge)) * bevel;
+            float botWeight = (1.0 - smoothstep(0.0, 2.0, bottomEdge)) * bevel;
+            fillLin += vec3(stoneGrain(gl_FragCoord.xy));
+            fillLin += vec3(0.055, 0.052, 0.046) * topCatch;
+            fillLin *= (1.0 - 0.24 * botWeight);
         } else {
             float s = -bevel;
-            float innerTop = exp(-topEdge / 3.6) * s;
-            float innerLeft = exp(-leftEdge / 4.2) * s * 0.55;
-            float botRim = (1.0 - smoothstep(0.0, 1.3, bottomEdge)) * s;
-            fillLin *= (1.0 - min(0.45, 0.36 * innerTop + 0.22 * innerLeft));
-            fillLin += vec3(0.035, 0.038, 0.045) * botRim;
+            float innerTop = (1.0 - smoothstep(0.0, 2.6, topEdge)) * s;
+            float innerLeft = (1.0 - smoothstep(0.0, 2.0, leftEdge)) * s * 0.45;
+            float botRim = (1.0 - smoothstep(0.0, 1.2, bottomEdge)) * s;
+            fillLin *= (1.0 - min(0.45, 0.34 * innerTop + 0.16 * innerLeft));
+            fillLin += vec3(0.028, 0.026, 0.024) * botRim;
         }
     }
 
-    // Premultiplied fill, then composite crisp SDF border on top.
     vec4 res = vec4(fillLin * fillAlpha, fillAlpha);
     if (clampedBw > 0.0) {
         float borderCov = clampedR > 0.001
