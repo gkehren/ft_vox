@@ -967,6 +967,68 @@ static void testLazyColumnPoolLifecycle()
 			  "600: column.bytes returns to baseline after unload");
 }
 
+// Monotonic residencyEpoch() and owner-thread chunkContentVersion() (issue #607):
+// every chunk load/publish, voxel edit, and unload bumps the epoch; owner-thread
+// non-const lookups match the const locked overloads across all states.
+static void testResidencyEpochAndOwnerVersionLookup()
+{
+	TerrainGenerator gen(607);
+	VoxelWorld world(&gen, nullptr);
+	const VoxelWorld &constWorld = world;
+
+	const uint64_t initialEpoch = world.residencyEpoch();
+	CHECK(initialEpoch >= 1, "607: residencyEpoch starts non-zero");
+	CHECK(!world.chunkContentVersion({0, 0, 0}).has_value() &&
+			  !constWorld.chunkContentVersion({0, 0, 0}).has_value(),
+		  "607: unloaded chunk has no content version");
+
+	// 1. Load + generate + publish bumps epoch and makes version visible.
+	world.generateInitialAreaVoxels(glm::vec3(8.f, 100.f, 8.f), 1);
+	const uint64_t afterGenEpoch = world.residencyEpoch();
+	CHECK(afterGenEpoch > initialEpoch, "607: chunk generation/publication bumps residencyEpoch");
+	const auto vOwner = world.chunkContentVersion({0, 0, 0});
+	const auto vConst = constWorld.chunkContentVersion({0, 0, 0});
+	CHECK(vOwner.has_value() && vConst.has_value() &&
+			  vOwner->generation == vConst->generation && vOwner->revision == vConst->revision,
+		  "607: non-const and const chunkContentVersion agree");
+
+	// captureChunkContent non-const and const overloads produce identical bytes and version.
+	std::array<uint8_t, CHUNK_VOLUME> bufOwner{}, bufConst{};
+	ChunkContentVersion capVerOwner{}, capVerConst{};
+	const uint64_t wmOwner = world.captureChunkContent({0, 0, 0}, bufOwner, capVerOwner);
+	const uint64_t wmConst = constWorld.captureChunkContent({0, 0, 0}, bufConst, capVerConst);
+	CHECK(wmOwner != 0 && wmOwner == wmConst &&
+			  capVerOwner.generation == capVerConst.generation &&
+			  capVerOwner.revision == capVerConst.revision &&
+			  bufOwner == bufConst,
+		  "607: non-const and const captureChunkContent agree");
+
+	// 2. Voxel edit bumps residencyEpoch and advances content revision.
+	const WorldEditResult placeRes = world.placeVoxel(glm::vec3(4.5f, 250.5f, 4.5f), STONE);
+	CHECK(placeRes.accepted, "607: placeVoxel accepted");
+	const uint64_t afterEditEpoch = world.residencyEpoch();
+	CHECK(afterEditEpoch > afterGenEpoch, "607: voxel edit bumps residencyEpoch");
+	const auto vEdited = world.chunkContentVersion({0, 0, 0});
+	CHECK(vEdited.has_value() && vEdited->generation == vOwner->generation &&
+			  vEdited->revision == vOwner->revision + 1,
+		  "607: voxel edit advances chunkContentVersion revision");
+
+	// 3. No-op edit does not bump residencyEpoch.
+	const WorldEditResult noopRes = world.placeVoxel(glm::vec3(4.5f, 250.5f, 4.5f), STONE);
+	CHECK(!noopRes.accepted && world.residencyEpoch() == afterEditEpoch,
+		  "607: refused no-op edit leaves residencyEpoch unchanged");
+
+	// 4. Chunk unload/retire bumps residencyEpoch and clears content version.
+	WorldStreamSettings settings;
+	settings.maxRenderDistance = 64;
+	settings.minRenderDistance = 32;
+	world.updateStreaming(glm::vec3(100000.f, 100.f, 100000.f), {0.f, 1.f}, settings);
+	const uint64_t afterUnloadEpoch = world.residencyEpoch();
+	CHECK(afterUnloadEpoch > afterEditEpoch && world.chunkCount() == 0 &&
+			  !world.chunkContentVersion({0, 0, 0}).has_value(),
+		  "607: chunk unload bumps residencyEpoch and clears content version");
+}
+
 int main()
 {
 	std::cout.setf(std::ios::unitbuf);
@@ -986,6 +1048,7 @@ int main()
 	testOpenWorldRejectsActiveAsyncWork();
 	testBordersFollowRenderConsumer();
 	testLazyColumnPoolLifecycle();
+	testResidencyEpochAndOwnerVersionLookup();
 
 	if (testmain::fails == 0)
 	{

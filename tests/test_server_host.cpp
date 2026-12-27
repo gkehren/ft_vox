@@ -19,12 +19,24 @@ struct ServerHostProbe
 	static std::map<net::wire::ChunkCoord, net::wire::ChunkVersion> &remoteChunks(
 		ServerHost &host, sim::PlayerId player)
 	{
-		return host.m_remotePlayers.at(player).chunks;
+		auto &remote = host.m_remotePlayers.at(player);
+		remote.worldSync = ServerHost::RemotePlayer::WorldSyncState::Dirty;
+		return remote.chunks;
 	}
 	static std::deque<net::wire::WorldEdit> &remoteEdits(
 		ServerHost &host, sim::PlayerId player)
 	{
-		return host.m_remotePlayers.at(player).edits;
+		auto &remote = host.m_remotePlayers.at(player);
+		remote.worldSync = ServerHost::RemotePlayer::WorldSyncState::Dirty;
+		return remote.edits;
+	}
+	static bool isWorldFullySynced(const ServerHost &host, sim::PlayerId player)
+	{
+		return host.m_remotePlayers.at(player).worldSync == ServerHost::RemotePlayer::WorldSyncState::FullySynced;
+	}
+	static bool isWorldRemovalsSynced(const ServerHost &host, sim::PlayerId player)
+	{
+		return host.m_remotePlayers.at(player).worldSync == ServerHost::RemotePlayer::WorldSyncState::RemovalsSynced;
 	}
 };
 }
@@ -636,6 +648,117 @@ void testInterleavedBaselinesAndSnapshotScaling(const fs::path &root)
 	}
 	CHECK(host.stop(error), error);
 }
+
+// Steady-state nextWorldUpdate() fast-path and invalidation (issue #607):
+// verify allowBaseline=false never suppresses later baselines, and verify
+// chunk publication, voxel edits, unloads, and player movement all invalidate
+// the cached (center, residencyEpoch) state so no peer misses an update.
+void testNextWorldUpdateFastPathAndInvalidation(const fs::path &root)
+{
+	server::HostConfig config;
+	config.world = {.seed = 42, .worldName = "perf607", .savesRoot = root};
+	config.workers = 0;
+	config.interestRadiusChunks = 2;
+	config.streaming.loads = 4;
+	config.streaming.generations = 4;
+	server::ServerHost host(config);
+	std::string error;
+	if (!host.start(error))
+	{
+		CHECK(false, error);
+		return;
+	}
+	const auto player = host.joinRemote().player;
+	CHECK_EXPR(player.valid() && host.activateRemote(player));
+	CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+
+	// 1. allowBaseline=false reaching RemovalsSynced must NOT suppress pending
+	//    baselines once allowBaseline=true is called at the same (center, epoch).
+	CHECK_EXPR(!host.nextWorldUpdate(player, false).has_value());
+	CHECK_EXPR(server::ServerHostProbe::isWorldRemovalsSynced(host, player));
+	CHECK_EXPR(!host.nextWorldUpdate(player, false).has_value()); // O(1) RemovalsSynced hit
+
+	size_t initialBaselines = 0;
+	while (auto upd = host.nextWorldUpdate(player, true))
+	{
+		CHECK_EXPR(std::holds_alternative<std::unique_ptr<net::udp::ChunkTransfer>>(*upd));
+		++initialBaselines;
+	}
+	CHECK_EXPR(initialBaselines > 0);
+	CHECK_EXPR(server::ServerHostProbe::isWorldFullySynced(host, player));
+	CHECK_EXPR(!host.nextWorldUpdate(player, true).has_value());
+	CHECK_EXPR(!host.nextWorldUpdate(player, false).has_value());
+
+	// 2. Newly generated/published chunks inside interest wake nextWorldUpdate
+	//    via VoxelWorld::residencyEpoch().
+	size_t streamedBaselines = 0;
+	for (int tick = 0; tick < 16; ++tick)
+	{
+		CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+		while (auto upd = host.nextWorldUpdate(player, true))
+		{
+			CHECK_EXPR(std::holds_alternative<std::unique_ptr<net::udp::ChunkTransfer>>(*upd));
+			++streamedBaselines;
+		}
+		CHECK_EXPR(server::ServerHostProbe::isWorldFullySynced(host, player));
+	}
+	const size_t expectedDisk = VoxelWorld::playerInterestOffsets(config.interestRadiusChunks).size();
+	CHECK_EXPR(initialBaselines + streamedBaselines == expectedDisk);
+
+	// 3. A voxel edit in a tracked chunk invalidates the fast-path and delivers
+	//    the WorldEdit.
+	auto &sim = server::ServerHostProbe::simulation(host);
+	auto *world = sim.world();
+	const uint64_t epochBeforeEdit = world->residencyEpoch();
+	CHECK_EXPR(world->placeVoxel(glm::vec3(4.5f, 250.5f, 4.5f), STONE).accepted);
+	CHECK_EXPR(world->residencyEpoch() > epochBeforeEdit);
+	CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+	const auto editUpd = host.nextWorldUpdate(player, true);
+	CHECK_EXPR(editUpd.has_value() && std::holds_alternative<net::wire::WorldEdit>(*editUpd));
+	CHECK_EXPR(!host.nextWorldUpdate(player, true).has_value());
+	CHECK_EXPR(server::ServerHostProbe::isWorldFullySynced(host, player));
+
+	// 4. Moving the player to a new chunk invalidates center and emits both
+	//    ChunkRemove (out-of-interest) and ChunkTransfer (new interest).
+	const glm::dvec3 movedFeet = sim.playerFeet(player) + glm::dvec3(48.0, 0.0, 0.0);
+	sim.setPlayerPosition(player, movedFeet);
+	// First verify out-of-interest removals wake immediately even before stepping.
+	const auto remUpd = host.nextWorldUpdate(player, false);
+	CHECK_EXPR(remUpd.has_value() && std::holds_alternative<net::wire::ChunkRemove>(*remUpd));
+
+	// Step to generate the new interest disk and evict old chunks, draining all updates.
+	size_t postMoveRemoves = 1;
+	size_t postMoveBaselines = 0;
+	for (int tick = 0; tick < 20; ++tick)
+	{
+		CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+		while (auto upd = host.nextWorldUpdate(player, true))
+		{
+			if (std::holds_alternative<net::wire::ChunkRemove>(*upd))
+				++postMoveRemoves;
+			else if (std::holds_alternative<std::unique_ptr<net::udp::ChunkTransfer>>(*upd))
+				++postMoveBaselines;
+		}
+	}
+	CHECK_EXPR(postMoveRemoves > 0 && postMoveBaselines > 0);
+	CHECK_EXPR(server::ServerHostProbe::isWorldFullySynced(host, player));
+
+	// 5. Evicting chunks while the player stays stationary bumps residencyEpoch
+	//    and wakes nextWorldUpdate to emit ChunkRemove even though center is unchanged.
+	const uint64_t epochBeforeRetire = world->residencyEpoch();
+	CHECK_EXPR(sim.setPlayerInterestRadius(player, 0));
+	CHECK_EXPR(sim.setPlayerInterestRadius(sim.localPlayerId(), 0));
+	PlayerStreamingBudget evictOnly{};
+	evictOnly.loads = 0;
+	evictOnly.generations = 0;
+	evictOnly.evictions = 8;
+	CHECK_EXPR(sim.advancePlayerStreaming(evictOnly));
+	CHECK_EXPR(world->residencyEpoch() > epochBeforeRetire);
+	const auto retiredUpd = host.nextWorldUpdate(player, true);
+	CHECK_EXPR(retiredUpd.has_value() && std::holds_alternative<net::wire::ChunkRemove>(*retiredUpd));
+
+	CHECK(host.stop(error), error);
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -656,6 +779,7 @@ int main(int argc, char **argv)
 		testMissingInputKeepsCrouch(temp);
 		testOceanAdmission(temp);
 		testInterleavedBaselinesAndSnapshotScaling(temp);
+		testNextWorldUpdateFastPathAndInvalidation(temp);
 	}
 	std::error_code error;
 	fs::remove_all(temp, error);

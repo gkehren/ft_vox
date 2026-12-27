@@ -129,6 +129,8 @@ private:
 
 	struct RemotePlayer
 	{
+		enum class WorldSyncState : uint8_t { Dirty, RemovalsSynced, FullySynced };
+
 		net::udp::InputQueue inputs{};
 		bool heldCrouch{}; // stance kept for ticks without an input
 		uint64_t lastQueuedSequence{}, lastQueuedTick{}, lastProcessedInput{};
@@ -139,6 +141,12 @@ private:
 		uint64_t nextTransferId{1};
 		bool worldGap{};
 		bool preferBaselineNext{};
+		// Steady-state nextWorldUpdate() cache (issue #607): when center and
+		// VoxelWorld::residencyEpoch() match and remote.edits is empty, skip
+		// scanning remote.chunks / the interest disk in O(1).
+		glm::ivec2 syncedCenter{0, 0};
+		uint64_t syncedEpoch{0};
+		WorldSyncState worldSync{WorldSyncState::Dirty};
 		std::optional<net::wire::PlayerKey> pendingKey;
 	};
 

@@ -691,7 +691,13 @@ the backing. A client's outgoing deltas follow its baseline in reliable order.
 Each move out of interest or replacement of a resident incarnation schedules
 a matching removal before any new baseline. A transfer already underway can
 finish after a teleport. Its removal takes priority at the next send boundary,
-and subsequent subscriptions follow the player's new position.
+and subsequent subscriptions follow the player's new position. On the owner
+thread, `ServerHost::nextWorldUpdate()` caches each peer's synced chunk center
+against `VoxelWorld::residencyEpoch()` (bumped on chunk load/publish, edit, and
+retirement) so stationary peers skip interest-disk and tracked-chunk scans in
+O(1) during steady state, and uses the lock-free owner-thread
+`VoxelWorld::chunkContentVersion()` / `captureChunkContent()` overloads on
+cache misses (issue #607).
 
 `ClientTransport::chunks()` exposes the current, checksum-verified material
 arrays, chunk versions and edit watermarks to the CPU pump owner. Pair the

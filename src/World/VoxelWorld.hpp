@@ -263,9 +263,18 @@ public:
 	// deferred/coalesced writes can affect their publication order.
 	void observeLogicalEdits() { m_observeLogicalEdits = true; }
 	bool drainLogicalEdits(std::vector<LogicalVoxelEdit> &out);
+	/// Monotonic epoch incremented on chunk residency, terrain publication, or
+	/// content-version mutations (load/register, publish, retire/unload, edit).
+	/// Owner-thread read; enables O(1) steady-state skip in ServerHost (issue #607).
+	uint64_t residencyEpoch() const { return m_residencyEpoch; }
+	/// Owner-thread lock-free lookup (same contract as non-const getChunk()).
+	/// Cross-thread readers must use the const overload, which locks m_mutex.
+	std::optional<ChunkContentVersion> chunkContentVersion(glm::ivec3 coord);
 	std::optional<ChunkContentVersion> chunkContentVersion(glm::ivec3 coord) const;
 	// Copy the published backing and its canonical pending overlay at one
 	// owner boundary. Returns the next-edit watermark, or zero if unavailable.
+	uint64_t captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CHUNK_VOLUME> out,
+		ChunkContentVersion &version);
 	uint64_t captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CHUNK_VOLUME> out,
 		ChunkContentVersion &version) const;
 
@@ -538,8 +547,11 @@ private:
 	std::vector<PendingVoxelEdit> m_pendingEdits;
 	std::unordered_map<PendingEditKey, size_t, PendingEditKeyHash> m_pendingEditLookup;
 	std::unordered_map<const WorldChunk *, std::vector<size_t>> m_pendingEditsByChunk;
+	uint64_t captureChunkContentFromRecord(const WorldChunk *chunk,
+		std::span<uint8_t, CHUNK_VOLUME> out, ChunkContentVersion &version) const;
 	uint64_t m_nextEditId{1};
 	uint64_t m_nextContentGeneration{1};
+	uint64_t m_residencyEpoch{1};
 	bool m_observeLogicalEdits{false}, m_logicalEditGap{false};
 	std::vector<LogicalVoxelEdit> m_logicalEdits;
 
