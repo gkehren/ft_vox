@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -26,6 +27,7 @@ namespace
 #ifdef _WIN32
 using Handle = SOCKET;
 using AddressSize = int;
+using PollEntry = WSAPOLLFD;
 constexpr Handle kInvalidHandle = INVALID_SOCKET;
 int socketError() { return WSAGetLastError(); }
 void closeSocket(Handle handle) { closesocket(handle); }
@@ -53,6 +55,7 @@ void initializeSockets()
 #else
 using Handle = int;
 using AddressSize = socklen_t;
+using PollEntry = pollfd;
 constexpr Handle kInvalidHandle = -1;
 int socketError() { return errno; }
 void closeSocket(Handle handle) { close(handle); }
@@ -63,6 +66,35 @@ bool transient(int error)
 }
 void initializeSockets() {}
 #endif
+
+int pollSockets(std::span<PollEntry> entries, int milliseconds)
+{
+#ifdef _WIN32
+	return WSAPoll(entries.data(), static_cast<ULONG>(entries.size()), milliseconds);
+#else
+	return ::poll(entries.data(), static_cast<nfds_t>(entries.size()), milliseconds);
+#endif
+}
+
+bool interrupted(int error)
+{
+#ifdef _WIN32
+	return error == WSAEINTR;
+#else
+	return error == EINTR;
+#endif
+}
+
+// Room for a few full reliable windows between two pumps. Best effort, since
+// the platform can cap it and larger defaults stay untouched.
+void growReceiveBuffer(Handle handle)
+{
+	constexpr int wanted = 512 * 1024;
+	int current = 0;
+	AddressSize size = sizeof(current);
+	if (getsockopt(handle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char *>(&current), &size) == 0 && current < wanted)
+		setsockopt(handle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&wanted), sizeof(wanted));
+}
 
 [[noreturn]] void fail(int error, const char *operation)
 {
@@ -162,6 +194,7 @@ Socket::Socket(Address bindAddress)
 		if (fcntl(handle, F_SETFL, O_NONBLOCK) == -1 || fcntl(handle, F_SETFD, FD_CLOEXEC) == -1)
 			fail(socketError(), "set UDP socket flags");
 #endif
+		growReceiveBuffer(handle);
 		auto address = native(bindAddress);
 		if (bind(handle, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
 			fail(socketError(), "bind UDP socket");
@@ -229,6 +262,46 @@ bool Socket::send(Address to, std::span<const uint8_t> bytes)
 		fail(error, "send UDP datagram");
 	}
 	return static_cast<size_t>(size) == bytes.size();
+}
+
+Waker::Waker() : m_socket({INADDR_LOOPBACK, 0})
+{
+	// Connecting filters out datagrams from every other source.
+	const auto self = native(m_socket.address());
+	if (connect(static_cast<Handle>(m_socket.m_handle), reinterpret_cast<const sockaddr *>(&self), sizeof(self)) != 0)
+		fail(socketError(), "connect wakeup socket");
+}
+
+void Waker::notify() noexcept
+{
+	if (m_signaled.exchange(true))
+		return;
+	// A failed send only delays the wakeup until the bounded wait elapses.
+	const char byte = 0;
+	(void)::send(static_cast<Handle>(m_socket.m_handle), &byte, 1, 0);
+}
+
+void Waker::wait(const Socket *socket, std::chrono::milliseconds timeout)
+{
+	std::array<PollEntry, 2> entries{};
+	entries[0].fd = static_cast<Handle>(m_socket.m_handle);
+	entries[0].events = POLLIN;
+	if (socket)
+	{
+		entries[1].fd = static_cast<Handle>(socket->m_handle);
+		entries[1].events = POLLIN;
+	}
+	if (pollSockets(std::span(entries).first(socket ? 2 : 1), static_cast<int>(timeout.count())) < 0)
+	{
+		const int error = socketError();
+		if (!interrupted(error))
+			fail(error, "wait for UDP socket");
+	}
+	// Drain before clearing the flag. A notify in between is covered by the
+	// pump that follows this call, and any later one sends a new datagram.
+	Received discarded;
+	while (m_socket.receive(discarded)) {}
+	m_signaled.store(false);
 }
 
 } // namespace net::udp
