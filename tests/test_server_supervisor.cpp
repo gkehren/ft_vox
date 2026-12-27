@@ -288,6 +288,12 @@ void checkMonitorCodec()
 		status.transport.players[i] = {{i + 2}, monitoring::SessionState::Connected};
 	const auto full = monitoring::decode(monitoring::encode(status));
 	CHECK(full && full->transport.roster().size() == monitoring::kMaxPlayers, "maximum roster fits one bounded record");
+	status.transport.worldSends = 1;
+	status.transport.baselines = 5;
+	CHECK(monitoring::decode(monitoring::encode(status)), "one player may hold several staged baselines");
+	status.transport.worldSends = 0;
+	CHECK(!monitoring::decode(monitoring::encode(status)), "baselines without a sending player are rejected");
+	status.transport.baselines = 0;
 	status.transport.players[1] = status.transport.players[0];
 	CHECK(!monitoring::decode(monitoring::encode(status)), "duplicate player identities are rejected");
 	status.transport.count = 1;
