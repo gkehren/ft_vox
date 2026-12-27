@@ -4,6 +4,7 @@
 #include <Vulkan/VkCommands.hpp>
 #include <Vulkan/VkContext.hpp>
 #include <Renderer/MinecraftTextures.hpp>
+#include <Renderer/ResourcePackReader.hpp>
 
 #include <string>
 #include <utils.hpp>
@@ -19,12 +20,12 @@ public:
 	TextureManager(const TextureManager &) = delete;
 	TextureManager &operator=(const TextureManager &) = delete;
 
-	/// Build (or rebuild) the atlas from pack root (.zip or directory).
-	/// Empty pack root → default pack `{resourceRootPath()}default-resource-pack.zip`.
+	/// Build (or rebuild) the atlas from already opened packs, custom first and
+	/// bundled for whatever it misses. `packs` is only read during the call.
 	/// On failure after a successful prior init, the previous image/sampler remain valid.
 	/// Returns pack hit/miss stats (atlas is still valid even if pack is invalid — default pack used).
 	TextureAtlasLoadReport initialize(VkContext &context, ImmediateCommands &imm,
-									  const std::string &resourcePackRoot = {});
+									  ResourcePacks &packs);
 	void shutdown();
     void swap(TextureManager &other) noexcept;
 

@@ -183,7 +183,9 @@ bool ResourcePackReader::open(const std::string &path)
 
 	// Attempt opening as ZIP archive
 	mz_zip_zero_struct(&m_impl->zip);
-	if (mz_zip_reader_init_file(&m_impl->zip, path.c_str(), 0))
+	// miniz only needs its sorted directory for mz_zip_reader_locate_file();
+	// lookups here go through zipIndex, so skip that sort (issue #605).
+	if (mz_zip_reader_init_file(&m_impl->zip, path.c_str(), MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
 	{
 		m_impl->zipInitialized = true;
 		m_isZip = true;
@@ -191,7 +193,9 @@ bool ResourcePackReader::open(const std::string &path)
 
 		// Build one normalized, namespace-bounded exact-path index at open
 		// so block, companion, and entity lookups are O(1) without rescans
-		// or cross-namespace suffix collisions (issue #487).
+		// or cross-namespace suffix collisions (issue #487). File indices
+		// follow the archive's central directory, and emplace keeps the first
+		// of several entries that share a canonical path.
 		const mz_uint numFiles = mz_zip_reader_get_num_files(&m_impl->zip);
 		m_impl->zipIndex.reserve(numFiles);
 		for (mz_uint i = 0; i < numFiles; ++i)
@@ -285,4 +289,15 @@ bool ResourcePackReader::readEntityTexture(const std::string &relativePath, std:
 		? fs::path(m_path) / canonical
 		: fs::path(m_minecraftRoot) / "textures/entity" / rel;
 	return readFileBounded(entityPath, out, byteLimit);
+}
+
+ResourcePacks::ResourcePacks(const std::string &customRoot, const std::string &bundledPath)
+	: m_customRoot(customRoot), m_bundled(bundledPath)
+{
+	if (m_customRoot.empty())
+		return;
+	std::error_code ec;
+	m_customIsBundled = m_bundled.isValid() && fs::equivalent(m_customRoot, bundledPath, ec) && !ec;
+	if (!m_customIsBundled)
+		m_custom.open(m_customRoot);
 }

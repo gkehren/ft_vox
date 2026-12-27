@@ -378,8 +378,15 @@ struct Fixture
         write.pBufferInfo = &bi;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
         resize(width, height);
+        ResourcePacks packs("", resourceRootPath() + "default-resource-pack.zip");
         renderer.init(context, imm, frameLayout, shadow.view, shadowSampler,
-                      VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D32_SFLOAT, "");
+                      VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D32_SFLOAT, packs);
+    }
+    std::unique_ptr<MobRenderer::Textures> prepareTextures(
+        const std::string &pack, MobRenderer::SamplerPolicy policy = MobRenderer::SamplerPolicy::Mipmapped)
+    {
+        ResourcePacks packs(pack, resourceRootPath() + "default-resource-pack.zip");
+        return renderer.prepareTextures(imm, packs, policy);
     }
     void resize(uint32_t w, uint32_t h)
     {
@@ -624,7 +631,8 @@ int main(int argc, char **argv)
                                          " must carry a full 7-level mip chain");
         {
             TextureManager atlas;
-            atlas.initialize(f.context, f.imm, "");
+            ResourcePacks packs("", resourceRootPath() + "default-resource-pack.zip");
+            atlas.initialize(f.context, f.imm, packs);
             if (!atlas.isValid() || atlas.getFormat() != colorspace::kAlbedoTextureFormat)
                 throw std::runtime_error("TextureManager block atlas must be created sRGB");
         }
@@ -649,7 +657,7 @@ int main(int argc, char **argv)
         bool failed = false;
         try
         {
-            auto replacement = f.renderer.prepareTextures(f.imm, "");
+            auto replacement = f.prepareTextures("");
             f.renderer.commitTextures(std::move(replacement));
         }
         catch (...)
@@ -661,7 +669,7 @@ int main(int argc, char **argv)
             throw std::runtime_error("failed texture reload changed live rendering");
         // Issue #160: time the full CPU mip generation + multi-level upload.
         const auto texReloadStart = std::chrono::steady_clock::now();
-        f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, ""));
+        f.renderer.commitTextures(f.prepareTextures(""));
         const double texReloadMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - texReloadStart)
                 .count();
@@ -805,8 +813,7 @@ int main(int argc, char **argv)
             // Learn the flat face colors from the close (LOD ~0) render: under
             // NEAREST magnification every mob pixel IS one face's flat color.
             std::vector<std::array<int, 3>> flatColors;
-            f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, pack.string(),
-                                                                 MobRenderer::SamplerPolicy::Mipmapped));
+            f.renderer.commitTextures(f.prepareTextures(pack.string(), MobRenderer::SamplerPolicy::Mipmapped));
             {
                 const auto closePx = seamFrame(12.f);
                 const auto closeIdx = mobPixelIdx(closePx);
@@ -835,13 +842,13 @@ int main(int argc, char **argv)
                 return idx.empty() ? 0.0 : double(pure) / double(idx.size());
             };
             const auto runStages = [&](MobRenderer::SamplerPolicy policy) {
-                f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, pack.string(), policy));
+                f.renderer.commitTextures(f.prepareTextures(pack.string(), policy));
                 return std::array<double, 3>{purityAt(12.f), purityAt(90.f), purityAt(180.f)};
             };
             const auto ship = runStages(MobRenderer::SamplerPolicy::Mipmapped);
             const auto linear = runStages(MobRenderer::SamplerPolicy::LinearMips);
             // Restore the default pack (shipping sampling) for the rest of the suite.
-            f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, ""));
+            f.renderer.commitTextures(f.prepareTextures(""));
             std::cout << "Mob seam LOD purity (close/LOD1/LOD2): shipping " << ship[0] << "/" << ship[1] << "/"
                       << ship[2] << ", linear-intra " << linear[0] << "/" << linear[1] << "/" << linear[2] << "\n";
             {
@@ -958,11 +965,10 @@ int main(int argc, char **argv)
             abMipped = runPan(MobRenderer::SamplerPolicy::Mipmapped);
             // Swap in the pre-#160 sampling (same mip-chained images, sampler
             // clamped to mip 0 with NEAREST) and render the identical pan.
-            f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, "",
-                                                                 MobRenderer::SamplerPolicy::NearestMip0));
+            f.renderer.commitTextures(f.prepareTextures("", MobRenderer::SamplerPolicy::NearestMip0));
             abNearest = runPan(MobRenderer::SamplerPolicy::NearestMip0);
             // Restore the shipping sampling for the rest of the suite.
-            f.renderer.commitTextures(f.renderer.prepareTextures(f.imm, ""));
+            f.renderer.commitTextures(f.prepareTextures(""));
             if (abNearest <= 0.0)
                 throw std::runtime_error("A/B nearest-mip0 delta is degenerate");
             const double improvement = 1.0 - abMipped / abNearest;

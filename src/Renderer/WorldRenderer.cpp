@@ -14,10 +14,16 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 
 namespace
 {
+ResourcePacks openResourcePacks(const std::string &customRoot)
+{
+	return {trimTrailingSlashes(customRoot), resourceRootPath() + "default-resource-pack.zip"};
+}
+
 VkPipelineVertexInputStateCreateInfo makeVertexInput(VkVertexInputBindingDescription &binding,
 													 std::array<VkVertexInputAttributeDescription, 4> &attrs)
 {
@@ -370,8 +376,9 @@ TextureAtlasLoadReport WorldRenderer::reloadResourcePack(const std::string &reso
 		throw std::runtime_error("WorldRenderer::reloadResourcePack before init");
 	// Failure-atomic: TextureManager keeps the previous atlas if rebuild throws.
 	TextureManager replacement;
-    const TextureAtlasLoadReport report = replacement.initialize(*m_context, *m_imm, resourcePackRoot);
-    auto mobTextures = m_mobs.prepareTextures(*m_imm, resourcePackRoot);
+	ResourcePacks packs = openResourcePacks(resourcePackRoot);
+    const TextureAtlasLoadReport report = replacement.initialize(*m_context, *m_imm, packs);
+    auto mobTextures = m_mobs.prepareTextures(*m_imm, packs);
     // ImmediateCommands submits to the same graphics queue as scene frames.
     // Its upload fence covers prior submissions on that queue. Reload runs on
     // the render owner between frame submissions, so descriptor sets and old
@@ -449,7 +456,9 @@ void WorldRenderer::initResources(VkContext &context, VkSwapchain &swapchain, Im
 	m_arenas.init(context.getAllocator(), retire, sizeof(Vertex), kMaxFramesInFlight);
 	m_lightDir = glm::normalize(glm::vec3(0.4f, 1.0f, 0.2f));
 
-	m_textures.initialize(context, imm, resourcePackRoot);
+	// Opened once for the block atlas and the mob textures, closed after the latter.
+	std::optional<ResourcePacks> packs(openResourcePacks(resourcePackRoot));
+	m_textures.initialize(context, imm, *packs);
 	m_shadow.init(context);
 	m_opaque.init(context);
 	createDescriptors();
@@ -474,7 +483,8 @@ void WorldRenderer::initResources(VkContext &context, VkSwapchain &swapchain, Im
 	m_sky.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_overlays.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_mobs.init(context, imm, m_setLayout0, m_shadow.arrayView(),
-				m_shadow.sampler(), m_post.hdrFormat(), m_post.depthFormat(), resourcePackRoot);
+				m_shadow.sampler(), m_post.hdrFormat(), m_post.depthFormat(), *packs);
+	packs.reset();
 	m_mobStates.reserve(entities::kMaxMobCount);
 	// Dropped items (issue #229): sample the SAME set-1 descriptors as the
 	// terrain (block atlas + shadow array), so pack reloads / shadow resizes

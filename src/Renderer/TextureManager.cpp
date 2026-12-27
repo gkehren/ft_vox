@@ -62,23 +62,16 @@ struct CpuAtlasBuild
 /// pixels; pass 2 decodes one layer at a time straight into the normalized atlas
 /// and falls back to the bundled pack on any custom decode error (failing hard
 /// if a required bundled layer cannot decode).
-CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, const VkImageFormatProperties &imageLimits,
+CpuAtlasBuild buildCpuAtlas(ResourcePacks &packs, uint32_t deviceLimit, const VkImageFormatProperties &imageLimits,
                           std::vector<uint8_t> &atlasOut)
 {
 	CpuAtlasBuild built{};
 	const uint32_t layers = static_cast<uint32_t>(TextureType::COUNT);
 	built.report.requiredLayers = static_cast<int>(layers);
-	built.report.packRequested = !packRoot.empty();
+	built.report.packRequested = packs.customRequested();
 
-	// Default pack: ressources/default-resource-pack.zip
-	const std::string defaultZipPath = resourceRootPath() + "default-resource-pack.zip";
-	ResourcePackReader defaultPack(defaultZipPath);
-
-	ResourcePackReader customPack;
-	if (!packRoot.empty())
-	{
-		customPack.open(packRoot);
-	}
+	ResourcePackReader &defaultPack = packs.bundled();
+	ResourcePackReader &customPack = packs.custom();
 
 	enum class LayerSource : uint8_t { None, Custom, DefaultPrimary, DefaultFallback };
 	struct LayerPlan
@@ -239,7 +232,7 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, c
 
 	if (built.report.packInvalid())
 	{
-		std::cerr << "Resource pack '" << packRoot
+		std::cerr << "Resource pack '" << packs.customRoot()
 				  << "': no block overrides found. Using default block textures.\n";
 	}
 	else if (built.report.packIncomplete())
@@ -251,14 +244,13 @@ CpuAtlasBuild buildCpuAtlas(const std::string &packRoot, uint32_t deviceLimit, c
 	return built;
 }
 // Surface data is linear bytes, independent of the atlas color transfer.
-std::vector<uint32_t> buildSurfaceAtlas(const std::string &packRoot, uint32_t albedoSize,
+std::vector<uint32_t> buildSurfaceAtlas(ResourcePackReader &customPack, uint32_t albedoSize,
                                        std::span<const uint8_t> albedo)
 {
     const uint32_t size = std::min(albedoSize, materials::kMaxSurfaceDetailSize);
     const uint32_t pixels = size * size;
     std::vector<uint32_t> result(1 + pixels * TextureType::COUNT);
     result[0] = size;
-    ResourcePackReader customPack(packRoot);
     std::vector<uint8_t> raw, tile(pixels * 4), authored(pixels * 4);
     for (uint32_t layer = 0; layer < TextureType::COUNT; ++layer)
     {
@@ -342,11 +334,10 @@ void TextureManager::nearestNeighborScale(const unsigned char *src, int srcW, in
 }
 
 TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateCommands &imm,
-												  const std::string &resourcePackRoot)
+												  ResourcePacks &packs)
 {
-	const std::string packRoot = trimTrailingSlashes(resourcePackRoot);
-	if (!packRoot.empty())
-		std::cout << "Resource pack: " << packRoot << "\n";
+	if (packs.customRequested())
+		std::cout << "Resource pack: " << packs.customRoot() << "\n";
 
 	// 1) CPU decode — live GPU atlas is not touched yet.
 	std::vector<uint8_t> atlas;
@@ -360,14 +351,14 @@ TextureAtlasLoadReport TextureManager::initialize(VkContext &context, ImmediateC
 
     const uint32_t deviceLimit = std::min({imageLimits.maxExtent.width, imageLimits.maxExtent.height,
                                           context.getDeviceProperties().limits.maxImageDimension2D});
-    const CpuAtlasBuild cpu = buildCpuAtlas(packRoot, deviceLimit, imageLimits, atlas);
+    const CpuAtlasBuild cpu = buildCpuAtlas(packs, deviceLimit, imageLimits, atlas);
     const uint32_t layerSize = cpu.layerSize;
     const uint32_t mipCount = texture_mips::mipLevelCount(layerSize);
     const size_t layerBytes = size_t(layerSize) * layerSize * 4;
     const size_t chainBytes = texture_mips::chainBytes(layerSize);
     const VkDeviceSize uploadBytes = VkDeviceSize(chainBytes) * layers;
 
-    auto surfaceData = buildSurfaceAtlas(packRoot, layerSize, atlas);
+    auto surfaceData = buildSurfaceAtlas(packs.custom(), layerSize, atlas);
     const VkDeviceSize surfaceBytes = surfaceData.size() * sizeof(uint32_t);
 
 	// 2) Build replacement GPU resources into temps.

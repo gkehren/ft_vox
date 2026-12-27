@@ -35,7 +35,7 @@ class MobRenderer
     };
     ~MobRenderer() { shutdown(); }
     void init(VkContext &, ImmediateCommands &, VkDescriptorSetLayout frameLayout, VkImageView shadow,
-              VkSampler shadowSampler, VkFormat color, VkFormat depth, const std::string &pack);
+              VkSampler shadowSampler, VkFormat color, VkFormat depth, ResourcePacks &packs);
     /// Rebind the shadow map view + sampler in every committed per-model
     /// descriptor set (issue #137: shadow map resolution changes recreate
     /// both the image and the sampler). Caller must device-idle first.
@@ -44,7 +44,7 @@ class MobRenderer
     /// (review M17: swapchain recreate). Caller must device-idle first.
     void recreatePipelines(VkFormat color, VkFormat depth);
     void shutdown();
-    std::unique_ptr<Textures> prepareTextures(ImmediateCommands &, const std::string &,
+    std::unique_ptr<Textures> prepareTextures(ImmediateCommands &, ResourcePacks &packs,
                                               SamplerPolicy policy = SamplerPolicy::Mipmapped);
     void commitTextures(std::unique_ptr<Textures> textures) { m_textures.swap(textures); }
     MobTextureReport textureReport() const { return m_textures ? m_textures->report : MobTextureReport{}; }

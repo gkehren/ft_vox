@@ -64,12 +64,18 @@ DecodedMobImage loadSingleMobTexture(size_t index, ResourcePackReader &custom,
 
 MobTexturePack loadMobTextures(const std::string &customPath, const std::string &defaultPath)
 {
-    ResourcePackReader custom(customPath), fallback(defaultPath);
+    ResourcePacks packs(customPath, defaultPath);
+    return loadMobTextures(packs);
+}
+
+MobTexturePack loadMobTextures(ResourcePacks &packs)
+{
     MobTexturePack result;
     size_t totalBytes = 0;
     for (size_t i = 0; i < kMobTextures.size(); ++i)
     {
-        DecodedMobImage img = loadSingleMobTexture(i, custom, fallback, !customPath.empty(), result.report);
+        DecodedMobImage img = loadSingleMobTexture(i, packs.custom(), packs.bundled(), packs.customRequested(),
+                                                   result.report);
         const size_t bytes = size_t(img.width) * size_t(img.height) * 4;
         if (bytes > kMaxMobTexelBytes - totalBytes)
             throw std::runtime_error("Mob texture pack exceeds 64 MiB aggregate CPU texel budget");
