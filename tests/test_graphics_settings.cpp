@@ -77,6 +77,20 @@ int main()
 		GraphicsQualityPreset::Cinematic,
 	};
 
+	// --- shadows never reach past the view distance (issue #610) ---
+	{
+		RenderSettings settings;
+		if (effectiveShadowCascadeFar(settings) != settings.shadowCascadeFar)
+			ok = fail("the default view distance must keep the default cascade far");
+		settings.maxRenderDistance = 128;
+		if (effectiveShadowCascadeFar(settings) != 128.f)
+			ok = fail("a short view distance must clamp the cascade far");
+		settings.maxRenderDistance = 1024;
+		settings.shadowCascadeFar = 160.f;
+		if (effectiveShadowCascadeFar(settings) != 160.f)
+			ok = fail("a long view distance must not extend the cascade far");
+	}
+
 	// --- presetValues must equal the applyPreset output for every preset ---
 	{
 		for (const GraphicsQualityPreset preset : kAllPresets)

@@ -1526,7 +1526,7 @@ void RenderWorldBridge::collectShadowList(std::vector<Chunk *> &out, const Camer
 	out.clear();
 	if (camera.getMode() == CameraMode::ISOMETRIC)
 		return;
-	const shadow::CasterFootprint footprint(lightDir, settings.shadowCascadeFar, settings.shadowDistance, CHUNK_SIZE);
+	const shadow::CasterFootprint footprint(lightDir, effectiveShadowCascadeFar(settings), settings.shadowDistance, CHUNK_SIZE);
 	const glm::vec3 cam = camera.getPosition();
 	const float camOffsetX = cam.x - CHUNK_SIZE * 0.5f;
 	const float camOffsetZ = cam.z - CHUNK_SIZE * 0.5f;

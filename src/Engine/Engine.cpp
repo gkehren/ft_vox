@@ -2118,7 +2118,7 @@ void Engine::updateFrameUniforms(uint32_t frameIndex, int pixelW, int pixelH, do
 	worldRenderer->updateFrameUBO(frameIndex, camera,
 							static_cast<float>(pixelW), static_cast<float>(pixelH), farPlane,
 							static_cast<float>(currentFrame - m_renderTimeOrigin), shaderParams,
-							renderSettings.shadowCascadeFar, underwater,
+							effectiveShadowCascadeFar(renderSettings), underwater,
 							renderBridge ? renderBridge->sampleSmoothedLight(camera.getPosition()).skylight : 0.f,
 							float(std::min(2 * renderSettings.minRenderDistance, renderSettings.maxRenderDistance)),
 							renderBridge ? renderBridge->sampleWaterGrid(camera.getPosition()) : RenderWorldBridge::WaterGrid{});
