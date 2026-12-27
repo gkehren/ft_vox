@@ -96,7 +96,18 @@ public:
 	// --- Voxel storage -------------------------------------------------------
 	bool hasVoxelStorage() const { return m_storage != nullptr; }
 	VoxelPool *getVoxelPool() const { return m_voxelPool; }
-	VoxelStorage *voxelStorage() const { return m_storage; }
+	const VoxelStorage *voxelStorage() const { return m_storage; }
+	/// Owner thread only: private storage for a full-content replacement. The
+	/// previous bytes are not preserved when a snapshot still holds them.
+	/// Null when no storage is attached.
+	VoxelStorage *voxelStorageForOverwrite();
+	/// Pin the current voxels for a reader on another thread (issue #599).
+	/// O(1), no copy: later edits, unloads and recycling leave the pinned bytes
+	/// untouched. Owner thread only, and never while a generation worker owns
+	/// the record. Empty (all AIR) when the backing is missing or unreadable.
+	VoxelSnapshot snapshotVoxels() const;
+	/// Terrain and saved overrides are complete and owner-published.
+	bool isTerrainPublished() const { return m_terrainPublished; }
 
 	/// Prepare all generation backing on the calling thread (voxel storage +
 	/// transient neighbor borders). Ownership only: a freshly acquired voxel
@@ -233,6 +244,10 @@ public:
 private:
 	friend class VoxelWorld;
 	void ensureVoxelStorageForEdit();
+	void attachVoxelStorage(VoxelStorage *storage);
+	/// Copy-on-write: move this record to an unshared block when a snapshot
+	/// pins the current one. May throw std::bad_alloc, leaving it unchanged.
+	void detachFromSnapshots(bool preserveContent);
 	void publishCpuTelemetry();
 
 	glm::vec3 position;
@@ -244,6 +259,7 @@ private:
 
 	VoxelPool *m_voxelPool{nullptr};
 	VoxelStorage *m_storage{nullptr};
+	std::atomic<uint32_t> *m_storagePins{nullptr}; // pool-owned, valid with m_storage
 	BorderPool *m_borderPool{nullptr};
 	ChunkNeighborBorders *m_borders{nullptr};
 

@@ -177,7 +177,7 @@ bool VoxelWorld::publishReplicaChunk(glm::ivec3 coord, std::span<const uint8_t, 
 		m_activeChunks.push_back(record);
 		emitEvent({WorldEventKind::Loaded, coord, record->generation(), record->revision()});
 	}
-	std::ranges::transform(materials, record->voxelStorage()->voxels.begin(),
+	std::ranges::transform(materials, record->voxelStorageForOverwrite()->voxels.begin(),
 		[](uint8_t material) { return Voxel{material}; });
 	record->recountOccupancy();
 	record->setState(ChunkState::GENERATED);

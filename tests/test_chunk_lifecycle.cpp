@@ -171,7 +171,8 @@ struct ChunkStateProbe
 	static Voxel *voxelsMut(Chunk &c)
 	{
 		WorldChunk *r = c.worldChunk();
-		return (r && r->voxelStorage()) ? r->voxelStorage()->voxels.data() : nullptr;
+		VoxelStorage *storage = r ? r->voxelStorageForOverwrite() : nullptr;
+		return storage ? storage->voxels.data() : nullptr;
 	}
 	static const ChunkNeighborBorders *borders(const Chunk &c)
 	{
