@@ -15,6 +15,161 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
+#include <vector>
+
+inline uint64_t drawPagePairKey(uint32_t vertexPage, uint32_t indexPage)
+{
+	return (uint64_t(vertexPage) << 32) | indexPage;
+}
+
+inline uint64_t drawPagePairKey(const Chunk::IndirectDraw &d)
+{
+	return drawPagePairKey(d.vertexPage, d.indexPage);
+}
+
+/// Sentinel key guaranteed never to match a live MeshArena page pair
+/// (MeshArena::kNoPage == UINT32_MAX).
+inline constexpr uint64_t kNoPagePairKey = ~uint64_t{0};
+
+/// Stably groups `items[begin..end)` by a 64-bit page-pair key in O(N) time
+/// when there are at most MaxKeys distinct keys (falling back to
+/// std::stable_sort otherwise). Reuses `scratch` to avoid per-frame heap
+/// allocations, and returns without copying when the subrange already has no
+/// interleaved runs (fast path for single-page VD<=512 sessions). Key order
+/// follows first appearance so front-to-back ordering is preserved within each
+/// group and across first-seen groups (issue #609).
+///
+/// When `remapOut` is non-null, writes `remapOut[oldIdx] = newIdx` for every
+/// element in `[begin, end)` (indexed relative to `items.data()`) so callers
+/// with external command indices (such as SectionOcclusion) can remap in O(M).
+template <size_t MaxKeys = 64, typename T, typename KeyFn>
+void groupRangeByPagePairStable(std::vector<T> &items, size_t begin, size_t end, KeyFn &&keyOf,
+								std::vector<T> &scratch, std::vector<uint32_t> *remapOut = nullptr)
+{
+	assert(begin <= end && end <= items.size());
+	const size_t n = end - begin;
+	if (remapOut && remapOut->size() < items.size())
+		remapOut->resize(items.size());
+	if (n <= 1)
+	{
+		if (remapOut && n == 1)
+			(*remapOut)[begin] = static_cast<uint32_t>(begin);
+		return;
+	}
+
+	std::array<uint64_t, MaxKeys> keys{};
+	std::array<uint32_t, MaxKeys> counts{};
+	size_t keyCount = 0;
+	size_t prevIdx = MaxKeys;
+	uint64_t prevKey = 0;
+	bool interleaved = false;
+	bool overflow = false;
+
+	auto findKey = [&](uint64_t key) -> size_t {
+		for (size_t k = 0; k < keyCount; ++k)
+			if (keys[k] == key)
+				return k;
+		return keyCount;
+	};
+
+	for (size_t i = begin; i < end; ++i)
+	{
+		const uint64_t key = keyOf(items[i]);
+		if (prevIdx < keyCount && key == prevKey)
+		{
+			++counts[prevIdx];
+			continue;
+		}
+		const size_t idx = findKey(key);
+		if (idx < keyCount)
+		{
+			interleaved = true;
+			++counts[idx];
+			prevIdx = idx;
+		}
+		else if (keyCount < MaxKeys)
+		{
+			keys[keyCount] = key;
+			counts[keyCount] = 1;
+			prevIdx = keyCount;
+			++keyCount;
+		}
+		else
+		{
+			overflow = true;
+			interleaved = true;
+			break;
+		}
+		prevKey = key;
+	}
+
+	if (!interleaved)
+	{
+		if (remapOut)
+			for (size_t i = begin; i < end; ++i)
+				(*remapOut)[i] = static_cast<uint32_t>(i);
+		return;
+	}
+
+	if (overflow)
+	{
+		if (!remapOut)
+		{
+			std::stable_sort(items.begin() + static_cast<ptrdiff_t>(begin),
+							 items.begin() + static_cast<ptrdiff_t>(end),
+							 [&](const T &a, const T &b) { return keyOf(a) < keyOf(b); });
+			return;
+		}
+		std::vector<uint32_t> order(n);
+		for (size_t i = 0; i < n; ++i)
+			order[i] = static_cast<uint32_t>(begin + i);
+		std::stable_sort(order.begin(), order.end(),
+						 [&](uint32_t a, uint32_t b) { return keyOf(items[a]) < keyOf(items[b]); });
+		scratch.resize(n);
+		for (size_t i = 0; i < n; ++i)
+		{
+			scratch[i] = items[order[i]];
+			(*remapOut)[order[i]] = static_cast<uint32_t>(begin + i);
+		}
+		std::copy(scratch.begin(), scratch.end(), items.begin() + static_cast<ptrdiff_t>(begin));
+		return;
+	}
+
+	std::array<uint32_t, MaxKeys> offsets{};
+	uint32_t running = 0;
+	for (size_t k = 0; k < keyCount; ++k)
+	{
+		offsets[k] = running;
+		running += counts[k];
+	}
+	scratch.resize(n);
+	size_t scatterIdx = MaxKeys;
+	uint64_t scatterKey = 0;
+	for (size_t i = begin; i < end; ++i)
+	{
+		const uint64_t key = keyOf(items[i]);
+		if (!(scatterIdx < keyCount && key == scatterKey))
+		{
+			scatterIdx = findKey(key);
+			scatterKey = key;
+		}
+		const uint32_t dstLocal = offsets[scatterIdx]++;
+		scratch[dstLocal] = items[i];
+		if (remapOut)
+			(*remapOut)[i] = static_cast<uint32_t>(begin + dstLocal);
+	}
+	if (begin == 0 && end == items.size())
+		items.swap(scratch);
+	else
+		std::copy(scratch.begin(), scratch.end(), items.begin() + static_cast<ptrdiff_t>(begin));
+}
+
+template <size_t MaxKeys = 64, typename T, typename KeyFn>
+void groupByPagePairStable(std::vector<T> &items, KeyFn &&keyOf, std::vector<T> &scratch)
+{
+	groupRangeByPagePairStable<MaxKeys>(items, 0, items.size(), std::forward<KeyFn>(keyOf), scratch, nullptr);
+}
 
 /// Record `commandCount` consecutive VkDrawIndexedIndirectCommand entries
 /// starting at `firstCommand`, split into batches of at most `maxBatch`

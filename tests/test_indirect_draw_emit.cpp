@@ -184,6 +184,91 @@ int main()
 		}
 	}
 
+	// G) groupByPagePairStable (issue #609): collapses interleaved runs into
+	//    one contiguous batch per key, preserves first-appearance key order and
+	//    intra-key relative order, no-ops on non-interleaved input, and falls
+	//    back to stable_sort beyond MaxKeys.
+	{
+		std::vector<Chunk::IndirectDraw> scratch;
+		const auto keyFn = [](const Chunk::IndirectDraw &d) { return drawPagePairKey(d); };
+
+		// Interleaved: B0 A0 B1 C0 A1 B2 -> B0 B1 B2 A0 A1 C0
+		std::vector<Chunk::IndirectDraw> draws = {
+			makeDraw(2, 1, 10, {1, 0, 0}), // B0
+			makeDraw(0, 0, 1,  {2, 0, 0}), // A0
+			makeDraw(2, 1, 11, {3, 0, 0}), // B1
+			makeDraw(1, 0, 20, {4, 0, 0}), // C0
+			makeDraw(0, 0, 2,  {5, 0, 0}), // A1
+			makeDraw(2, 1, 12, {6, 0, 0}), // B2
+		};
+		groupByPagePairStable(draws, keyFn, scratch);
+		CHECK(draws.size() == 6 &&
+		          draws[0].cmd.firstIndex == 10 && draws[1].cmd.firstIndex == 11 &&
+		          draws[2].cmd.firstIndex == 12 && draws[3].cmd.firstIndex == 1 &&
+		          draws[4].cmd.firstIndex == 2 && draws[5].cmd.firstIndex == 20,
+		      "G: stable grouping preserves first-seen key order and intra-key order");
+
+		// Emitting after grouping produces exactly 3 batches (one per page pair).
+		VkDrawIndexedIndirectCommand *dst = dstBuf.data();
+		std::array<PageBatch, 128> batches{};
+		const GroupedDraws g = emitGroupedIndirectDraws(draws.data(), draws.size(), base,
+		                                                dst, drawData.data(), batches);
+		CHECK(!g.usedFallback && g.batchCount == 3 &&
+		          batches[0].count == 3 && batches[1].count == 2 && batches[2].count == 1,
+		      "G: emitGroupedIndirectDraws merges grouped output into 3 batches");
+
+		// Already-contiguous input does not disturb order or copy into scratch.
+		scratch.clear();
+		groupByPagePairStable(draws, keyFn, scratch);
+		CHECK(scratch.empty() && draws[0].cmd.firstIndex == 10 && draws[5].cmd.firstIndex == 20,
+		      "G: non-interleaved fast path avoids scatter copy");
+
+		// Overflow (> MaxKeys = 4) falls back to std::stable_sort cleanly.
+		std::vector<Chunk::IndirectDraw> many;
+		for (uint32_t k = 0; k < 6; ++k)
+			many.push_back(makeDraw(5u - k, 0, k, {static_cast<int>(k), 0, 0}));
+		many.push_back(makeDraw(5u, 0, 99, {99, 0, 0})); // duplicate key 5 to verify stability
+		groupByPagePairStable<4>(many, keyFn, scratch);
+		CHECK(many.size() == 7 && many[0].vertexPage == 0 &&
+		          many[5].vertexPage == 5 && many[5].cmd.firstIndex == 0 &&
+		          many[6].vertexPage == 5 && many[6].cmd.firstIndex == 99,
+		      "G: >MaxKeys overflow falls back to stable_sort preserving intra-key order");
+
+		// H) Subrange grouping + remapOut coherence (SectionOcclusion index remap).
+		std::vector<Chunk::IndirectDraw> ring = {
+			makeDraw(9, 9, 100, {0, 0, 0}), // prefix outside [1, 6)
+			makeDraw(2, 0, 1,   {1, 0, 0}), // old 1 -> key 2
+			makeDraw(0, 0, 2,   {2, 0, 0}), // old 2 -> key 0
+			makeDraw(2, 0, 3,   {3, 0, 0}), // old 3 -> key 2
+			makeDraw(1, 0, 4,   {4, 0, 0}), // old 4 -> key 1
+			makeDraw(0, 0, 5,   {5, 0, 0}), // old 5 -> key 0
+			makeDraw(8, 8, 200, {6, 0, 0}), // suffix outside [1, 6)
+		};
+		const auto orig = ring;
+		std::vector<uint32_t> remap;
+		groupRangeByPagePairStable(ring, 1, 6, keyFn, scratch, &remap);
+		CHECK(ring[0].cmd.firstIndex == 100 && ring[6].cmd.firstIndex == 200,
+		      "H: elements outside [begin, end) untouched");
+		for (size_t oldIdx = 1; oldIdx < 6; ++oldIdx)
+		{
+			const uint32_t newIdx = remap[oldIdx];
+			CHECK(newIdx >= 1 && newIdx < 6 &&
+			          ring[newIdx].cmd.firstIndex == orig[oldIdx].cmd.firstIndex,
+			      "H: remapOut maps every old index to its exact moved draw");
+		}
+		// Overflow remapOut path (>MaxKeys = 2).
+		auto ringOverflow = orig;
+		std::vector<uint32_t> remapOverflow;
+		groupRangeByPagePairStable<2>(ringOverflow, 1, 6, keyFn, scratch, &remapOverflow);
+		for (size_t oldIdx = 1; oldIdx < 6; ++oldIdx)
+		{
+			const uint32_t newIdx = remapOverflow[oldIdx];
+			CHECK(newIdx >= 1 && newIdx < 6 &&
+			          ringOverflow[newIdx].cmd.firstIndex == orig[oldIdx].cmd.firstIndex,
+			      "H: overflow remapOut maps every old index accurately");
+		}
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";

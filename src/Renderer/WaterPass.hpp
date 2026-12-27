@@ -75,6 +75,7 @@ private:
 	std::array<IndirectBatch, VkFrameContext::kMaxFramesInFlight> m_indirect{};
 
 	std::vector<Chunk::IndirectDraw> m_scratch{};
+	std::vector<Chunk::IndirectDraw> m_groupScratch{};
 	// Near-to-far distance buckets retain their capacity across frames.
 	static constexpr uint32_t kWaterBucketCount = 32;
 	static constexpr float kWaterBucketWidth = 64.f; // blocks per bucket

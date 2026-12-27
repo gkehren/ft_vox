@@ -45,7 +45,7 @@ public:
 	// of margin, mirroring GpuResourceRetire's own safety window.
 	void init(VmaAllocator allocator, GpuResourceRetire &retire, VkDeviceSize pageSize,
 			  VkBufferUsageFlags usage, uint32_t alignment, telemetry::Gauge gauge,
-			  uint32_t framesInFlight);
+			  uint32_t framesInFlight, VkDeviceSize maxPageSize = 0);
 	void shutdown(); // immediate destroy of every page (device idle expected)
 
 	// Returns false only when a new page would be required and its backing
@@ -126,6 +126,7 @@ private:
 	VkBufferUsageFlags m_usage{0};
 	uint32_t m_alignment{1};
 	VkDeviceSize m_pageSize{0};
+	VkDeviceSize m_maxPageSize{0};
 	telemetry::Gauge m_gauge{};
 	uint32_t m_retireDelay{3};
 	std::vector<Page> m_pages;

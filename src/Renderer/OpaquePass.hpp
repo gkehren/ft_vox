@@ -80,7 +80,8 @@ private:
 	void collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO &frame, uint32_t frameIndex,
 					  VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer, float detailMaxDistSq,
 					  bool solidOpaqueFastPath);
-	void drawStream(VkCommandBuffer cmd, Stream stream, const MeshArenas &arenas, bool recordTelemetry) const;
+	void drawStream(VkCommandBuffer cmd, Stream stream, const MeshArenas &arenas, bool recordTelemetry,
+					uint64_t &lastBoundKey) const;
 	/// Begin a pass over the scene depth.
 	static void beginScene(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet set0, VkDescriptorSet set1,
 						   VkPipelineLayout layout, const VkRenderingAttachmentInfo *color, const AllocatedImage &depth,
@@ -103,6 +104,9 @@ private:
 	// Reused per-frame scratch: collecting ~15k commands must not
 	// reallocate every frame (issue #109).
 	std::array<std::vector<Chunk *>, kOpaqueBucketCount> m_opaqueBuckets;
+	std::vector<Chunk::IndirectDraw> m_groupScratch;
+	std::vector<uint32_t> m_testedSolidRemap;
+	std::vector<uint32_t> m_testedCutoutRemap;
 	std::array<DrawStream, kStreamCount> m_streams;
 	SectionOcclusion m_occlusion;
 	uint32_t m_lastCommands{0};

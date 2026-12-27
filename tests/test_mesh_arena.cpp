@@ -472,6 +472,31 @@ int main()
 		retire.flush();
 	}
 
+	// Issue #609: geometric page growth keeps page 0 at pageSize and doubles
+	// subsequent live pages up to maxPageSize.
+	{
+		MeshArena geo;
+		geo.init(vk.allocator.handle(), retire, 64 * 1024,
+				 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 16,
+				 telemetry::GpuOpaqueVertex, 2, 256 * 1024);
+		MeshArena::Range r0, r1, r2;
+		CHECK(geo.allocate(60 * 1024, r0) && geo.pageSize(r0.page) == 64 * 1024,
+			  "609: page 0 uses base pageSize");
+		CHECK(geo.allocate(60 * 1024, r1) && r1.page != r0.page &&
+				  geo.pageSize(r1.page) == 128 * 1024,
+			  "609: page 1 doubles to 2x pageSize");
+		CHECK(geo.allocate(120 * 1024, r2) && r2.page != r1.page &&
+				  geo.pageSize(r2.page) == 256 * 1024,
+			  "609: page 2 doubles to maxPageSize (4x)");
+		geo.freeImmediate(r0);
+		geo.freeImmediate(r1);
+		geo.freeImmediate(r2);
+		geo.beginFrame(600);
+		CHECK(geo.metrics().pages == 0, "609: geometric arena drains cleanly");
+		geo.shutdown();
+		retire.flush();
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed\n";

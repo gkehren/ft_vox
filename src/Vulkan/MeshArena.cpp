@@ -9,17 +9,20 @@
 
 void MeshArena::init(VmaAllocator allocator, GpuResourceRetire &retire, VkDeviceSize pageSize,
 					 VkBufferUsageFlags usage, uint32_t alignment, telemetry::Gauge gauge,
-					 uint32_t framesInFlight)
+					 uint32_t framesInFlight, VkDeviceSize maxPageSize)
 {
 	if (allocator == VK_NULL_HANDLE)
 		throw std::invalid_argument("MeshArena::init: allocator must be valid");
 	if (pageSize == 0 || pageSize > std::numeric_limits<uint32_t>::max())
 		throw std::invalid_argument("MeshArena::init: pageSize must be in [1, UINT32_MAX]");
+	if (maxPageSize > std::numeric_limits<uint32_t>::max())
+		throw std::invalid_argument("MeshArena::init: maxPageSize must be <= UINT32_MAX");
 	if (alignment == 0)
 		throw std::invalid_argument("MeshArena::init: alignment must be nonzero");
 	m_allocator = allocator;
 	m_retire = &retire;
 	m_pageSize = pageSize;
+	m_maxPageSize = std::max(pageSize, maxPageSize);
 	m_usage = usage;
 	m_alignment = alignment;
 	m_gauge = gauge;
@@ -59,38 +62,62 @@ uint32_t MeshArena::createPage(uint32_t atLeastBytes)
 		return kNoPage;
 	}
 	// Dedicated oversize pages round up to whole m_pageSize units so the
-	// arena keeps a predictable page quantum.
+	// arena keeps a predictable page quantum. When m_maxPageSize > m_pageSize,
+	// subsequent live pages grow geometrically (1x -> 2x -> 4x up to
+	// m_maxPageSize) to keep high-VD worlds on fewer pages and fewer VB/IB
+	// binds while keeping VD<=512 page 0 unchanged (issue #609).
 	if (m_pageSize == 0)
 		return kNoPage;
-	VkDeviceSize size = m_pageSize;
-	while (size < atLeastBytes)
+	VkDeviceSize minSize = m_pageSize;
+	while (minSize < atLeastBytes)
 	{
-		if (size > std::numeric_limits<uint32_t>::max() / 2)
+		if (minSize > std::numeric_limits<uint32_t>::max() / 2)
 		{
-			size = std::numeric_limits<uint32_t>::max();
-			if (size < atLeastBytes)
+			minSize = std::numeric_limits<uint32_t>::max();
+			if (minSize < atLeastBytes)
 				return kNoPage;
 			break;
 		}
-		size *= 2;
+		minSize *= 2;
+	}
+
+	uint32_t livePages = 0;
+	for (const Page &existing : m_pages)
+		if (existing.alive)
+			++livePages;
+	VkDeviceSize size = minSize;
+	if (m_maxPageSize > m_pageSize && livePages > 0)
+	{
+		VkDeviceSize grown = m_pageSize;
+		for (uint32_t i = 0; i < livePages && grown < m_maxPageSize; ++i)
+			grown = std::min(m_maxPageSize, grown * 2);
+		size = std::max(size, grown);
 	}
 
 	Page p;
-	try
+	for (;;)
 	{
-		p.buf = createBuffer(m_allocator, size,
-		                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-		                         VK_BUFFER_USAGE_TRANSFER_DST_BIT | m_usage,
-		                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+		try
+		{
+			p.buf = createBuffer(m_allocator, size,
+			                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+			                         VK_BUFFER_USAGE_TRANSFER_DST_BIT | m_usage,
+			                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+		}
+		catch (const std::runtime_error &)
+		{
+			p.buf = {};
+		}
+		if (p.buf.buffer != VK_NULL_HANDLE)
+			break;
+		if (size <= minSize)
+		{
+			// VMA could not back even the minimum page: report failure so the
+			// caller retries next frame.
+			return kNoPage;
+		}
+		size = std::max(minSize, size / 2);
 	}
-	catch (const std::runtime_error &)
-	{
-		// VMA could not back the page: report the failure to the caller
-		// instead of propagating - the upload retries next frame.
-		return kNoPage;
-	}
-	if (p.buf.buffer == VK_NULL_HANDLE)
-		return kNoPage;
 	trackMeshBuffer(p.buf, m_gauge);
 	telemetry::registry().add(telemetry::ArenaGrow);
 	p.alive = true;
@@ -375,12 +402,19 @@ void MeshArenas::init(VmaAllocator allocator, GpuResourceRetire &retire, uint32_
 	// Pass framesInFlight through untouched: MeshArena::init derives the
 	// retirement margin (framesInFlight + 1) in exactly one place. Adding it
 	// here too would double the margin (issue #121 review).
+	// Cap geometric growth at 2x base page size (256 MiB vertex / 128 MiB index)
+	// so high-VD sessions use fewer pages without over-allocating 512 MiB tails
+	// when a world sits just over 384 MiB (issue #609).
+	const VkDeviceSize maxVertexPage =
+		std::min<VkDeviceSize>(vertexPageSize * 2, std::numeric_limits<uint32_t>::max());
+	const VkDeviceSize maxIndexPage =
+		std::min<VkDeviceSize>(indexPageSize * 2, std::numeric_limits<uint32_t>::max());
 	opaqueVertex.init(allocator, retire, vertexPageSize,
 					  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexAlignment,
-					  telemetry::GpuOpaqueVertex, framesInFlight);
+					  telemetry::GpuOpaqueVertex, framesInFlight, maxVertexPage);
 	opaqueIndex.init(allocator, retire, indexPageSize,
 					 VK_BUFFER_USAGE_INDEX_BUFFER_BIT, sizeof(uint32_t),
-					 telemetry::GpuOpaqueIndex, framesInFlight);
+					 telemetry::GpuOpaqueIndex, framesInFlight, maxIndexPage);
 	waterVertex.init(allocator, retire, vertexPageSize,
 					 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexAlignment,
 					 telemetry::GpuWaterVertex, framesInFlight);

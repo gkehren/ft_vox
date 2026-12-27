@@ -224,66 +224,100 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 		}
 		return SectionOcclusion::kNoCommand;
 	};
-	for (const auto &bucket : m_opaqueBuckets)
+	// Coarse Early-Z distance rings over the 32 16 m buckets (issue #609):
+	//   [0..4)  -> 0..64 m (near foreground occluders)
+	//   [4..16) -> 64..256 m (midground)
+	//   [16..32)-> 256 m+ (far / horizon)
+	// Within each ring, draws in each stream are stably grouped by their actual
+	// (vertexPage, indexPage) pair (including chunks whose sections span two
+	// pages), while preserving fine 16 m near-to-far order inside each
+	// (ring, pagePair) and remapping SectionOcclusion command indices cleanly.
+	static constexpr std::array<uint32_t, 4> kRingBounds = {0, 4, 16, kOpaqueBucketCount};
+	std::array<std::array<size_t, 4>, kStreamCount> ringStarts{};
+	for (size_t ring = 0; ring + 1 < kRingBounds.size(); ++ring)
 	{
-		for (Chunk *chunk : bucket)
+		for (size_t s = 0; s < kStreamCount; ++s)
+			ringStarts[s][ring] = m_streams[s].draws.size();
+		for (uint32_t b = kRingBounds[ring]; b < kRingBounds[ring + 1]; ++b)
 		{
-			std::span retained(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
-			if (cameraCull)
-				retained = opaque::visibleSections(*cameraCull, retained);
-			if (retained.empty())
-				continue;
-			bool omitDetails = false;
-			if (detailMaxDistSq > 0.f)
+			for (Chunk *chunk : m_opaqueBuckets[b])
 			{
-				const glm::vec3 p = chunk->getPosition();
-				const float dx = p.x - camOffsetX;
-				const float dz = p.z - camOffsetZ;
-				omitDetails = (dx * dx + dz * dz) > detailMaxDistSq;
-			}
-			const glm::ivec3 origin = retained.front().chunkOrigin;
-			SectionOcclusion::Column *column = testOcclusion ? &m_occlusion.column(origin) : nullptr;
-			// The near plane can cut the boxes around the eye: draw those first.
-			const glm::vec3 toEye = eye - glm::vec3(origin);
-			const bool eyeColumn = toEye.x > -1.f && toEye.x < CHUNK_SIZE + 1.f && toEye.z > -1.f && toEye.z < CHUNK_SIZE + 1.f;
-			for (const Chunk::IndirectDraw &d : retained)
-			{
-				const uint32_t total =
-					d.cmd.indexCount - (omitDetails ? std::min(d.detailIndexCount, d.cmd.indexCount) : 0u);
-				const uint32_t solid = solidOpaqueFastPath ? std::min(d.solidIndexCount, total) : 0u;
-				const uint32_t cutout = total - solid;
-				if (!column || total == 0 || m_occlusion.full())
-				{
-					append(RecentSolid, d, 0u, solid);
-					append(RecentCutout, d, solid, cutout);
+				std::span retained(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
+				if (cameraCull)
+					retained = opaque::visibleSections(*cameraCull, retained);
+				if (retained.empty())
 					continue;
-				}
-				// A LOD range covers the full height and uses the first bit.
-				const bool lod = d.opaqueSection >= Chunk::kOccupancySections;
-				const uint32_t bit = lod ? 0u : d.opaqueSection;
-				SectionOcclusion::Candidate box;
-				box.origin = origin + glm::ivec3(0, lod ? 0 : int(bit) * Chunk::kOccupancySectionSize, 0);
-				box.height = float(lod ? CHUNK_HEIGHT : Chunk::kOccupancySectionSize);
-				// Only cutout faces sway, by less than 0.2 block (FoliageBounds.hpp).
-				box.margin = cutout ? 0.25f : 1.f / 64.f;
-				const float eyeHeight = eye.y - static_cast<float>(box.origin.y);
-				const bool around = eyeColumn && eyeHeight > -1.f && eyeHeight < box.height + 1.f;
-				const bool first = around || ((column->recent >> bit) & 1u);
-				const uint32_t solidIndex = append(first ? RecentSolid : TestedSolid, d, 0u, solid);
-				const uint32_t cutoutIndex = append(first ? RecentCutout : TestedCutout, d, solid, cutout);
-				if (around)
+				bool omitDetails = false;
+				if (detailMaxDistSq > 0.f)
 				{
-					column->recent |= static_cast<uint16_t>(1u << bit);
-					continue;
+					const glm::vec3 p = chunk->getPosition();
+					const float dx = p.x - camOffsetX;
+					const float dz = p.z - camOffsetZ;
+					omitDetails = (dx * dx + dz * dz) > detailMaxDistSq;
 				}
-				if (!first)
+				const glm::ivec3 origin = retained.front().chunkOrigin;
+				SectionOcclusion::Column *column = testOcclusion ? &m_occlusion.column(origin) : nullptr;
+				// The near plane can cut the boxes around the eye: draw those first.
+				const glm::vec3 toEye = eye - glm::vec3(origin);
+				const bool eyeColumn = toEye.x > -1.f && toEye.x < CHUNK_SIZE + 1.f && toEye.z > -1.f && toEye.z < CHUNK_SIZE + 1.f;
+				for (const Chunk::IndirectDraw &d : retained)
 				{
-					box.solidCommand = solidIndex;
-					box.cutoutCommand = cutoutIndex;
+					const uint32_t total =
+						d.cmd.indexCount - (omitDetails ? std::min(d.detailIndexCount, d.cmd.indexCount) : 0u);
+					const uint32_t solid = solidOpaqueFastPath ? std::min(d.solidIndexCount, total) : 0u;
+					const uint32_t cutout = total - solid;
+					if (!column || total == 0 || m_occlusion.full())
+					{
+						append(RecentSolid, d, 0u, solid);
+						append(RecentCutout, d, solid, cutout);
+						continue;
+					}
+					// A LOD range covers the full height and uses the first bit.
+					const bool lod = d.opaqueSection >= Chunk::kOccupancySections;
+					const uint32_t bit = lod ? 0u : d.opaqueSection;
+					SectionOcclusion::Candidate box;
+					box.origin = origin + glm::ivec3(0, lod ? 0 : int(bit) * Chunk::kOccupancySectionSize, 0);
+					box.height = float(lod ? CHUNK_HEIGHT : Chunk::kOccupancySectionSize);
+					// Only cutout faces sway, by less than 0.2 block (FoliageBounds.hpp).
+					box.margin = cutout ? 0.25f : 1.f / 64.f;
+					const float eyeHeight = eye.y - static_cast<float>(box.origin.y);
+					const bool around = eyeColumn && eyeHeight > -1.f && eyeHeight < box.height + 1.f;
+					const bool first = around || ((column->recent >> bit) & 1u);
+					const uint32_t solidIndex = append(first ? RecentSolid : TestedSolid, d, 0u, solid);
+					const uint32_t cutoutIndex = append(first ? RecentCutout : TestedCutout, d, solid, cutout);
+					if (around)
+					{
+						column->recent |= static_cast<uint16_t>(1u << bit);
+						continue;
+					}
+					if (!first)
+					{
+						box.solidCommand = solidIndex;
+						box.cutoutCommand = cutoutIndex;
+					}
+					m_occlusion.add(box, *column, bit);
 				}
-				m_occlusion.add(box, *column, bit);
 			}
 		}
+	}
+	for (size_t s = 0; s < kStreamCount; ++s)
+		ringStarts[s][3] = m_streams[s].draws.size();
+
+	const auto drawKey = [](const Chunk::IndirectDraw &d) { return drawPagePairKey(d); };
+	m_testedSolidRemap.resize(m_streams[TestedSolid].draws.size());
+	m_testedCutoutRemap.resize(m_streams[TestedCutout].draws.size());
+	for (size_t ring = 0; ring + 1 < kRingBounds.size(); ++ring)
+	{
+		groupRangeByPagePairStable(m_streams[RecentSolid].draws, ringStarts[RecentSolid][ring],
+								   ringStarts[RecentSolid][ring + 1], drawKey, m_groupScratch);
+		groupRangeByPagePairStable(m_streams[RecentCutout].draws, ringStarts[RecentCutout][ring],
+								   ringStarts[RecentCutout][ring + 1], drawKey, m_groupScratch);
+		groupRangeByPagePairStable(m_streams[TestedSolid].draws, ringStarts[TestedSolid][ring],
+								   ringStarts[TestedSolid][ring + 1], drawKey, m_groupScratch,
+								   &m_testedSolidRemap);
+		groupRangeByPagePairStable(m_streams[TestedCutout].draws, ringStarts[TestedCutout][ring],
+								   ringStarts[TestedCutout][ring + 1], drawKey, m_groupScratch,
+								   &m_testedCutoutRemap);
 	}
 	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
 	size_t count = 0;
@@ -298,9 +332,9 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 		for (auto &box : m_occlusion.candidates())
 		{
 			if (box.solidCommand != SectionOcclusion::kNoCommand)
-				box.solidCommand += m_streams[TestedSolid].first;
+				box.solidCommand = m_testedSolidRemap[box.solidCommand] + m_streams[TestedSolid].first;
 			if (box.cutoutCommand != SectionOcclusion::kNoCommand)
-				box.cutoutCommand += m_streams[TestedCutout].first;
+				box.cutoutCommand = m_testedCutoutRemap[box.cutoutCommand] + m_streams[TestedCutout].first;
 		}
 	if (count == 0)
 		return;
@@ -316,23 +350,30 @@ void OpaquePass::collectDraws(const std::vector<Chunk *> &chunks, const FrameUBO
 						   voxel_draw::kOpaqueBase * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
 }
 
-void OpaquePass::drawStream(VkCommandBuffer cmd, Stream id, const MeshArenas &arenas, bool recordTelemetry) const
+void OpaquePass::drawStream(VkCommandBuffer cmd, Stream id, const MeshArenas &arenas, bool recordTelemetry,
+							uint64_t &lastBoundKey) const
 {
 	const DrawStream &stream = m_streams[id];
 	const auto &draws = stream.draws;
-	const auto bindPages = [&](uint32_t vertexPage, uint32_t indexPage) {
+	if (draws.empty())
+		return;
+	const auto bindPages = [&](uint32_t vertexPage, uint32_t indexPage) -> bool {
+		const uint64_t key = drawPagePairKey(vertexPage, indexPage);
+		if (key == lastBoundKey)
+			return false;
 		VkBuffer vb = arenas.opaqueVertex.pageBuffer(vertexPage);
 		const VkDeviceSize offset = 0;
 		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
 		vkCmdBindIndexBuffer(cmd, arenas.opaqueIndex.pageBuffer(indexPage), 0, VK_INDEX_TYPE_UINT32);
+		lastBoundKey = key;
+		return true;
 	};
 	if (m_drawDirect)
 	{
 		for (size_t i = 0; i < draws.size(); ++i)
 		{
 			const Chunk::IndirectDraw &d = draws[i];
-			if (i == 0 || d.vertexPage != draws[i - 1].vertexPage || d.indexPage != draws[i - 1].indexPage)
-				bindPages(d.vertexPage, d.indexPage);
+			bindPages(d.vertexPage, d.indexPage);
 			vkCmdDrawIndexed(cmd, d.cmd.indexCount, 1, d.cmd.firstIndex, d.cmd.vertexOffset,
 							 static_cast<uint32_t>(voxel_draw::kOpaqueBase + stream.first + i));
 		}
@@ -340,9 +381,9 @@ void OpaquePass::drawStream(VkCommandBuffer cmd, Stream id, const MeshArenas &ar
 	}
 	const uint32_t batchLimit = indirectBatchLimit(m_context->hasMultiDrawIndirect(), m_context->maxDrawIndirectCount());
 	const auto issueRun = [&](uint32_t vertexPage, uint32_t indexPage, size_t first, size_t runCount) {
-		bindPages(vertexPage, indexPage);
+		const bool rebound = bindPages(vertexPage, indexPage);
 		issueIndirectRange(cmd, stream.commands, stream.first + first, runCount, batchLimit);
-		if (recordTelemetry)
+		if (recordTelemetry && rebound)
 			telemetry::registry().add(telemetry::ArenaBinds);
 	};
 	if (!stream.grouped.usedFallback)
@@ -417,10 +458,11 @@ void OpaquePass::recordDepth(VkCommandBuffer cmd, VkExtent2D extent, VkDescripto
 	if (testOcclusion)
 		m_occlusion.upload(cmd, m_indirect[frameIndex].buf.buffer, tested, testedCount);
 	const auto drawTerrain = [&](Stream solid, Stream cutout) {
+		uint64_t lastBoundKey = kNoPagePairKey;
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_solidDepthPipeline);
-		drawStream(cmd, solid, arenas, false);
+		drawStream(cmd, solid, arenas, false, lastBoundKey);
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cutoutDepthPipeline);
-		drawStream(cmd, cutout, arenas, false);
+		drawStream(cmd, cutout, arenas, false, lastBoundKey);
 	};
 	beginScene(cmd, extent, set0, set1, layout, nullptr, depth, true);
 	drawTerrain(RecentSolid, RecentCutout);
@@ -466,8 +508,9 @@ void OpaquePass::record(VkCommandBuffer cmd, VkExtent2D extent, VkDescriptorSet 
 
 	beginScene(cmd, extent, set0, set1, layout, &colorAtt, depth, false);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+	uint64_t lastBoundKey = kNoPagePairKey;
 	for (const Stream stream : {RecentSolid, TestedSolid, RecentCutout, TestedCutout})
-		drawStream(cmd, stream, arenas, true);
+		drawStream(cmd, stream, arenas, true, lastBoundKey);
 	if (gpu) gpu->endPass(cmd, GpuPass::Opaque);
 	if (gpu) gpu->beginPass(cmd, GpuPass::Mobs);
 	if (mobs) mobs->record(cmd, frameIndex, set0);
