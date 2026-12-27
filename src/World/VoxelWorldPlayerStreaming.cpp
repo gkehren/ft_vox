@@ -114,8 +114,6 @@ bool VoxelWorld::advancePlayerStreaming(std::span<const PlayerInterest> interest
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
 		m_playerStreaming = true;
 		m_loadQueue.clear();
-		m_loadQueueHead = 0;
-		m_enqueuedLoads.clear();
 		m_desiredFootprint = {};
 	}
 	budget.loads = std::min(budget.loads, PlayerStreamingBudget::kMaxLoads);
