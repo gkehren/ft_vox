@@ -1784,6 +1784,14 @@ target_link_libraries(test_udp_transport PRIVATE ft_vox_udp ft_vox_core)
 add_test(NAME UdpTransport COMMAND test_udp_transport)
 set_tests_properties(UdpTransport PROPERTIES TIMEOUT 30)
 
+# Sliding window, retransmission, pacing and worker wakeup. Uses 127.0.0.1 only
+# and waits for asynchronous loopback delivery, so it also runs on macOS.
+add_executable(test_reliable_link test_reliable_link.cpp)
+target_link_libraries(test_reliable_link PRIVATE ft_vox_udp ft_vox_core)
+ft_vox_target_hygiene(test_reliable_link)
+add_test(NAME ReliableLink COMMAND test_reliable_link)
+set_tests_properties(ReliableLink PROPERTIES TIMEOUT 60 LABELS "multiplayer")
+
 add_executable(test_world_replication test_world_replication.cpp ${FT_VOX_SERVER_HOST_SOURCE})
 target_link_libraries(test_world_replication PRIVATE ft_vox_core ft_vox_udp ft_vox_local_control)
 ft_vox_target_hygiene(test_world_replication)
@@ -1915,7 +1923,7 @@ foreach(_cpu_test IN ITEMS
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport test_reliable_link
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items
     test_far_cascade_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)

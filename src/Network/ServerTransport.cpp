@@ -2,9 +2,11 @@
 #include "UdpLink.hpp"
 
 #include <atomic>
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -12,6 +14,18 @@ namespace net::udp
 {
 namespace
 {
+// Longest waits of the IO worker without a datagram or an owner wakeup. The
+// owner publishes every tick, so these only bound timers and paced retries.
+constexpr auto kPacedWait = 4ms;
+constexpr auto kSessionWait = 10ms;
+constexpr auto kIdleWait = 100ms;
+
+bool worldKind(wire::Kind kind)
+{
+	return kind == wire::Kind::ChunkFragment || kind == wire::Kind::ChunkRemove ||
+		kind == wire::Kind::WorldEdit || kind == wire::Kind::Resync;
+}
+
 struct Mailbox
 {
 	uint64_t generation{};
@@ -27,9 +41,12 @@ struct Mailbox
 	std::optional<uint64_t> lastSnapshotTick;
 	std::optional<EntitySnapshots> entities;
 	std::optional<uint64_t> lastEntityTick;
-	std::optional<WorldUpdate> worldUpdate;
-	bool worldBusy{}, baselineBusy{};
+	std::deque<WorldUpdate> worldUpdates; // ordered, at most kMaxStagedWorldUpdates
+	size_t baselines{};                   // staged or being split into fragments
+	bool worldInFlight{}, worldClosed{};  // closed by a staged Resync
 	WorldTraffic worldTraffic;
+
+	bool worldBusy() const { return worldInFlight || !worldUpdates.empty(); }
 
 	void stageInventory(const std::optional<wire::Inventory> &update)
 	{
@@ -54,7 +71,8 @@ struct Peer
 	uint64_t nextAction{1}, lastInputTick{};
 	std::unique_ptr<ChunkTransfer> transfer;
 	uint8_t nextFragment{};
-	bool worldInFlight{};
+	std::optional<Time> welcomeSentAt;
+	bool welcomeRetransmitted{};
 	std::optional<Time> resyncDeadline;
 	std::optional<Time> moderationDeadline;
 	bool confirmed{}, closing{}, waitingForResult{};
@@ -89,17 +107,13 @@ struct ServerTransport::Impl
 		  peers(checkedCap(cap)), mailboxes(peers.size())
 	{
 		ownerInbox.reserve(peers.size());
+		ready.reserve(peers.size());
+		worldReady.reserve(peers.size());
 	}
 
 	Sender sender(Peer &peer)
 	{
 		return {socket, peer.address, wire::Endpoint::Server, peer.outbound, globalOut, &sentBytes};
-	}
-
-	void releaseBaseline(Mailbox &box)
-	{
-		if (std::exchange(box.baselineBusy, false))
-			--activeBaselines;
 	}
 
 	void markClosing(Peer &peer, Mailbox &box)
@@ -110,9 +124,10 @@ struct ServerTransport::Impl
 		box.inventory.reset();
 		box.snapshot.reset();
 		box.entities.reset();
-		box.worldUpdate.reset();
+		box.worldUpdates.clear();
+		box.worldInFlight = false;
 		peer.transfer.reset();
-		releaseBaseline(box);
+		activeBaselines -= std::exchange(box.baselines, 0);
 	}
 
 	void close(size_t slot)
@@ -123,8 +138,11 @@ struct ServerTransport::Impl
 
 	void sendWelcome(Peer &peer, Time now)
 	{
-		if (peer.welcome)
-			sender(peer).send(now, {peer.link->scope, 0, *peer.welcome});
+		if (peer.welcome && sender(peer).send(now, {peer.link->scope, 0, *peer.welcome}))
+		{
+			peer.welcomeRetransmitted = peer.welcomeSentAt.has_value();
+			peer.welcomeSentAt = now;
+		}
 	}
 
 	Discovery &discovery(Address address)
@@ -171,6 +189,7 @@ struct ServerTransport::Impl
 		available->nonce = msg.nonce;
 		available->joinDeadline = now + kJoinTimeout;
 		available->link.emplace(wire::SessionScope{capability, epoch}, now);
+		available->outbound.pipelined = msg.maxVersion >= wire::kPipelinedVersion;
 		const auto slot = static_cast<size_t>(available - peers.begin());
 		std::lock_guard lock(mutex);
 		mailboxes[slot].generation = ++generation;
@@ -179,13 +198,18 @@ struct ServerTransport::Impl
 
 	void receive(const Received &frame, Time now)
 	{
-		if (!globalIn.take(now, frame.size, true) || frame.from.port == 0)
+		if (!globalIn.take(now, frame.size, kGlobalInbound))
+		{
+			flooded = true;
+			return;
+		}
+		if (frame.from.port == 0)
 			return;
 		auto it = std::find_if(peers.begin(), peers.end(), [&](const Peer &p) {
 			return p.link && p.address == frame.from;
 		});
 		auto &rate = it == peers.end() ? discovery(frame.from).inbound : it->inbound;
-		if (!rate.traffic.take(now, frame.size) || frame.size > wire::kDatagramBytes)
+		if (!rate.takeTraffic(now, frame.size) || frame.size > wire::kDatagramBytes)
 			return;
 		wire::Packet packet;
 		if (wire::decode(wire::Endpoint::Client, {frame.bytes.data(), frame.size}, packet) != wire::CodecStatus::Ok)
@@ -204,19 +228,19 @@ struct ServerTransport::Impl
 		if (peer.closing)
 		{
 			if (const auto *ack = std::get_if<wire::Ack>(&packet.payload); peer.moderationDeadline && ack)
-				link.acknowledge(ack->through);
+				link.acknowledge(ack->through, now);
 			return;
 		}
 		if (const auto *ack = std::get_if<wire::Ack>(&packet.payload))
 		{
-			if (link.acknowledge(ack->through))
+			if (link.acknowledge(ack->through, now))
 				link.lastReceived = now;
 			return;
 		}
 		const auto *action = std::get_if<wire::Action>(&packet.payload);
 		const bool departing = kind == wire::Kind::Disconnect || kind == wire::Kind::Resync;
 		if (action && (peer.waitingForResult || action->actionId != peer.nextAction ||
-		              (link.pending && link.pending->kind == wire::Kind::ActionResult)))
+		              link.holds([](wire::Kind held) { return held == wire::Kind::ActionResult; })))
 		{
 			// Capacity/content refusal cannot advance the receive cursor. An
 			// earlier admission can still be acknowledged if its ACK was lost.
@@ -239,9 +263,11 @@ struct ServerTransport::Impl
 			if (status != wire::ReceiveStatus::Accepted)
 				return;
 			link.lastReceived = now;
+			if (!peer.confirmed && peer.welcomeSentAt && !peer.welcomeRetransmitted)
+				link.retry.sample(now - *peer.welcomeSentAt);
 			if (departing)
 			{
-			if (kind == wire::Kind::Resync && !peer.resyncDeadline)
+				if (kind == wire::Kind::Resync && !peer.resyncDeadline)
 				{
 					++worldTraffic.resyncs;
 					++box.worldTraffic.resyncs;
@@ -269,15 +295,19 @@ struct ServerTransport::Impl
 			link.flushAck(sender(peer), now);
 	}
 
+	void sendClosing(Peer &peer, Time now, wire::DisconnectReason reason)
+	{
+		if (const auto sequence = peer.link->closingSequence(); sequence <= wire::kMaxSequence)
+			sender(peer).send(now, {peer.link->scope, sequence, wire::Disconnect{reason}});
+	}
+
 	void notifyModeration(Peer &peer, Time now)
 	{
-		// Wait briefly for the ACK of an in-flight reliable frame. The
-		// disconnect must use the session's next reliable sequence.
-		auto &link = *peer.link;
-		if (link.pending && link.pending->sent && now < *peer.moderationDeadline)
+		// Wait briefly for the ACK of the frames in flight. The disconnect
+		// follows them in the reliable order and is not retransmitted.
+		if (peer.link->sent != 0 && now < *peer.moderationDeadline)
 			return;
-		if (link.reliableSent < wire::kMaxSequence)
-			sender(peer).send(now, {link.scope, link.reliableSent + 1, wire::Disconnect{wire::DisconnectReason::Leaving}});
+		sendClosing(peer, now, wire::DisconnectReason::Leaving);
 		peer.moderationDeadline.reset();
 	}
 
@@ -319,8 +349,7 @@ struct ServerTransport::Impl
 		}
 		if (spawnFailed)
 		{
-			sender(peer).send(now, {peer.link->scope, peer.link->reliableSent + 1,
-				wire::Disconnect{wire::DisconnectReason::Resync}});
+			sendClosing(peer, now, wire::DisconnectReason::Resync);
 			return close(slot);
 		}
 		if (!peer.welcome && admission)
@@ -337,27 +366,23 @@ struct ServerTransport::Impl
 		}
 	}
 
+	// Encode the next payload only once it can be sent, so that a result or an
+	// inventory overtakes chunk fragments that are still waiting.
 	void queueReliable(size_t slot, Time now)
 	{
 		auto &peer = peers[slot];
 		auto &link = *peer.link;
-		if (link.pending || peer.resyncDeadline)
+		if (!link.canQueue() || peer.resyncDeadline)
 			return;
+		const bool bulk = link.canQueue(true);
 		std::optional<wire::ActionResult> result;
 		std::optional<wire::Inventory> inventory;
 		std::optional<WorldUpdate> update;
 		{
 			std::lock_guard lock(mutex);
 			auto &box = mailboxes[slot];
-			if (peer.worldInFlight && (!peer.transfer ||
-			    peer.nextFragment == wire::fragmentCount(peer.transfer->baseline.encodedSize)))
-			{
-				peer.transfer.reset();
-				releaseBaseline(box);
-				peer.worldInFlight = box.worldBusy = false;
-			}
-			// The reliable ACK for the required inventory precedes the action
-			// result. Unrelated inventory changes cannot starve that result.
+			// The reliable order puts the required inventory ahead of the
+			// action result. Unrelated inventory changes cannot starve it.
 			if (box.result && box.resultInventoryRevision <= box.queuedInventoryRevision)
 				result = std::exchange(box.result, std::nullopt);
 			else if (box.inventory && now >= peer.nextInventory)
@@ -365,8 +390,12 @@ struct ServerTransport::Impl
 				inventory = std::exchange(box.inventory, std::nullopt);
 				box.queuedInventoryRevision = inventory->revision;
 			}
-			if (!result && !inventory && !peer.worldInFlight)
-				update = std::exchange(box.worldUpdate, std::nullopt);
+			else if (bulk && !peer.transfer && !box.worldUpdates.empty())
+			{
+				update = std::move(box.worldUpdates.front());
+				box.worldUpdates.pop_front();
+				box.worldInFlight = true;
+			}
 		}
 		if (result)
 		{
@@ -382,7 +411,6 @@ struct ServerTransport::Impl
 		}
 		if (update)
 		{
-			peer.worldInFlight = true;
 			std::visit([&](auto &value) {
 				if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::unique_ptr<ChunkTransfer>>)
 				{
@@ -391,18 +419,18 @@ struct ServerTransport::Impl
 				}
 				else
 				{
-				if constexpr (std::is_same_v<std::decay_t<decltype(value)>, wire::Resync>)
-				{
-					std::lock_guard lock(mutex);
-					++worldTraffic.resyncs;
-					++mailboxes[slot].worldTraffic.resyncs;
-					peer.resyncDeadline = now + kReliableTimeout;
-				}
+					if constexpr (std::is_same_v<std::decay_t<decltype(value)>, wire::Resync>)
+					{
+						std::lock_guard lock(mutex);
+						++worldTraffic.resyncs;
+						++mailboxes[slot].worldTraffic.resyncs;
+						peer.resyncDeadline = now + kReliableTimeout;
+					}
 					link.queue(wire::Endpoint::Server, value, now);
 				}
 			}, *update);
 		}
-		if (peer.transfer)
+		if (peer.transfer && bulk)
 		{
 			wire::ChunkFragment fragment;
 			fragment.baseline = peer.transfer->baseline;
@@ -410,26 +438,65 @@ struct ServerTransport::Impl
 			std::copy_n(peer.transfer->payload.begin() + fragment.index * wire::kFragmentBytes,
 				wire::fragmentSize(fragment.index, fragment.baseline.encodedSize), fragment.data.begin());
 			link.queue(wire::Endpoint::Server, fragment, now);
+			if (peer.nextFragment == wire::fragmentCount(fragment.baseline.encodedSize))
+			{
+				// The window holds its own copies, so the payload buffer
+				// can serve another transfer before the last ACK.
+				peer.transfer.reset();
+				std::lock_guard lock(mutex);
+				--mailboxes[slot].baselines;
+				--activeBaselines;
+			}
 		}
 	}
 
-	void flushReliable(size_t slot, Time now)
+	Link::Send sendReliable(size_t slot, Time now)
 	{
 		queueReliable(slot, now);
 		auto &peer = peers[slot];
 		auto &link = *peer.link;
-		const bool retransmit = link.pending && link.pending->sent;
-		if (link.flush(sender(peer), now) &&
-		    (link.pending->kind == wire::Kind::ChunkFragment || link.pending->kind == wire::Kind::ChunkRemove ||
-		     link.pending->kind == wire::Kind::WorldEdit || link.pending->kind == wire::Kind::Resync))
+		const bool retransmit = link.inFlight < link.sent;
+		const auto status = link.sendNext(sender(peer), now);
+		if (status != Link::Send::Sent)
+			return status;
+		const auto &frame = link.window[link.inFlight - 1];
+		if (worldKind(frame.kind))
 		{
 			std::lock_guard lock(mutex);
 			for (auto *traffic : {&worldTraffic, &mailboxes[slot].worldTraffic})
 			{
 				++traffic->frames;
-				traffic->bytes += link.pending->datagram.view().size();
+				traffic->bytes += frame.datagram.view().size();
 				traffic->retransmits += retransmit;
 			}
+		}
+		return status;
+	}
+
+	// One frame per peer and round. The next pump resumes behind the last
+	// peer served, so an exhausted process budget is shared evenly.
+	void flushReliable(Time now)
+	{
+		ready.clear();
+		for (size_t i = 0; i < peers.size(); ++i)
+		{
+			const auto slot = (nextReliable + i) % peers.size();
+			if (peers[slot].confirmed && !peers[slot].closing)
+				ready.push_back(slot);
+		}
+		while (!ready.empty())
+		{
+			size_t kept = 0;
+			for (const auto slot : ready)
+			{
+				const auto status = sendReliable(slot, now);
+				paced |= status == Link::Send::Blocked;
+				if (status != Link::Send::Sent)
+					continue;
+				ready[kept++] = slot;
+				nextReliable = (slot + 1) % peers.size();
+			}
+			ready.resize(kept);
 		}
 	}
 
@@ -437,7 +504,10 @@ struct ServerTransport::Impl
 	{
 		auto &peer = peers[slot];
 		if (now < peer.nextEntitySnapshot)
+		{
+			paced = true;
 			return;
+		}
 		std::optional<EntitySnapshots> entities;
 		{
 			std::lock_guard lock(mutex);
@@ -447,9 +517,9 @@ struct ServerTransport::Impl
 			return;
 		// Each family has its own budget, leaving global headroom for
 		// player snapshots, terrain and reliable controls under load.
-		if (itemCapacity.take(now, 1, 256, 24))
+		if (itemCapacity.take(now, 1, {256, 24}))
 			peer.link->sendFresh(sender(peer), now, entities->items);
-		if (mobCapacity.take(now, 1, 256, 24))
+		if (mobCapacity.take(now, 1, {256, 24}))
 			peer.link->sendFresh(sender(peer), now, entities->mobs);
 		peer.nextEntitySnapshot = now + 100ms;
 	}
@@ -458,7 +528,10 @@ struct ServerTransport::Impl
 	{
 		auto &peer = peers[slot];
 		if (now < peer.nextSnapshot)
+		{
+			paced = true;
 			return;
+		}
 		std::optional<wire::PlayerSnapshot> snapshot;
 		{
 			std::lock_guard lock(mutex);
@@ -468,14 +541,26 @@ struct ServerTransport::Impl
 		{
 			// Preserve aggregate headroom for ordered world data and controls
 			// when more peers are active than can sustain 20 snapshots/s.
-			if (snapshotCapacity.take(now, 1, 768, 64))
+			if (snapshotCapacity.take(now, 1, {768, 64}))
 				peer.link->sendFresh(sender(peer), now, *snapshot);
 			peer.nextSnapshot = now + 50ms;
 		}
 	}
 
+	template<class Action>
+	void forActivePeers(Action action)
+	{
+		for (size_t i = 0; i < peers.size(); ++i)
+		{
+			const auto slot = (firstPeer + i) % peers.size();
+			if (peers[slot].confirmed && !peers[slot].closing)
+				action(slot);
+		}
+	}
+
 	void poll(Time now)
 	{
+		paced = flooded = false;
 		for (size_t i = 0; i < peers.size(); ++i)
 			refresh((firstPeer + i) % peers.size(), now);
 		Received frame;
@@ -485,52 +570,62 @@ struct ServerTransport::Impl
 				receivedBytes += frame.size;
 			receive(frame, now);
 		}
-		for (size_t i = 0; i < peers.size(); ++i)
-		{
-			const auto slot = (firstPeer + i) % peers.size();
+		// ACKs and fresh snapshots go ahead of the reliable stream, whose
+		// chunk fragments take whatever budget is left.
+		forActivePeers([&](size_t slot) {
+			peers[slot].link->flushAck(sender(peers[slot]), now);
+			peers[slot].link->checkTimeout(now);
+		});
+		forActivePeers([&](size_t slot) { flushSnapshot(slot, now); });
+		forActivePeers([&](size_t slot) { flushEntities(slot, now); });
+		flushReliable(now);
+		forActivePeers([&](size_t slot) {
 			auto &peer = peers[slot];
-			if (peer.confirmed && !peer.closing)
-				flushReliable(slot, now);
-		}
-		for (size_t i = 0; i < peers.size(); ++i)
-		{
-			const auto slot = (firstPeer + i) % peers.size();
-			if (peers[slot].confirmed && !peers[slot].closing)
-				flushSnapshot(slot, now);
-		}
-		for (size_t i = 0; i < peers.size(); ++i)
-		{
-			const auto slot = (firstPeer + i) % peers.size();
-			if (peers[slot].confirmed && !peers[slot].closing)
-				flushEntities(slot, now);
-		}
+			peer.link->flushHeartbeat(sender(peer), now);
+			const bool worldInFlight = peer.transfer || peer.link->holds(worldKind);
+			std::lock_guard lock(mutex);
+			mailboxes[slot].worldInFlight = worldInFlight;
+		});
 		if (!peers.empty())
 			firstPeer = (firstPeer + 1) % peers.size();
 		publishedReceived.store(receivedBytes, std::memory_order_relaxed);
 		publishedSent.store(sentBytes, std::memory_order_relaxed);
 	}
 
+	void run(std::stop_token token)
+	{
+		const std::stop_callback wake(token, [this] { waker.notify(); });
+		while (!token.stop_requested())
+		{
+			poll(Clock::now());
+			const bool idle = std::ranges::none_of(peers, [](const Peer &peer) { return peer.link.has_value(); });
+			// Once the process ingress budget drops traffic, stop reacting to
+			// every datagram and let the kernel queue absorb the excess.
+			waker.wait(flooded ? nullptr : &socket,
+				paced || flooded ? kPacedWait : idle ? kIdleWait : kSessionWait);
+		}
+		shutdownIo();
+	}
+
 	void shutdownIo()
 	{
 		const auto now = Clock::now();
 		for (auto &peer : peers)
-		{
-			if (peer.confirmed && !peer.closing && !peer.link->pending &&
-			    peer.link->reliableSent < wire::kMaxSequence)
-				sender(peer).send(now, {peer.link->scope, peer.link->reliableSent + 1,
-					wire::Disconnect{wire::DisconnectReason::Shutdown}});
-		}
+			if (peer.confirmed && !peer.closing)
+				sendClosing(peer, now, wire::DisconnectReason::Shutdown);
 	}
 
 	void serviceOwner(SessionOwner &owner, uint64_t completedTick, bool discardInputs)
 	{
 		ownerInbox.clear();
+		bool sessions = false;
 		{
 			std::lock_guard lock(mutex);
 			ownerTick = completedTick;
 			for (size_t slot = 0; slot < mailboxes.size(); ++slot)
 			{
 				auto &box = mailboxes[slot];
+				sessions |= box.generation != 0;
 				if (!box.generation || (box.moderated && !box.closing))
 					continue;
 				if (discardInputs)
@@ -613,13 +708,13 @@ struct ServerTransport::Impl
 		}
 		// Capture after all activations and retirements at this boundary.
 		// The IO worker cannot reuse a slot before the owner retires it.
-		const auto start = firstWorldPeer;
+		worldReady.clear();
 		for (size_t i = 0; i < mailboxes.size(); ++i)
 		{
-			const auto slot = (start + i) % mailboxes.size();
+			const auto slot = (firstWorldPeer + i) % mailboxes.size();
 			auto &box = mailboxes[slot];
 			sim::PlayerId player;
-			bool snapshotDue, entitiesDue, worldReady, allowBaseline;
+			bool snapshotDue, entitiesDue;
 			{
 				std::lock_guard lock(mutex);
 				if (!box.active || box.closing || box.moderated)
@@ -627,16 +722,14 @@ struct ServerTransport::Impl
 				player = box.admission->player;
 				snapshotDue = completedTick % kSnapshotIntervalTicks == 0 && box.lastSnapshotTick != completedTick;
 				entitiesDue = completedTick % kEntitySnapshotIntervalTicks == 0 && box.lastEntityTick != completedTick;
-				worldReady = !box.worldBusy;
-				allowBaseline = activeBaselines < kMaxConcurrentChunkTransfers;
 			}
+			worldReady.push_back(slot);
 			std::optional<wire::PlayerSnapshot> snapshot;
 			if (snapshotDue)
 				snapshot = owner.snapshotRemote(player);
 			const auto inventory = owner.inventoryRemote(player);
 			auto entities = entitiesDue ? owner.entitySnapshotsRemote(player) : std::nullopt;
-			auto worldUpdate = worldReady ? owner.nextWorldUpdate(player, allowBaseline) : std::nullopt;
-			if (!snapshot && !inventory && !entities && !worldUpdate)
+			if (!snapshot && !inventory && !entities)
 				continue;
 			std::lock_guard lock(mutex);
 			if (box.closing)
@@ -652,24 +745,57 @@ struct ServerTransport::Impl
 				box.snapshot = std::move(snapshot);
 				box.lastSnapshotTick = completedTick;
 			}
-			if (worldUpdate)
-			{
-				box.worldBusy = true;
-				if (std::holds_alternative<std::unique_ptr<ChunkTransfer>>(*worldUpdate))
-				{
-					if (!allowBaseline)
-						throw std::logic_error("chunk baseline produced without a transfer slot");
-					box.baselineBusy = true;
-					++activeBaselines;
-					++baselinesQueued;
-					firstWorldPeer = (slot + 1) % mailboxes.size();
-				}
-				box.worldUpdate = std::move(worldUpdate);
-			}
 		}
+		// One world update per peer and round until the queues are full or the
+		// owner has nothing left for this tick.
+		while (!worldReady.empty())
+		{
+			size_t kept = 0;
+			for (const auto slot : worldReady)
+				if (stageWorldUpdate(owner, slot))
+					worldReady[kept++] = slot;
+			worldReady.resize(kept);
+		}
+		if (sessions)
+			waker.notify();
+	}
+
+	bool stageWorldUpdate(SessionOwner &owner, size_t slot)
+	{
+		auto &box = mailboxes[slot];
+		sim::PlayerId player;
+		bool allowBaseline;
+		{
+			std::lock_guard lock(mutex);
+			if (box.closing || box.moderated || box.worldClosed || box.worldUpdates.size() >= kMaxStagedWorldUpdates)
+				return false;
+			player = box.admission->player;
+			// Peers without a transfer keep half of the buffers to themselves.
+			allowBaseline = activeBaselines <
+				(box.baselines == 0 ? kMaxConcurrentChunkTransfers : kMaxConcurrentChunkTransfers / 2);
+		}
+		auto update = owner.nextWorldUpdate(player, allowBaseline);
+		if (!update)
+			return false;
+		std::lock_guard lock(mutex);
+		if (box.closing)
+			return false;
+		if (std::holds_alternative<std::unique_ptr<ChunkTransfer>>(*update))
+		{
+			if (!allowBaseline)
+				throw std::logic_error("chunk baseline produced without a transfer slot");
+			++box.baselines;
+			++activeBaselines;
+			++baselinesQueued;
+			firstWorldPeer = (slot + 1) % mailboxes.size();
+		}
+		box.worldClosed = std::holds_alternative<wire::Resync>(*update);
+		box.worldUpdates.push_back(std::move(*update));
+		return true;
 	}
 
 	Socket socket;
+	Waker waker;
 	SessionWorld world;
 	const uint64_t worldId, epoch{randomId()};
 	const wire::Compatibility compatibility{wire::localCompatibility()};
@@ -681,7 +807,11 @@ struct ServerTransport::Impl
 	Bucket snapshotCapacity, itemCapacity, mobCapacity;
 	uint64_t generation{};
 	uint64_t ownerTick{}; // published and read under mutex
-	size_t firstPeer{}, firstWorldPeer{};
+	size_t firstPeer{}, nextReliable{}; // IO thread only
+	std::vector<size_t> ready;          // IO thread only
+	bool paced{}, flooded{};            // outcome of the last pump
+	size_t firstWorldPeer{};            // owner only, with worldReady
+	std::vector<size_t> worldReady;
 	size_t activeBaselines{}; // shared under mutex
 	uint64_t baselinesQueued{}; // shared under mutex
 	std::mutex mutex;
@@ -703,6 +833,7 @@ void ServerTransport::disconnectPlayer(sim::PlayerId player)
 	for (auto &box : m_impl->mailboxes)
 		if (box.admission && box.admission->player == player)
 			box.moderated = true;
+	m_impl->waker.notify();
 }
 
 Address ServerTransport::address() const { return m_impl->socket.address(); }
@@ -726,7 +857,7 @@ WorldSendQueue ServerTransport::worldSendQueue() const
 {
 	std::lock_guard lock(m_impl->mutex);
 	const auto pending = std::ranges::count_if(m_impl->mailboxes, [](const Mailbox &box) {
-		return !box.closing && box.worldBusy;
+		return !box.closing && box.worldBusy();
 	});
 	return {static_cast<size_t>(pending), m_impl->activeBaselines, m_impl->baselinesQueued};
 }
@@ -746,7 +877,7 @@ std::optional<monitoring::TransportSample> ServerTransport::tryMonitor() const
 			const auto phase = box.closing ? monitoring::SessionState::Disconnecting :
 				box.active ? monitoring::SessionState::Connected : monitoring::SessionState::Syncing;
 			sample.players[sample.count++] = {box.admission->player, phase};
-			if (!box.closing && box.worldBusy)
+			if (!box.closing && box.worldBusy())
 				++sample.worldSends;
 		}
 		sample.baselines = static_cast<uint16_t>(m_impl->activeBaselines);
@@ -769,12 +900,7 @@ void ServerTransport::start()
 	m_impl->worker = std::jthread([impl = m_impl.get()](std::stop_token token) {
 		try
 		{
-			while (!token.stop_requested())
-			{
-				impl->poll(Clock::now());
-				std::this_thread::sleep_for(5ms);
-			}
-			impl->shutdownIo();
+			impl->run(token);
 		}
 		catch (...)
 		{

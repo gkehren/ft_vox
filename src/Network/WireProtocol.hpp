@@ -19,6 +19,9 @@ namespace net::wire
 // The authoritative protocol, separate from the test-only UDP v1 prototype.
 // See docs/adr/authoritative-wire-protocol.md for byte layouts and delivery.
 inline constexpr uint16_t kVersion = 6;
+// Highest revision in a Hello's range. It keeps the kVersion envelope and tells
+// the server that this client polices chunk fragments at the pipelined budgets.
+inline constexpr uint16_t kPipelinedVersion = 7;
 inline constexpr int kTickRate = 60;
 inline constexpr uint64_t kPlayerSnapshotIntervalTicks = 3;
 inline constexpr uint64_t kInputLeadTicks = 6;
@@ -84,8 +87,8 @@ struct Policy
     Direction direction;
     Lane lane;
     uint16_t maxPayload;
-    uint8_t messagesPerSecond;
-    uint8_t burst;
+    uint16_t messagesPerSecond;
+    uint16_t burst;
 };
 
 // Null for a tag outside this version's vocabulary. Budgets are per peer
