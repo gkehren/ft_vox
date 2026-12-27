@@ -459,12 +459,17 @@ to intended peers on a trusted LAN or authenticated VPN. See
 - The IO worker validates framing, endpoint, capability, epoch, rate, timing
   and sequence before handing typed input to the simulation owner. Each slot
   has six input slots, one latest snapshot slot per fresh family, one pending
-  inventory, one pending action or result, and one world send slot. A full
-  reliable slot leaves its receive cursor unchanged. The adapter uses a
-  one-frame reliable send window, retries after 150 ms subject to the rate
-  budget, and closes after 5 seconds without progress. The maximum remote
+  inventory, one pending action or result, and four staged world updates. A
+  full action slot leaves its receive cursor unchanged. The adapter uses a
+  reliable send window of up to 64 frames, 48 of them for chunk fragments.
+  It retries on a timer derived from the measured round trip and closes after
+  5 seconds without progress. The maximum remote
   allocation is the player cap minus the local anchor. The IO worker reads
-  up to 128 datagrams per pump and drops datagrams over 1,200 bytes. It applies
+  up to 128 datagrams per pump and drops datagrams over 1,200 bytes. Between
+  pumps it sleeps until the socket is readable, the tick owner publishes work
+  or a stop is requested, for at most 4 ms while paced sends wait, 10 ms with
+  a session and 100 ms without one. While the process ingress budget is
+  exhausted it ignores readiness and pumps every 4 ms. It applies
   token buckets by family, peer and process, plus a fixed 256-bucket IPv4
   discovery table. Addresses that hash to the same discovery bucket share
   that budget.
@@ -712,24 +717,27 @@ The fresh capability and epoch keep old packets out of the new receive window.
 
 The host keeps up to 64 pending deltas per peer and a 4,096-entry per-tick
 logical edit journal. A gap or overflow requests resync. The transport allows
-one 64 KiB baseline payload buffer per peer and at most 16 across the server,
-for 1 MiB of payload buffers. The single tick owner uses one additional
+up to five 64 KiB baseline payload buffers per peer and at most 16 across the
+server, for 1 MiB of payload buffers. A peer beyond its first buffer leaves
+half of them to others. Each peer's retransmission queue adds up to 77 KiB. The single tick owner uses one additional
 64 KiB capture buffer while packing a baseline. On the client, the
 radius-eight disk caps installed material storage at 197 chunks (about
 12.3 MiB), plus a 64 KiB assembly buffer and 64 KiB of temporary decode
-storage. The per-peer and process-wide bandwidth buckets apply to retries as
+storage. It also holds up to 64 decoded reliable frames behind a gap, in about
+100 KiB. The per-peer and process-wide bandwidth buckets apply to retries as
 well as first sends. `world_tx_bytes`, `world_tx_frames`, `world_retransmits`
 and `world_resyncs` in `SERVER` records report replication traffic and resync
 requests. `ServerTransport::worldTraffic(playerId)` exposes the same counters
 for active peers.
 
-At 150 ms RTT, the eight-client benchmark reaches the first playable chunk
-for every client in 1.57 s on a clean link and 2.02 s with injected loss.
-The steady-state test then streams a second neighborhood. See
-[cold chunk delivery](benchmarks/275-cold-chunk-delivery.md) for the
-comparison with raw v4, traffic and retry counts, and the CTest for
-contended transfer slots. Stop-and-wait still costs one round trip per
-fragment. The assembler triggers resync after five seconds without progress
+Fragments are pipelined, so a round trip delivers up to 48 of them. A current
+client receives up to 1,024 fragments per second. A client that predates
+[delivery revision 7](adr/authoritative-wire-protocol.md#delivery-revision-7)
+stays at 60. See
+[pipelined chunk streaming](benchmarks/606-pipelined-chunk-streaming.md) for
+cold join times, and [cold chunk delivery](benchmarks/275-cold-chunk-delivery.md)
+for the earlier stop-and-wait results and the CTest for contended transfer
+slots. The assembler triggers resync after five seconds without progress
 or twenty seconds total.
 
 ## Shutdown and recovery
@@ -745,7 +753,7 @@ the previous manifest remains the recovery point and the process reports
 the failure. Terrain jobs complete before teardown releases their
 world state, and the owner then joins the pool. Filesystem calls and worker
 joins rely on the OS to return. The UDP worker attempts a final scoped
-Disconnect for confirmed sessions where the reliable send window has room.
+Disconnect for confirmed sessions, ordered behind the frames in flight.
 Other clients recover through their timeout.
 
 The active server checkpoint carries online and offline player records,
@@ -771,7 +779,7 @@ checkpoint generation. The stopped record shows the last snapshot taken
 before final close, with the stop reason, `saved` flag and exit code.
 Errors are emitted to stderr with a phase and diagnostic.
 
-Run the dedicated tests with `ctest --test-dir build-cpu -R 'ServerHost|ServerLifecycle|ServerRestart|WorldCheckpoint|UdpTransport|WireProtocol|WorldReplication|VoxelActions|EntityReplication' --output-on-failure`
+Run the dedicated tests with `ctest --test-dir build-cpu -R 'ServerHost|ServerLifecycle|ServerRestart|WorldCheckpoint|UdpTransport|ReliableLink|WireProtocol|WorldReplication|VoxelActions|EntityReplication' --output-on-failure`
 (add `-C Release` for Visual Studio). They cover clock stalls and cadence,
 sync/async fixed steps, deferred edits at shutdown, saved-world restart,
 write/commit failures, signal/admin termination, port 0, occupied ports,

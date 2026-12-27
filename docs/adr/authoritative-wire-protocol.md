@@ -26,6 +26,8 @@ to chunk baselines. Walk-movement overhaul moves the envelope to **6**, adds
 `crouch` and `jumpHeld` bits to Input flags, adds `crouching` to PlayerState
 flags, and extends PlayerSnapshot `localTimers` with the fourth `autoJumpCooldown`
 timer (0–0.06 s). Upgrade the server and graphical clients together.
+Issue #606 adds pipelined reliable delivery **without** changing the
+envelope. See [delivery revision 7](#delivery-revision-7).
 
 ## Framing
 
@@ -69,7 +71,7 @@ direction to the corresponding family. The byte maximum includes the header.
 | 7 | ActionResult | S | Reliable | 70 | 16 | 8 |
 | 8 | Inventory | S | Reliable | 197 | 10 | 4 |
 | 9 | WorldEdit | S | Reliable | 70 | 32 | 16 |
-| 10 | ChunkFragment | S | Reliable | 1,187 | 60 | 16 |
+| 10 | ChunkFragment | S | Reliable | 1,187 | 1,024 (60 before revision 7) | 64 (16) |
 | 11 | ChunkRemove | S | Reliable | 52 | 16 | 8 |
 | 12 | Resync | C or S | Reliable | 37 | 1 | 1 |
 | 13 | Ack | C or S | Ack | 44 | 60 | 16 |
@@ -78,32 +80,63 @@ direction to the corresponding family. The byte maximum includes the header.
 | 16 | ItemSnapshot | S | Fresh | 1,193 | 10 | 3 |
 | 17 | MobSnapshot | S | Fresh | 1,179 | 10 | 3 |
 
-Use token buckets with these family bounds and an aggregate per-peer limit
-of 128 frames/s and 128 KiB/s, with bursts of 64 frames and 64 KiB. Application
-and retransmit frames consume the same outbound budget. Ingress also pays
-the aggregate budget before dispatch, including malformed packets and
-duplicates. Process-wide per-direction ceilings are 2,048 frames/s and
-2 MiB/s, with bursts of 256 frames and 256 KiB. Apply the pre-session bounds
+Use token buckets with these family bounds and an aggregate per-peer limit.
+Application and retransmit frames consume the same outbound budget. Ingress
+also pays the aggregate budget before dispatch, including malformed packets
+and duplicates.
+
+| Aggregate limit | Frames/s (burst) | Bytes/s (burst) |
+| --- | ---: | ---: |
+| Client to server, discovery, and clients before revision 7 | 128 (64) | 128 KiB (64 KiB) |
+| Server to a revision 7 client | 1,280 (128) | 1.5 MiB (192 KiB) |
+| Process, inbound to the server | 2,048 (256) | 2 MiB (256 KiB) |
+| Process, outbound | 4,096 (512) | 4 MiB (512 KiB) |
+
+Chunk fragments leave a quarter of each aggregate outbound burst to other
+traffic, so snapshots, ACKs and controls still find budget while terrain
+saturates it. A client doubles the ChunkFragment and aggregate bursts on
+receipt, because one pump can see a whole reliable window on top of the
+sender's burst. Server ingress limits are unchanged from revision 6 and still
+apply before authentication. Apply the pre-session bounds
 per address with a bounded tracking table under the process-wide ingress
 budget. These are ceilings. Hosts can use lower rates, reserve scheduling
 capacity for controls/ACKs, and throttle baseline sends under load. B3 owns
 the clocks, bucket enforcement, shared queues and fair scheduling.
 
-At the sustained limit of 60 fragments/s, a raw 60-fragment baseline uses
-about one second of a client's fragment budget. These worst-case fragment counts assume a
+At the sustained limit of 1,024 fragments/s, a client's budget covers about 17
+raw 60-fragment baselines per second. These worst-case fragment counts assume a
 circular interest area on the chunk grid and that every fragment slot goes
 to baseline data.
 
 | Interest radius (chunks) | Chunks in the disk | Time at the sustained rate |
 | ---: | ---: | ---: |
-| 1 | 5 | ~5 s |
-| 3 | 29 | ~29 s |
-| 8 | 197 | ~197 s |
+| 1 | 5 | ~0.3 s |
+| 3 | 29 | ~1.7 s |
+| 8 | 197 | ~11.5 s |
 
 The estimates exclude the initial burst, competing traffic and retransmits.
-With the one-frame send window, round-trip time can also limit delivery.
-The [cold chunk benchmark](../benchmarks/275-cold-chunk-delivery.md) records
-loopback and impaired delivery measurements.
+Run-length encoded baselines usually need 5 or 6 fragments. The 48-frame bulk
+window and the congestion window can also limit delivery on long or slow paths.
+The [pipelined delivery benchmark](../benchmarks/606-pipelined-chunk-streaming.md)
+records loopback and delayed measurements.
+
+### Delivery revision 7
+
+A Hello from a current client offers the version range `[6,7]`. Revision 7
+keeps the v6 envelope, layouts and delivery semantics, and states that the
+client polices ChunkFragment and aggregate ingress at the pipelined budgets.
+A revision 6 receiver drops fragments above 60 per second and charges them
+to its aggregate budget first, so sending faster would cost it snapshots.
+
+| Server | Client | Result |
+| --- | --- | --- |
+| 7 | 7 | Sliding window at the pipelined budgets |
+| 7 | 6, range `[6,6]` | Sliding window paced at the revision 6 budgets |
+| 6 | 7, range `[6,7]` | The server accepts the range and sends one frame at a time |
+
+Both directions interoperate because the cumulative ACK, the exact next-frame
+rule and the 64-frame bound were already part of v6. The next incompatible
+envelope must use version 8 or later.
 
 ## Join, identity and versioning
 
@@ -195,27 +228,47 @@ either counter.
   the same complete replacement rule independently.
 - **Reliable** uses cumulative ACKs and go-back-N retransmission with at most
   64 unacknowledged frames per direction. The receiver admits the exact next
-  sequence after reserving queue capacity. A higher sequence is dropped and
-  leaves the cursor unchanged. A repeated or older sequence is ignored.
+  sequence after reserving queue capacity. A higher sequence leaves the cursor
+  unchanged. The receiver can drop it, as the server does, or hold up to 64
+  decoded frames ahead of the cursor and admit them in order once the gap
+  closes, as the client does. A repeated or older sequence is ignored.
   On accepted, repeated or future packets the receiver can re-emit its
   highest contiguous ACK, subject to budget. The ACK records admission into
   the ordered receive path. Gameplay acceptance is reported by ActionResult.
 - **Ack** carries `through:u64` and uses header sequence zero. Its scope
   still must match. Ignore `through` at or below the sender's last advanced
   ACK or above the highest sequence sent. A progressing ACK retires all
-  frames through that value. Senders retry the outstanding suffix with
-  the same sequences and bytes after 150 ms without ACK progress, paced
-  within the budgets. Close or resync after 5 seconds without progress.
+  frames through that value. Senders retry with the same sequences and bytes
+  from the oldest outstanding frame, paced within the budgets, when the
+  retransmission timer expires or the third duplicate ACK arrives. Close or
+  resync after 5 seconds without progress.
   Never ACK an ACK. There is no ACK for sequence zero.
 
+The retransmission timer follows RFC 6298: `SRTT + max(4 * RTTVAR, 50 ms)`,
+clamped to 150 ms–2 s and one second before the first sample. An expiry doubles
+it, up to one second or the current estimate if that is longer. Only an ACK
+that covers no retransmitted frame provides a sample (Karn's rule). Any other
+progressing ACK can shorten the backoff to the time since the first
+transmission of the oldest frame it covers, plus the margin. An unambiguous Hello/Welcome exchange seeds the estimate.
+
+A congestion window starts at 16 frames and grows by one per acknowledged
+frame up to a threshold, then by about one per round trip. A loss halves the
+threshold, with a floor of eight, and restarts from one frame. The first ACK
+after the retransmit shows whether the receiver held later frames. If it
+covers everything sent before the loss, the window returns to the threshold.
+
 Bound the reliable retransmission queue at 64 encoded datagrams per direction
-(`76,800` frame bytes). Keep at most 64 received reliable frames awaiting the
-owner per peer. The active server uses one reliable stop-and-wait slot, one
+(`76,800` frame bytes). Chunk fragments use at most 48 of these slots, and the
+server encodes a payload only when it can send it, so a result or inventory
+goes ahead of fragments that are not in flight yet. The active server uses one
 latest outbound snapshot per fresh family, one latest pending inventory,
-six uniquely timed inbound input slots and one outbound world update per
-peer. It reserves up to 16 concurrent baseline
-buffers and rotates admission among peers. It schedules reliable sends before
-fresh snapshots. The process caps player snapshots at 768 frames/s with a
+six uniquely timed inbound input slots and up to four staged outbound world
+updates per peer. It reserves up to 16 concurrent baseline
+buffers and rotates admission among peers. A peer that already holds a buffer
+can take another only while fewer than eight are in use. A buffer is free once its
+last fragment enters the retransmission queue. The server sends ACKs and fresh
+snapshots first, then reliable frames, one per peer in turn, resuming behind
+the last peer served. The process caps player snapshots at 768 frames/s with a
 64-frame burst and each entity family at 256 frames/s with a 24-frame burst.
 When admission
 fails due to capacity, leave the reliable ACK unchanged. Throttle baseline

@@ -1,5 +1,8 @@
 # Cold chunk delivery for issue #275
 
+Issue #606 later replaced the one-frame send window described here. See
+[pipelined chunk streaming](606-pipelined-chunk-streaming.md).
+
 At 150 ms RTT and eight simultaneous clients, wire v5 reduced the worst
 first-playable time from **9.630 s to 1.570 s** on a clean link. With
 injected loss it fell from **11.730 s to 2.020 s**. Under the same loss,

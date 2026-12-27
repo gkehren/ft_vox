@@ -53,6 +53,7 @@ inputs consumed by `benchmarks/rendering_summary.py` (for
 - [issue-230-closure.md](issue-230-closure.md) — Epic #223 Phase G closure gate (headless gameplay + final verification)
 - [issue-230-parity.md](issue-230-parity.md) — Epic #223 closure parity vs the pre-epic baseline (interleaved trials, #211 protocol driver)
 - [275-cold-chunk-delivery.md](275-cold-chunk-delivery.md) — cold chunk delivery for issue #275
+- [606-pipelined-chunk-streaming.md](606-pipelined-chunk-streaming.md) — pipelined chunk streaming for issue #606
 - [pr145/validation/](pr145/validation/README.md) — VSync pacing
 - [pr157-water/](pr157-water/README.md) — water rendering
 - [worldgen-rework/](worldgen-rework/README.md) — terrain generator rework
