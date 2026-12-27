@@ -36,7 +36,7 @@ def test_migration(server: str, client: str, root: Path, *, crash: bool,
     stage = checkpoints / "manifest.tmp"
     prior = manifest.read_bytes()
     version, generation = struct.unpack_from("<IQ", prior, 4)
-    require(version == 1, "fixture did not start with a v1 checkpoint")
+    require(version == 3, "fixture did not start with a solo checkpoint")
     if crash:
         # The fixture exits without destructors immediately after the registry
         # write in the real ServerHost startup path.
@@ -50,9 +50,9 @@ def test_migration(server: str, client: str, root: Path, *, crash: bool,
         failed = run(command, expected=3)
         require("could not establish the dedicated checkpoint baseline" in failed, failed)
         require((checkpoints / f"generation-{generation + 1}" / "players.state").is_file(),
-                "the write failure did not reach v2 staging")
+                "the write failure did not reach dedicated staging")
 
-    require(manifest.read_bytes() == prior, "interrupted migration replaced the v1 manifest")
+    require(manifest.read_bytes() == prior, "interrupted migration replaced the solo manifest")
     pending = registry.read_bytes()
     world_id, _, _, sealed, actor_limit, item_limit, profiles = struct.unpack_from("<QiIBIQI", pending, 8)
     require(not sealed and actor_limit == 2 and profiles == 0 and item_limit > 2,
@@ -68,7 +68,7 @@ def test_migration(server: str, client: str, root: Path, *, crash: bool,
     complete = manifest.read_bytes()
     version, generation = struct.unpack_from("<IQ", complete, 4)
     roster = checkpoints / f"generation-{generation}" / "players.state"
-    require(version == 2 and roster.is_file(), "retry did not publish a complete v2 generation")
+    require(version == 4 and roster.is_file(), "retry did not publish a complete dedicated generation")
     sealed_registry = registry.read_bytes()
     require(sealed_registry[24] == 1, "successful migration did not seal its registry")
     before = disk_state(world)

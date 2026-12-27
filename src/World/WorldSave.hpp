@@ -453,6 +453,9 @@ namespace worldsave
 	// record order; returns records sorted ascending by localIndex.
 	SaveStatus readChunkFile(const std::filesystem::path &filePath, int32_t expectedChunkX, int32_t expectedChunkZ,
 	                         std::vector<ChunkEdit> &outEdits);
+	// The same validation on chunk-file bytes already in memory.
+	SaveStatus decodeChunkFileBytes(const uint8_t *data, size_t size, int32_t expectedChunkX,
+	                                int32_t expectedChunkZ, std::vector<ChunkEdit> &outEdits);
 
 	SaveStatus removeChunkFile(const std::filesystem::path &chunksDir, int32_t chunkX, int32_t chunkZ);
 

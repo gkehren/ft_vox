@@ -839,6 +839,7 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 	// exactly the recovered state + this session's edits — never pre-crash
 	// uncommitted leftovers (ADR §2.4/§2.6). Unrecoverable corruption refuses
 	// the open explicitly; it is NEVER silently mixed with the live set.
+	m_lastCommit.reset();
 	m_checkpoints = std::make_unique<worldsave::CheckpointStore>(worldDir);
 	std::string checkpointNote;
 	const auto checkpointStatus = m_checkpoints->recover(checkpointNote);
@@ -886,9 +887,10 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 							items::ItemEntitySettings::capacity * worldsave::kItemEntityRecordBytes))
 			return info;
 	}
+	std::vector<worldsave::CheckpointChunk> recoveredChunks = m_checkpoints->takeRecoveredChunks();
 	if (checkpointMode)
 	{
-		if (!reseedLiveFromCheckpoint(worldDir, chunksDir, checkpointNote))
+		if (!reseedLiveFromCheckpoint(recoveredChunks, worldDir, chunksDir, checkpointNote))
 		{
 			info.error = "world '" + name + "' checkpoint recovery failed: " + checkpointNote;
 			return info;
@@ -914,12 +916,25 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 	// SKIPPED (procedural fallback for that chunk); a directory SCAN error
 	// (permission denied, path is a file, ...) refuses the open instead - an
 	// I/O error must never be misread as "no overrides saved". In checkpoint
-	// mode the baseline is the recovered generation's immutable chunk set
-	// (already whole-validated by recover(); the loud-skip stays as a net).
+	// mode the baseline is the recovered generation's chunk set, which
+	// recover() already read and validated as a whole.
+	if (checkpointMode)
 	{
-		const std::filesystem::path baselineDir =
-			checkpointMode ? m_checkpoints->activeDir() / "chunks" : chunksDir;
-		const worldsave::ScanResult scan = worldsave::scanChunkFiles(baselineDir);
+		std::lock_guard<std::mutex> lock(m_indexMutex);
+		m_states.clear();
+		m_errorLog.clear();
+		for (worldsave::CheckpointChunk &chunk : recoveredChunks)
+		{
+			ChunkPersistenceState state;
+			state.chunkX = chunk.chunkX;
+			state.chunkZ = chunk.chunkZ;
+			state.durable = std::move(chunk.edits);
+			m_states.emplace(coordKey(chunk.chunkX, chunk.chunkZ), std::move(state));
+		}
+	}
+	else
+	{
+		const worldsave::ScanResult scan = worldsave::scanChunkFiles(chunksDir);
 		if (scan.status != worldsave::SaveStatus::Ok)
 		{
 			info.error = "world '" + name + "' chunk directory is not readable (I/O error); "
@@ -1276,6 +1291,15 @@ bool WorldPersistence::commitCheckpoint(const worldsave::CheckpointPayloads &pay
 		recordError("checkpoint commit skipped: no world open");
 		return false;
 	}
+	m_lastCommit.reset();
+	uint64_t nextCaptureRevision = 0;
+	bool flushed = true;
+	{
+		std::lock_guard<std::mutex> lock(m_indexMutex);
+		nextCaptureRevision = m_nextCaptureRevision;
+		for (const auto &[key, state] : m_states)
+			flushed = flushed && !state.dirty();
+	}
 	std::string error;
 	if (!m_checkpoints->commit(m_chunksDir, payloads, error))
 	{
@@ -1286,6 +1310,8 @@ bool WorldPersistence::commitCheckpoint(const worldsave::CheckpointPayloads &pay
 	// cleanup is best-effort and retried at the next commit/open).
 	if (!error.empty())
 		recordError("checkpoint note: " + error);
+	else if (flushed)
+		m_lastCommit = LastCommit{payloads, nextCaptureRevision};
 	return true;
 }
 
@@ -1349,32 +1375,66 @@ bool WorldPersistence::commitCarryForwardCheckpoint(uint64_t worldEditRevision)
 	return commitCheckpoint(payloads);
 }
 
-bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &worldDir,
+bool WorldPersistence::lastCommitHolds(const worldsave::CheckpointPayloads *gameplay,
+									   uint64_t worldEditRevision) const
+{
+	if (!m_enabled || !m_checkpoints || !m_lastCommit ||
+		m_lastCommit->payloads.worldEditRevision != worldEditRevision)
+		return false;
+	const worldsave::CheckpointPayloads &last = m_lastCommit->payloads;
+	if (gameplay)
+	{
+		if (gameplay->worldEditRevision != worldEditRevision || gameplay->inventory != last.inventory ||
+			gameplay->items != last.items || gameplay->roster != last.roster)
+			return false;
+		if (gameplay->playerPresent && (!last.playerPresent || gameplay->player != last.player))
+			return false;
+	}
+	// Without an explicit player the store carries the active one forward. If
+	// the active generation has none, a root player.state may have appeared.
+	if (!(gameplay && gameplay->playerPresent) && !m_checkpoints->activePlayerPresent())
+		return false;
+	{
+		std::lock_guard<std::mutex> lock(m_indexMutex);
+		if (m_nextCaptureRevision != m_lastCommit->nextCaptureRevision)
+			return false;
+	}
+	return m_checkpoints->activeManifestOnDisk();
+}
+
+bool WorldPersistence::commitCheckpointIfChanged(const worldsave::CheckpointPayloads *gameplay,
+												 uint64_t worldEditRevision)
+{
+	if (lastCommitHolds(gameplay, worldEditRevision))
+		return true;
+	return gameplay ? commitCheckpoint(*gameplay) : commitCarryForwardCheckpoint(worldEditRevision);
+}
+
+bool WorldPersistence::reseedLiveFromCheckpoint(const std::vector<worldsave::CheckpointChunk> &chunks,
+												const std::filesystem::path &worldDir,
 												const std::filesystem::path &chunksDir,
 												std::string &outError)
 {
 	namespace fs = std::filesystem;
 	const fs::path genDir = m_checkpoints->activeDir();
-	const fs::path genChunks = genDir / "chunks";
+	const auto writeIfDifferent = [](const fs::path &path, const std::vector<uint8_t> &bytes) {
+		std::vector<uint8_t> current;
+		return (worldsave::readFileInto(path, current, bytes.size()) == worldsave::SaveStatus::Ok &&
+				current == bytes) ||
+			   worldsave::writeFileAtomic(path, bytes);
+	};
 
-	// Copy the generation's immutable chunk set over the live working set.
-	const worldsave::ScanResult scan = worldsave::scanChunkFiles(genChunks);
-	if (scan.status != worldsave::SaveStatus::Ok)
-	{
-		outError = "generation chunk directory is not readable";
-		return false;
-	}
+	// Bring the live working set to the generation's immutable chunk set.
 	std::unordered_set<std::string> generationNames;
-	for (const fs::path &file : scan.files)
+	for (const worldsave::CheckpointChunk &chunk : chunks)
 	{
-		std::vector<uint8_t> bytes;
-		if (worldsave::readFileInto(file, bytes, worldsave::kMaxChunkFileBytes) != worldsave::SaveStatus::Ok ||
-			!worldsave::writeFileAtomic(chunksDir / file.filename(), bytes))
+		std::string name = worldsave::chunkFileName(chunk.chunkX, chunk.chunkZ);
+		if (!writeIfDifferent(chunksDir / name, chunk.bytes))
 		{
-			outError = "failed to re-seed live chunk " + file.filename().string();
+			outError = "failed to re-seed live chunk " + name;
 			return false;
 		}
-		generationNames.insert(file.filename().string());
+		generationNames.insert(std::move(name));
 	}
 	// Remove live leftovers the generation does not reference (pre-crash
 	// uncommitted edits): the next checkpoint must never resurrect them.
@@ -1406,7 +1466,7 @@ bool WorldPersistence::reseedLiveFromCheckpoint(const std::filesystem::path &wor
 		std::vector<uint8_t> bytes;
 		if (worldsave::readFileInto(genDir / name, bytes, maxBytes) == worldsave::SaveStatus::Ok)
 		{
-			if (!worldsave::writeFileAtomic(worldDir / name, bytes))
+			if (!writeIfDifferent(worldDir / name, bytes))
 				outError += std::string("legacy shim re-seed failed for ") + name + "; ";
 		}
 	};

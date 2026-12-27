@@ -33,7 +33,11 @@ credential and role procedures below.
 ## Durable formats and ownership
 
 - `FTVM` **v2** appends the world ID and the `players.state` checksum to
-  the v1 manifest. The `FTVR` **v1** roster holds at most 4,096 records in
+  the v1 manifest. **v4** carries the same two fields on the packed chunk
+  layout and is what the server writes now; v2 saves are still recovered.
+  Below, "v2" covers both dedicated versions and "v1" both solo versions (1
+  and 3). See [the manifest format](gameplay-persistence-transactions.md#22-manifest-format).
+  The `FTVR` **v1** roster holds at most 4,096 records in
   ascending persistent ID order. Each has the existing player pose and
   flight/creative settings, the complete inventory including selected
   hotbar slot, and linear velocity. Contact flags are re-derived from

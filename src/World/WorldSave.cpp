@@ -338,8 +338,14 @@ namespace worldsave
 		const SaveStatus read = readFileInto(filePath, bytes, kMaxChunkFileBytes);
 		if (read != SaveStatus::Ok)
 			return read;
+		return decodeChunkFileBytes(bytes.data(), bytes.size(), expectedChunkX, expectedChunkZ, outEdits);
+	}
 
-		ByteReader r(bytes.data(), bytes.size());
+	SaveStatus decodeChunkFileBytes(const uint8_t *data, size_t size, int32_t expectedChunkX,
+	                                int32_t expectedChunkZ, std::vector<ChunkEdit> &outEdits)
+	{
+		outEdits.clear();
+		ByteReader r(data, size);
 		char magic[sizeof(kChunkFileMagic)];
 		r.raw(magic, sizeof(magic));
 		const uint32_t version = r.u32();
@@ -366,10 +372,10 @@ namespace worldsave
 		// Exact size: the record region must hold exactly editCount records
 		// (catches truncation and a tampered count in one check).
 		const uint64_t recordBytesNeeded = static_cast<uint64_t>(editCount) * kChunkRecordBytes;
-		if (bytes.size() < kChunkHeaderBytes ||
-		    recordBytesNeeded != static_cast<uint64_t>(bytes.size() - kChunkHeaderBytes))
+		if (size < kChunkHeaderBytes ||
+		    recordBytesNeeded != static_cast<uint64_t>(size - kChunkHeaderBytes))
 			return SaveStatus::Corrupt;
-		if (fnv1a64(bytes.data() + kChunkHeaderBytes, static_cast<size_t>(recordBytesNeeded)) != storedChecksum)
+		if (fnv1a64(data + kChunkHeaderBytes, static_cast<size_t>(recordBytesNeeded)) != storedChecksum)
 			return SaveStatus::Corrupt;
 
 		std::vector<ChunkEdit> edits;

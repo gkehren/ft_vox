@@ -1654,9 +1654,8 @@ bool VoxelWorld::forceCloseWorldForShutdown(const worldsave::CheckpointPayloads 
 	bool checkpointed = false;
 	if (drained && flushed)
 	{
-		checkpointed =
-			gameplay ? m_persistence->commitCheckpoint(*gameplay)
-					 : m_persistence->commitCarryForwardCheckpoint(nextEditId());
+		// A save-and-quit that changed nothing since its save is already durable.
+		checkpointed = m_persistence->commitCheckpointIfChanged(gameplay, nextEditId());
 		if (!checkpointed)
 			std::cerr << "[world] final shutdown: checkpoint commit failed; the previous committed "
 						 "checkpoint remains the recovery point"
@@ -1708,9 +1707,8 @@ bool VoxelWorld::closeWorld(const worldsave::CheckpointPayloads *gameplay)
 	// forward the previous recovery source for world-only closes. A commit
 	// failure keeps the persistence OPEN and retryable (same invariant);
 	// the previous committed checkpoint stays the recovery point.
-	const bool checkpointed =
-		gameplay ? m_persistence->commitCheckpoint(*gameplay)
-				 : m_persistence->commitCarryForwardCheckpoint(nextEditId());
+	// Nothing is written when the last save already holds this exact state.
+	const bool checkpointed = m_persistence->commitCheckpointIfChanged(gameplay, nextEditId());
 	if (!checkpointed)
 	{
 		std::cerr << "[world] close deferred: checkpoint commit failed" << std::endl;
