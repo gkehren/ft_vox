@@ -1422,7 +1422,8 @@ VoxelTargetResult GameSimulation::validateVoxelTarget(PlayerId id, VoxelInteract
 
     if (!m_world)
         return Result::TerrainUnavailable;
-    const auto version = m_world->chunkContentVersion({floorDivChunk(target.x), 0, floorDivChunk(target.z)});
+    const auto version = std::as_const(*m_world).chunkContentVersion(
+        {floorDivChunk(target.x), 0, floorDivChunk(target.z)});
     if (!version)
         return Result::TerrainUnavailable;
     if (version->generation != expected.generation || version->revision != expected.revision)

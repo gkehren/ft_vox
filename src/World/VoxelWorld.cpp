@@ -146,6 +146,7 @@ void VoxelWorld::registerExternalChunk(const glm::ivec3 &pos, WorldChunk *record
 		record->m_terrainPublished = true;
 	record->m_contentGeneration = m_nextContentGeneration++;
 	record->m_contentRevision = 0;
+	++m_residencyEpoch;
 }
 
 bool VoxelWorld::publishReplicaChunk(glm::ivec3 coord, std::span<const uint8_t, CHUNK_VOLUME> materials)
@@ -183,6 +184,7 @@ bool VoxelWorld::publishReplicaChunk(glm::ivec3 coord, std::span<const uint8_t, 
 	record->recountOccupancy();
 	record->setState(ChunkState::GENERATED);
 	record->m_terrainPublished = true;
+	++m_residencyEpoch;
 	invalidateReplicaNeighborhood(coord);
 	return true;
 }
@@ -348,12 +350,14 @@ std::vector<glm::ivec3> VoxelWorld::loadChunkRecords(std::span<const glm::ivec3>
 	}
 
 	std::lock_guard<std::shared_mutex> lock(m_mutex);
+	bool loadedAny = false;
 	for (const auto &pair : acquired)
 	{
 		if (m_chunks.find(pair.first) == m_chunks.end())
 		{
 			m_chunks[pair.first] = pair.second;
 			m_activeChunks.push_back(pair.second);
+			loadedAny = true;
 			WorldEvent e;
 			e.kind = WorldEventKind::Loaded;
 			e.coord = pair.first;
@@ -366,6 +370,8 @@ std::vector<glm::ivec3> VoxelWorld::loadChunkRecords(std::span<const glm::ivec3>
 			releaseRecord(pair.second);
 		}
 	}
+	if (loadedAny)
+		++m_residencyEpoch;
 
 	return rejected;
 }
@@ -455,6 +461,7 @@ size_t VoxelWorld::retireChunks(std::span<const glm::ivec3> toUnload)
 			std::remove_if(m_activeChunks.begin(), m_activeChunks.end(),
 						   [&retiring](WorldChunk *c) { return retiring.count(c) != 0; }),
 			m_activeChunks.end());
+		++m_residencyEpoch;
 	}
 	return retiring.size();
 }
@@ -795,6 +802,7 @@ void VoxelWorld::publishTerrainBacking(WorldChunk *chunk)
 	if (!m_renderConsumer)
 		chunk->releaseNeighborBorders();
 	chunk->m_terrainPublished = true;
+	++m_residencyEpoch;
 }
 
 void VoxelWorld::finishGeneration(WorldChunk *chunk)
@@ -910,6 +918,7 @@ bool VoxelWorld::scheduleLogicalEdit(const glm::ivec3 &chunkPos, int x, int y, i
 	queueOrApplyEdit(target, chunkPos, x, y, z, type, false, deferAll, editId);
 	enqueueOrApplyMirrorEdits(chunkPos, x, y, z, type, deferAll, editId, &out.geometricMembers);
 	const ChunkContentVersion base{target->m_contentGeneration, target->m_contentRevision++};
+	++m_residencyEpoch;
 	if (m_observeLogicalEdits)
 	{
 		constexpr size_t kMaxLogicalEdits = 4096;
@@ -929,6 +938,14 @@ bool VoxelWorld::drainLogicalEdits(std::vector<LogicalVoxelEdit> &out)
 	return !std::exchange(m_logicalEditGap, false);
 }
 
+std::optional<ChunkContentVersion> VoxelWorld::chunkContentVersion(glm::ivec3 coord)
+{
+	const auto *chunk = getChunk(coord);
+	if (!chunk || !chunk->m_terrainPublished || !chunk->isVoxelBackingReadable())
+		return std::nullopt;
+	return ChunkContentVersion{chunk->m_contentGeneration, chunk->m_contentRevision};
+}
+
 std::optional<ChunkContentVersion> VoxelWorld::chunkContentVersion(glm::ivec3 coord) const
 {
 	const auto *chunk = getChunk(coord);
@@ -937,13 +954,11 @@ std::optional<ChunkContentVersion> VoxelWorld::chunkContentVersion(glm::ivec3 co
 	return ChunkContentVersion{chunk->m_contentGeneration, chunk->m_contentRevision};
 }
 
-uint64_t VoxelWorld::captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CHUNK_VOLUME> out,
-	ChunkContentVersion &version) const
+uint64_t VoxelWorld::captureChunkContentFromRecord(const WorldChunk *chunk,
+	std::span<uint8_t, CHUNK_VOLUME> out, ChunkContentVersion &version) const
 {
-	const auto current = chunkContentVersion(coord);
-	if (!current)
+	if (!chunk || !chunk->m_terrainPublished || !chunk->isVoxelBackingReadable())
 		return 0;
-	const auto *chunk = getChunk(coord);
 	if (const auto *storage = chunk->voxelStorage())
 		std::ranges::transform(storage->voxels, out.begin(), [](const Voxel &voxel) { return voxel.type; });
 	else
@@ -957,8 +972,22 @@ uint64_t VoxelWorld::captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CH
 				out[WorldChunk::index(edit.x, edit.y, edit.z)] = static_cast<uint8_t>(edit.type);
 		}
 	}
-	version = *current;
+	version = ChunkContentVersion{chunk->m_contentGeneration, chunk->m_contentRevision};
 	return nextEditId();
+}
+
+uint64_t VoxelWorld::captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CHUNK_VOLUME> out,
+	ChunkContentVersion &version)
+{
+	return captureChunkContentFromRecord(getChunk(coord), out, version);
+}
+
+uint64_t VoxelWorld::captureChunkContent(glm::ivec3 coord, std::span<uint8_t, CHUNK_VOLUME> out,
+	ChunkContentVersion &version) const
+{
+	std::shared_lock<std::shared_mutex> lock(m_mutex);
+	const auto it = m_chunks.find(coord);
+	return captureChunkContentFromRecord(it != m_chunks.end() ? it->second : nullptr, out, version);
 }
 
 TextureType VoxelWorld::effectiveVoxelType(const WorldChunk *chunk, int x, int y, int z) const
@@ -1413,6 +1442,7 @@ std::vector<glm::ivec3> VoxelWorld::generateInitialAreaVoxels(const glm::vec3 &c
 			std::lock_guard<std::shared_mutex> lock(m_mutex);
 			m_chunks[pos] = record;
 			m_activeChunks.push_back(record);
+			++m_residencyEpoch;
 			WorldEvent e;
 			e.kind = WorldEventKind::Loaded;
 			e.coord = pos;

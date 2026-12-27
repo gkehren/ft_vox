@@ -627,6 +627,7 @@ void ServerHost::distributeWorldEdits()
 		{
 			remote.worldGap = true;
 			remote.edits.clear();
+			remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 			continue;
 		}
 		// Track the installed or scheduled projection until its removal is
@@ -642,11 +643,13 @@ void ServerHost::distributeWorldEdits()
 			{
 				remote.worldGap = true;
 				remote.edits.clear();
+				remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 				break;
 			}
 			remote.edits.push_back({edit.id, {edit.cell.x, edit.cell.z, static_cast<uint8_t>(edit.cell.y)},
 				{edit.base.generation, edit.base.revision}, wireMaterial(static_cast<uint8_t>(edit.type))});
 			++found->second.revision;
+			remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 		}
 	}
 }
@@ -660,7 +663,17 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 	if (remote.worldGap || remote.nextTransferId > wire::kMaxSequence)
 		return wire::Resync{wire::ResyncReason::Baseline};
 	const auto center = chunkAt(m_sim->playerFeet(player));
-	const auto &world = *m_sim->world();
+	// Owner-thread non-const reference avoids shared_lock per chunk lookup
+	// (issue #607); ServerHost runs exclusively on the simulation owner thread.
+	auto &world = *m_sim->world();
+	const uint64_t epoch = world.residencyEpoch();
+	const bool removalsKnownClean =
+		remote.worldSync >= RemotePlayer::WorldSyncState::RemovalsSynced &&
+		remote.syncedCenter == center &&
+		remote.syncedEpoch == epoch &&
+		remote.edits.empty();
+	if (removalsKnownClean && (!allowBaseline || remote.worldSync == RemotePlayer::WorldSyncState::FullySynced))
+		return std::nullopt;
 	// Only baseline coordinates not currently tracked in remote.chunks,
 	// preserving remove-before-rebaseline ordering per coordinate (issue #507).
 	auto tryNextBaseline = [&]() -> std::optional<udp::WorldUpdate> {
@@ -680,14 +693,27 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 			transfer->baseline = {remote.nextTransferId++, coord, {version.generation, version.revision},
 				watermark, wire::chunkChecksum(materials), wire::packChunk(materials, transfer->payload)};
 			remote.chunks.emplace(coord, transfer->baseline.version);
+			remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 			return udp::WorldUpdate{std::move(transfer)};
 		}
 		return std::nullopt;
 	};
+	// If a prior allowBaseline=false pass already verified zero removals/edits
+	// at this exact (center, epoch), skip straight to baseline scanning.
+	if (removalsKnownClean)
+	{
+		remote.preferBaselineNext = false;
+		if (auto baseline = tryNextBaseline())
+			return baseline;
+		remote.worldSync = RemotePlayer::WorldSyncState::FullySynced;
+		return std::nullopt;
+	}
 	// Interleave current-interest baselines with removals/edits so large
 	// teleports or continuous edit streams cannot starve new terrain.
+	bool baselineTried = false;
 	if (remote.preferBaselineNext && allowBaseline)
 	{
+		baselineTried = true;
 		if (auto baseline = tryNextBaseline())
 		{
 			remote.preferBaselineNext = false;
@@ -704,6 +730,7 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 		std::erase_if(remote.edits, [&](const auto &edit) { return edit.base.generation == remove.generation; });
 		remote.chunks.erase(it);
 		remote.preferBaselineNext = true;
+		remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 		return remove;
 	}
 	if (!remote.edits.empty())
@@ -711,10 +738,21 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 		const auto edit = remote.edits.front();
 		remote.edits.pop_front();
 		remote.preferBaselineNext = true;
+		remote.worldSync = RemotePlayer::WorldSyncState::Dirty;
 		return edit;
 	}
 	remote.preferBaselineNext = false;
-	return tryNextBaseline();
+	if (!baselineTried)
+	{
+		if (auto baseline = tryNextBaseline())
+			return baseline;
+	}
+	remote.syncedCenter = center;
+	remote.syncedEpoch = epoch;
+	remote.worldSync = allowBaseline
+		? RemotePlayer::WorldSyncState::FullySynced
+		: RemotePlayer::WorldSyncState::RemovalsSynced;
+	return std::nullopt;
 }
 
 void ServerHost::suspendPlayerInput()
