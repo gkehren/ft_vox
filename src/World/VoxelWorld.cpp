@@ -304,33 +304,10 @@ void VoxelWorld::processChunkLoading(int budget)
 	std::vector<glm::ivec3> toLoad;
 	{
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
-		if (m_queueNeedsSort)
-		{
-			if (m_loadQueueHead > 0)
-			{
-				m_loadQueue.erase(m_loadQueue.begin(), m_loadQueue.begin() + m_loadQueueHead);
-				m_loadQueueHead = 0;
-			}
-			sortLoadCandidatesNearestFirst(m_loadQueue);
-			++m_streamStats.queueSorts;
-			m_queueNeedsSort = false;
-		}
-
-		const size_t available = (m_loadQueue.size() >= m_loadQueueHead) ? (m_loadQueue.size() - m_loadQueueHead) : 0;
-		const int n = std::min(budget, static_cast<int>(available));
+		const int n = std::min(budget, static_cast<int>(m_loadQueue.size()));
 		toLoad.reserve(static_cast<size_t>(n));
 		for (int i = 0; i < n; ++i)
-		{
-			const glm::ivec3 pos = m_loadQueue[m_loadQueueHead + static_cast<size_t>(i)].pos;
-			m_enqueuedLoads.erase(pos);
-			toLoad.push_back(pos);
-		}
-		m_loadQueueHead += static_cast<size_t>(n);
-		if (m_loadQueueHead == m_loadQueue.size())
-		{
-			m_loadQueue.clear();
-			m_loadQueueHead = 0;
-		}
+			toLoad.push_back(popNearestLoadCandidate(m_loadQueue));
 	}
 	const auto rejected = loadChunkRecords(toLoad);
 	if (!rejected.empty())
@@ -338,10 +315,10 @@ void VoxelWorld::processChunkLoading(int budget)
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
 		for (const glm::ivec3 &pos : rejected)
 		{
-			if (m_chunks.contains(pos) || !m_enqueuedLoads.insert(pos).second)
-				continue;
-			m_loadQueue.push_back({pos, 0.f});
-			m_queueNeedsSort = true;
+			// Just popped above, so it cannot still be queued. Distance 0
+			// retries it first, until a reconciliation refreshes it.
+			if (!m_chunks.contains(pos))
+				pushLoadCandidate(m_loadQueue, {pos, 0.f});
 		}
 	}
 }
@@ -493,8 +470,6 @@ StreamingUpdateKind VoxelWorld::rebuildStreamingQueueFull(const glm::ivec3 &cent
 
 	std::lock_guard<std::shared_mutex> lock(m_mutex);
 	m_loadQueue.clear();
-	m_loadQueueHead = 0;
-	m_enqueuedLoads.clear();
 
 	for (int z = m_desiredFootprint.minZ; z <= m_desiredFootprint.maxZ; ++z)
 	{
@@ -511,12 +486,10 @@ StreamingUpdateKind VoxelWorld::rebuildStreamingQueueFull(const glm::ivec3 &cent
 				pos.z * CHUNK_SIZE + CHUNK_SIZE * 0.5f);
 			const float distSq = biasedLoadDistSq(center, chunkCenter, forwardXZ, frontBias);
 			m_loadQueue.push_back({pos, distSq});
-			m_enqueuedLoads.insert(pos);
 		}
 	}
-	sortLoadCandidatesNearestFirst(m_loadQueue);
+	heapifyLoadQueue(m_loadQueue);
 	++m_streamStats.queueSorts;
-	m_queueNeedsSort = false;
 
 	m_streamState.lastCamChunk = centerChunk;
 	m_streamState.lastMovementAnchor = streamingMovementAnchor(center);
@@ -533,33 +506,18 @@ void VoxelWorld::applyFootprintDiffToQueue(const FootprintDiff &diff, const glm:
 {
 	std::lock_guard<std::shared_mutex> lock(m_mutex);
 
-	for (const glm::ivec3 &pos : diff.exiting)
-		m_enqueuedLoads.erase(pos);
-
+	// The queue only ever holds coordinates of the previous footprint, and
+	// m_desiredFootprint is already the new one. So a candidate left the queue's
+	// interest exactly when the footprint no longer contains it (no hash probe),
+	// and an entering coordinate cannot already be queued.
+	std::erase_if(m_loadQueue, [this](const LoadCandidate &c) {
+		return !m_desiredFootprint.contains(c.pos.x, c.pos.z);
+	});
 	for (const glm::ivec3 &pos : diff.entering)
 	{
-		if (m_chunks.find(pos) != m_chunks.end())
-			continue;
-		if (m_enqueuedLoads.count(pos) != 0)
-			continue;
-		const glm::vec3 chunkCenter(
-			pos.x * CHUNK_SIZE + CHUNK_SIZE * 0.5f, 0.f,
-			pos.z * CHUNK_SIZE + CHUNK_SIZE * 0.5f);
-		const float distSq = biasedLoadDistSq(center, chunkCenter, forwardXZ, frontBias);
-		m_loadQueue.push_back({pos, distSq});
-		m_enqueuedLoads.insert(pos);
+		if (m_chunks.find(pos) == m_chunks.end())
+			m_loadQueue.push_back({pos, 0.f});
 	}
-
-	if (m_loadQueueHead > 0)
-	{
-		m_loadQueue.erase(m_loadQueue.begin(), m_loadQueue.begin() + m_loadQueueHead);
-		m_loadQueueHead = 0;
-	}
-	m_loadQueue.erase(std::remove_if(m_loadQueue.begin(), m_loadQueue.end(),
-									 [&](const LoadCandidate &c) {
-										 return m_enqueuedLoads.count(c.pos) == 0;
-									 }),
-					  m_loadQueue.end());
 
 	for (auto &c : m_loadQueue)
 	{
@@ -568,11 +526,10 @@ void VoxelWorld::applyFootprintDiffToQueue(const FootprintDiff &diff, const glm:
 			c.pos.z * CHUNK_SIZE + CHUNK_SIZE * 0.5f);
 		c.distSq = biasedLoadDistSq(center, chunkCenter, forwardXZ, frontBias);
 	}
-	sortLoadCandidatesNearestFirst(m_loadQueue);
+	heapifyLoadQueue(m_loadQueue);
 	++m_streamStats.queueSorts;
 	m_streamStats.enteringCandidates += diff.entering.size();
 	m_streamStats.exitingCandidates += diff.exiting.size();
-	m_queueNeedsSort = false;
 	m_streamState.lastCamForwardXZ = forwardXZ;
 }
 
@@ -1327,7 +1284,7 @@ size_t VoxelWorld::chunkCount() const
 size_t VoxelWorld::pendingLoadCount() const
 {
 	std::shared_lock<std::shared_mutex> lock(m_mutex);
-	return (m_loadQueue.size() >= m_loadQueueHead) ? (m_loadQueue.size() - m_loadQueueHead) : 0;
+	return m_loadQueue.size();
 }
 
 size_t VoxelWorld::pendingGenJobs() const

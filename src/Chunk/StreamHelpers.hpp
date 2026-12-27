@@ -134,6 +134,7 @@ struct StreamingMaintenanceStats
 	uint64_t incrementalUpdates{0};
 	uint64_t headingRebuilds{0};
 	uint64_t fullRebuilds{0};
+	/// Whole-queue priority rebuilds (heapify; the name predates issue #608).
 	uint64_t queueSorts{0};
 	uint64_t footprintRowsVisited{0};
 	uint64_t enteringCandidates{0};
@@ -163,11 +164,44 @@ inline StreamingMaintenanceStats subtractStreamingStats(const StreamingMaintenan
 			a.unloadScans - b.unloadScans};
 }
 
-/// Nearest-first ordering for chunk load selection.
-inline void sortLoadCandidatesNearestFirst(std::vector<LoadCandidate> &candidates)
+/// Load priority: nearest first, equal distances by (z, x). The tie-break makes
+/// this a total order over distinct coordinates, so dispatch order depends only
+/// on the queued set, never on its layout or the standard library.
+inline bool loadsBefore(const LoadCandidate &a, const LoadCandidate &b)
 {
-	std::sort(candidates.begin(), candidates.end(),
-			  [](const LoadCandidate &a, const LoadCandidate &b) { return a.distSq < b.distSq; });
+	if (a.distSq != b.distSq)
+		return a.distSq < b.distSq;
+	if (a.pos.z != b.pos.z)
+		return a.pos.z < b.pos.z;
+	return a.pos.x < b.pos.x;
+}
+
+// The load queue is a binary heap with the next chunk to load at the front
+// (issue #608). Every reconciliation changes every distance, but only a few
+// candidates are popped before the next one: an O(n) heapify plus O(log n) per
+// pop yields the fully sorted order without paying for a full sort.
+
+inline bool loadsAfter(const LoadCandidate &a, const LoadCandidate &b) { return loadsBefore(b, a); }
+
+inline void heapifyLoadQueue(std::vector<LoadCandidate> &queue)
+{
+	std::make_heap(queue.begin(), queue.end(), loadsAfter);
+}
+
+/// Insert into an already heapified queue.
+inline void pushLoadCandidate(std::vector<LoadCandidate> &queue, const LoadCandidate &candidate)
+{
+	queue.push_back(candidate);
+	std::push_heap(queue.begin(), queue.end(), loadsAfter);
+}
+
+/// Remove and return the next chunk to load. The queue must not be empty.
+inline glm::ivec3 popNearestLoadCandidate(std::vector<LoadCandidate> &queue)
+{
+	std::pop_heap(queue.begin(), queue.end(), loadsAfter);
+	const glm::ivec3 pos = queue.back().pos;
+	queue.pop_back();
+	return pos;
 }
 
 /// View-direction biased squared distance for load selection: chunks in front of

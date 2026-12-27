@@ -531,12 +531,11 @@ private:
 	std::vector<LogicalVoxelEdit> m_logicalEdits;
 
 	// --- Streaming state -----------------------------------------------------------
+	/// Heap ordered by loadsBefore (StreamHelpers.hpp). Every entry lies
+	/// in m_desiredFootprint and appears once; membership needs no hash set.
 	std::vector<LoadCandidate> m_loadQueue;
-	std::unordered_set<glm::ivec3, IVec3Hash> m_enqueuedLoads;
 	StreamState m_streamState;
 	ChunkDesiredFootprint m_desiredFootprint;
-	size_t m_loadQueueHead{0};
-	bool m_queueNeedsSort{false};
 	uint32_t m_streamFramesSinceUnloadCheck{0};
 	StreamingMaintenanceStats m_streamStats;
 

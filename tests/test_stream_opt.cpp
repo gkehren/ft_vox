@@ -17,15 +17,26 @@
 
 static void testLoadPriorityNearestFirst()
 {
-	std::vector<LoadCandidate> c = {
-		{{5, 0, 0}, 100.f},
-		{{1, 0, 0}, 4.f},
-		{{3, 0, 0}, 50.f},
-	};
-	sortLoadCandidatesNearestFirst(c);
-	CHECK(c[0].pos.x == 1, "nearest candidate first after sort");
-	CHECK(c[1].pos.x == 3, "mid distance second");
-	CHECK(c[2].pos.x == 5, "far candidate last");
+	// Pop order is the total order (distance, z, x) whatever the input layout.
+	const std::vector<LoadCandidate> sorted = {
+		{{1, 0, 0}, 4.f}, {{2, 0, -1}, 50.f}, {{-3, 0, 1}, 50.f}, {{3, 0, 1}, 50.f}, {{5, 0, 0}, 100.f}};
+	std::vector<size_t> layout = {0, 1, 2, 3, 4};
+	do
+	{
+		std::vector<LoadCandidate> queue;
+		for (size_t i : layout)
+			queue.push_back(sorted[i]);
+		heapifyLoadQueue(queue);
+		for (const LoadCandidate &expected : sorted)
+			CHECK(popNearestLoadCandidate(queue) == expected.pos, "nearest first, ties by z then x");
+		CHECK(queue.empty(), "every candidate popped once");
+	} while (std::next_permutation(layout.begin(), layout.end()));
+
+	std::vector<LoadCandidate> queue = sorted;
+	heapifyLoadQueue(queue);
+	pushLoadCandidate(queue, {{9, 0, 9}, 0.f});
+	CHECK(popNearestLoadCandidate(queue) == glm::ivec3(9, 0, 9), "a retry at distance 0 pops first");
+	CHECK(popNearestLoadCandidate(queue) == sorted[0].pos, "then the previous nearest");
 }
 
 static void testPruneFarLoads()
@@ -543,45 +554,6 @@ static void testDeterministicIncrementalFootprintAgainstBruteForce()
 	CHECK(runningSet == expectedGrow, "Render distance grow matches brute force");
 }
 
-static void testIncrementalQueueMaintenance()
-{
-	std::vector<LoadCandidate> queue;
-	size_t queueHead = 0;
-	std::unordered_set<glm::ivec3, IVec3Hash> enqueued;
-
-	for (int i = 0; i < 20; ++i)
-	{
-		glm::ivec3 p(i, 0, 0);
-		queue.push_back({p, static_cast<float>(i)});
-		enqueued.insert(p);
-	}
-	sortLoadCandidatesNearestFirst(queue);
-
-	// Consume 5 items
-	int budget = 5;
-	std::vector<glm::ivec3> toLoad;
-	const size_t available = queue.size() - queueHead;
-	const int n = std::min(budget, static_cast<int>(available));
-	for (int i = 0; i < n; ++i)
-	{
-		const glm::ivec3 pos = queue[queueHead + static_cast<size_t>(i)].pos;
-		enqueued.erase(pos);
-		toLoad.push_back(pos);
-	}
-	queueHead += static_cast<size_t>(n);
-
-	CHECK(toLoad.size() == 5, "pulled 5 items");
-	CHECK(toLoad[0].x == 0 && toLoad[4].x == 4, "nearest candidates pulled first");
-	CHECK(queueHead == 5, "head advanced without vector memmove");
-	CHECK(queue.size() == 20, "head consumption does not resize/shift the vector");
-	CHECK(queue.size() - queueHead == 15, "15 items remaining in queue");
-	CHECK(enqueued.size() == 15, "enqueued set erased accurately");
-	CHECK(enqueued.count({0, 0, 0}) == 0, "popped item no longer in enqueued set");
-	CHECK(enqueued.count({5, 0, 0}) == 1, "unpopped item remains in enqueued set");
-	// Full diff application (entering/exiting/prune/sort) is covered by the
-	// RenderWorldBridge production tests in test_chunk_lifecycle.
-}
-
 static ChunkDesiredFootprint makeSingleRowFootprint(int z, int minX, int maxX)
 {
 	ChunkDesiredFootprint fp;
@@ -944,7 +916,6 @@ int main()
 	testOceanWaterNotClippedByCaveYBound();
 	testIceSpikeVegetationReachable();
 	testDeterministicIncrementalFootprintAgainstBruteForce();
-	testIncrementalQueueMaintenance();
 	testFootprintDiffUnits();
 	testAnchorAndBiasHelpers();
 	testFrontBiasFitsUnloadRadius();

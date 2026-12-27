@@ -659,8 +659,6 @@ static glm::ivec2 locateInlandChunkOrigin(TerrainGenerator &gen)
 struct RenderBridgeStreamProbe
 {
 	static const ChunkDesiredFootprint &footprint(const RenderWorldBridge &m) { return m.world().m_desiredFootprint; }
-	static const std::unordered_set<glm::ivec3, IVec3Hash> &enqueued(const RenderWorldBridge &m) { return m.world().m_enqueuedLoads; }
-	static size_t queueHead(const RenderWorldBridge &m) { return m.world().m_loadQueueHead; }
 	static const std::vector<LoadCandidate> &queue(const RenderWorldBridge &m) { return m.world().m_loadQueue; }
 	static const VoxelWorld::StreamState &state(const RenderWorldBridge &m) { return m.world().m_streamState; }
 	static const std::unordered_map<glm::ivec3, WorldChunk *, IVec3Hash> &chunks(const RenderWorldBridge &m) { return m.world().m_chunks; }
@@ -716,26 +714,17 @@ static void checkManagerDesiredMatchesBrute(const RenderWorldBridge &manager, co
 	CHECK(actual == expected, what);
 }
 
-/// Queue invariants at rest (these tests never call processChunkLoading, so
-/// nothing is in flight or consumed): every live queue entry (index >= head)
-/// is marked enqueued and the enqueued set holds exactly the distinct live
-/// entries; nothing queued is already loaded; queued set == desired
-/// footprint minus loaded chunks.
+/// Queue invariants at rest: no duplicate; nothing queued is already loaded;
+/// queued set == desired footprint minus loaded chunks; heap order holds.
 static void checkStreamingQueueInvariants(const RenderWorldBridge &manager, [[maybe_unused]] const char *what)
 {
 	const auto &q = RenderBridgeStreamProbe::queue(manager);
-	const size_t head = RenderBridgeStreamProbe::queueHead(manager);
-	const auto &enq = RenderBridgeStreamProbe::enqueued(manager);
 
-	CHECK(head <= q.size(), "queue head within bounds");
 	std::set<glm::ivec3, StreamIVec3Less> live;
-	for (size_t i = head; i < q.size(); ++i)
-	{
-		CHECK(enq.count(q[i].pos) == 1, "live queue entry is marked enqueued");
-		live.insert(q[i].pos);
-	}
-	CHECK(enq.size() == live.size(), "enqueued set holds exactly the live queue entries");
-	CHECK(live.size() == q.size() - head, "no duplicate coordinates in the live queue");
+	for (const LoadCandidate &c : q)
+		live.insert(c.pos);
+	CHECK(live.size() == q.size(), "no duplicate coordinates in the load queue");
+	CHECK(std::is_heap(q.begin(), q.end(), loadsAfter), "load queue is a nearest-first heap");
 
 	for (const auto &c : live)
 		CHECK(RenderBridgeStreamProbe::chunks(manager).count(c) == 0,
@@ -765,7 +754,6 @@ static void runStreamingDispatchTests()
 			  "startup takes the full-rebuild path");
 		checkManagerDesiredMatchesBrute(manager, camera, bias, 256, "startup footprint matches brute force");
 		checkStreamingQueueInvariants(manager, "startup queue invariants");
-		CHECK(RenderBridgeStreamProbe::queueHead(manager) == 0, "full rebuild resets the queue head");
 
 		// Steady state: same spot → zero work, queue untouched.
 		const size_t queueSizeBefore = RenderBridgeStreamProbe::queue(manager).size();
@@ -933,7 +921,6 @@ static void runStreamingDispatchTests()
 		CHECK(manager.updateStreaming(camera, settings) == StreamingUpdateKind::FullRebuild, "teleport rebuilds");
 		CHECK(RenderBridgeStreamProbe::state(manager).lastCamChunk == chunkOfPosition(camera.getPosition()),
 			  "teleport publishes the new camera chunk");
-		CHECK(RenderBridgeStreamProbe::queueHead(manager) == 0, "teleport resets the queue head");
 		checkManagerDesiredMatchesBrute(manager, camera, bias, 384, "post-teleport footprint matches brute force");
 		checkStreamingQueueInvariants(manager, "post-teleport queue invariants");
 	}
