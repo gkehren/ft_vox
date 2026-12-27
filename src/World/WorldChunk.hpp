@@ -42,6 +42,7 @@
 #include <limits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -160,7 +161,12 @@ public:
 	{
 		m_trackPersistentEdits = on;
 		if (!on)
+		{
 			m_persistentEdits.clear();
+			// Without its list an edited chunk no longer knows its bases.
+			if (!m_editBases.empty())
+				forgetEditBases();
+		}
 	}
 	bool hasPersistentEdits() const { return !m_persistentEdits.empty(); }
 	/// Whether persistent-edit tracking is armed. For a world-resident record
@@ -177,6 +183,17 @@ public:
 		return out;
 	}
 	void clearPersistentEdits() { m_persistentEdits.clear(); }
+
+	/// The block that terrain generation put at an edited voxel (issue #598),
+	/// so a save does not have to generate the chunk again to find it.
+	/// worldsave::ChunkEdit::kUnknownBase when this record did not see the
+	/// voxel's first change since generation. Outlives takePersistentEdits().
+	int16_t recordedBase(uint32_t localIndex) const;
+	/// Memory bound: 4 bytes each, so at most half the voxel backing. Voxels
+	/// first edited past the bound have an unknown base.
+	static constexpr size_t kMaxRecordedBases = 8192;
+	/// Heap bytes held for recorded bases; zero for an unedited or idle record.
+	size_t recordedBaseBytes() const { return m_editBases.capacity() * sizeof(uint32_t); }
 
 	// --- Border shell ---------------------------------------------------------
 	bool isShellEmpty() const { return m_borders == nullptr; }
@@ -230,7 +247,7 @@ public:
 	// --- Per-column generation state (pooled, issue #600) ---------------------
 	// Borrowed from m_columnPool on prepareVoxelStorageForGeneration() /
 	// ensureColumnStorage() and returned on full reset / retirement so idle
-	// pool records carry only lightweight metadata (~304 B instead of 4.3 KiB).
+	// pool records carry only lightweight metadata (~328 B instead of 4.3 KiB).
 	bool hasColumnStorage() const { return m_columns != nullptr; }
 	ColumnPool *getColumnPool() const { return m_columnPool; }
 	const ColumnStorage *columnStorage() const { return m_columns; }
@@ -275,6 +292,8 @@ private:
 	/// Copy-on-write: move this record to an unshared block when a snapshot
 	/// pins the current one. May throw std::bad_alloc, leaving it unchanged.
 	void detachFromSnapshots(bool preserveContent);
+	void recordEditBase(uint32_t localIndex, TextureType previousType);
+	void forgetEditBases();
 	void publishCpuTelemetry();
 	static const ColumnStorage &emptyColumns()
 	{
@@ -312,6 +331,13 @@ private:
 
 	ChunkEditMap m_persistentEdits;
 	bool m_trackPersistentEdits{false};
+	// True while every voxel missing from m_editBases still holds its
+	// generated value. Only generateTerrain() sets it; a change that is not
+	// recorded clears it, and no base is recorded after that.
+	bool m_unlistedVoxelsAreBase{false};
+	// Generated value of every voxel changed since generateTerrain(), as
+	// (localIndex << 8 | base) in ascending order.
+	std::vector<uint32_t> m_editBases;
 
 	// Telemetry publication state (memory gauges; same slots the pre-split
 	// Chunk published — voxel/shell/column/occupancy bytes).
