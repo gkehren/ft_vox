@@ -1455,7 +1455,6 @@ void testUnchangedCloseSkipsCommit()
 	expect(true, &base, 1, "chunk change");
 
 	save();
-	const auto manifest = readBytes(worldsave::checkpointManifestPath(world));
 	fs::remove(worldsave::checkpointManifestPath(world));
 	expect(true, &base, 1, "manifest gone from disk");
 
