@@ -132,7 +132,10 @@ void groupRangeByPagePairStable(std::vector<T> &items, size_t begin, size_t end,
 			scratch[i] = items[order[i]];
 			(*remapOut)[order[i]] = static_cast<uint32_t>(begin + i);
 		}
-		std::copy(scratch.begin(), scratch.end(), items.begin() + static_cast<ptrdiff_t>(begin));
+		if (begin == 0 && end == items.size())
+			items.swap(scratch);
+		else
+			std::copy(scratch.begin(), scratch.end(), items.begin() + static_cast<ptrdiff_t>(begin));
 		return;
 	}
 
@@ -263,5 +266,32 @@ GroupedDraws emitGroupedIndirectDraws(
 	if (overflow)
 		return {0, true};
 	return {batchCount, false};
+}
+
+/// Visits every contiguous same-page-pair run produced by
+/// emitGroupedIndirectDraws (both the PageBatch fast path and the >MaxBatches
+/// fallback path), invoking `onRun(key, first, runCount)` for each run.
+template <size_t MaxBatches = 128, typename Fn>
+void forEachGroupedRun(const Chunk::IndirectDraw *src, size_t count, const GroupedDraws &grouped,
+					   const std::array<PageBatch, MaxBatches> &batches, Fn &&onRun)
+{
+	if (count == 0)
+		return;
+	if (!grouped.usedFallback)
+	{
+		for (size_t b = 0; b < grouped.batchCount; ++b)
+			onRun(batches[b].key, batches[b].first, static_cast<size_t>(batches[b].count));
+		return;
+	}
+	size_t i = 0;
+	while (i < count)
+	{
+		const uint64_t key = drawPagePairKey(src[i]);
+		size_t j = i + 1;
+		while (j < count && drawPagePairKey(src[j]) == key)
+			++j;
+		onRun(key, static_cast<uint32_t>(i), j - i);
+		i = j;
+	}
 }
 

@@ -267,6 +267,32 @@ int main()
 			          ringOverflow[newIdx].cmd.firstIndex == orig[oldIdx].cmd.firstIndex,
 			      "H: overflow remapOut maps every old index accurately");
 		}
+
+		// I) forEachGroupedRun visits identical runs on batch and fallback paths.
+		std::vector<Chunk::IndirectDraw> runsInput = {
+			makeDraw(0, 0, 0, {0, 0, 0}),
+			makeDraw(0, 0, 1, {0, 0, 0}),
+			makeDraw(1, 0, 2, {1, 0, 0}),
+			makeDraw(2, 0, 3, {2, 0, 0}),
+			makeDraw(2, 0, 4, {2, 0, 0}),
+		};
+		std::array<PageBatch, 4> smallOk{};
+		const GroupedDraws gOk = emitGroupedIndirectDraws(runsInput.data(), runsInput.size(), base,
+		                                                  dstBuf.data(), drawData.data(), smallOk);
+		std::vector<std::pair<uint32_t, size_t>> seenOk;
+		forEachGroupedRun(runsInput.data(), runsInput.size(), gOk, smallOk,
+		                  [&](uint64_t, uint32_t first, size_t cnt) { seenOk.emplace_back(first, cnt); });
+		std::array<PageBatch, 2> smallFb{};
+		const GroupedDraws gFb = emitGroupedIndirectDraws(runsInput.data(), runsInput.size(), base,
+		                                                  dstBuf.data(), drawData.data(), smallFb);
+		std::vector<std::pair<uint32_t, size_t>> seenFb;
+		forEachGroupedRun(runsInput.data(), runsInput.size(), gFb, smallFb,
+		                  [&](uint64_t, uint32_t first, size_t cnt) { seenFb.emplace_back(first, cnt); });
+		CHECK(!gOk.usedFallback && gFb.usedFallback && seenOk == seenFb && seenOk.size() == 3 &&
+		          seenOk[0] == std::make_pair(0u, size_t{2}) &&
+		          seenOk[1] == std::make_pair(2u, size_t{1}) &&
+		          seenOk[2] == std::make_pair(3u, size_t{2}),
+		      "I: forEachGroupedRun matches identically on batch and fallback paths");
 	}
 
 	if (testmain::fails != 0)

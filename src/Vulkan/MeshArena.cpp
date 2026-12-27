@@ -405,10 +405,11 @@ void MeshArenas::init(VmaAllocator allocator, GpuResourceRetire &retire, uint32_
 	// Cap geometric growth at 2x base page size (256 MiB vertex / 128 MiB index)
 	// so high-VD sessions use fewer pages without over-allocating 512 MiB tails
 	// when a world sits just over 384 MiB (issue #609).
+	constexpr VkDeviceSize kMaxPageU32 = std::numeric_limits<uint32_t>::max();
 	const VkDeviceSize maxVertexPage =
-		std::min<VkDeviceSize>(vertexPageSize * 2, std::numeric_limits<uint32_t>::max());
+		vertexPageSize <= kMaxPageU32 / 2 ? vertexPageSize * 2 : kMaxPageU32;
 	const VkDeviceSize maxIndexPage =
-		std::min<VkDeviceSize>(indexPageSize * 2, std::numeric_limits<uint32_t>::max());
+		indexPageSize <= kMaxPageU32 / 2 ? indexPageSize * 2 : kMaxPageU32;
 	opaqueVertex.init(allocator, retire, vertexPageSize,
 					  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexAlignment,
 					  telemetry::GpuOpaqueVertex, framesInFlight, maxVertexPage);

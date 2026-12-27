@@ -449,35 +449,13 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 
 			auto issueShadowStream = [&](const std::vector<Chunk::IndirectDraw> &src, size_t cmdOffset,
 										 const GroupedDraws &grouped, const std::array<PageBatch, 128> &batches) {
-				const size_t count = src.size();
-				if (count == 0)
-					return;
-				if (!grouped.usedFallback)
-				{
-					for (size_t b = 0; b < grouped.batchCount; ++b)
-					{
-						bindIfNeeded(batches[b].key);
-						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-										   cmdOffset + batches[b].first, batches[b].count, batchLimit);
-					}
-				}
-				else
-				{
-					size_t i = 0;
-					uint32_t first = 0;
-					while (i < count)
-					{
-						const uint64_t key = drawPagePairKey(src[i]);
-						size_t j = i;
-						while (j < count && drawPagePairKey(src[j]) == key)
-							++j;
-						bindIfNeeded(key);
-						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-										   cmdOffset + first, j - i, batchLimit);
-						first += static_cast<uint32_t>(j - i);
-						i = j;
-					}
-				}
+				forEachGroupedRun(src.data(), src.size(), grouped, batches,
+								  [&](uint64_t key, uint32_t first, size_t runCount) {
+									  bindIfNeeded(key);
+									  issueIndirectRange(
+										  cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
+										  cmdOffset + first, runCount, batchLimit);
+								  });
 			};
 
 			if (solidCount > 0)

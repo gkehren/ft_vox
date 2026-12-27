@@ -361,26 +361,7 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, runCount, batchLimit);
 		telemetry::registry().add(telemetry::ArenaBinds);
 	};
-	if (!grouped.usedFallback)
-	{
-		for (size_t b = 0; b < grouped.batchCount; ++b)
-			bindAndIssue(batches[b].key, batches[b].first, batches[b].count);
-	}
-	else
-	{
-		size_t i = 0;
-		uint32_t first = 0;
-		while (i < count)
-		{
-			const uint64_t key = drawPagePairKey(m_scratch[i]);
-			size_t j = i;
-			while (j < count && drawPagePairKey(m_scratch[j]) == key)
-				++j;
-			bindAndIssue(key, first, j - i);
-			first += static_cast<uint32_t>(j - i);
-			i = j;
-		}
-	}
+	forEachGroupedRun(m_scratch.data(), count, grouped, batches, bindAndIssue);
 	telemetry::registry().add(telemetry::WaterDraws, count);
 	endRendering(cmd);
 }

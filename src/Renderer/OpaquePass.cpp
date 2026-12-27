@@ -386,25 +386,11 @@ void OpaquePass::drawStream(VkCommandBuffer cmd, Stream id, const MeshArenas &ar
 		if (recordTelemetry && rebound)
 			telemetry::registry().add(telemetry::ArenaBinds);
 	};
-	if (!stream.grouped.usedFallback)
-	{
-		for (size_t b = 0; b < stream.grouped.batchCount; ++b)
-		{
-			const PageBatch &batch = stream.batches[b];
-			issueRun(static_cast<uint32_t>(batch.key >> 32), static_cast<uint32_t>(batch.key & 0xffffffffu),
-					 batch.first, batch.count);
-		}
-	}
-	else
-	{
-		for (size_t i = 0, j = 0; i < draws.size(); i = j)
-		{
-			while (j < draws.size() && draws[j].vertexPage == draws[i].vertexPage &&
-				   draws[j].indexPage == draws[i].indexPage)
-				++j;
-			issueRun(draws[i].vertexPage, draws[i].indexPage, i, j - i);
-		}
-	}
+	forEachGroupedRun(draws.data(), draws.size(), stream.grouped, stream.batches,
+					  [&](uint64_t key, uint32_t first, size_t runCount) {
+						  issueRun(static_cast<uint32_t>(key >> 32),
+								   static_cast<uint32_t>(key & 0xffffffffu), first, runCount);
+					  });
 	if (recordTelemetry && !draws.empty())
 		telemetry::registry().add(telemetry::OpaqueDraws, draws.size());
 }
