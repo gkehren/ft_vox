@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -54,6 +55,16 @@ std::string statusName(worldsave::SaveStatus status)
 	case worldsave::SaveStatus::IoError: return "I/O error";
 	}
 	return "unknown";
+}
+
+// World-block origin of a chunk coordinate. TerrainGenerator takes block
+// origins, save requests carry chunk coordinates. Saturates: the generator
+// clamps extreme origins itself.
+int chunkOriginBlock(int32_t chunkCoord)
+{
+	return static_cast<int>(std::clamp<int64_t>(int64_t{chunkCoord} * CHUNK_SIZE,
+	                                            std::numeric_limits<int>::min(),
+	                                            std::numeric_limits<int>::max()));
 }
 
 // Thrown by processJob when the revision check finds the job superseded
@@ -451,7 +462,8 @@ void SaveService::processJob(Job &job)
 			overrides = serialize(chunkX, chunkZ, job.request.currentValues);
 		else
 		{
-			auto base = TerrainGenerator::getThreadLocal(m_seed).generateChunk(chunkX, chunkZ);
+			auto base = TerrainGenerator::getThreadLocal(m_seed).generateChunk(
+				chunkOriginBlock(chunkX), chunkOriginBlock(chunkZ));
 			if (base.voxels.size() < static_cast<size_t>(CHUNK_VOLUME))
 				throw std::runtime_error("regenerated base has wrong voxel count");
 			static_assert(sizeof(Voxel) == 1, "diff walks the voxel bytes as u8");
