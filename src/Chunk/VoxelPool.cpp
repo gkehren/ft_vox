@@ -37,12 +37,15 @@ VoxelStorage *VoxelPool::acquire()
 		auto block = std::make_unique_for_overwrite<VoxelStorage>();
 		ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_storage.push_back(std::move(block));
-		m_owned.try_emplace(ptr, true);
-		// The last snapshot of a retired block frees it from a noexcept
-		// destructor, so the free list must never allocate there.
-		if (m_freeList.capacity() < m_storage.size())
+		// Reserve before mutating m_storage/m_owned so an allocation failure
+		// leaves pool state unchanged, and so unpin() (noexcept) never allocates.
+		const size_t nextCount = m_storage.size() + 1;
+		if (m_storage.capacity() < nextCount)
+			m_storage.reserve(std::max(nextCount, m_storage.capacity() * 2));
+		if (m_freeList.capacity() < nextCount)
 			m_freeList.reserve(m_storage.capacity());
+		m_owned.try_emplace(ptr, true);
+		m_storage.push_back(std::move(block));
 		m_activeCount.fetch_add(1, std::memory_order_relaxed);
 	}
 	telemetry::registry().add(telemetry::VoxelPoolGrow);
