@@ -44,24 +44,27 @@ bool WorldChunk::prepareVoxelStorageForGeneration()
 	{
 		// A worker is about to overwrite retained storage in place.
 		detachFromSnapshots(false);
+		bool telemetryDirty = false;
 		if (!m_storage)
 		{
 			attachVoxelStorage(m_voxelPool->acquire());
 			// Logical occupancy is empty until generation initializes the backing.
 			m_sectionNonAir.fill(0);
-			publishCpuTelemetry();
+			telemetryDirty = true;
 		}
 		if (!m_borders)
 		{
 			m_borders = m_borderPool->acquire();
-			publishCpuTelemetry();
+			telemetryDirty = true;
 		}
 		if (!m_columns)
 		{
 			m_columns = m_columnPool->acquire();
 			m_columns->reset();
-			publishCpuTelemetry();
+			telemetryDirty = true;
 		}
+		if (telemetryDirty)
+			publishCpuTelemetry();
 		return true;
 	}
 	catch (const std::bad_alloc &)

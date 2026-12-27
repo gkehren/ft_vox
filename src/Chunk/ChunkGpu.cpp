@@ -127,7 +127,7 @@ void Chunk::releaseGpuSlots()
 
 void Chunk::releaseGpuSlotsIfIdle()
 {
-  if (!m_gpuSlots)
+  if (!m_gpuSlots || m_pendingGpuUploads != 0)
     return;
   if (m_cachedOpaqueDrawCount != 0 || m_cachedWaterDrawCount != 0 ||
       opaqueIndexCount != 0 || waterIndexCount != 0)
@@ -255,6 +255,7 @@ void Chunk::releaseGPU()
   }
   m_cachedOpaqueDrawCount = 0;
   m_cachedWaterDrawCount = 0;
+  m_pendingGpuUploads = 0;
   releaseGpuSlots();
 }
 
@@ -280,6 +281,7 @@ void Chunk::releaseGPUDeferred()
   }
   m_cachedOpaqueDrawCount = 0;
   m_cachedWaterDrawCount = 0;
+  m_pendingGpuUploads = 0;
   releaseGpuSlots();
 }
 
@@ -994,7 +996,7 @@ bool Chunk::prepareGPUUpload(MeshArenas &arenas, GpuReplacement &out)
                             : prepareSectionReplacement(*out.result, arenas, out);
   if (!prepared)
   {
-    if (!hadSlots)
+    if (!hadSlots && m_pendingGpuUploads == 0)
       releaseGpuSlots();
     // A failed ALLOCATE must never leave a half-valid replacement behind:
     // the group gate skips re-preparing members whose replacement claims
@@ -1002,6 +1004,7 @@ bool Chunk::prepareGPUUpload(MeshArenas &arenas, GpuReplacement &out)
     out = GpuReplacement{};
     return false;
   }
+  ++m_pendingGpuUploads;
   return true;
 }
 
@@ -1031,7 +1034,8 @@ void Chunk::publishGPUUpload(GpuResourceRetire &retire, MeshArenas &arenas,
 void Chunk::publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
                                GpuReplacement &replacement)
 {
-  if (!replacement.valid)
+  const bool wasValid = replacement.valid;
+  if (!wasValid)
   {
     opaqueIndexCount = 0;
     waterIndexCount = 0;
@@ -1050,6 +1054,8 @@ void Chunk::publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
   releasePendingMeshResult();
 
   releaseNeighborBorders();
+  if (wasValid && m_pendingGpuUploads > 0)
+    --m_pendingGpuUploads;
   releaseGpuSlotsIfIdle();
   meshNeedsUpdate = false;
   replacement = GpuReplacement{};
@@ -1068,6 +1074,8 @@ void Chunk::discardGPUUpload(GpuReplacement &replacement)
   else
     discardSectionReplacement(*m_arenas, replacement);
   replacement = GpuReplacement{};
+  if (m_pendingGpuUploads > 0)
+    --m_pendingGpuUploads;
   releaseGpuSlotsIfIdle();
 }
 

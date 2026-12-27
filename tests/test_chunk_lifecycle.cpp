@@ -3228,6 +3228,24 @@ int main(int argc, char **argv)
 		slotPool.release(s2);
 		CHECK(slotPool.activeCount() == 0 && slotPool.freeCount() == 2,
 			  "600: ChunkGpuSlotPool returns all blocks");
+
+		constexpr int kThreads = 4, kOps = 200;
+		std::vector<std::thread> workers;
+		for (int t = 0; t < kThreads; ++t)
+		{
+			workers.emplace_back([&slotPool]() {
+				for (int i = 0; i < kOps; ++i)
+				{
+					ChunkGpuSlots *s = slotPool.acquire();
+					s->sectionGpu[0].indexCount = static_cast<uint32_t>(i);
+					slotPool.release(s);
+				}
+			});
+		}
+		for (auto &w : workers)
+			w.join();
+		CHECK(slotPool.activeCount() == 0 && slotPool.freeCount() == slotPool.capacity(),
+			  "600: ChunkGpuSlotPool concurrent stress keeps free list consistent");
 	}
 
 	// 23) A completed section build superseded by a queued edit must re-arm

@@ -230,7 +230,7 @@ public:
 	// --- Per-column generation state (pooled, issue #600) ---------------------
 	// Borrowed from m_columnPool on prepareVoxelStorageForGeneration() /
 	// ensureColumnStorage() and returned on full reset / retirement so idle
-	// pool records carry only lightweight metadata (~296 B instead of 4.3 KiB).
+	// pool records carry only lightweight metadata (~304 B instead of 4.3 KiB).
 	bool hasColumnStorage() const { return m_columns != nullptr; }
 	ColumnPool *getColumnPool() const { return m_columnPool; }
 	const ColumnStorage *columnStorage() const { return m_columns; }

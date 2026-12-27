@@ -75,9 +75,9 @@ public:
 			}
 		}
 
-		// Allocate outside the mutex; callers initialize (reset() or full
-		// overwrite in generateTerrain()) before exposing column data.
-		auto block = std::make_unique_for_overwrite<ColumnStorage>();
+		// Allocate outside the mutex; callers still reset() or overwrite
+		// recycled blocks before exposing column data.
+		auto block = std::make_unique<ColumnStorage>();
 		ColumnStorage *ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const size_t nextCount = m_owned.size() + 1;

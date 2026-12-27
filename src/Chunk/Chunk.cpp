@@ -109,6 +109,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   m_isLODMesh = other.m_isLODMesh;
   m_localLightCacheWanted.store(other.m_localLightCacheWanted.load(std::memory_order_relaxed),
                                 std::memory_order_relaxed);
+  m_pendingGpuUploads = other.m_pendingGpuUploads;
 
   // Invariant: the moved-from handle has no record; its render state is
   // zeroed so a recycled chunk starts from a clean GPU state.
@@ -128,6 +129,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   other.m_cachedOpaqueDrawCount = 0;
   other.m_cachedWaterDrawCount = 0;
   other.m_gpuSlots = nullptr;
+  other.m_pendingGpuUploads = 0;
   other.m_dirtySections.store(0, std::memory_order_relaxed);
   other.opaqueIndexCount = 0;
   other.waterIndexCount = 0;

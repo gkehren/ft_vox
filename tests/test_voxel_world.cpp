@@ -924,7 +924,7 @@ static void testBordersFollowRenderConsumer()
 }
 
 // Per-column metadata is pooled lazily (issue #600): idle WorldChunk records
-// stay compact (~296 B) and hold no ColumnStorage until generated; unloading
+// stay compact (~304 B) and hold no ColumnStorage until generated; unloading
 // returns column blocks to the pool and zeroes column.bytes telemetry.
 static void testLazyColumnPoolLifecycle()
 {

@@ -711,6 +711,9 @@ private:
 	std::atomic<bool> meshNeedsUpdate{true};
 	bool m_isLODMesh{false};
 	std::atomic<bool> m_localLightCacheWanted{false};
+	// Active prepared-but-unpublished GpuReplacement count so discardGPUUpload()
+	// never releases m_gpuSlots while another prepared replacement is still live.
+	uint16_t m_pendingGpuUploads{0};
 
 	// Hot inner-loop arithmetic (meshing/lighting/editing all call it);
 	// inline so the implementation split (issue #181) keeps it inlinable
