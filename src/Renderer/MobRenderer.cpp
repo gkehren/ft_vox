@@ -363,13 +363,13 @@ namespace
 {
 bool visible(const glm::mat4 &matrix, glm::vec3 position)
 {
-    const glm::vec4 center(position + glm::vec3(0, 0.8f, 0), 1);
+    const glm::vec4 center(position + glm::vec3(0, MobRenderer::kBoundsCenterY, 0), 1);
     const auto r3 = glm::row(matrix, 3);
     const std::array<glm::vec4, 6> planes{r3 + glm::row(matrix, 0), r3 - glm::row(matrix, 0),
                                           r3 + glm::row(matrix, 1), r3 - glm::row(matrix, 1),
                                           glm::row(matrix, 2),      r3 - glm::row(matrix, 2)};
     for (auto &p : planes)
-        if (glm::dot(p, center) < -1.6f * glm::length(glm::vec3(p)))
+        if (glm::dot(p, center) < -MobRenderer::kBoundsRadius * glm::length(glm::vec3(p)))
             return false;
     return true;
 }

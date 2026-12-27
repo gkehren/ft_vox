@@ -39,11 +39,11 @@ target_link_libraries(test_camera_feel PRIVATE glm)
 add_test(NAME CameraFeel COMMAND test_camera_feel)
 
 # Only the conservative light-space geometry; no graphics device required.
-add_executable(test_far_cascade_receivers test_far_cascade_receivers.cpp)
-target_include_directories(test_far_cascade_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_definitions(test_far_cascade_receivers PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
-target_link_libraries(test_far_cascade_receivers PRIVATE glm)
-add_test(NAME FarCascadeReceivers COMMAND test_far_cascade_receivers)
+add_executable(test_shadow_receivers test_shadow_receivers.cpp)
+target_include_directories(test_shadow_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_shadow_receivers PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_shadow_receivers PRIVATE glm)
+add_test(NAME ShadowReceivers COMMAND test_shadow_receivers)
 
 # Keep broad-phase foliage bounds conservative without a GPU dependency.
 add_executable(test_foliage_bounds test_foliage_bounds.cpp)
@@ -1918,7 +1918,7 @@ foreach(_cpu_test IN ITEMS
     test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items
-    test_far_cascade_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
+    test_shadow_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
     if(NOT TARGET ${_cpu_test})
         message(FATAL_ERROR
             "CPU-only dependency guard lists '${_cpu_test}' but no such target exists "

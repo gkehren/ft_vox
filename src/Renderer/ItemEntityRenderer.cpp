@@ -248,7 +248,7 @@ void ItemEntityRenderer::prepare(uint32_t frame, const FrameUBO &ubo,
         const ItemRenderState &item = items[i];
         // Conservative sphere around the mini-cube center (feet + half body).
         const glm::vec3 center = item.position + glm::vec3(0.0f, 0.125f + item.bob, 0.0f);
-        if (!visible(m_viewProjection[frame], center, 0.3f))
+        if (!visible(m_viewProjection[frame], center, kBoundsRadius))
             continue;
         const float sky =
             (item.localSkylight < 0.0f) ? 1.0f : std::clamp(item.localSkylight, 0.0f, 1.0f);

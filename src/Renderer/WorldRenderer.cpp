@@ -649,6 +649,61 @@ void WorldRenderer::updateFrameUBO(uint32_t frameIndex, const Camera &camera, fl
 	m_items.prepare(frameIndex, ubo, m_itemStates);
 }
 
+namespace
+{
+// Strength of the volumetric shafts. Follows the actual solar light,
+// independent of viewport bounds.
+float shaftSunVisibility(const FrameUBO &ubo)
+{
+	return glm::smoothstep(0.05f, 0.13f, ubo.sunDir.y) * ubo.waterSurfaceParams.z *
+		   glm::max(0.f, glm::dot(glm::vec3(ubo.sunDir), glm::vec3(ubo.lightDirection)));
+}
+
+// March limit in shafts.frag.glsl.
+constexpr float kShaftReach = 96.f;
+} // namespace
+
+std::array<shadow::ReceiverSlice, WorldRenderer::kCascadeCount> WorldRenderer::collectShadowReceivers(
+	const std::vector<Chunk *> &chunks, const FrameUBO &ubo) const
+{
+	PROFILE_SCOPE("ShadowReceivers");
+	shadow::ReceiverSlices receivers(ubo.projection, ubo.view, glm::vec3(ubo.viewPos), ubo.cascadeSplits);
+	if (!m_postSettings.legacyRadialRays && !m_postSettings.underwater &&
+		lighting::godRaysPassActive(m_postSettings.godRaysEnabled, shaftSunVisibility(ubo)))
+		receivers.addAir(kShaftReach);
+	for (const auto &mob : m_mobStates)
+		receivers.addSphere(mob.position + glm::vec3(0.f, MobRenderer::kBoundsCenterY, 0.f), MobRenderer::kBoundsRadius);
+	for (const auto &item : m_itemStates)
+		receivers.addSphere(item.position + glm::vec3(0.f, 0.125f + item.bob, 0.f), ItemEntityRenderer::kBoundsRadius);
+
+	const auto addDraws = [&](const Chunk::IndirectDraw *draws, uint32_t count) {
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			glm::vec3 min(draws[i].chunkOrigin);
+			glm::vec3 max = min + glm::vec3(CHUNK_SIZE, CHUNK_HEIGHT, CHUNK_SIZE);
+			if (draws[i].opaqueSection < Chunk::kOccupancySections)
+			{
+				min.y += static_cast<float>(draws[i].opaqueSection * Chunk::kOccupancySectionSize);
+				max.y = min.y + static_cast<float>(Chunk::kOccupancySectionSize);
+			}
+			receivers.addBox(min, max);
+		}
+	};
+	for (const Chunk *chunk : chunks)
+	{
+		if (!chunk)
+			continue;
+		const glm::vec3 origin = chunk->getPosition();
+		if (!receivers.extends(origin, origin + glm::vec3(CHUNK_SIZE, CHUNK_HEIGHT, CHUNK_SIZE)))
+			continue;
+		if (chunk->hasRenderableOpaqueDraws())
+			addDraws(chunk->cachedOpaqueDraws(), chunk->getCachedOpaqueDrawCount());
+		if (chunk->hasRenderableWaterDraws())
+			addDraws(chunk->cachedWaterDraws(), chunk->getCachedWaterDrawCount());
+	}
+	return receivers.slices();
+}
+
 void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D extent,
 									   VkImage targetImage, VkImageView targetView,
 									   const std::vector<Chunk *> &chunks, const std::vector<Chunk *> &shadowChunks,
@@ -668,10 +723,13 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 							  m_post.height() ? m_post.height() : extent.height};
 	{
 		PROFILE_SCOPE("Shadow");
+		std::array<shadow::ReceiverSlice, kCascadeCount> receivers{};
+		if (directionalShadows)
+			receivers = collectShadowReceivers(chunks, *ubo);
 		if (gpu) gpu->beginPass(cmd, GpuPass::Shadow);
 		m_shadow.record(cmd, frameIndex, shadowChunks, m_cascadeMatrices, m_time, set0, m_set1, m_arenas, *ubo,
 		                drawDataMapped, drawDataBuffer, directionalShadows ? &m_mobs : nullptr, gpu, directionalShadows,
-		                solidOpaqueFastPath, perfMode, activeCascades);
+		                receivers, solidOpaqueFastPath, perfMode, activeCascades);
 		if (gpu) gpu->endPass(cmd, GpuPass::Shadow);
 	}
 	{
@@ -711,9 +769,7 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		float sunVisibility = 0.f;
 		if (!m_postSettings.legacyRadialRays)
 		{
-			// Visibility follows the actual solar light, independent of viewport bounds.
-			sunVisibility = glm::smoothstep(0.05f, 0.13f, ubo->sunDir.y) * ubo->waterSurfaceParams.z *
-				glm::max(0.f, glm::dot(glm::vec3(ubo->sunDir), glm::vec3(ubo->lightDirection)));
+			sunVisibility = shaftSunVisibility(*ubo);
 		}
 		else if (sunClip.w > 0.f && ubo->projection[3][3] == 0.f)
 		{

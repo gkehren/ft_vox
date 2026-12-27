@@ -73,6 +73,9 @@ class MobRenderer
     /// Render passes that consume mob instances: bit 0 = camera/color pass,
     /// bits 1-3 = shadow cascades 0-2 (issue #130).
     static constexpr uint32_t kMobPassCount = 4;
+    /// Culling sphere of a mob, above its feet.
+    static constexpr float kBoundsCenterY = 0.8f;
+    static constexpr float kBoundsRadius = 1.6f;
     /// Part-budget contract per baked model. init() validates every species
     /// model against this limit; exceeding it is a build-time-visible renderer
     /// capacity error, not a silent overflow (issue #130 review).

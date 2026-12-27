@@ -5,6 +5,7 @@
 #include "Vulkan/VkImage.hpp"
 #include "Vulkan/VkFrame.hpp"
 #include "Renderer/ShadowCascades.hpp"
+#include "Renderer/ShadowReceivers.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
 #include "Chunk/Chunk.hpp"
 #include "Vulkan/MeshArena.hpp"
@@ -52,13 +53,19 @@ public:
 				const std::array<glm::mat4, kCascadeCount> &cascades, float time,
 				VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 				VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
-				MobRenderer *mobs = nullptr, VkGpuProfiler *gpu = nullptr, bool directionalShadows = true,
+				MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows,
+				const std::array<shadow::ReceiverSlice, kCascadeCount> &receivers,
 				bool solidOpaqueFastPath = false, bool skipDetailCasters = false,
 				int activeCascadeCount = kCascadeCount);
 
 	// Indirect commands demanded by the last record, summed over cascades
 	// (pre-truncation); WorldRenderer aggregates for the benchmark's peak.
 	uint32_t lastCommands() const { return m_lastCommands; }
+	/// Cascades that drew casters in the last record. The others were cleared.
+	uint32_t lastRenderedCascades() const { return m_lastRenderedCascades; }
+	/// Skip the cascades and casters no receiver needs. On unless
+	/// FT_VOX_CULL_FAR_SHADOW_RECEIVERS=0.
+	void setReceiverCulling(bool enabled) { m_cullReceivers = enabled; }
 
 private:
 	void createResources();
@@ -88,5 +95,6 @@ private:
 	std::vector<Chunk::IndirectDraw> m_cutoutScratch{};
 	std::vector<Chunk::IndirectDraw> m_groupScratch{};
 	uint32_t m_lastCommands{0};
-	bool m_cullFarReceivers{true};
+	uint32_t m_lastRenderedCascades{0};
+	bool m_cullReceivers{true};
 };

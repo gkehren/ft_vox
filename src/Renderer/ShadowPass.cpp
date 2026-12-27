@@ -1,6 +1,5 @@
 #include "Renderer/ShadowPass.hpp"
 #include "Renderer/FrameUBO.hpp"
-#include "Renderer/FarCascadeReceiverCull.hpp"
 #include "Renderer/MobRenderer.hpp"
 #include "Renderer/IndirectDrawEmit.hpp"
 #include "Renderer/VoxelDrawDataLayout.hpp"
@@ -34,7 +33,7 @@ void ShadowPass::init(VkContext &context)
 	// Reuse neutral overview shadow maps by default; set =0 to disable for diagnostics (issue #505).
 	m_reuseNeutralOverview = !(reuse && std::strcmp(reuse, "0") == 0);
 	const char *cull = std::getenv("FT_VOX_CULL_FAR_SHADOW_RECEIVERS");
-	m_cullFarReceivers = !(cull && std::strcmp(cull, "0") == 0);
+	m_cullReceivers = !(cull && std::strcmp(cull, "0") == 0);
 	createResources();
 	createIndirectBuffers();
 }
@@ -211,9 +210,11 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 						VkDescriptorSet set0, VkDescriptorSet set1, const MeshArenas &arenas, const FrameUBO &frame,
 						VoxelDrawData *drawDataOut, AllocatedBuffer &drawDataBuffer,
 						MobRenderer *mobs, VkGpuProfiler *gpu, bool directionalShadows,
+						const std::array<shadow::ReceiverSlice, kCascadeCount> &receivers,
 						bool solidOpaqueFastPath, bool skipDetailCasters, int activeCascadeCount)
 {
 	m_lastCommands = 0;
+	m_lastRenderedCascades = 0;
 	// Shared image access is ordered by the frame chain (or submitAndWait
 	// in the capture harness). An already neutral read-only image needs
 	// no barriers or depth attachment passes on subsequent overview frames.
@@ -281,7 +282,10 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		ShadowPC pc{};
 		pc.lightSpace = cascades[static_cast<size_t>(c)];
 		pc.time = time;
-		if (!directionalShadows)
+		// Nothing samples this cascade: the clear leaves it lit and in the
+		// layout every consumer expects, without drawing a caster.
+		const bool unused = m_cullReceivers && receivers[static_cast<size_t>(c)].empty();
+		if (!directionalShadows || unused)
 		{
 			const auto mobPass = static_cast<GpuPass>(uint32_t(GpuPass::MobShadow0) + c);
 			if (gpu) gpu->beginPass(cmd, mobPass);
@@ -289,15 +293,17 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			endRendering(cmd);
 			continue;
 		}
+		++m_lastRenderedCascades;
 		vkCmdPushConstants(cmd, m_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPC), &pc);
 
 		const shadow::CascadeCasterCull<Chunk::kOccupancySections> casterCull(
 			pc.lightSpace, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
-		shadow::FarCascadeReceiverCull receiverCull;
-		if (m_cullFarReceivers && c == clampedCascades - 1)
-			receiverCull = shadow::FarCascadeReceiverCull(frame.projection, frame.view, glm::vec3(frame.viewPos),
-				pc.lightSpace, frame.cascadeSplits.z, m_mapSize, CHUNK_SIZE, CHUNK_HEIGHT);
+		shadow::ShadowReceiverCull<Chunk::kOccupancySections> receiverCull;
+		if (m_cullReceivers)
+			receiverCull = shadow::ShadowReceiverCull<Chunk::kOccupancySections>(
+				frame.projection, frame.view, glm::vec3(frame.viewPos), pc.lightSpace,
+				receivers[static_cast<size_t>(c)], m_mapSize, CHUNK_SIZE, CHUNK_HEIGHT, Chunk::kOccupancySectionSize);
 
 		m_solidScratch.clear();
 		m_cutoutScratch.clear();
@@ -316,7 +322,10 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 				continue;
 
 			const auto distances = casterCull.planeDistances(chunk->getPosition());
-			if (!casterCull.intersectsChunk(distances) || !receiverCull.accepts(chunk->getPosition()))
+			if (!casterCull.intersectsChunk(distances))
+				continue;
+			const auto receiverDistances = receiverCull.planeDistances(chunk->getPosition());
+			if (!receiverCull.intersectsChunk(receiverDistances))
 				continue;
 
 			const uint32_t cCount = chunk->getCachedOpaqueDrawCount();
@@ -325,7 +334,8 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 			for (uint32_t n = 0; n < cCount; ++n)
 			{
 				const auto &draw = draws[n];
-				if (!casterCull.intersectsSection(distances, draw.opaqueSection))
+				if (!casterCull.intersectsSection(distances, draw.opaqueSection) ||
+					!receiverCull.intersectsSection(receiverDistances, draw.opaqueSection))
 					continue;
 				const uint32_t detailSkip = skipDetailCasters ? std::min(draw.detailIndexCount, draw.cmd.indexCount) : 0u;
 				const uint32_t effectiveTotal = draw.cmd.indexCount - detailSkip;

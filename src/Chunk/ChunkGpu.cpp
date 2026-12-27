@@ -180,6 +180,7 @@ void Chunk::rebuildIndirectDrawCache()
       d.vertexPage = m_lodWaterVertices.page;
       d.indexPage = m_lodWaterIndices.page;
       d.chunkOrigin = glm::ivec3(getPosition());
+      d.opaqueSection = kChunkSectionCount;
       m_cachedWaterDrawCount = 1;
     }
     return;
@@ -217,11 +218,13 @@ void Chunk::rebuildIndirectDrawCache()
   // would redirect into the first merged section's vertices.
   if (waterIndexCount > 0)
   {
-    for (const SectionGpuSlot &slot : m_gpuSlots->sectionGpuWater)
+    for (uint32_t section = 0; section < m_gpuSlots->sectionGpuWater.size(); ++section)
     {
+      const SectionGpuSlot &slot = m_gpuSlots->sectionGpuWater[section];
       if (slot.indexCount == 0 || !slot.hasVertexRange() || !slot.hasIndexRange())
         continue;
       IndirectDraw &d = m_gpuSlots->cachedWaterDraws[m_cachedWaterDrawCount++];
+      d.opaqueSection = section;
       d.cmd = {slot.indexCount, 1,
                static_cast<uint32_t>(slot.indexOffset / sizeof(uint32_t)),
                static_cast<int32_t>(slot.vertexBase), 0};
