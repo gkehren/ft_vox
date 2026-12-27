@@ -710,8 +710,10 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 	}
 	// Interleave current-interest baselines with removals/edits so large
 	// teleports or continuous edit streams cannot starve new terrain.
+	bool baselineTried = false;
 	if (remote.preferBaselineNext && allowBaseline)
 	{
+		baselineTried = true;
 		if (auto baseline = tryNextBaseline())
 		{
 			remote.preferBaselineNext = false;
@@ -740,8 +742,11 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 		return edit;
 	}
 	remote.preferBaselineNext = false;
-	if (auto baseline = tryNextBaseline())
-		return baseline;
+	if (!baselineTried)
+	{
+		if (auto baseline = tryNextBaseline())
+			return baseline;
+	}
 	remote.syncedCenter = center;
 	remote.syncedEpoch = epoch;
 	remote.worldSync = allowBaseline
