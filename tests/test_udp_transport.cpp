@@ -412,7 +412,7 @@ void testMovementAdmission()
 		wire::CodecStatus::Ok, "could not encode malformed-input fixture");
 	std::array<uint8_t, 53> invalid;
 	std::ranges::copy(valid.view(), invalid.begin());
-	invalid.back() = 0x10; // No flight or admin flag.
+	invalid.back() = 0x40; // No flight or admin flag.
 	require(client.send(address, invalid), "send invalid flag");
 	invalid.back() = 0;
 	invalid[wire::kHeaderBytes + 8] = 0x7f;
