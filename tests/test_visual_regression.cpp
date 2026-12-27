@@ -6041,6 +6041,59 @@ int runRenderingBaseline(VisualHarness &h, const fs::path &out, uint32_t width, 
 	return 0;
 }
 
+// Half-size clouds (#611) must look like one ray per pixel: outlines are traced
+// again at full size, so only a thin feature between two rays may differ.
+void checkHalfSizeClouds(VisualHarness &h, const fs::path &out)
+{
+	h.beginScene(1337);
+	h.shader() = ShaderParameters{};
+	h.renderSettings() = RenderSettings{};
+	h.post() = PostProcessSettings{};
+	h.post().applyPreset(GraphicsQualityPreset::High);
+	h.post().autoExposureEnabled = false;
+	h.camera().setMode(CameraMode::PERSPECTIVE);
+	const auto dir = out / "half_size_clouds";
+	fs::create_directories(dir);
+	struct Pose { const char *name; glm::vec3 eye; float yaw, pitch, day, moisture; };
+	const Pose poses[] = {
+		{"clear", {-1664, 150, -4128}, 180, 12, .45f, 0.f},
+		{"sunset", {-1664, 150, -4128}, 180, 5, .77f, .5f},
+		{"storm", {-1664, 150, -4128}, 200, 55, .45f, 1.f},
+		{"night", {-1664, 150, -4128}, 180, 25, 0.f, .5f},
+		{"silhouette", {6960, 190, -5240}, -135, 8, .45f, .8f},
+		{"inside", {6960, 285, -5240}, -135, -8, .45f, 1.f},
+		{"above", {6960, 346, -5240}, -135, -25, .45f, 1.f},
+	};
+	float builtX = 0.f;
+	for (const Pose &pose : poses)
+	{
+		if (pose.eye.x != builtX)
+			h.buildArea(pose.eye, 5);
+		builtX = pose.eye.x;
+		h.shader().dayTime = pose.day;
+		deriveSceneAtmosphere(h.shader(), h.renderSettings().maxRenderDistance);
+		h.setCloudMoisture(pose.moisture);
+		h.camera().setPosition(pose.eye);
+		h.camera().setYawPitch(pose.yaw, pose.pitch);
+		h.post().halfSizeClouds = false;
+		const auto full = h.renderFrame(11.f, {});
+		h.post().halfSizeClouds = true;
+		const auto half = h.renderFrame(11.f, {});
+		if (!full.valid() || !half.valid() || h.lastNonFiniteSamples())
+			throw std::runtime_error(std::string("invalid cloud frame: ") + pose.name);
+		const auto metrics = visual::compareImages(full, half, 8);
+		std::cout << "[half-clouds] " << pose.name << ": " << metrics.hotPixels << " px differ by more than 8, mean "
+				  << metrics.meanAbsError << std::endl;
+		if (metrics.hotPixels > static_cast<long long>(full.pixelCount() / 5000) || metrics.meanAbsError > 0.0005)
+		{
+			visual::writePng((dir / (std::string(pose.name) + "_full.png")).string(), full);
+			visual::writePng((dir / (std::string(pose.name) + "_half.png")).string(), half);
+			throw std::runtime_error(std::string("half-size clouds changed the sky: ") + pose.name);
+		}
+	}
+	h.setCloudMoisture(std::nullopt);
+}
+
 // Hidden-section culling (#577) must never change a pixel. Each pose renders
 // first with the results of the previous pose, the worst case for a section
 // that appears, then without culling.
@@ -6760,7 +6813,7 @@ int main(int argc, char **argv)
 					"weather_depth_order", "shadow_stability", "resize_check",
 					"auto_exposure_adaptation", "auto_exposure_meter", "underwater_optics",
 					"underwater_exposure", "water_surface_terms", "godray_alignment",
-					"screen_space", "hidden_sections", "render_scale_perf", "material_surface", "item_rendering_checks",
+					"screen_space", "hidden_sections", "half_size_clouds", "render_scale_perf", "material_surface", "item_rendering_checks",
 					"integration_motion", "post_review", "post_motion"};
 				for (const char *special : kSpecialScenes)
 					if (name == special)
@@ -7099,6 +7152,8 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "godray_alignment") != onlyScenes.end();
 	const bool hiddenSectionsRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "hidden_sections") != onlyScenes.end();
+	const bool halfCloudsRequested =
+		std::find(onlyScenes.begin(), onlyScenes.end(), "half_size_clouds") != onlyScenes.end();
 	const bool screenRequested =
 		std::find(onlyScenes.begin(), onlyScenes.end(), "screen_space") != onlyScenes.end();
 	const bool renderScalePerfRequested =
@@ -7118,7 +7173,7 @@ int main(int argc, char **argv)
 		std::find(onlyScenes.begin(), onlyScenes.end(), "item_rendering_checks") != onlyScenes.end();
 	if (ranScenes == 0 && !onlyScenes.empty() && !resizeRequested && !adaptationRequested &&
 		!meterRequested && !underwaterOpticsRequested && !underwaterExposureRequested &&
-		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !hiddenSectionsRequested &&
+		!waterSurfaceTermsRequested && !godrayAlignmentRequested && !itemChecksRequested && !screenRequested && !hiddenSectionsRequested && !halfCloudsRequested &&
 		!renderScalePerfRequested && !materialChecksRequested)
 	{
 		std::cerr << "FAIL: --scene";
@@ -7332,6 +7387,16 @@ int main(int argc, char **argv)
 		catch (const std::exception &e)
 		{
 			std::cerr << "FAIL hidden-sections: " << e.what() << std::endl;
+			++failures;
+		}
+	}
+
+	if (onlyScenes.empty() || halfCloudsRequested)
+	{
+		try { checkHalfSizeClouds(harness, outDir); }
+		catch (const std::exception &e)
+		{
+			std::cerr << "FAIL half-size-clouds: " << e.what() << std::endl;
 			++failures;
 		}
 	}
