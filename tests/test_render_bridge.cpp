@@ -27,7 +27,9 @@
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <algorithm>
 #include <memory>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -68,6 +70,10 @@ struct RenderBridgeProbe
 	{
 		std::lock_guard<std::shared_mutex> lk(b.m_mutex);
 		b.onWorldGenerated(e);
+	}
+	static size_t unloadOne(RenderWorldBridge &b, const glm::ivec3 &coord)
+	{
+		return b.world().retireChunks(std::span<const glm::ivec3>(&coord, 1));
 	}
 	static size_t activeHaloCount(const RenderWorldBridge &b)
 	{
@@ -593,6 +599,41 @@ int main()
 			CHECK(env == envFallback,
 				  "489 sampleEnvironment returns neutral fallback on invalid pos");
 		}
+	}
+
+	// --- 8. Issue #603: continuous unloading keeps reclaiming render handles --
+	{
+		TerrainGenerator gen(603);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		populate(bridge, {0.f, 100.f, 0.f});
+		std::vector<glm::ivec3> coords;
+		for (const WorldChunk *record : world.activeChunksSnapshot())
+			coords.push_back(record->coord());
+		constexpr size_t kFrames = 24;
+		CHECK(coords.size() > kFrames, "603: enough chunks to unload one per frame");
+		coords.resize(std::min(coords.size(), kFrames));
+
+		const size_t acquiredBefore = pool.acquiredCount();
+		size_t peak = 0;
+		for (size_t frame = 0; frame < coords.size(); ++frame)
+		{
+			// Same order as Engine::tickStreaming: release pass, then unload.
+			bridge.processDeferredReleases();
+			CHECK(RenderBridgeProbe::unloadOne(bridge, coords[frame]) == 1, "603: chunk unloaded");
+			bridge.publishReplicaChanges(); // drains the world events
+			peak = std::max(peak, bridge.deferredReleaseCount());
+			if (frame < kDeferredReleaseFrames)
+				CHECK(pool.acquiredCount() == acquiredBefore, "603: no handle recycled before its delay");
+		}
+		CHECK(peak == kDeferredReleaseFrames, "603: deferred count bounded by delay * unload rate");
+		CHECK(pool.acquiredCount() == acquiredBefore - coords.size() + kDeferredReleaseFrames,
+			  "603: handles return to the pool while unloading continues");
+		for (uint64_t i = 0; i < kDeferredReleaseFrames; ++i)
+			bridge.processDeferredReleases();
+		CHECK(bridge.deferredReleaseCount() == 0, "603: queue drains once unloading stops");
 	}
 
 	if (testmain::fails != 0)
