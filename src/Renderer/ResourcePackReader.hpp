@@ -8,6 +8,7 @@
 #include <vector>
 
 /// Abstraction for reading Minecraft block textures from a .zip archive or directory.
+/// Not thread-safe: ZIP reads seek one shared file handle.
 class ResourcePackReader
 {
 public:
@@ -53,4 +54,30 @@ private:
 
 	struct Impl;
 	std::unique_ptr<Impl> m_impl;
+};
+
+/// The custom and bundled packs of one texture load (startup or reload), each
+/// opened once and shared by the block atlas, surface companions and mob
+/// textures. Scope it to that load: it keeps the ZIP handles and entry indexes
+/// alive, and a later reload must see the packs as they are on disk then.
+class ResourcePacks
+{
+public:
+	/// An empty `customRoot` means bundled only. A pack that cannot be opened
+	/// stays closed (`isValid()` false) and its reads miss.
+	ResourcePacks(const std::string &customRoot, const std::string &bundledPath);
+
+	/// True when a custom root was given, even if it could not be opened.
+	bool customRequested() const { return !m_customRoot.empty(); }
+	const std::string &customRoot() const { return m_customRoot; }
+
+	/// Same reader as `bundled()` when the custom root is the bundled pack.
+	ResourcePackReader &custom() { return m_customIsBundled ? m_bundled : m_custom; }
+	ResourcePackReader &bundled() { return m_bundled; }
+
+private:
+	std::string m_customRoot;
+	bool m_customIsBundled{false};
+	ResourcePackReader m_bundled;
+	ResourcePackReader m_custom;
 };

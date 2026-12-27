@@ -207,6 +207,69 @@ int main(int argc, char **argv)
             }
             CHECK_EXPR(overflowed);
         }
+
+        // --- Issue #605 regressions ----------------------------------------
+        // 5. Entries sharing a canonical path resolve to the first one in archive
+        //    order, whichever way their raw names would sort.
+        const auto firstBytes = png(16, 16), secondBytes = png(32, 32);
+        for (const bool wrappedFirst : {true, false})
+        {
+            const std::string plain = "assets/minecraft/textures/block/stone.png";
+            const std::string wrappedName = "wrap/" + plain;
+            const auto dupZip = fixture / (wrappedFirst ? "dup-wrapped-first.zip" : "dup-plain-first.zip");
+            mz_zip_archive archive{};
+            CHECK_EXPR(mz_zip_writer_init_file(&archive, dupZip.string().c_str(), 0));
+            CHECK_EXPR(mz_zip_writer_add_mem(&archive, (wrappedFirst ? wrappedName : plain).c_str(),
+                                             firstBytes.data(), firstBytes.size(), MZ_BEST_SPEED));
+            CHECK_EXPR(mz_zip_writer_add_mem(&archive, (wrappedFirst ? plain : wrappedName).c_str(),
+                                             secondBytes.data(), secondBytes.size(), MZ_BEST_SPEED));
+            CHECK_EXPR(mz_zip_writer_finalize_archive(&archive));
+            mz_zip_writer_end(&archive);
+
+            ResourcePackReader reader(dupZip.string());
+            std::vector<uint8_t> buf;
+            CHECK_EXPR(reader.readBlockTexture("stone.png", buf) && buf == firstBytes);
+        }
+
+        // 6. A custom root naming the bundled pack shares its reader; anything
+        //    else, including a missing or corrupt pack, stays a separate one.
+        const auto ownPack = fixture / "own-default.zip";
+        fs::copy_file(defaultPack, ownPack);
+        {
+            ResourcePacks same((fixture / "." / "own-default.zip").string(), ownPack.string());
+            CHECK_EXPR(same.customRequested() && same.custom().isValid());
+            CHECK_EXPR(&same.custom() == &same.bundled());
+            const auto report = loadMobTextures(same).report;
+            CHECK_EXPR(report.hits == 6 && report.misses == 0);
+
+            ResourcePacks none("", ownPack.string());
+            CHECK_EXPR(!none.customRequested() && !none.custom().isValid() && none.bundled().isValid());
+
+            const auto corrupt = fixture / "corrupt.zip";
+            write(corrupt, {'n', 'o', 't', 'z', 'i', 'p'});
+            for (const auto &bad : {corrupt, fixture / "missing.zip"})
+            {
+                ResourcePacks broken(bad.string(), ownPack.string());
+                CHECK_EXPR(broken.customRequested() && !broken.custom().isValid());
+                const auto fallback = loadMobTextures(broken).report;
+                CHECK_EXPR(fallback.hits == 0 && fallback.misses == 6);
+            }
+
+            ResourcePacks unbundled(ownPack.string(), (fixture / "missing.zip").string());
+            CHECK_EXPR(unbundled.custom().isValid() && !unbundled.bundled().isValid());
+        }
+#ifndef _WIN32
+        // 7. Successive loads reuse the open packs: they still work once the file
+        //    is unlinked, which a second open could not (POSIX only).
+        {
+            ResourcePacks shared(ownPack.string(), ownPack.string());
+            fs::remove(ownPack);
+            std::vector<uint8_t> buf;
+            CHECK_EXPR(shared.custom().readBlockTexture("stone.png", buf));
+            CHECK_EXPR(loadMobTextures(shared).report.hits == 6);
+            CHECK_EXPR(loadMobTextures(shared).report.hits == 6);
+        }
+#endif
     }
     catch (const std::exception &e)
     {

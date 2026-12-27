@@ -36,4 +36,5 @@ struct MobTexturePack
 DecodedMobImage loadSingleMobTexture(size_t index, ResourcePackReader &custom,
                                      ResourcePackReader &fallback, bool customRequested,
                                      MobTextureReport &report);
+MobTexturePack loadMobTextures(ResourcePacks &packs);
 MobTexturePack loadMobTextures(const std::string &customPath, const std::string &defaultPath);

@@ -27,10 +27,8 @@ MobRenderer::Textures::~Textures()
 }
 
 std::unique_ptr<MobRenderer::Textures> MobRenderer::prepareTextures(ImmediateCommands &imm,
-                                                                    const std::string &pack, SamplerPolicy policy)
+                                                                    ResourcePacks &packs, SamplerPolicy policy)
 {
-    ResourcePackReader customPack(pack);
-    ResourcePackReader defaultPack(resourceRootPath() + "default-resource-pack.zip");
     auto result = std::make_unique<Textures>();
     result->context = m_context;
     VkDevice device = m_context->getDevice();
@@ -82,7 +80,8 @@ std::unique_ptr<MobRenderer::Textures> MobRenderer::prepareTextures(ImmediateCom
     std::vector<uint8_t> chain;
     for (size_t i = 0; i < 6; ++i)
     {
-        DecodedMobImage pixels = loadSingleMobTexture(i, customPack, defaultPack, !pack.empty(), result->report);
+        DecodedMobImage pixels = loadSingleMobTexture(i, packs.custom(), packs.bundled(), packs.customRequested(),
+                                                      result->report);
         auto &img = result->images[i];
         const uint32_t width = uint32_t(pixels.width), height = uint32_t(pixels.height);
         // Full CPU-generated mip chain (issue #160): the same linear-light,
@@ -188,7 +187,7 @@ void MobRenderer::refreshShadowBinding(VkImageView shadowView, VkSampler shadowS
 
 void MobRenderer::init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameLayout,
                        VkImageView shadow, VkSampler shadowSampler, VkFormat color, VkFormat depth,
-                       const std::string &pack)
+                       ResourcePacks &packs)
 {
     m_context = &context;
     m_frameLayout = frameLayout;
@@ -227,7 +226,7 @@ void MobRenderer::init(VkContext &context, ImmediateCommands &imm, VkDescriptorS
     pl.pPushConstantRanges = &pc;
     if (vkCreatePipelineLayout(device, &pl, nullptr, &m_layout) != VK_SUCCESS)
         throw std::runtime_error("Mob pipeline layout failed");
-    m_textures = prepareTextures(imm, pack);
+    m_textures = prepareTextures(imm, packs);
     auto bytes = m_models.vertices.size() * sizeof(entities::MobVertex);
     m_vertices = createBuffer(context.getAllocator(), bytes,
                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
