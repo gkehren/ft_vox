@@ -44,16 +44,16 @@ struct ChunkStateProbe
 {
 	static std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &grassMut(Chunk &c)
 	{
-		return c.mutableWorldChunk()->biomeGrassColors;
+		return c.mutableWorldChunk()->ensureColumnStorage()->biomeGrassColors;
 	}
 	static std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &foliageMut(Chunk &c)
 	{
-		return c.mutableWorldChunk()->biomeFoliageColors;
+		return c.mutableWorldChunk()->ensureColumnStorage()->biomeFoliageColors;
 	}
 	static const std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> &biomes(const Chunk &c)
 	{
 		static const std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> s_empty{};
-		return c.worldChunk() ? c.worldChunk()->biomeTypes : s_empty;
+		return c.worldChunk() ? c.worldChunk()->biomeTypes() : s_empty;
 	}
 	static void buildMeshRanged(Chunk &c, MeshBuildResult &out, uint64_t generation,
 								uint64_t revision, int minY, int maxY)
@@ -1695,7 +1695,7 @@ static int runBenchCorpus(int argc, char **argv)
 			for (int z = 0; z < CHUNK_SIZE; ++z)
 				for (int x = 0; x < CHUNK_SIZE; ++x)
 				{
-					const int height = record.heightMap[x + z * CHUNK_SIZE];
+					const int height = record.heightMap()[x + z * CHUNK_SIZE];
 					for (int y = std::max(1, height - 64); y <= height - 12; ++y)
 						undergroundAir += cc.center->getVoxel(x, y, z).type == AIR;
 				}

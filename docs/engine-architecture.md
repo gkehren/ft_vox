@@ -577,6 +577,11 @@ thread-local capacity that depends on the scene.
 
 - Preallocated / recycled `Chunk` render handles
 - Avoids allocator thrash when streaming
+- Owns `ChunkGpuSlotPool` (`ChunkGpuSlotPool.hpp`, issue #600): per-section GPU
+  slot tables and cached indirect draw descriptors (~3.2 KiB per active chunk)
+  are borrowed during `prepareGPUUpload()` (ALLOCATE phase, keeping PUBLISH
+  infallible) and returned on `releaseGPU()` / `releaseGPUDeferred()` or when a
+  chunk becomes slotless, keeping idle `Chunk` handles compact (~240 B).
 - Acquisition uses `Chunk::ResetMode::ForGeneration`: lifecycle, mesh, and
   cache state is reset, but voxel clearing is deferred to `generateTerrain()`.
   Consumers must wait for generation before reading voxel data. Release uses
@@ -591,8 +596,12 @@ thread-local capacity that depends on the scene.
   growth via `chunkPoolGrowStep`, hard cap `kMaxChunkPoolCapacity`). The world
   grows it toward `estimateChunkPoolCapacity(maxRenderDistance)` inside
   `updateStreaming`, so a headless consumer needs no external growth.
-- Owns the `VoxelPool` (64 KiB voxel blocks) and `BorderPool` (17 KiB border
-  blocks) the records borrow from; both are CPU-only and live in `ft_vox_core`.
+- Owns the `VoxelPool` (64 KiB voxel blocks), `BorderPool` (17 KiB border
+  blocks) and `ColumnPool` (4.1 KiB per-column biome/height/drainage blocks,
+  issue #600) the records borrow from; all three are CPU-only and live in
+  `ft_vox_core`. Idle `WorldChunk` records stay compact (~304 B) and acquire a
+  `ColumnStorage` block only when generated/populated, returning it on unload
+  (`ResetMode::Full`).
   Border blocks are kept after generation only while a render consumer is
   attached (`setRenderConsumer`, issue #602).
   Voxel blocks support pinned `VoxelSnapshot` readers with copy-on-write

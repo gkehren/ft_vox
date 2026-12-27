@@ -10,10 +10,12 @@
 #include <cmath>
 #include <new>
 
-WorldChunk::WorldChunk(const glm::vec3 &position, VoxelPool *voxelPool, BorderPool *borderPool)
+WorldChunk::WorldChunk(const glm::vec3 &position, VoxelPool *voxelPool, BorderPool *borderPool,
+					   ColumnPool *columnPool)
 	: position(position),
 	  m_voxelPool(voxelPool ? voxelPool : &VoxelPool::defaultPool()),
-	  m_borderPool(borderPool ? borderPool : &BorderPool::defaultPool())
+	  m_borderPool(borderPool ? borderPool : &BorderPool::defaultPool()),
+	  m_columnPool(columnPool ? columnPool : &ColumnPool::defaultPool())
 {
 	publishCpuTelemetry();
 }
@@ -21,6 +23,7 @@ WorldChunk::WorldChunk(const glm::vec3 &position, VoxelPool *voxelPool, BorderPo
 WorldChunk::~WorldChunk()
 {
 	releaseNeighborBorders();
+	releaseColumnStorage();
 	releaseVoxelStorageOnRetire();
 	telemetry::registry().replaceCpu(m_cpuTelemetry, std::array<uint64_t, 13>{});
 }
@@ -41,27 +44,58 @@ bool WorldChunk::prepareVoxelStorageForGeneration()
 	{
 		// A worker is about to overwrite retained storage in place.
 		detachFromSnapshots(false);
+		bool telemetryDirty = false;
 		if (!m_storage)
 		{
 			attachVoxelStorage(m_voxelPool->acquire());
 			// Logical occupancy is empty until generation initializes the backing.
 			m_sectionNonAir.fill(0);
-			publishCpuTelemetry();
+			telemetryDirty = true;
 		}
 		if (!m_borders)
 		{
 			m_borders = m_borderPool->acquire();
-			publishCpuTelemetry();
+			telemetryDirty = true;
 		}
+		if (!m_columns)
+		{
+			m_columns = m_columnPool->acquire();
+			m_columns->reset();
+			telemetryDirty = true;
+		}
+		if (telemetryDirty)
+			publishCpuTelemetry();
 		return true;
 	}
 	catch (const std::bad_alloc &)
 	{
 		// Return whatever was acquired so partially prepared state cannot leak.
 		releaseNeighborBorders();
+		releaseColumnStorage();
 		releaseVoxelStorageOnRetire();
 		return false;
 	}
+}
+
+ColumnStorage *WorldChunk::ensureColumnStorage()
+{
+	if (!m_columns)
+	{
+		m_columns = m_columnPool->acquire();
+		m_columns->reset();
+		publishCpuTelemetry();
+	}
+	return m_columns;
+}
+
+void WorldChunk::releaseColumnStorage()
+{
+	if (!m_columns)
+		return;
+	ColumnStorage *cols = m_columns;
+	m_columns = nullptr;
+	m_columnPool->release(cols);
+	publishCpuTelemetry();
 }
 
 void WorldChunk::releaseVoxelStorageOnRetire()
@@ -397,17 +431,18 @@ bool WorldChunk::generateTerrain(TerrainGenerator &generator)
 	// prior to dispatch (issue #103).
 	assert(m_storage != nullptr && "VoxelStorage must be prepared before generateTerrain");
 	assert(m_borders != nullptr && "Borders must be prepared before generateTerrain");
-	if (!m_storage || !m_borders)
+	assert(m_columns != nullptr && "ColumnStorage must be prepared before generateTerrain");
+	if (!m_storage || !m_borders || !m_columns)
 		return false;
 
 	ChunkGenerationTarget target{
 		.voxels = std::span<Voxel, CHUNK_VOLUME>(m_storage->voxels),
 		.borders = m_borders,
-		.biomes = biomeTypes,
-		.heightMap = heightMap,
-		.grassColors = biomeGrassColors,
-		.foliageColors = biomeFoliageColors,
-		.drainageSamples = &drainageSamples};
+		.biomes = m_columns->biomeTypes,
+		.heightMap = m_columns->heightMap,
+		.grassColors = m_columns->biomeGrassColors,
+		.foliageColors = m_columns->biomeFoliageColors,
+		.drainageSamples = &m_columns->drainageSamples};
 	generator.generateChunkInto(genX, genZ, target);
 
 	// Compact occupancy metadata (issue #105): one canonical pass over the
@@ -437,10 +472,18 @@ void WorldChunk::reset(const glm::vec3 &newPosition, ResetMode mode)
 	++m_generation;
 	m_revision.fetch_add(1, std::memory_order_relaxed);
 
-	// Full reset returns voxel storage to the pool for retirement.
-	// ForGeneration retains dirty storage until generateTerrain() overwrites it.
+	// Full reset returns voxel and column storage to their pools for retirement.
+	// ForGeneration retains dirty voxel storage until generateTerrain() overwrites
+	// it, and clears column storage only if already attached (idle slots stay thin).
 	if (mode == ResetMode::Full)
+	{
 		releaseVoxelStorageOnRetire();
+		releaseColumnStorage();
+	}
+	else if (m_columns)
+	{
+		m_columns->reset();
+	}
 
 	// Persistent-edit bookkeeping (issue #180): the edit map never leaks
 	// across recycled records — capturing it is the owner's job before the
@@ -457,13 +500,6 @@ void WorldChunk::reset(const glm::vec3 &newPosition, ResetMode mode)
 
 	// Return transient neighbor-border storage to the BorderPool.
 	releaseNeighborBorders();
-
-	// Reset biome colors and per-column generation state.
-	biomeGrassColors.fill(0);
-	biomeFoliageColors.fill(0);
-	drainageSamples = {};
-	biomeTypes.fill(static_cast<BiomeType>(0));
-	heightMap.fill(0);
 }
 
 void WorldChunk::publishCpuTelemetry()
@@ -472,13 +508,14 @@ void WorldChunk::publishCpuTelemetry()
 		return;
 	// Same slots the pre-split Chunk published (issue #206: the authoritative
 	// backing moved here; mesh bytes stay render-side and are published by the
-	// engine from MeshResultPoolStats).
+	// engine from MeshResultPoolStats). Column bytes track live attached blocks
+	// only, not idle pool slots (issue #600).
 	const std::array<uint64_t, 13> current{
 		m_storage ? sizeof(VoxelStorage) : 0,
 		m_borders ? sizeof(ChunkNeighborBorders) : 0,
 		m_borders ? sizeof(ChunkNeighborBorders) : 0,
 		0, 0, 0, 0, 0, 0, 0, 0,
-		sizeof(biomeGrassColors) + sizeof(biomeFoliageColors) + sizeof(biomeTypes) + sizeof(drainageSamples) + sizeof(heightMap),
+		m_columns ? sizeof(ColumnStorage) : 0,
 		sizeof(m_sectionNonAir)};
 	telemetry::registry().replaceCpu(m_cpuTelemetry, current);
 	m_cpuTelemetry = current;

@@ -3,6 +3,7 @@
 // high-water behavior, concurrency, foreign release and double release
 // refusal (Release-safe), and pool growth events.
 #include <Chunk/VoxelPool.hpp>
+#include <Chunk/ColumnPool.hpp>
 #include <Chunk/ChunkLightPool.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 
@@ -217,6 +218,48 @@ int main()
 		lightPool.trim(64);
 		CHECK(lightPool.capacity() == 64 && lightPool.freeCount() == 64 && lightPool.activeCount() == 0,
 		      "ChunkLightPool trims down to targetFreeBlocks in O(k)");
+	}
+
+	// 9) ColumnPool contract (issue #600): acquire/release/reuse, reserve,
+	// pointer stability, and concurrent stress.
+	{
+		static_assert(sizeof(ColumnStorage) >= 4096, "ColumnStorage carries the decoupled column arrays");
+		ColumnPool colPool;
+		colPool.reserve(4);
+		CHECK(colPool.capacity() == 4 && colPool.activeCount() == 0 && colPool.freeCount() == 4,
+			  "600: ColumnPool reserve pre-populates free list");
+		ColumnStorage *a = colPool.acquire();
+		ColumnStorage *b = colPool.acquire();
+		CHECK(a && b && a != b && colPool.activeCount() == 2 && colPool.freeCount() == 2,
+			  "600: ColumnPool hands out distinct blocks");
+		a->reset();
+		a->heightMap[0] = 77;
+		colPool.release(a);
+		ColumnStorage *reused = colPool.acquire();
+		CHECK(reused == a && colPool.capacity() == 4 && colPool.activeCount() == 2,
+			  "600: ColumnPool reuses freed blocks without growing");
+		colPool.release(reused);
+		colPool.release(b);
+		CHECK(colPool.activeCount() == 0 && colPool.freeCount() == 4,
+			  "600: ColumnPool returns all blocks");
+
+		constexpr int kThreads = 4, kOps = 200;
+		std::vector<std::thread> workers;
+		for (int t = 0; t < kThreads; ++t)
+		{
+			workers.emplace_back([&colPool]() {
+				for (int i = 0; i < kOps; ++i)
+				{
+					ColumnStorage *s = colPool.acquire();
+					s->heightMap[0] = i;
+					colPool.release(s);
+				}
+			});
+		}
+		for (auto &w : workers)
+			w.join();
+		CHECK(colPool.activeCount() == 0 && colPool.freeCount() == colPool.capacity(),
+			  "600: ColumnPool concurrent stress keeps free list consistent");
 	}
 
 	if (testmain::fails != 0)

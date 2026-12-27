@@ -104,6 +104,43 @@ void Chunk::releasePendingMeshResult()
 }
 
 
+ChunkGpuSlots *Chunk::ensureGpuSlots()
+{
+  if (!m_gpuSlots)
+  {
+    if (!m_gpuSlotPool)
+      m_gpuSlotPool = &ChunkGpuSlotPool::defaultPool();
+    m_gpuSlots = m_gpuSlotPool->acquire();
+    m_gpuSlots->reset();
+  }
+  return m_gpuSlots;
+}
+
+void Chunk::releaseGpuSlots()
+{
+  if (!m_gpuSlots)
+    return;
+  ChunkGpuSlots *slots = m_gpuSlots;
+  m_gpuSlots = nullptr;
+  m_gpuSlotPool->release(slots);
+}
+
+void Chunk::releaseGpuSlotsIfIdle()
+{
+  if (!m_gpuSlots || m_pendingGpuUploads != 0)
+    return;
+  if (m_cachedOpaqueDrawCount != 0 || m_cachedWaterDrawCount != 0 ||
+      opaqueIndexCount != 0 || waterIndexCount != 0)
+    return;
+  for (const SectionGpuSlot &s : m_gpuSlots->sectionGpu)
+    if (!s.empty())
+      return;
+  for (const SectionGpuSlot &s : m_gpuSlots->sectionGpuWater)
+    if (!s.empty())
+      return;
+  releaseGpuSlots();
+}
+
 // Draw command collection (issue #109 / issue #122): draw descriptors are
 // cached per chunk and rebuilt exclusively when GPU-side truth changes
 // (upload commit paths, LOD transitions, reset/release). The passes bind the
@@ -114,12 +151,14 @@ void Chunk::rebuildIndirectDrawCache()
 {
   m_cachedOpaqueDrawCount = 0;
   m_cachedWaterDrawCount = 0;
+  if (!m_gpuSlots)
+    return;
 
   if (m_isLODMesh)
   {
     if (opaqueIndexCount > 0 && !m_lodOpaqueIndices.empty() && !m_lodOpaqueVertices.empty())
     {
-      IndirectDraw &d = m_cachedOpaqueDraws[0];
+      IndirectDraw &d = m_gpuSlots->cachedOpaqueDraws[0];
       d.cmd = {static_cast<uint32_t>(m_lodOpaqueIndices.bytes / sizeof(uint32_t)), 1,
                static_cast<uint32_t>(m_lodOpaqueIndices.offset / sizeof(uint32_t)),
                static_cast<int32_t>(m_lodOpaqueVertices.offset / sizeof(Vertex)), 0};
@@ -134,7 +173,7 @@ void Chunk::rebuildIndirectDrawCache()
 
     if (waterIndexCount > 0 && !m_lodWaterIndices.empty() && !m_lodWaterVertices.empty())
     {
-      IndirectDraw &d = m_cachedWaterDraws[0];
+      IndirectDraw &d = m_gpuSlots->cachedWaterDraws[0];
       d.cmd = {static_cast<uint32_t>(m_lodWaterIndices.bytes / sizeof(uint32_t)), 1,
                static_cast<uint32_t>(m_lodWaterIndices.offset / sizeof(uint32_t)),
                static_cast<int32_t>(m_lodWaterVertices.offset / sizeof(Vertex)), 0};
@@ -155,12 +194,12 @@ void Chunk::rebuildIndirectDrawCache()
   // destroyed geometry and missing faces.
   if (opaqueIndexCount > 0)
   {
-    for (uint32_t section = 0; section < m_sectionGpu.size(); ++section)
+    for (uint32_t section = 0; section < m_gpuSlots->sectionGpu.size(); ++section)
     {
-      const SectionGpuSlot &slot = m_sectionGpu[section];
+      const SectionGpuSlot &slot = m_gpuSlots->sectionGpu[section];
       if (slot.indexCount == 0 || !slot.hasVertexRange() || !slot.hasIndexRange())
         continue;
-      IndirectDraw &d = m_cachedOpaqueDraws[m_cachedOpaqueDrawCount++];
+      IndirectDraw &d = m_gpuSlots->cachedOpaqueDraws[m_cachedOpaqueDrawCount++];
       d.opaqueSection = section;
       d.cmd = {slot.indexCount, 1,
                static_cast<uint32_t>(slot.indexOffset / sizeof(uint32_t)),
@@ -178,11 +217,11 @@ void Chunk::rebuildIndirectDrawCache()
   // would redirect into the first merged section's vertices.
   if (waterIndexCount > 0)
   {
-    for (const SectionGpuSlot &slot : m_sectionGpuWater)
+    for (const SectionGpuSlot &slot : m_gpuSlots->sectionGpuWater)
     {
       if (slot.indexCount == 0 || !slot.hasVertexRange() || !slot.hasIndexRange())
         continue;
-      IndirectDraw &d = m_cachedWaterDraws[m_cachedWaterDrawCount++];
+      IndirectDraw &d = m_gpuSlots->cachedWaterDraws[m_cachedWaterDrawCount++];
       d.cmd = {slot.indexCount, 1,
                static_cast<uint32_t>(slot.indexOffset / sizeof(uint32_t)),
                static_cast<int32_t>(slot.vertexBase), 0};
@@ -197,49 +236,53 @@ void Chunk::rebuildIndirectDrawCache()
 
 void Chunk::releaseGPU()
 {
-  if (!m_arenas)
+  if (m_arenas)
   {
-    m_cachedOpaqueDrawCount = 0;
-    m_cachedWaterDrawCount = 0;
-    return;
+    // Immediate free: releaseGPU runs on the destructor/reset/bootstrap paths
+    // where no in-flight frame can still reference the ranges.
+    if (m_gpuSlots)
+    {
+      retireSectionSlots(m_gpuSlots->sectionGpu, m_arenas->opaqueVertex, m_arenas->opaqueIndex, true);
+      retireSectionSlots(m_gpuSlots->sectionGpuWater, m_arenas->waterVertex, m_arenas->waterIndex, true);
+    }
+    retireLodRanges(m_arenas->opaqueVertex, m_arenas->opaqueIndex, m_lodOpaqueVertices,
+                    m_lodOpaqueIndices, true);
+    retireLodRanges(m_arenas->waterVertex, m_arenas->waterIndex, m_lodWaterVertices,
+                    m_lodWaterIndices, true);
+    m_allocator = VK_NULL_HANDLE;
+    opaqueIndexCount = 0;
+    waterIndexCount = 0;
   }
-  // Immediate free: releaseGPU runs on the destructor/reset/bootstrap paths
-  // where no in-flight frame can still reference the ranges.
-  retireSectionSlots(m_sectionGpu, m_arenas->opaqueVertex, m_arenas->opaqueIndex, true);
-  retireSectionSlots(m_sectionGpuWater, m_arenas->waterVertex, m_arenas->waterIndex, true);
-  retireLodRanges(m_arenas->opaqueVertex, m_arenas->opaqueIndex, m_lodOpaqueVertices,
-                  m_lodOpaqueIndices, true);
-  retireLodRanges(m_arenas->waterVertex, m_arenas->waterIndex, m_lodWaterVertices,
-                  m_lodWaterIndices, true);
-  m_allocator = VK_NULL_HANDLE;
-  opaqueIndexCount = 0;
-  waterIndexCount = 0;
   m_cachedOpaqueDrawCount = 0;
   m_cachedWaterDrawCount = 0;
+  m_pendingGpuUploads = 0;
+  releaseGpuSlots();
 }
 
 void Chunk::releaseGPUDeferred()
 {
-  if (!m_arenas)
+  if (m_arenas)
   {
-    m_cachedOpaqueDrawCount = 0;
-    m_cachedWaterDrawCount = 0;
-    return;
+    // Frame-aware free: the arenas hand retired ranges back to their free
+    // lists (and destroy emptied pages) only after the frames-in-flight
+    // delay, so streaming unload needs no device wait.
+    if (m_gpuSlots)
+    {
+      retireSectionSlots(m_gpuSlots->sectionGpu, m_arenas->opaqueVertex, m_arenas->opaqueIndex, false);
+      retireSectionSlots(m_gpuSlots->sectionGpuWater, m_arenas->waterVertex, m_arenas->waterIndex, false);
+    }
+    retireLodRanges(m_arenas->opaqueVertex, m_arenas->opaqueIndex, m_lodOpaqueVertices,
+                    m_lodOpaqueIndices, false);
+    retireLodRanges(m_arenas->waterVertex, m_arenas->waterIndex, m_lodWaterVertices,
+                    m_lodWaterIndices, false);
+    m_allocator = VK_NULL_HANDLE;
+    opaqueIndexCount = 0;
+    waterIndexCount = 0;
   }
-  // Frame-aware free: the arenas hand retired ranges back to their free
-  // lists (and destroy emptied pages) only after the frames-in-flight
-  // delay, so streaming unload needs no device wait.
-  retireSectionSlots(m_sectionGpu, m_arenas->opaqueVertex, m_arenas->opaqueIndex, false);
-  retireSectionSlots(m_sectionGpuWater, m_arenas->waterVertex, m_arenas->waterIndex, false);
-  retireLodRanges(m_arenas->opaqueVertex, m_arenas->opaqueIndex, m_lodOpaqueVertices,
-                  m_lodOpaqueIndices, false);
-  retireLodRanges(m_arenas->waterVertex, m_arenas->waterIndex, m_lodWaterVertices,
-                  m_lodWaterIndices, false);
-  m_allocator = VK_NULL_HANDLE;
-  opaqueIndexCount = 0;
-  waterIndexCount = 0;
   m_cachedOpaqueDrawCount = 0;
   m_cachedWaterDrawCount = 0;
+  m_pendingGpuUploads = 0;
+  releaseGpuSlots();
 }
 
 namespace
@@ -406,8 +449,9 @@ bool Chunk::prepareSectionReplacement(MeshBuildResult &result, MeshArenas &arena
     return true;
   };
 
-  planStream(opaquePayload, m_sectionGpu, out.opaque);
-  planStream(waterPayload, m_sectionGpuWater, out.water);
+  assert(m_gpuSlots != nullptr && "prepareSectionReplacement requires ChunkGpuSlots");
+  planStream(opaquePayload, m_gpuSlots->sectionGpu, out.opaque);
+  planStream(waterPayload, m_gpuSlots->sectionGpuWater, out.water);
   return allocateAll(out.opaque, out.water);
 }
 
@@ -582,15 +626,16 @@ void Chunk::publishSectionUpload(GpuResourceRetire *retire, MeshArenas &arenas,
     slots = newSlots;
   };
 
-  commitStream(replacement.opaque, arenas.opaqueVertex, arenas.opaqueIndex, m_sectionGpu);
-  commitStream(replacement.water, arenas.waterVertex, arenas.waterIndex, m_sectionGpuWater);
+  assert(m_gpuSlots != nullptr && "publishSectionUpload requires ChunkGpuSlots");
+  commitStream(replacement.opaque, arenas.opaqueVertex, arenas.opaqueIndex, m_gpuSlots->sectionGpu);
+  commitStream(replacement.water, arenas.waterVertex, arenas.waterIndex, m_gpuSlots->sectionGpuWater);
 
   // Draw counts derive from the per-section ranges.
   opaqueIndexCount = 0;
-  for (const SectionGpuSlot &slot : m_sectionGpu)
+  for (const SectionGpuSlot &slot : m_gpuSlots->sectionGpu)
     opaqueIndexCount += slot.indexCount;
   waterIndexCount = 0;
-  for (const SectionGpuSlot &slot : m_sectionGpuWater)
+  for (const SectionGpuSlot &slot : m_gpuSlots->sectionGpuWater)
     waterIndexCount += slot.indexCount;
 
   // LOD -> full-quality transition: retire any existing LOD ranges and clear them.
@@ -849,8 +894,9 @@ void Chunk::publishLodReplacement(MeshArenas &arenas, GpuReplacement &replacemen
   m_lodWaterIndices = replacement.needWater ? replacement.newWI : MeshArena::Range{};
   // A sectioned layout never survives a LOD replacement: its ranges were
   // retired when the full build was replaced (or there were none).
-  retireSectionSlots(m_sectionGpu, arenas.opaqueVertex, arenas.opaqueIndex, false);
-  retireSectionSlots(m_sectionGpuWater, arenas.waterVertex, arenas.waterIndex, false);
+  assert(m_gpuSlots != nullptr && "publishLodReplacement requires ChunkGpuSlots");
+  retireSectionSlots(m_gpuSlots->sectionGpu, arenas.opaqueVertex, arenas.opaqueIndex, false);
+  retireSectionSlots(m_gpuSlots->sectionGpuWater, arenas.waterVertex, arenas.waterIndex, false);
   opaqueIndexCount = replacement.needOpaque
                          ? static_cast<uint32_t>(result.opaqueIndices.size())
                          : 0;
@@ -931,17 +977,34 @@ bool Chunk::prepareGPUUpload(MeshArenas &arenas, GpuReplacement &out)
   assert(m_active && "prepareGPUUpload requires a bound/owned record");
   out.generation = m_active->generation();
   out.revision = m_active->revision();
+
+  // Borrow the pooled GPU slot / draw-cache block during ALLOCATE so PUBLISH
+  // stays strictly infallible (issue #600).
+  const bool hadSlots = (m_gpuSlots != nullptr);
+  try
+  {
+    ensureGpuSlots();
+  }
+  catch (const std::bad_alloc &)
+  {
+    out = GpuReplacement{};
+    return false;
+  }
+
   const bool prepared = out.result->isLOD
                             ? prepareLodReplacement(*out.result, arenas, out)
                             : prepareSectionReplacement(*out.result, arenas, out);
   if (!prepared)
   {
+    if (!hadSlots && m_pendingGpuUploads == 0)
+      releaseGpuSlots();
     // A failed ALLOCATE must never leave a half-valid replacement behind:
     // the group gate skips re-preparing members whose replacement claims
     // to be valid, so a stale flag here would record from empty ranges.
     out = GpuReplacement{};
     return false;
   }
+  ++m_pendingGpuUploads;
   return true;
 }
 
@@ -971,7 +1034,8 @@ void Chunk::publishGPUUpload(GpuResourceRetire &retire, MeshArenas &arenas,
 void Chunk::publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
                                GpuReplacement &replacement)
 {
-  if (!replacement.valid)
+  const bool wasValid = replacement.valid;
+  if (!wasValid)
   {
     opaqueIndexCount = 0;
     waterIndexCount = 0;
@@ -990,6 +1054,9 @@ void Chunk::publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
   releasePendingMeshResult();
 
   releaseNeighborBorders();
+  if (wasValid && m_pendingGpuUploads > 0)
+    --m_pendingGpuUploads;
+  releaseGpuSlotsIfIdle();
   meshNeedsUpdate = false;
   replacement = GpuReplacement{};
 }
@@ -1007,6 +1074,9 @@ void Chunk::discardGPUUpload(GpuReplacement &replacement)
   else
     discardSectionReplacement(*m_arenas, replacement);
   replacement = GpuReplacement{};
+  if (m_pendingGpuUploads > 0)
+    --m_pendingGpuUploads;
+  releaseGpuSlotsIfIdle();
 }
 
 bool Chunk::uploadToGPUAsync(VmaAllocator allocator, StagingRing &staging, VkCommandBuffer cmd,

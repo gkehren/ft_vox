@@ -1720,9 +1720,9 @@ RenderWorldBridge::WaterGrid RenderWorldBridge::sampleWaterGrid(const glm::vec3 
 			const auto &chunk = *it->second->worldChunk();
 			const int u = px - cx * CHUNK_SIZE, v = pz - cz * CHUNK_SIZE;
 			const int i = v * CHUNK_SIZE + u;
-			if (chunk.heightMap[i] <= 0) continue;
-			const auto flow = chunk.drainageSamples[v / 8 * 2 + u / 8];
-			const auto b = chunk.biomeTypes[i];
+			if (chunk.heightMap()[i] <= 0) continue;
+			const auto flow = chunk.drainageSamples()[v / 8 * 2 + u / 8];
+			const auto b = chunk.biomeTypes()[i];
 			const bool sea = b == BIOME_OCEAN || b == BIOME_FROZEN_OCEAN ||
 							 b == BIOME_CORAL_REEF || b == BIOME_BEACH;
 			const bool ice = b == BIOME_GLACIER || b == BIOME_FROZEN_RIVER || b == BIOME_FROZEN_OCEAN;
@@ -1766,8 +1766,8 @@ glm::vec4 RenderWorldBridge::sampleEnvironment(const glm::vec3 &worldPos) const
 			if (it == m_chunks.end() || !it->second || !it->second->isVoxelBackingReadable())
 				continue;
 			const int index = (column.y - cz * CHUNK_SIZE) * CHUNK_SIZE + column.x - cx * CHUNK_SIZE;
-			const auto biome = it->second->worldChunk()->biomeTypes[index];
-			climate += atmosphere::environment(biome, it->second->worldChunk()->heightMap[index]) * (w * w);
+			const auto biome = it->second->worldChunk()->biomeTypes()[index];
+			climate += atmosphere::environment(biome, it->second->worldChunk()->heightMap()[index]) * (w * w);
 			weight += w * w;
 		}
 	return weight > 0.f ? climate / weight : fallback;

@@ -185,22 +185,22 @@ struct ChunkStateProbe
 	static const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &grass(const Chunk &c)
 	{
 		static const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> s_empty{};
-		return c.worldChunk() ? c.worldChunk()->biomeGrassColors : s_empty;
+		return c.worldChunk() ? c.worldChunk()->biomeGrassColors() : s_empty;
 	}
 	static const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &foliage(const Chunk &c)
 	{
 		static const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> s_empty{};
-		return c.worldChunk() ? c.worldChunk()->biomeFoliageColors : s_empty;
+		return c.worldChunk() ? c.worldChunk()->biomeFoliageColors() : s_empty;
 	}
 	static const std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> &biomes(const Chunk &c)
 	{
 		static const std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> s_empty{};
-		return c.worldChunk() ? c.worldChunk()->biomeTypes : s_empty;
+		return c.worldChunk() ? c.worldChunk()->biomeTypes() : s_empty;
 	}
 	static const std::array<int, CHUNK_SIZE * CHUNK_SIZE> &heights(const Chunk &c)
 	{
 		static const std::array<int, CHUNK_SIZE * CHUNK_SIZE> s_empty{};
-		return c.worldChunk() ? c.worldChunk()->heightMap : s_empty;
+		return c.worldChunk() ? c.worldChunk()->heightMap() : s_empty;
 	}
 	static const std::array<uint16_t, Chunk::kOccupancySections> &sections(const Chunk &c)
 	{
@@ -216,14 +216,24 @@ struct ChunkStateProbe
 		return c.occupiedSectionMask();
 	}
 	// GPU slot layout + dirty mask state for the move-semantics tests
-	// (issue #107, PR #117 review phases 23-24).
+	// (issue #107, PR #117 review phases 23-24, issue #600).
+	static const std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> &sectionGpu(const Chunk &c)
+	{
+		static const std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> s_empty{};
+		return c.m_gpuSlots ? c.m_gpuSlots->sectionGpu : s_empty;
+	}
+	static const std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> &sectionGpuWater(const Chunk &c)
+	{
+		static const std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> s_empty{};
+		return c.m_gpuSlots ? c.m_gpuSlots->sectionGpuWater : s_empty;
+	}
 	static std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> &sectionGpuMut(Chunk &c)
 	{
-		return c.m_sectionGpu;
+		return c.ensureGpuSlots()->sectionGpu;
 	}
 	static std::array<Chunk::SectionGpuSlot, Chunk::kOccupancySections> &sectionGpuWaterMut(Chunk &c)
 	{
-		return c.m_sectionGpuWater;
+		return c.ensureGpuSlots()->sectionGpuWater;
 	}
 	// LOD arena ranges + shared-arenas pointer (issue #109 move semantics).
 	static MeshArena::Range &lodOpaqueVMut(Chunk &c) { return c.m_lodOpaqueVertices; }
@@ -3136,13 +3146,14 @@ int main(int argc, char **argv)
 
 		Chunk b(std::move(a));
 		CHECK(b.dirtySections() == 0b1010, "move ctor transfers the dirty mask");
-		const auto &bs = ChunkStateProbe::sectionGpuMut(b)[2];
+		CHECK(b.hasGpuSlotStorage() && !a.hasGpuSlotStorage(), "move ctor transfers pooled GPU slot storage");
+		const auto &bs = ChunkStateProbe::sectionGpu(b)[2];
 		CHECK(bs.vertexOffset == 256 && bs.vertexSlotBytes == 512 &&
 				  bs.vertexUsedBytes == 480 && bs.vertexBase == 64 &&
 				  bs.indexOffset == 768 && bs.indexSlotBytes == 384 &&
 				  bs.indexUsedBytes == 360 && bs.indexCount == 90,
 			  "move ctor transfers the opaque slot layout");
-		CHECK(ChunkStateProbe::sectionGpuWaterMut(b)[5].indexCount == 12,
+		CHECK(ChunkStateProbe::sectionGpuWater(b)[5].indexCount == 12,
 			  "move ctor transfers the water slot layout");
 		CHECK(ChunkStateProbe::lodOpaqueVMut(b).offset == 1024 &&
 				  ChunkStateProbe::lodOpaqueIMut(b).bytes == 512 &&
@@ -3152,8 +3163,8 @@ int main(int argc, char **argv)
 		CHECK(ChunkStateProbe::arenas(b) == &arenas,
 			  "move ctor transfers the arenas pointer");
 		CHECK(a.dirtySections() == 0 &&
-				  ChunkStateProbe::sectionGpuMut(a)[2].indexCount == 0 &&
-				  ChunkStateProbe::sectionGpuWaterMut(a)[5].indexCount == 0 &&
+				  ChunkStateProbe::sectionGpu(a)[2].indexCount == 0 &&
+				  ChunkStateProbe::sectionGpuWater(a)[5].indexCount == 0 &&
 				  ChunkStateProbe::lodOpaqueIMut(a).empty() &&
 				  ChunkStateProbe::lodWaterIMut(a).empty() &&
 				  ChunkStateProbe::arenas(a) == nullptr,
@@ -3163,26 +3174,78 @@ int main(int argc, char **argv)
 		c.markSectionsDirty(0b1);
 		ChunkStateProbe::lodOpaqueVMut(c) = {9, 9, 9};
 		c = std::move(b);
-		CHECK(c.dirtySections() == 0b1010 &&
-				  ChunkStateProbe::sectionGpuMut(c)[2].indexCount == 90 &&
+		CHECK(c.dirtySections() == 0b1010 && c.hasGpuSlotStorage() &&
+				  ChunkStateProbe::sectionGpu(c)[2].indexCount == 90 &&
 				  ChunkStateProbe::lodOpaqueVMut(c).offset == 1024,
 			  "move assignment transfers the GPU/dirty state");
-		CHECK(b.dirtySections() == 0 && ChunkStateProbe::lodOpaqueVMut(b).empty() &&
-				  ChunkStateProbe::sectionGpuMut(b)[2].indexCount == 0,
+		CHECK(b.dirtySections() == 0 && !b.hasGpuSlotStorage() &&
+				  ChunkStateProbe::lodOpaqueVMut(b).empty() &&
+				  ChunkStateProbe::sectionGpu(b)[2].indexCount == 0,
 			  "move assignment zeroes the source GPU/dirty state");
 
 		// The test fabricated arena ranges that reference no real page:
 		// drop the synthetic GPU state before the destructors run.
 		for (auto *ch : {&a, &b, &c})
 		{
-			ChunkStateProbe::sectionGpuMut(*ch).fill({});
-			ChunkStateProbe::sectionGpuWaterMut(*ch).fill({});
+			if (ch->hasGpuSlotStorage())
+			{
+				ChunkStateProbe::sectionGpuMut(*ch).fill({});
+				ChunkStateProbe::sectionGpuWaterMut(*ch).fill({});
+			}
 			ChunkStateProbe::lodOpaqueVMut(*ch) = {};
 			ChunkStateProbe::lodOpaqueIMut(*ch) = {};
 			ChunkStateProbe::lodWaterVMut(*ch) = {};
 			ChunkStateProbe::lodWaterIMut(*ch) = {};
 			ChunkStateProbe::clearArenas(*ch);
 		}
+	}
+
+	// 22b) Issue #600: idle ChunkPool handles carry no GPU-slot or column
+	// storage, and ChunkGpuSlotPool reuses/protects blocks cleanly.
+	{
+		static_assert(sizeof(Chunk) < 512, "Chunk must stay compact (GPU/draw arrays pooled)");
+		static_assert(sizeof(ChunkGpuSlots) >= 3000, "ChunkGpuSlots carries the decoupled GPU/draw arrays");
+		ChunkPool idlePool(256);
+		CHECK(idlePool.capacity() == 256 &&
+				  idlePool.gpuSlotStorageCapacity() == 0 &&
+				  idlePool.gpuSlotStorageActive() == 0 &&
+				  idlePool.columnStorageCapacity() == 0 &&
+				  idlePool.columnStorageActive() == 0,
+			  "600: idle ChunkPool allocates zero GPU-slot or column blocks");
+
+		ChunkGpuSlotPool slotPool;
+		ChunkGpuSlots *s1 = slotPool.acquire();
+		ChunkGpuSlots *s2 = slotPool.acquire();
+		CHECK(s1 && s2 && s1 != s2 && slotPool.capacity() == 2 && slotPool.activeCount() == 2,
+			  "600: ChunkGpuSlotPool acquires distinct blocks");
+		slotPool.release(s1);
+		CHECK(slotPool.activeCount() == 1 && slotPool.freeCount() == 1,
+			  "600: ChunkGpuSlotPool release updates counters");
+		ChunkGpuSlots *reused = slotPool.acquire();
+		CHECK(reused == s1 && slotPool.capacity() == 2 && slotPool.activeCount() == 2,
+			  "600: ChunkGpuSlotPool reuses freed blocks");
+		slotPool.release(reused);
+		slotPool.release(s2);
+		CHECK(slotPool.activeCount() == 0 && slotPool.freeCount() == 2,
+			  "600: ChunkGpuSlotPool returns all blocks");
+
+		constexpr int kThreads = 4, kOps = 200;
+		std::vector<std::thread> workers;
+		for (int t = 0; t < kThreads; ++t)
+		{
+			workers.emplace_back([&slotPool]() {
+				for (int i = 0; i < kOps; ++i)
+				{
+					ChunkGpuSlots *s = slotPool.acquire();
+					s->sectionGpu[0].indexCount = static_cast<uint32_t>(i);
+					slotPool.release(s);
+				}
+			});
+		}
+		for (auto &w : workers)
+			w.join();
+		CHECK(slotPool.activeCount() == 0 && slotPool.freeCount() == slotPool.capacity(),
+			  "600: ChunkGpuSlotPool concurrent stress keeps free list consistent");
 	}
 
 	// 23) A completed section build superseded by a queued edit must re-arm

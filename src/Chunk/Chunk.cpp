@@ -15,11 +15,15 @@
 #include <stdexcept>
 
 Chunk::Chunk(const glm::vec3 &position, ChunkState state, VoxelPool *voxelPool,
-             BorderPool *borderPool, MeshResultPool *meshPool, ChunkLightPool *lightPool)
+             BorderPool *borderPool, MeshResultPool *meshPool, ChunkLightPool *lightPool,
+             ColumnPool *columnPool, ChunkGpuSlotPool *gpuSlotPool)
     : m_position(position),
       m_voxelPool(voxelPool ? voxelPool : &VoxelPool::defaultPool()),
       m_borderPool(borderPool ? borderPool : &BorderPool::defaultPool()),
+      m_columnPool(columnPool ? columnPool : &ColumnPool::defaultPool()),
       visible(false),
+      m_gpuSlotPool(gpuSlotPool ? gpuSlotPool : &ChunkGpuSlotPool::defaultPool()),
+      m_gpuSlots(nullptr),
       m_resultPool(meshPool ? meshPool : &MeshResultPool::defaultPool()),
       m_pendingResult(nullptr),
       m_lightStorage(nullptr),
@@ -75,6 +79,9 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   // handle recycled through the pool re-creates its record with them.
   m_voxelPool = other.m_voxelPool;
   m_borderPool = other.m_borderPool;
+  m_columnPool = other.m_columnPool;
+  m_gpuSlotPool = other.m_gpuSlotPool;
+  m_gpuSlots = other.m_gpuSlots;
   m_activeIndex = other.m_activeIndex;
   visible = other.visible;
   // A move transfers complete ownership (issue #112 review): the record
@@ -94,10 +101,6 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   m_lodWaterIndices = other.m_lodWaterIndices;
   m_cachedOpaqueDrawCount = other.m_cachedOpaqueDrawCount;
   m_cachedWaterDrawCount = other.m_cachedWaterDrawCount;
-  m_cachedOpaqueDraws = other.m_cachedOpaqueDraws;
-  m_cachedWaterDraws = other.m_cachedWaterDraws;
-  m_sectionGpu = other.m_sectionGpu;
-  m_sectionGpuWater = other.m_sectionGpuWater;
   m_dirtySections.store(other.m_dirtySections.load(std::memory_order_relaxed),
                         std::memory_order_relaxed);
   opaqueIndexCount = other.opaqueIndexCount;
@@ -106,6 +109,7 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   m_isLODMesh = other.m_isLODMesh;
   m_localLightCacheWanted.store(other.m_localLightCacheWanted.load(std::memory_order_relaxed),
                                 std::memory_order_relaxed);
+  m_pendingGpuUploads = other.m_pendingGpuUploads;
 
   // Invariant: the moved-from handle has no record; its render state is
   // zeroed so a recycled chunk starts from a clean GPU state.
@@ -124,10 +128,8 @@ void Chunk::moveFrom(Chunk &&other) noexcept
   other.m_lodWaterIndices = {};
   other.m_cachedOpaqueDrawCount = 0;
   other.m_cachedWaterDrawCount = 0;
-  other.m_cachedOpaqueDraws.fill({});
-  other.m_cachedWaterDraws.fill({});
-  other.m_sectionGpu.fill({});
-  other.m_sectionGpuWater.fill({});
+  other.m_gpuSlots = nullptr;
+  other.m_pendingGpuUploads = 0;
   other.m_dirtySections.store(0, std::memory_order_relaxed);
   other.opaqueIndexCount = 0;
   other.waterIndexCount = 0;
