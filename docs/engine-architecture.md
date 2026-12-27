@@ -409,7 +409,8 @@ Authoritative record (`WorldChunk`):
 |--------|------|
 | `generateTerrain` | Fill voxels via `TerrainGenerator` (record) + render re-arm |
 | `generateMesh` / `generateLODMesh` | Greedy meshing; far chunks may use LOD mesh |
-| `uploadToGPU` | Sync upload (bootstrap/tests) |
+| `uploadBatchToGPU` | Sync upload of the bootstrap area: one blocking submit per 16 MiB of staging (startup, world reload, `meshResidentArea`) |
+| `uploadToGPU` | Single-chunk form of `uploadBatchToGPU` (tests) |
 | `uploadToGPUAsync` | Staging ring + fresh arena ranges, frame-aware retire of replaced ranges (hot path) |
 | `collectOpaqueDraws` / `collectWaterDraws` | Append cached `VkDrawIndexedIndirectCommand` descriptors per live section (rebuilt at upload-commit, issue #109 / #122) |
 | `deleteVoxel` / `placeVoxel` | Edit + remesh flags (forwarded to the record; the manager's edit API goes through `VoxelWorld`) |

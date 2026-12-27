@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <glm/gtx/hash.hpp>
 
@@ -380,6 +381,19 @@ public:
 	/// Synchronous upload (bootstrap / tests). Prefer uploadToGPUAsync on the hot path.
 	void uploadToGPU(VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas);
 
+	/// Staging bound of uploadBatchToGPU: a larger area is split into several
+	/// submits (a single chunk above the bound gets a buffer of its own size).
+	static constexpr VkDeviceSize kMaxBootstrapStagingBytes = 16ull * 1024ull * 1024ull;
+
+	/// Synchronous upload of many chunks (issue #604): one blocking submit per
+	/// kMaxBootstrapStagingBytes of mesh data instead of one per buffer.
+	/// Chunks must be distinct and referenced by no frame in flight. Throws
+	/// on arena, staging or submit failure: batches already submitted stay
+	/// published; every other chunk keeps its pending result, publishes
+	/// nothing and holds no arena range.
+	static void uploadBatchToGPU(std::span<Chunk *const> chunks, VmaAllocator allocator,
+	                             ImmediateCommands &imm, MeshArenas &arenas);
+
 	/// Suballocate arena ranges and record staging copies into cmd (issue
 	/// #109). Returns false if staging is full or the arenas cannot back a
 	/// required range (CPU mesh kept; try again next frame). On failure no
@@ -657,13 +671,6 @@ private:
 	// with full one-voxel chunk/border context for faces, AO and light.
 	void buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
 							int ownerMaxY, telemetry::MeshSample &meshSample);
-	// Shared upload logic: (re)place the built sections' ranges in the
-	// shared arenas. Returns false when staging space is missing or an
-	// arena cannot back a required range (async path retries later).
-	bool uploadSectionSlots(MeshBuildResult &result, VmaAllocator allocator,
-							StagingRing *staging, VkCommandBuffer cmd,
-							GpuResourceRetire *retire, ImmediateCommands *imm,
-							MeshArenas &arenas);
 	// ALLOCATE / COPY / PUBLISH / discard phases of the two upload paths
 	// (see GpuReplacement): ALLOCATE plans and reserves fresh arena ranges
 	// with full rollback; COPY reserves staging, memcpys and records the
@@ -675,9 +682,13 @@ private:
 	                               GpuReplacement &out);
 	bool recordLodReplacement(VmaAllocator allocator, StagingRing &staging, VkCommandBuffer cmd,
 	                          MeshArenas &arenas, GpuReplacement &replacement);
-	bool recordSectionUpload(VmaAllocator allocator, StagingRing *staging, VkCommandBuffer cmd,
-	                         ImmediateCommands *imm, MeshArenas &arenas,
+	static VkDeviceSize replacementStagingBytes(const GpuReplacement &replacement);
+	bool recordSectionUpload(StagingRing &staging, VkCommandBuffer cmd, MeshArenas &arenas,
 	                         GpuReplacement &replacement);
+	// Shared PUBLISH body; a null retire frees replaced ranges immediately
+	// (synchronous path: nothing in flight).
+	void publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
+	                        GpuReplacement &replacement);
 	void publishLodReplacement(MeshArenas &arenas, GpuReplacement &replacement);
 	void publishSectionUpload(GpuResourceRetire *retire, MeshArenas &arenas,
 	                          GpuReplacement &replacement);

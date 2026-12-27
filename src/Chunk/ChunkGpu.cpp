@@ -4,7 +4,6 @@
 #include "Chunk.hpp"
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Core/WorkloadTelemetry.hpp>
-#include <Vulkan/VkUpload.hpp>
 #include <Vulkan/VkCommands.hpp>
 #include <Vulkan/StagingRing.hpp>
 #include <Vulkan/GpuResourceRetire.hpp>
@@ -412,14 +411,31 @@ bool Chunk::prepareSectionReplacement(MeshBuildResult &result, MeshArenas &arena
   return allocateAll(out.opaque, out.water);
 }
 
+// Exact staging room the COPY phase of a prepared replacement consumes,
+// per-range StagingRing alignment included.
+VkDeviceSize Chunk::replacementStagingBytes(const GpuReplacement &replacement)
+{
+  const auto aligned = [](uint32_t bytes) -> VkDeviceSize
+  { return alignUpBytes(bytes, StagingRing::kAlignment); };
+
+  // LOD ranges are empty (0 bytes) for sectioned replacements and for the
+  // streams a LOD does not need; section plans are inactive for LODs.
+  VkDeviceSize total = aligned(replacement.newOV.bytes) + aligned(replacement.newOI.bytes) +
+                       aligned(replacement.newWV.bytes) + aligned(replacement.newWI.bytes);
+  for (const GpuReplacement::StreamPlan *plan : {&replacement.opaque, &replacement.water})
+    for (const GpuReplacement::SectionPlan &p : plan->sections)
+      if (p.active)
+        total += aligned(p.vertexBytes) + aligned(p.indexBytes);
+  return total;
+}
+
 // COPY phase of the sectioned transaction: preflight the exact staging
 // requirement, reserve it, memcpy the payloads and record the copies.
 // Frame-bound: the reservations and the recorded commands belong to the
 // current frame only - the fresh ranges keep the payload once the submit
 // completes. Returns false when the ring lacks room this frame (nothing
 // was mutated; the caller retries next frame).
-bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
-                                VkCommandBuffer cmd, ImmediateCommands *imm,
+bool Chunk::recordSectionUpload(StagingRing &staging, VkCommandBuffer cmd,
                                 MeshArenas &arenas, GpuReplacement &replacement)
 {
   MeshBuildResult &result = *replacement.result;
@@ -432,22 +448,6 @@ bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
   {
     return std::make_pair(&result.sections[s].waterVertices,
                           &result.sections[s].waterIndices);
-  };
-
-  auto totalStaging = [&](const GpuReplacement::StreamPlan &a,
-                          const GpuReplacement::StreamPlan &b)
-  {
-    VkDeviceSize total = 0;
-    for (const GpuReplacement::StreamPlan *plan : {&a, &b})
-      for (int s = 0; s < kOccupancySections; ++s)
-      {
-        const GpuReplacement::SectionPlan &p = plan->sections[static_cast<size_t>(s)];
-        if (!p.active)
-          continue;
-        total += static_cast<VkDeviceSize>(alignUpBytes(p.vertexBytes, StagingRing::kAlignment)) +
-                 alignUpBytes(p.indexBytes, StagingRing::kAlignment);
-      }
-    return total;
   };
 
   // Frame-bound staging scratch, indexed per stream and section: opaque
@@ -466,8 +466,6 @@ bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
   auto reserveStream = [&](auto payloadSel, GpuReplacement::StreamPlan &plan,
                            StreamStagingScratch &scratch) -> bool
   {
-    if (!staging)
-      return true;
     for (int s = 0; s < kOccupancySections; ++s)
     {
       GpuReplacement::SectionPlan &p = plan.sections[static_cast<size_t>(s)];
@@ -476,77 +474,63 @@ bool Chunk::recordSectionUpload(VmaAllocator allocator, StagingRing *staging,
       const auto [verts, idxs] = payloadSel(s);
       if (p.vertexBytes != 0)
       {
-        if (!staging->alloc(p.vertexBytes, scratch.vertexOffsets[static_cast<size_t>(s)],
-                            scratch.vertexPointers[static_cast<size_t>(s)]))
+        if (!staging.alloc(p.vertexBytes, scratch.vertexOffsets[static_cast<size_t>(s)],
+                           scratch.vertexPointers[static_cast<size_t>(s)]))
           return false;
         std::memcpy(scratch.vertexPointers[static_cast<size_t>(s)], verts->data(), p.vertexBytes);
-        staging->flush(scratch.vertexOffsets[static_cast<size_t>(s)], p.vertexBytes);
+        staging.flush(scratch.vertexOffsets[static_cast<size_t>(s)], p.vertexBytes);
       }
       if (p.indexBytes != 0)
       {
-        if (!staging->alloc(p.indexBytes, scratch.indexOffsets[static_cast<size_t>(s)],
-                            scratch.indexPointers[static_cast<size_t>(s)]))
+        if (!staging.alloc(p.indexBytes, scratch.indexOffsets[static_cast<size_t>(s)],
+                           scratch.indexPointers[static_cast<size_t>(s)]))
           return false;
         // Indices are stored section-local: the indirect draw's
         // vertexOffset rebases them on the GPU (issue #109).
         std::memcpy(scratch.indexPointers[static_cast<size_t>(s)], idxs->data(), p.indexBytes);
-        staging->flush(scratch.indexOffsets[static_cast<size_t>(s)], p.indexBytes);
+        staging.flush(scratch.indexOffsets[static_cast<size_t>(s)], p.indexBytes);
       }
     }
     return true;
   };
 
-  if (staging &&
-      totalStaging(replacement.opaque, replacement.water) >
-          staging->sliceCapacity() - staging->usedThisFrame())
+  if (replacementStagingBytes(replacement) >
+      staging.sliceCapacity() - staging.usedThisFrame())
     return false;
   if (!reserveStream(opaquePayload, replacement.opaque, opaqueScratch) ||
       !reserveStream(waterPayload, replacement.water, waterScratch))
     return false; // unreachable after the exact preflight
 
-  auto recordStream = [&](auto payloadSel, GpuReplacement::StreamPlan &plan, MeshArena &vArena,
-                          MeshArena &iArena, const StreamStagingScratch &scratch)
+  auto recordStream = [&](const GpuReplacement::StreamPlan &plan, const MeshArena &vArena,
+                          const MeshArena &iArena, const StreamStagingScratch &scratch)
   {
     for (int s = 0; s < kOccupancySections; ++s)
     {
-      GpuReplacement::SectionPlan &p = plan.sections[static_cast<size_t>(s)];
+      const GpuReplacement::SectionPlan &p = plan.sections[static_cast<size_t>(s)];
       if (!p.active)
         continue;
-      if (staging)
+      if (p.vertexBytes != 0)
       {
-        if (p.vertexBytes != 0)
-        {
-          VkBufferCopy copy{};
-          copy.srcOffset = scratch.vertexOffsets[static_cast<size_t>(s)];
-          copy.dstOffset = p.newV.offset;
-          copy.size = p.vertexBytes;
-          vkCmdCopyBuffer(cmd, staging->buffer(), vArena.pageBuffer(p.newV.page), 1, &copy);
-        }
-        if (p.indexBytes != 0)
-        {
-          VkBufferCopy copy{};
-          copy.srcOffset = scratch.indexOffsets[static_cast<size_t>(s)];
-          copy.dstOffset = p.newI.offset;
-          copy.size = p.indexBytes;
-          vkCmdCopyBuffer(cmd, staging->buffer(), iArena.pageBuffer(p.newI.page), 1, &copy);
-        }
+        VkBufferCopy copy{};
+        copy.srcOffset = scratch.vertexOffsets[static_cast<size_t>(s)];
+        copy.dstOffset = p.newV.offset;
+        copy.size = p.vertexBytes;
+        vkCmdCopyBuffer(cmd, staging.buffer(), vArena.pageBuffer(p.newV.page), 1, &copy);
       }
-      else
+      if (p.indexBytes != 0)
       {
-        const auto [verts, idxs] = payloadSel(s);
-        if (p.vertexBytes != 0)
-          uploadBuffer(allocator, *imm, vArena.pageBufferRef(p.newV.page), verts->data(),
-                       p.vertexBytes, p.newV.offset);
-        if (p.indexBytes != 0)
-          uploadBuffer(allocator, *imm, iArena.pageBufferRef(p.newI.page), idxs->data(),
-                       p.indexBytes, p.newI.offset);
+        VkBufferCopy copy{};
+        copy.srcOffset = scratch.indexOffsets[static_cast<size_t>(s)];
+        copy.dstOffset = p.newI.offset;
+        copy.size = p.indexBytes;
+        vkCmdCopyBuffer(cmd, staging.buffer(), iArena.pageBuffer(p.newI.page), 1, &copy);
       }
     }
   };
 
-  recordStream(opaquePayload, replacement.opaque, arenas.opaqueVertex, arenas.opaqueIndex,
+  recordStream(replacement.opaque, arenas.opaqueVertex, arenas.opaqueIndex,
                opaqueScratch);
-  recordStream(waterPayload, replacement.water, arenas.waterVertex, arenas.waterIndex,
+  recordStream(replacement.water, arenas.waterVertex, arenas.waterIndex,
                waterScratch);
   replacement.recorded = true;
   return true;
@@ -637,158 +621,106 @@ void Chunk::publishSectionUpload(GpuResourceRetire *retire, MeshArenas &arenas,
   telemetry::registry().add(telemetry::UploadIndexBytes, stagedIndexBytes);
 }
 
-// Shared sectioned-upload core (issue #107/#109). Every upload is a
-// TRANSACTION built on fresh arena ranges - a published range is never
-// rewritten in place - run here as one ALLOCATE -> COPY -> PUBLISH
-// sequence (the bootstrap/imm path frees replaced ranges immediately:
-// nothing is in flight). Returns false only when staging space or an
-// arena range cannot be obtained: the result stays attached and the
-// upload retries next frame with every slot, range and draw count
-// untouched.
-bool Chunk::uploadSectionSlots(MeshBuildResult &result, VmaAllocator allocator,
-                               StagingRing *staging, VkCommandBuffer cmd,
-                               GpuResourceRetire *retire, ImmediateCommands *imm,
-                               MeshArenas &arenas)
+void Chunk::uploadToGPU(VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas)
 {
-  m_arenas = &arenas;
-  GpuReplacement replacement;
-  if (!prepareSectionReplacement(result, arenas, replacement))
-    return false;
-  if (!recordSectionUpload(allocator, staging, cmd, imm, arenas, replacement))
+  Chunk *self = this;
+  uploadBatchToGPU({&self, 1}, allocator, imm, arenas);
+}
+
+// Synchronous bootstrap upload (issue #604): the same ALLOCATE -> COPY ->
+// PUBLISH phases as the frame path, over a transient staging buffer and as
+// few blocking submits as its bounded size allows.
+void Chunk::uploadBatchToGPU(std::span<Chunk *const> chunks, VmaAllocator allocator,
+                             ImmediateCommands &imm, MeshArenas &arenas)
+{
+  if (allocator == VK_NULL_HANDLE)
+    throw std::runtime_error("Chunk::uploadBatchToGPU: null allocator");
+
+  std::vector<GpuReplacement> replacements(chunks.size());
+  // Outlives every submit that reads it: submitAndWait returns once the
+  // fence signalled, and shutdown runs after the last batch.
+  StagingRing staging;
+  try
   {
-    discardSectionReplacement(arenas, replacement);
-    return false;
+    // ALLOCATE everything first: arena pages exist before any command
+    // references them, and an arena OOM surfaces before any GPU work.
+    VkDeviceSize totalBytes = 0;
+    VkDeviceSize largestChunk = 0;
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+      Chunk &chunk = *chunks[i];
+      // Immediate free is OK (caller waited idle or nothing draws yet).
+      // Release unconditionally (a no-op when m_arenas is null): async
+      // uploads bind m_arenas without setting m_allocator (issue #485).
+      chunk.releaseGPU();
+      chunk.m_allocator = allocator;
+      if (!chunk.prepareGPUUpload(arenas, replacements[i]))
+        throw std::runtime_error("Chunk::uploadBatchToGPU: arena allocation failed");
+      const VkDeviceSize bytes = replacementStagingBytes(replacements[i]);
+      totalBytes += bytes;
+      largestChunk = std::max(largestChunk, bytes);
+    }
+
+    // Bounded staging: large areas split into several submits. A chunk is
+    // never split, so one above the bound sizes the buffer by itself.
+    if (totalBytes > 0)
+      staging.init(allocator, 1,
+                   std::max({std::min(totalBytes, kMaxBootstrapStagingBytes), largestChunk,
+                             StagingRing::kMinSliceBytes}));
+
+    for (size_t first = 0; first < chunks.size();)
+    {
+      size_t last = first;
+      VkDeviceSize batchBytes = 0;
+      for (; last < chunks.size(); ++last)
+      {
+        const VkDeviceSize bytes = replacementStagingBytes(replacements[last]);
+        if (batchBytes + bytes > staging.sliceCapacity())
+          break;
+        batchBytes += bytes;
+      }
+
+      if (batchBytes > 0)
+      {
+        staging.beginFrame(0); // the previous batch's submit has completed
+        imm.submitAndWait([&](VkCommandBuffer cmd) {
+          for (size_t i = first; i < last; ++i)
+            if (!chunks[i]->recordGPUUpload(allocator, staging, cmd, arenas, replacements[i]))
+              throw std::runtime_error("Chunk::uploadBatchToGPU: staging exhausted");
+          // The fence makes the copies available, not visible: later
+          // submits on this queue fetch these ranges as vertices/indices.
+          VkMemoryBarrier barrier{};
+          barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+          barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier, 0, nullptr,
+                               0, nullptr);
+        });
+      }
+
+      // PUBLISH only what the GPU now holds.
+      for (size_t i = first; i < last; ++i)
+        chunks[i]->publishReplacement(nullptr, arenas, replacements[i]);
+      first = last;
+    }
   }
-  publishSectionUpload(retire, arenas, replacement);
-  return true;
+  catch (...)
+  {
+    // Batches already published stay. Every other fresh range goes back to
+    // the arenas (frame-aware once recorded, immediately otherwise) and the
+    // pending CPU results stay attached for a retry.
+    for (size_t i = 0; i < chunks.size(); ++i)
+      chunks[i]->discardGPUUpload(replacements[i]);
+    staging.shutdown();
+    throw;
+  }
+  staging.shutdown();
 }
 
 // ALLOCATE phase of the whole-chunk LOD replacement (issue #109): all four
 // ranges (opaque + water) are reserved before anything else; any failure
 // frees every fresh range and leaves the old LOD untouched.
-
-void Chunk::uploadToGPU(VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas)
-{
-  if (allocator == VK_NULL_HANDLE)
-    throw std::runtime_error("Chunk::uploadToGPU: null allocator");
-
-  // Bootstrap path: immediate destroy is OK (caller waited idle or nothing draws yet).
-  // Always call releaseGPU() unconditionally (it is a no-op when m_arenas is null),
-  // because async uploads bind m_arenas without setting m_allocator (issue #485).
-  releaseGPU();
-  m_allocator = allocator;
-  m_arenas = &arenas;
-
-  // The CPU payload lives in the attached build result (issue #104).
-  // Bootstrap is synchronous, so an arena OOM is fatal - but it must be loud
-  // AND clean: every range a partially-successful sequence allocated is freed
-  // before throwing, no count or slot pretends a mesh was uploaded, and the
-  // pending CPU result stays attached (nothing was consumed).
-  MeshBuildResult *result = m_pendingResult;
-  if (result && result->isLOD)
-  {
-    const bool needOpaque = !result->opaqueVertices.empty() && !result->opaqueIndices.empty();
-    const bool needWater = !result->waterVertices.empty() && !result->waterIndices.empty();
-    auto rollbackLodRanges = [&]()
-    {
-      // Explicit empty guards (review §4.5): the rollback must not depend
-      // on freeImmediate happening to no-op on an empty range — that is a
-      // detail of another module, not a contract this path should lean on.
-      if (!m_lodOpaqueVertices.empty())
-        arenas.opaqueVertex.freeImmediate(m_lodOpaqueVertices);
-      if (!m_lodOpaqueIndices.empty())
-        arenas.opaqueIndex.freeImmediate(m_lodOpaqueIndices);
-      if (!m_lodWaterVertices.empty())
-        arenas.waterVertex.freeImmediate(m_lodWaterVertices);
-      if (!m_lodWaterIndices.empty())
-        arenas.waterIndex.freeImmediate(m_lodWaterIndices);
-      m_lodOpaqueVertices = {};
-      m_lodOpaqueIndices = {};
-      m_lodWaterVertices = {};
-      m_lodWaterIndices = {};
-      opaqueIndexCount = 0;
-      waterIndexCount = 0;
-      m_cachedOpaqueDrawCount = 0;
-      m_cachedWaterDrawCount = 0;
-    };
-    if (needOpaque)
-    {
-      if (!arenas.opaqueVertex.allocate(
-              static_cast<uint32_t>(result->opaqueVertices.size() * sizeof(Vertex)),
-              m_lodOpaqueVertices) ||
-          !arenas.opaqueIndex.allocate(
-              static_cast<uint32_t>(result->opaqueIndices.size() * sizeof(uint32_t)),
-              m_lodOpaqueIndices))
-      {
-        rollbackLodRanges();
-        throw std::runtime_error("Chunk::uploadToGPU: arena allocation failed");
-      }
-      uploadBuffer(allocator, imm, arenas.opaqueVertex.pageBufferRef(m_lodOpaqueVertices.page),
-                   result->opaqueVertices.data(), m_lodOpaqueVertices.bytes,
-                   m_lodOpaqueVertices.offset);
-      uploadBuffer(allocator, imm, arenas.opaqueIndex.pageBufferRef(m_lodOpaqueIndices.page),
-                   result->opaqueIndices.data(), m_lodOpaqueIndices.bytes,
-                   m_lodOpaqueIndices.offset);
-      opaqueIndexCount = static_cast<uint32_t>(result->opaqueIndices.size());
-      m_lodSolidIndexCount = std::min(result->lodSolidIndexCount, opaqueIndexCount);
-    }
-    else
-    {
-      opaqueIndexCount = 0;
-      m_lodSolidIndexCount = 0;
-    }
-    if (needWater)
-    {
-      if (!arenas.waterVertex.allocate(
-              static_cast<uint32_t>(result->waterVertices.size() * sizeof(Vertex)),
-              m_lodWaterVertices) ||
-          !arenas.waterIndex.allocate(
-              static_cast<uint32_t>(result->waterIndices.size() * sizeof(uint32_t)),
-              m_lodWaterIndices))
-      {
-        rollbackLodRanges();
-        throw std::runtime_error("Chunk::uploadToGPU: arena allocation failed");
-      }
-      uploadBuffer(allocator, imm, arenas.waterVertex.pageBufferRef(m_lodWaterVertices.page),
-                   result->waterVertices.data(), m_lodWaterVertices.bytes,
-                   m_lodWaterVertices.offset);
-      uploadBuffer(allocator, imm, arenas.waterIndex.pageBufferRef(m_lodWaterIndices.page),
-                   result->waterIndices.data(), m_lodWaterIndices.bytes,
-                   m_lodWaterIndices.offset);
-      waterIndexCount = static_cast<uint32_t>(result->waterIndices.size());
-    }
-    else
-    {
-      waterIndexCount = 0;
-    }
-    // Bootstrap: releaseGPU() above already returned every previous range.
-    m_sectionGpu.fill({});
-    m_sectionGpuWater.fill({});
-    m_isLODMesh = true;
-    rebuildIndirectDrawCache();
-  }
-  else if (result)
-  {
-    // Full-quality sectioned upload: arena range per section. The upload is
-    // transactional - on failure nothing was published and the pending CPU
-    // result stays attached - so a synchronous bootstrap must not swallow it.
-    if (!uploadSectionSlots(*result, allocator, nullptr, VK_NULL_HANDLE, nullptr, &imm, arenas))
-      throw std::runtime_error("Chunk::uploadToGPU: arena allocation failed");
-  }
-  else
-  {
-    opaqueIndexCount = 0;
-    waterIndexCount = 0;
-    m_cachedOpaqueDrawCount = 0;
-    m_cachedWaterDrawCount = 0;
-  }
-
-  releasePendingMeshResult();
-
-  releaseNeighborBorders();
-  meshNeedsUpdate = false;
-}
-
 bool Chunk::prepareLodReplacement(MeshBuildResult &result, MeshArenas &arenas,
                                   GpuReplacement &out)
 {
@@ -1023,7 +955,7 @@ bool Chunk::recordGPUUpload(VmaAllocator allocator, StagingRing &staging, VkComm
     return true; // nothing pending or already resident
   if (replacement.lod)
     return recordLodReplacement(allocator, staging, cmd, arenas, replacement);
-  return recordSectionUpload(allocator, &staging, cmd, nullptr, arenas, replacement);
+  return recordSectionUpload(staging, cmd, arenas, replacement);
 }
 
 // PUBLISH phase (cannot fail, CPU-only): swaps the prepared slots in,
@@ -1032,6 +964,12 @@ bool Chunk::recordGPUUpload(VmaAllocator allocator, StagingRing &staging, VkComm
 // previous line drew the old mesh, the next line draws the new one.
 void Chunk::publishGPUUpload(GpuResourceRetire &retire, MeshArenas &arenas,
                              GpuReplacement &replacement)
+{
+  publishReplacement(&retire, arenas, replacement);
+}
+
+void Chunk::publishReplacement(GpuResourceRetire *retire, MeshArenas &arenas,
+                               GpuReplacement &replacement)
 {
   if (!replacement.valid)
   {
@@ -1046,7 +984,7 @@ void Chunk::publishGPUUpload(GpuResourceRetire &retire, MeshArenas &arenas,
   }
   else
   {
-    publishSectionUpload(&retire, arenas, replacement);
+    publishSectionUpload(retire, arenas, replacement);
   }
 
   releasePendingMeshResult();
