@@ -388,6 +388,7 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 	ImGui::SliderFloat("Vignette", &pp.vignette, 0.f, 1.f);
 
 	ImGui::Combo("Atmosphere debug", &pp.atmosphereDebug, "Off\0Opaque haze\0Shafts x4\0");
+	ImGui::Checkbox("Half-size clouds", &pp.halfSizeClouds);
 	ImGui::Checkbox("Light shafts", &pp.godRaysEnabled);
 	ImGui::Checkbox("Legacy radial comparison", &pp.legacyRadialRays);
 	if (pp.godRaysEnabled && !pp.legacyRadialRays)

@@ -220,6 +220,8 @@ ft_vox_compile_shader(vert shadow.vert.glsl shadow_solid.vert.spv -DFT_VOX_SHADO
 ft_vox_compile_shader(frag shadow.frag.glsl shadow.frag.spv)
 ft_vox_compile_shader(vert skybox.vert.glsl skybox.vert.spv)
 ft_vox_compile_shader(frag skybox.frag.glsl skybox.frag.spv)
+ft_vox_compile_shader(frag skybox.frag.glsl skybox_half_clouds.frag.spv -DFT_VOX_HALF_CLOUDS=1)
+ft_vox_compile_shader(frag cloud_half.frag.glsl cloud_half.frag.spv)
 ft_vox_compile_shader(frag skybox.frag.glsl skybox_legacy.frag.spv -DFT_VOX_LEGACY_RAYS=1)
 ft_vox_compile_shader(vert fullscreen.vert.glsl fullscreen.vert.spv)
 ft_vox_compile_shader(frag bloomExtract.frag.glsl bloomExtract.frag.spv)

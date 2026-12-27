@@ -345,6 +345,9 @@ struct PostProcessSettings
 	/// renderer consumes effectiveSsaoDebugView() so a stale view can never
 	/// outlive the SSAO pass it visualizes.
 	int ssaoDebugView{0};
+	/// Trace sky clouds at half size and refine their outlines at full size
+	/// (issue #611). Off traces every sky pixel. Presets never write it.
+	bool halfSizeClouds{true};
 
 	// Underwater look (set by engine when camera is submerged)
 	bool underwater{false};
