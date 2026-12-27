@@ -86,6 +86,7 @@ private:
 
 	std::vector<Chunk::IndirectDraw> m_solidScratch{};
 	std::vector<Chunk::IndirectDraw> m_cutoutScratch{};
+	std::vector<Chunk::IndirectDraw> m_groupScratch{};
 	uint32_t m_lastCommands{0};
 	bool m_cullFarReceivers{true};
 };

@@ -397,6 +397,14 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 		const size_t totalCount = solidCount + cutoutCount;
 		if (totalCount > 0)
 		{
+			// Shadow cascades are orthographic depth-only passes whose input
+			// chunk list is already in arbitrary residency order. Grouping each
+			// stream stably by (vertexPage, indexPage) eliminates intra-cascade
+			// VB/IB rebinds with zero Early-Z trade-off (issue #609).
+			const auto drawKey = [](const Chunk::IndirectDraw &d) { return drawPagePairKey(d); };
+			groupByPagePairStable(m_solidScratch, drawKey, m_groupScratch);
+			groupByPagePairStable(m_cutoutScratch, drawKey, m_groupScratch);
+
 			const uint32_t baseInstance = voxel_draw::shadowBase(static_cast<uint32_t>(c));
 			assert(baseInstance + totalCount <= voxel_draw::kEntryCount);
 			auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(
@@ -426,49 +434,28 @@ void ShadowPass::record(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 								   baseInstance * sizeof(VoxelDrawData), totalCount * sizeof(VoxelDrawData));
 			}
 
+			uint64_t lastBoundKey = kNoPagePairKey;
+			auto bindIfNeeded = [&](uint64_t key) {
+				if (key == lastBoundKey)
+					return;
+				VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
+				VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
+				VkDeviceSize voff = 0;
+				vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
+				vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+				lastBoundKey = key;
+				telemetry::registry().add(telemetry::ArenaBinds);
+			};
+
 			auto issueShadowStream = [&](const std::vector<Chunk::IndirectDraw> &src, size_t cmdOffset,
 										 const GroupedDraws &grouped, const std::array<PageBatch, 128> &batches) {
-				const size_t count = src.size();
-				if (count == 0)
-					return;
-				if (!grouped.usedFallback)
-				{
-					for (size_t b = 0; b < grouped.batchCount; ++b)
-					{
-						const uint64_t key = batches[b].key;
-						VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-						VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-						VkDeviceSize voff = 0;
-						vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-						vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-										   cmdOffset + batches[b].first, batches[b].count, batchLimit);
-						telemetry::registry().add(telemetry::ArenaBinds);
-					}
-				}
-				else
-				{
-					size_t i = 0;
-					uint32_t first = 0;
-					while (i < count)
-					{
-						const uint64_t key = (uint64_t(src[i].vertexPage) << 32) | src[i].indexPage;
-						size_t j = i;
-						while (j < count &&
-							   ((uint64_t(src[j].vertexPage) << 32) | src[j].indexPage) == key)
-							++j;
-						VkBuffer vb = arenas.opaqueVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
-						VkBuffer ib = arenas.opaqueIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
-						VkDeviceSize voff = 0;
-						vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
-						vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-						issueIndirectRange(cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
-										   cmdOffset + first, j - i, batchLimit);
-						telemetry::registry().add(telemetry::ArenaBinds);
-						first += static_cast<uint32_t>(j - i);
-						i = j;
-					}
-				}
+				forEachGroupedRun(src.data(), src.size(), grouped, batches,
+								  [&](uint64_t key, uint32_t first, size_t runCount) {
+									  bindIfNeeded(key);
+									  issueIndirectRange(
+										  cmd, m_indirect[frameIndex][static_cast<size_t>(c)].buf.buffer,
+										  cmdOffset + first, runCount, batchLimit);
+								  });
 			};
 
 			if (solidCount > 0)

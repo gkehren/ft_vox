@@ -205,29 +205,38 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 	m_scratch.clear();
 	m_scratch.reserve(kMaxIndirectCommands);
 	size_t demandedCount = 0;
-	for (const auto &bucket : m_waterBuckets)
+	// Coarse near-to-far rings over the 32 64 m water buckets (issue #609):
+	//   [0..1) -> 0..64 m, [1..4) -> 64..256 m, [4..32) -> 256 m+.
+	static constexpr std::array<uint32_t, 4> kRingBounds = {0, 1, 4, kWaterBucketCount};
+	const auto drawKey = [](const Chunk::IndirectDraw &d) { return drawPagePairKey(d); };
+	for (size_t ring = 0; ring + 1 < kRingBounds.size(); ++ring)
 	{
-		for (const Chunk *chunk : bucket)
+		const size_t ringStart = m_scratch.size();
+		for (uint32_t b = kRingBounds[ring]; b < kRingBounds[ring + 1]; ++b)
 		{
-			const uint32_t cCount = chunk->getCachedWaterDrawCount();
-			demandedCount += cCount;
-			if (m_scratch.size() + cCount <= kMaxIndirectCommands)
+			for (const Chunk *chunk : m_waterBuckets[b])
 			{
-				const auto *draws = chunk->cachedWaterDraws();
-				m_scratch.insert(m_scratch.end(), draws, draws + cCount);
-			}
-			else
-			{
-				static bool warned = false;
-				if (!warned)
+				const uint32_t cCount = chunk->getCachedWaterDrawCount();
+				demandedCount += cCount;
+				if (m_scratch.size() + cCount <= kMaxIndirectCommands)
 				{
-					warned = true;
-					std::cerr << "[indirect] water command capacity exceeded: demanded=" << demandedCount
-					          << " emitted=" << m_scratch.size() << " capacity=" << kMaxIndirectCommands
-					          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
+					const auto *draws = chunk->cachedWaterDraws();
+					m_scratch.insert(m_scratch.end(), draws, draws + cCount);
+				}
+				else
+				{
+					static bool warned = false;
+					if (!warned)
+					{
+						warned = true;
+						std::cerr << "[indirect] water command capacity exceeded: demanded=" << demandedCount
+						          << " emitted=" << m_scratch.size() << " capacity=" << kMaxIndirectCommands
+						          << " chunkCommands=" << cCount << " - chunk skipped" << std::endl;
+					}
 				}
 			}
 		}
+		groupRangeByPagePairStable(m_scratch, ringStart, m_scratch.size(), drawKey, m_groupScratch);
 	}
 	m_lastCommands = static_cast<uint32_t>(std::min<size_t>(demandedCount, UINT32_MAX));
 	m_lastHistoryCopies = 0;
@@ -331,16 +340,9 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 	const uint32_t baseInstance = voxel_draw::kWaterBase;
 	assert(baseInstance + count <= voxel_draw::kEntryCount);
 	auto *dst = static_cast<VkDrawIndexedIndirectCommand *>(m_indirect[frameIndex].mapped);
-	for (size_t i = 0; i < count; ++i)
-	{
-		dst[i] = m_scratch[i].cmd;
-		dst[i].firstInstance = static_cast<uint32_t>(baseInstance + i);
-		if (drawDataOut)
-		{
-			drawDataOut[baseInstance + i].worldOrigin = m_scratch[i].chunkOrigin;
-			drawDataOut[baseInstance + i].flags = 0;
-		}
-	}
+	std::array<PageBatch, 128> batches{};
+	const GroupedDraws grouped = emitGroupedIndirectDraws(
+		m_scratch.data(), count, baseInstance, dst, drawDataOut, batches);
 	vmaFlushAllocation(m_context->getAllocator(), m_indirect[frameIndex].buf.allocation, 0,
 					   count * sizeof(VkDrawIndexedIndirectCommand));
 	if (drawDataOut)
@@ -349,27 +351,17 @@ void WaterPass::record(VkCommandBuffer cmd, uint32_t frameIndex, VkExtent2D exte
 						   baseInstance * sizeof(VoxelDrawData), count * sizeof(VoxelDrawData));
 	}
 
-	size_t i = 0;
-	uint32_t first = 0;
-	while (i < count)
-	{
-		const uint64_t key = (uint64_t(m_scratch[i].vertexPage) << 32) | m_scratch[i].indexPage;
-		size_t j = i;
-		while (j < count &&
-			   (uint64_t(m_scratch[j].vertexPage) << 32 | m_scratch[j].indexPage) == key)
-			++j;
+	auto bindAndIssue = [&](uint64_t key, uint32_t first, size_t runCount) {
 		VkBuffer vb = arenas.waterVertex.pageBuffer(static_cast<uint32_t>(key >> 32));
 		VkBuffer ib = arenas.waterIndex.pageBuffer(static_cast<uint32_t>(key & 0xffffffffu));
 		VkDeviceSize voff = 0;
 		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &voff);
 		vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
 		// Preserve near-to-far order across page runs and hardware batches.
-		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, j - i,
-						   batchLimit);
+		issueIndirectRange(cmd, m_indirect[frameIndex].buf.buffer, first, runCount, batchLimit);
 		telemetry::registry().add(telemetry::ArenaBinds);
-		first += static_cast<uint32_t>(j - i);
-		i = j;
-	}
+	};
+	forEachGroupedRun(m_scratch.data(), count, grouped, batches, bindAndIssue);
 	telemetry::registry().add(telemetry::WaterDraws, count);
 	endRendering(cmd);
 }
