@@ -22,7 +22,7 @@ VoxelStorage *VoxelPool::acquire()
 		{
 			VoxelStorage *s = m_freeList.back();
 			m_freeList.pop_back();
-			m_owned[s] = false;
+			m_owned.at(s).leased = true;
 			m_activeCount.fetch_add(1, std::memory_order_relaxed);
 			return s;
 		}
@@ -37,8 +37,15 @@ VoxelStorage *VoxelPool::acquire()
 		auto block = std::make_unique_for_overwrite<VoxelStorage>();
 		ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
+		// Reserve before mutating m_storage/m_owned so an allocation failure
+		// leaves pool state unchanged, and so unpin() (noexcept) never allocates.
+		const size_t nextCount = m_storage.size() + 1;
+		if (m_storage.capacity() < nextCount)
+			m_storage.reserve(std::max(nextCount, m_storage.capacity() * 2));
+		if (m_freeList.capacity() < nextCount)
+			m_freeList.reserve(m_storage.capacity());
+		m_owned.try_emplace(ptr, true);
 		m_storage.push_back(std::move(block));
-		m_owned.emplace(ptr, false);
 		m_activeCount.fetch_add(1, std::memory_order_relaxed);
 	}
 	telemetry::registry().add(telemetry::VoxelPoolGrow);
@@ -62,12 +69,38 @@ void VoxelPool::release(VoxelStorage *storage)
 	if (!owned)
 		return;
 
-	const bool alreadyFree = it->second;
+	const bool alreadyFree = !it->second.leased;
 	assert(!alreadyFree && "Double release of VoxelStorage detected");
 	if (alreadyFree)
 		return;
 
-	it->second = true;
+	it->second.leased = false;
+	if (it->second.pins.load(std::memory_order_acquire) == 0)
+		recycleLocked(storage);
+}
+
+void VoxelPool::unpin(const VoxelStorage *storage) noexcept
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	auto it = m_owned.find(storage);
+	assert(it != m_owned.end() && "VoxelSnapshot returned to wrong pool");
+	// Release order pairs with the owner's acquire load in
+	// WorldChunk::detachFromSnapshots(): every read made through the snapshot
+	// happens before the owner's next in-place write.
+	const uint32_t previous = it->second.pins.fetch_sub(1, std::memory_order_acq_rel);
+	assert(previous > 0 && "VoxelSnapshot pin underflow");
+	if (previous == 1 && !it->second.leased)
+		recycleLocked(const_cast<VoxelStorage *>(storage));
+}
+
+std::atomic<uint32_t> &VoxelPool::pinCount(const VoxelStorage *storage)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_owned.at(storage).pins;
+}
+
+void VoxelPool::recycleLocked(VoxelStorage *storage) noexcept
+{
 	m_freeList.push_back(storage);
 
 	// Guard against silent underflow if a broken lifecycle double-frees.
@@ -111,7 +144,7 @@ void VoxelPool::reserve(size_t minCapacity)
 		VoxelStorage *ptr = block.get();
 		m_storage.push_back(std::move(block));
 		m_freeList.push_back(ptr);
-		m_owned.emplace(ptr, true);
+		m_owned.try_emplace(ptr, false);
 	}
 }
 

@@ -493,10 +493,9 @@ public:
 	void releaseGPUDeferred();
 
 	/// Transient cross-chunk block-light context (issue #141 review fix).
-	/// Non-owning and main-thread-bound: attached by the RenderWorldBridge at
-	/// mesh dispatch (like the neighbor borders), read by computeLightField
-	/// on the worker, detached and returned to the pool when the job
-	/// finishes. Null (no halo) builds keep the historical in-chunk-only
+	/// Non-owning: the worker that owns this chunk's job attaches a halo it
+	/// filled from the dispatch-time capture, computeLightField reads it, and
+	/// the worker detaches it before publishing. Null (no halo) builds keep the historical in-chunk-only
 	/// block light - tests and the LOD path never attach one.
 	void setLightHalo(ChunkLightHalo *halo) { m_lightHalo = halo; }
 	ChunkLightHalo *lightHalo() const { return m_lightHalo; }

@@ -5,10 +5,12 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
+#include <Chunk/VoxelPool.hpp>
 #include <utils.hpp>
 
 class Chunk;
@@ -21,10 +23,9 @@ class Chunk;
 // the RING of neighbor voxel types around the center chunk - the center is
 // always read from the Chunk itself. The light field computed over
 // center+ring is only sampled inside the center chunk (plus the 1-voxel
-// face-sampling shell), so nothing persistent is stored per chunk: halos
-// live in a pool, are borrowed at mesh dispatch on the main thread (same
-// pattern as ChunkNeighborBorders) and are released when the worker job
-// finishes.
+// face-sampling shell), so nothing persistent is stored per chunk: mesh
+// dispatch only captures a LightHaloSnapshot on the main thread, and the
+// worker borrows a pooled halo, fills it and releases it within its job.
 //
 // Only the 4 side neighbors + 4 diagonals are needed: block light uses a
 // 6-neighbour Manhattan BFS, and any path from a diagonal chunk into the
@@ -40,7 +41,7 @@ struct ChunkLightHalo
 
 	// IMPORTANT: unwritten cells must read as AIR; the zero value of uint8_t
 	// is BEDROCK (TextureType 0, opaque). Contract (review M14): the ring is
-	// ALWAYS fully overwritten by fillLightHaloFromNeighbors (every ring cell
+	// ALWAYS fully overwritten by fillLightHalo (every ring cell
 	// written exactly once — neighbor bytes or AIR), so resetToAir() only
 	// clears the CENTER columns, which the fill never writes and the consumer
 	// reads from the Chunk. Clearing the full 529 KiB array was redundant
@@ -104,35 +105,44 @@ struct ChunkLightHalo
 	}
 };
 
-// Fill the ring from the (up to) 8 horizontal neighbors around `center`.
-// Defined in Chunk.cpp (needs the complete Chunk type). Missing or
-// unreadable (UNLOADED - their generation worker is still filling the
-// backing) neighbors contribute AIR - their chunks dirty this one through
-// the arrival/edit light rules when their content lands. A neighbor in
-// transit for a MESH job is read normally: its voxels are immutable while
-// the mesh worker owns it (edits are deferred), and treating it as AIR
-// would blank halos whenever one batch dispatches two adjacent chunks
-// (issue #141 review round 3).
+// Immutable capture of the 8 horizontal neighbors a halo is filled from
+// (issue #599): west, east, south, north, then the southWest, southEast,
+// northWest and northEast diagonals. Taking it only pins the neighbors'
+// pooled voxel blocks, so mesh dispatch stays O(1) per neighbor and the
+// strided copy runs on the worker. Later edits, unloads and recycling do not
+// alter it (see VoxelSnapshot).
+struct LightHaloSnapshot
+{
+	std::array<VoxelSnapshot, 8> neighbors;
+};
+
+// Fill the ring from a capture. Any thread. Empty entries contribute AIR.
+void fillLightHalo(ChunkLightHalo &halo, const LightHaloSnapshot &snapshot);
+
+// Synchronous capture + fill around `center`, for callers that own every
+// chunk involved (tests, tools). Missing or unreadable (UNLOADED - their
+// generation worker is still filling the backing) neighbors contribute AIR -
+// their chunks dirty this one through the arrival/edit light rules when
+// their content lands. A neighbor in transit for a MESH job is read
+// normally: its voxels are immutable while the mesh worker owns it (edits
+// are deferred), and treating it as AIR would blank halos whenever one batch
+// dispatches two adjacent chunks (issue #141 review round 3).
 void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
 								const Chunk *west, const Chunk *east,
 								const Chunk *south, const Chunk *north,
 								const Chunk *southWest, const Chunk *southEast,
 								const Chunk *northWest, const Chunk *northEast);
 
-// Pool of pointer-stable ChunkLightHalo blocks (same contract as
-// BorderPool): borrowed at mesh dispatch, returned when the worker job
-// finishes, so no per-chunk halo memory is retained between jobs.
-// Thread-safe; growth beyond the free list allocates outside the mutex.
-// Invalid releases are fatal asserts in Debug and refused without
-// corrupting the pool in Release.
+// Pool of pointer-stable ChunkLightHalo blocks, borrowed by a worker for one
+// job. Blocks in use are therefore bounded by the worker count, and at most
+// `maxRetained` idle blocks (~544 KiB each) are kept: a release beyond the
+// cap returns the memory (issue #599). Thread-safe; allocation and
+// deallocation happen outside the mutex. Invalid releases are fatal asserts
+// in Debug and refused without corrupting the pool in Release.
 class LightHaloPool
 {
 public:
-	explicit LightHaloPool(size_t initialCapacity = 0)
-	{
-		if (initialCapacity > 0)
-			reserve(initialCapacity);
-	}
+	explicit LightHaloPool(size_t maxRetained) : m_maxRetained(maxRetained) {}
 
 	ChunkLightHalo *acquire()
 	{
@@ -142,21 +152,19 @@ public:
 			{
 				ChunkLightHalo *halo = m_freeList.back();
 				m_freeList.pop_back();
-				m_owned[halo] = false;
-				m_activeCount.fetch_add(1, std::memory_order_relaxed);
+				m_owned.at(halo).isFree = false;
 				return halo;
 			}
 		}
 		// Allocate indeterminate storage outside the mutex; borrowers must
-		// resetToAir() (center columns) and fillLightHaloFromNeighbors (ring,
-		// fully overwritten) before exposing coordinates — zero would be
-		// BEDROCK, not AIR.
+		// fill the ring (fully overwritten) before exposing coordinates —
+		// zero would be BEDROCK, not AIR.
 		auto block = std::make_unique_for_overwrite<ChunkLightHalo>();
 		ChunkLightHalo *ptr = block.get();
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_storage.push_back(std::move(block));
-		m_owned.emplace(ptr, false);
-		m_activeCount.fetch_add(1, std::memory_order_relaxed);
+		// Releases run in noexcept job cleanup: never allocate there.
+		m_freeList.reserve(m_maxRetained);
+		m_owned.emplace(ptr, Entry{std::move(block), false});
 		return ptr;
 	}
 
@@ -165,47 +173,50 @@ public:
 		assert(halo != nullptr && "Cannot release null ChunkLightHalo");
 		if (!halo)
 			return;
+		std::unique_ptr<ChunkLightHalo> excess; // freed after the lock
 		std::lock_guard<std::mutex> lock(m_mutex);
 		auto it = m_owned.find(halo);
 		const bool owned = (it != m_owned.end());
 		assert(owned && "ChunkLightHalo returned to wrong pool");
 		if (!owned)
 			return;
-		const bool alreadyFree = it->second;
+		const bool alreadyFree = it->second.isFree;
 		assert(!alreadyFree && "Double release of ChunkLightHalo detected");
 		if (alreadyFree)
 			return;
-		it->second = true;
+		if (m_freeList.size() >= m_maxRetained)
+		{
+			excess = std::move(it->second.owner);
+			m_owned.erase(it);
+			return;
+		}
+		it->second.isFree = true;
 		m_freeList.push_back(halo);
-		const size_t active = m_activeCount.load(std::memory_order_relaxed);
-		assert(active > 0 && "LightHaloPool active count underflow");
-		if (active > 0)
-			m_activeCount.fetch_sub(1, std::memory_order_relaxed);
 	}
 
-	size_t activeCount() const { return m_activeCount.load(std::memory_order_relaxed); }
-
-private:
-	void reserve(size_t minCapacity)
+	/// Blocks currently borrowed.
+	size_t activeCount() const
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_storage.reserve(m_storage.size() + minCapacity);
-		m_freeList.reserve(m_freeList.size() + minCapacity);
-		m_owned.reserve(m_owned.size() + minCapacity);
-		for (size_t i = 0; i < minCapacity; ++i)
-		{
-			auto block = std::make_unique<ChunkLightHalo>();
-			ChunkLightHalo *ptr = block.get();
-			m_storage.push_back(std::move(block));
-			m_freeList.push_back(ptr);
-			m_owned.emplace(ptr, true);
-		}
+		return m_owned.size() - m_freeList.size();
+	}
+	/// Blocks currently allocated, borrowed or idle.
+	size_t capacity() const
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_owned.size();
 	}
 
+private:
+	struct Entry
+	{
+		std::unique_ptr<ChunkLightHalo> owner;
+		bool isFree{false};
+	};
+
+	const size_t m_maxRetained;
 	mutable std::mutex m_mutex;
-	std::vector<std::unique_ptr<ChunkLightHalo>> m_storage;
 	std::vector<ChunkLightHalo *> m_freeList;
 	// O(1) ownership and free-state tracking (issue #502).
-	std::unordered_map<const ChunkLightHalo *, bool> m_owned;
-	std::atomic<size_t> m_activeCount{0};
+	std::unordered_map<const ChunkLightHalo *, Entry> m_owned;
 };

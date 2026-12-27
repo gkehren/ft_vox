@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
+#include <optional>
 #include <unordered_set>
 #include <cassert>
 #include <chrono>
@@ -39,6 +41,44 @@ constexpr std::array<glm::ivec3, 8> kLightNeighbors = {{
     {-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1},
     {-1, 0, -1}, {1, 0, -1}, {-1, 0, 1}, {1, 0, 1},
 }};
+
+/// Worker-side scope of one job's light halo (issue #599): borrow a pooled
+/// block, fill it from the dispatch-time capture and attach it to the chunk
+/// the job owns. Must end before the job publishes its completion, because
+/// the main thread may re-dispatch the chunk from then on.
+class ScopedLightHalo
+{
+public:
+	/// Throws std::bad_alloc when no block can be allocated.
+	ScopedLightHalo(Chunk &chunk, LightHaloPool &pool, LightHaloSnapshot snapshot,
+					telemetry::Family telemetryFamily = telemetry::MeshFamily)
+		: m_chunk(chunk), m_pool(pool), m_halo(pool.acquire())
+	{
+		try
+		{
+			telemetry::StageSample haloFillSample(telemetry::HaloFill, telemetryFamily);
+			fillLightHalo(*m_halo, snapshot);
+		}
+		catch (...)
+		{
+			m_pool.release(m_halo);
+			throw;
+		}
+		m_chunk.setLightHalo(m_halo);
+	}
+	~ScopedLightHalo()
+	{
+		m_chunk.setLightHalo(nullptr);
+		m_pool.release(m_halo);
+	}
+	ScopedLightHalo(const ScopedLightHalo &) = delete;
+	ScopedLightHalo &operator=(const ScopedLightHalo &) = delete;
+
+private:
+	Chunk &m_chunk;
+	LightHaloPool &m_pool;
+	ChunkLightHalo *m_halo;
+};
 
 bool lightHaloIncludes(glm::ivec3 offset, int x, int z)
 {
@@ -92,7 +132,8 @@ WorldStreamSettings worldStreamSettings(const RenderSettings &settings)
 RenderWorldBridge::RenderWorldBridge(VoxelWorld *world, ThreadPool *threadPool, ChunkPool *chunkPool,
 									 uint64_t worldGenerationId, bool traceChunkEvents)
 	: m_world(world), m_worldGenerationId(worldGenerationId),
-	  m_threadPool(threadPool), m_chunkPool(chunkPool), m_chunkTraceEnabled(traceChunkEvents)
+	  m_threadPool(threadPool), m_chunkPool(chunkPool),
+	  m_lightHaloPool(threadPool ? threadPool->workerCount() : 1), m_chunkTraceEnabled(traceChunkEvents)
 {
 	assert(m_world != nullptr && "RenderWorldBridge requires a host-owned VoxelWorld");
 	// Render-side worker profiling seam: the world itself is profiler-free
@@ -675,18 +716,16 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 
 		if (distSq > lodThreshSq)
 		{
-			// Issue #485: if this LOD chunk wants an entity light cache, attach
-			// a cross-chunk light halo so the cache includes neighbor emitters.
-			// If halo allocation fails, halo stays null and buildLODMesh leaves
-			// the cache absent for updateEntityLightCaches() to fill later.
+			// Issue #485: if this LOD chunk wants an entity light cache, give the
+			// job a cross-chunk light halo so the cache includes neighbor
+			// emitters. If the worker cannot allocate it, buildLODMesh leaves the
+			// cache absent for updateEntityLightCaches() to fill later.
 			// Side faces read the neighbor columns (issue #572).
 			m_world->ensureShellPopulated(chunk->worldChunk());
-			ChunkLightHalo *halo = nullptr;
-			if (chunk->localLightCacheWanted())
-			{
-				ensureLightHalo(chunk, ci);
-				halo = chunk->lightHalo();
-			}
+			const bool wantsHalo = chunk->localLightCacheWanted();
+			LightHaloSnapshot haloSnapshot;
+			if (wantsHalo)
+				haloSnapshot = captureLightHalo(ci);
 			m_pendingMeshJobsCount.fetch_add(1, std::memory_order_relaxed);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
@@ -705,7 +744,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					m_failNextSubmitForTest = false;
 					throw std::runtime_error("injected LOD submit failure");
 				}
-				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, halo, this, queuedAt, captureEpoch]() noexcept {
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, wantsHalo, haloSnapshot = std::move(haloSnapshot), this, queuedAt, captureEpoch]() mutable noexcept {
 					// Outermost RAII guard: decrement is strictly the final action
 					// touching `this`, guaranteeing teardown quiescence (issue #486).
 					struct PendingGuard
@@ -714,20 +753,9 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
 					} pendingGuard{m_pendingMeshJobsCount};
 
-					struct HaloGuard
-					{
-						Chunk *c;
-						ChunkLightHalo *h;
-						LightHaloPool &pool;
-						~HaloGuard()
-						{
-							if (h)
-							{
-								c->setLightHalo(nullptr);
-								pool.release(h);
-							}
-						}
-					} haloGuard{chunk, halo, m_lightHaloPool};
+					// Unpinned before pendingGuard signals quiescence: the
+					// closure itself outlives this scope, the voxel pool may not.
+					LightHaloSnapshot neighbors = std::move(haloSnapshot);
 
 					MeshBuildResult *result = nullptr;
 					try
@@ -740,6 +768,17 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						result = chunk->getMeshResultPool()->acquire();
 						if (result)
 						{
+							std::optional<ScopedLightHalo> halo;
+							if (wantsHalo)
+							{
+								try
+								{
+									halo.emplace(*chunk, m_lightHaloPool, std::move(neighbors));
+								}
+								catch (const std::bad_alloc &)
+								{
+								}
+							}
 							chunk->buildLODMesh(*result, meshGeneration, meshRevision);
 							// Publish sizes/capacities into the pool aggregates
 							// after the last vector mutation, outside the
@@ -773,15 +812,9 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			}
 			catch (...)
 			{
-				// Submission rollback (issue #486): restore lease, optional LOD
-				// halo, and pending counter so a stopped/throwing pool never
-				// strands the chunk.
+				// Submission rollback (issue #486): restore lease and pending
+				// counter so a stopped/throwing pool never strands the chunk.
 				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
-				if (halo)
-				{
-					chunk->setLightHalo(nullptr);
-					m_lightHaloPool.release(halo);
-				}
 				chunk->setInTransit(false);
 				break;
 			}
@@ -795,21 +828,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			// order note in RenderWorldBridge.hpp before threading either
 			// path in Phase D/E (issue #206/#207 review).
 			m_world->ensureShellPopulated(chunk->worldChunk());
-			ensureLightHalo(chunk, ci);
-			// Borrowed for this job only: the worker detaches and returns
-			// it when the build ends (success, failure or retry).
-			ChunkLightHalo *halo = chunk->lightHalo();
-			if (!halo)
-			{
-				// Halo pool allocation failed: building without cross-chunk
-				// light could publish a dark seam that no future edit or
-				// arrival would ever invalidate (issue #141 review round 3,
-				// P2). The dirty mask was not consumed yet - skip this
-				// dispatch and let a later tick retry (same backpressure as
-				// the result-pool failure below).
-				chunk->setInTransit(false);
-				continue;
-			}
+			LightHaloSnapshot haloSnapshot = captureLightHalo(ci);
 			m_pendingMeshJobsCount.fetch_add(1, std::memory_order_relaxed);
 			m_meshJobsDispatched.fetch_add(1, std::memory_order_relaxed);
 			const auto captureEpoch = GetProfiler().captureEpoch();
@@ -833,25 +852,15 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					m_failNextSubmitForTest = false;
 					throw std::runtime_error("injected mesh submit failure");
 				}
-				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, sectionMask, halo, this, queuedAt, captureEpoch]() noexcept {
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, sectionMask, haloSnapshot = std::move(haloSnapshot), this, queuedAt, captureEpoch]() mutable noexcept {
 					struct PendingGuard
 					{
 						std::atomic<size_t> &counter;
 						~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
 					} pendingGuard{m_pendingMeshJobsCount};
 
-					struct HaloGuard
-					{
-						Chunk *c;
-						ChunkLightHalo *h;
-						LightHaloPool &pool;
-						~HaloGuard()
-						{
-							c->setLightHalo(nullptr);
-							if (h)
-								pool.release(h);
-						}
-					} haloGuard{chunk, halo, m_lightHaloPool};
+					// Unpinned before pendingGuard signals quiescence (see above).
+					LightHaloSnapshot neighbors = std::move(haloSnapshot);
 
 					MeshBuildResult *result = nullptr;
 					try
@@ -868,6 +877,11 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						}
 						else
 						{
+							// Without a halo the build could publish a dark seam that
+							// no future edit or arrival would ever invalidate (issue
+							// #141 review round 3, P2): an allocation failure throws,
+							// so the catch below re-arms the sections for a retry.
+							const ScopedLightHalo halo(*chunk, m_lightHaloPool, std::move(neighbors));
 							chunk->buildMesh(*result, meshGeneration, meshRevision, sectionMask);
 							chunk->getMeshResultPool()->finishBuild(result);
 						}
@@ -901,11 +915,9 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			catch (...)
 			{
 				// Submission rollback (issue #486): restore lease, dirty mask,
-				// borrowed halo, and pending counter.
+				// and pending counter.
 				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
 				chunk->markSectionsDirty(sectionMask);
-				chunk->setLightHalo(nullptr);
-				m_lightHaloPool.release(halo);
 				chunk->setInTransit(false);
 				break;
 			}
@@ -969,16 +981,8 @@ void RenderWorldBridge::updateEntityLightCaches(const Camera &camera, const Rend
 		// equivalence): computeLightField reads own voxels + the halo ring
 		// only, so unlike a mesh dispatch there is no neighbor shell to
 		// populate - the border layout exists for greedy face culling.
-		// haloFill timing reports under lightCache.* (issue #173 review).
-		ensureLightHalo(chunk, ci, telemetry::LightCacheFamily);
-		ChunkLightHalo *halo = chunk->lightHalo();
-		if (!halo)
-		{
-			// Halo pool exhausted: retry a later tick (same backpressure as
-			// the mesh path). The chunk keeps its valid mesh and stays
-			// MESHED - only the cache fill waits.
-			continue;
-		}
+		// Halo timings report under lightCache.* (issue #173 review).
+		LightHaloSnapshot haloSnapshot = captureLightHalo(ci, telemetry::LightCacheFamily);
 		// inTransit doubles as the exclusive worker-ownership flag here: no
 		// mesh job, edit or unload can touch this chunk until the light
 		// result is published (or discarded) on the main thread.
@@ -995,25 +999,15 @@ void RenderWorldBridge::updateEntityLightCaches(const Camera &camera, const Rend
 				m_failNextSubmitForTest = false;
 				throw std::runtime_error("injected light submit failure");
 			}
-			m_threadPool->submit(prio, [chunk, identity, halo, this, queuedAt, captureEpoch]() noexcept {
+			m_threadPool->submit(prio, [chunk, identity, haloSnapshot = std::move(haloSnapshot), this, queuedAt, captureEpoch]() mutable noexcept {
 				struct PendingGuard
 				{
 					std::atomic<size_t> &counter;
 					~PendingGuard() { counter.fetch_sub(1, std::memory_order_release); }
 				} pendingGuard{m_pendingLightJobsCount};
 
-				struct HaloGuard
-				{
-					Chunk *c;
-					ChunkLightHalo *h;
-					LightHaloPool &pool;
-					~HaloGuard()
-					{
-						c->setLightHalo(nullptr);
-						if (h)
-							pool.release(h);
-					}
-				} haloGuard{chunk, halo, m_lightHaloPool};
+				// Unpinned before pendingGuard signals quiescence (see the mesh jobs).
+				LightHaloSnapshot neighbors = std::move(haloSnapshot);
 
 				ChunkLightPool *pool = chunk->getLightPool();
 				ChunkLightStorage *storage = nullptr;
@@ -1030,7 +1024,13 @@ void RenderWorldBridge::updateEntityLightCaches(const Camera &camera, const Rend
 					if (pool)
 						storage = pool->acquire();
 					if (storage)
+					{
+						// An allocation failure drops the job; the chunk keeps its
+						// valid mesh and a later tick retries the cache fill.
+						const ScopedLightHalo halo(*chunk, m_lightHaloPool, std::move(neighbors),
+												   telemetry::LightCacheFamily);
 						chunk->buildLightCache(*storage);
+					}
 					const float ms = std::chrono::duration<float, std::milli>(
 										 std::chrono::steady_clock::now() - t0)
 										 .count();
@@ -1058,10 +1058,8 @@ void RenderWorldBridge::updateEntityLightCaches(const Camera &camera, const Rend
 		}
 		catch (...)
 		{
-			// Submission rollback (issue #486): restore lease, halo, and counter.
+			// Submission rollback (issue #486): restore lease and counter.
 			m_pendingLightJobsCount.fetch_sub(1, std::memory_order_release);
-			chunk->setLightHalo(nullptr);
-			m_lightHaloPool.release(halo);
 			chunk->setInTransit(false);
 			break;
 		}
@@ -1888,6 +1886,7 @@ void RenderWorldBridge::buildBootstrapMeshes(const glm::vec3 &center,
 	const std::vector<glm::ivec3> &positions, VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas)
 {
 	std::vector<std::pair<glm::ivec3, Chunk *>> bound;
+	std::vector<LightHaloSnapshot> haloSnapshots;
 	{
 		std::lock_guard<std::shared_mutex> lock(m_mutex);
 		for (const glm::ivec3 &pos : positions)
@@ -1919,21 +1918,19 @@ void RenderWorldBridge::buildBootstrapMeshes(const glm::vec3 &center,
 		// Bootstrap meshing gets cross-chunk light too: every created chunk
 		// is generated and registered by now, so the halo snapshots see the
 		// full neighborhood (issue #141 review fix).
+		haloSnapshots.reserve(bound.size());
 		for (const auto &p : bound)
-			ensureLightHalo(p.second, p.first);
+			haloSnapshots.push_back(captureLightHalo(p.first));
 	}
 	// Consume the Loaded events emitted by the world bootstrap (the handles
 	// are already bound above; drain keeps the stream empty and records the
 	// lifecycle trace).
 	drainWorldEvents();
 
-	for (const auto &p : bound)
+	for (size_t i = 0; i < bound.size(); ++i)
 	{
-		p.second->generateMesh();
-		ChunkLightHalo *halo = p.second->lightHalo();
-		p.second->setLightHalo(nullptr);
-		if (halo)
-			m_lightHaloPool.release(halo);
+		const ScopedLightHalo halo(*bound[i].second, m_lightHaloPool, std::move(haloSnapshots[i]));
+		bound[i].second->generateMesh();
 	}
 
 	// One-time sync upload before the first frame (nothing in flight yet).
@@ -1999,42 +1996,28 @@ bool RenderWorldBridge::flushWorld()
 // Cross-chunk light invalidation (derived render scheduling)
 // ---------------------------------------------------------------------------
 
-void RenderWorldBridge::ensureLightHalo(Chunk *chunk, const glm::ivec3 &chunkIdx,
-								   telemetry::Family telemetryFamily)
+LightHaloSnapshot RenderWorldBridge::captureLightHalo(const glm::ivec3 &chunkIdx,
+													  telemetry::Family telemetryFamily)
 {
-	if (!chunk)
-		return;
-	ChunkLightHalo *halo = chunk->lightHalo();
-	if (!halo)
+	// Main-thread dispatch cost, measured as its own stage next to the
+	// worker-side haloFill. Routed to the calling pipeline's telemetry family
+	// (issue #173 review).
+	telemetry::StageSample haloCaptureSample(telemetry::HaloCapture, telemetryFamily);
+	LightHaloSnapshot snapshot;
+	for (size_t i = 0; i < kLightNeighbors.size(); ++i)
 	{
-		try
-		{
-			halo = m_lightHaloPool.acquire();
-		}
-		catch (const std::bad_alloc &)
-		{
-			return; // caller skips the dispatch; a later tick retries
-		}
-		chunk->setLightHalo(halo);
+		const Chunk *neighbor = getChunk(chunkIdx + kLightNeighbors[i]);
+		const WorldChunk *record = neighbor ? neighbor->worldChunk() : nullptr;
+		// A generation worker still owns (and may still be writing saved
+		// overrides into) an in-transit record that was never published, even
+		// once its state reads GENERATED: it contributes AIR until its arrival
+		// dirties this chunk. In-transit mesh/light jobs only read, so their
+		// records are captured normally (issue #141 review round 3).
+		if (!record || (record->isInTransit() && !record->isTerrainPublished()))
+			continue;
+		snapshot.neighbors[i] = record->snapshotVoxels();
 	}
-	// Caller holds exclusive lock.
-	{
-		// The ring snapshot is main-thread dispatch cost (issue #141 review
-		// round 2, P2): measured as its own stage so the benchmark reports
-		// haloFill avg/p95 next to the worker-side mesh stages. Routed to the
-		// calling pipeline's telemetry family (issue #173 review).
-		telemetry::StageSample haloFillSample(telemetry::HaloFill, telemetryFamily);
-		fillLightHaloFromNeighbors(
-			*halo, chunk,
-			getChunk(chunkIdx + glm::ivec3(-1, 0, 0)),
-			getChunk(chunkIdx + glm::ivec3(+1, 0, 0)),
-			getChunk(chunkIdx + glm::ivec3(0, 0, -1)),
-			getChunk(chunkIdx + glm::ivec3(0, 0, +1)),
-			getChunk(chunkIdx + glm::ivec3(-1, 0, -1)),
-			getChunk(chunkIdx + glm::ivec3(+1, 0, -1)),
-			getChunk(chunkIdx + glm::ivec3(-1, 0, +1)),
-			getChunk(chunkIdx + glm::ivec3(+1, 0, +1)));
-	}
+	return snapshot;
 }
 
 void RenderWorldBridge::markLightSectionsDirty(const glm::ivec3 &coord, uint16_t mask)

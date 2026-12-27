@@ -66,8 +66,8 @@ inline constexpr const char* eventNames[] = {
     "arena.growEvents", "water.historyCopies",
     "shadow.commandCandidates.0", "shadow.commandCandidates.1", "shadow.commandCandidates.2"
 };
-enum Stage : size_t { Skylight, Blocklight, Occupancy, FacesGreedyAO, Lod, HaloFill, StageCount };
-inline constexpr const char* stageNames[] = {"skylight", "blocklight", "occupancy", "facesGreedyAO", "LOD", "haloFill"};
+enum Stage : size_t { Skylight, Blocklight, Occupancy, FacesGreedyAO, Lod, HaloFill, HaloCapture, StageCount };
+inline constexpr const char* stageNames[] = {"skylight", "blocklight", "occupancy", "facesGreedyAO", "LOD", "haloFill", "haloCapture"};
 // Sample families (issue #173 review): a real full/LOD mesh build reports
 // under "mesh.*"; an entity light-cache-only build (no geometry) reports
 // under "lightCache.*". Both share the stage-chain timing mechanics, but a

@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
+#include <type_traits>
 
 void Chunk::releaseLightStorage()
 {
@@ -83,21 +85,90 @@ void Chunk::buildLightCache(ChunkLightStorage &out)
   packLightField(out);
 }
 
-// Snapshot the 15-voxel light halo around `center` from four sides and
-// four diagonals. Missing or unreadable neighbors contribute AIR: open
-// columns for skylight and no block-light emitters. Arrival and edit
-// events dirty meshes whose snapshots can change. A neighbor in transit
-// for a MESH job is read normally - its voxels
-// are stable (edits are deferred) and skipping it would blank the halo
-// whenever two neighbors are dispatched in the same batch. Center cells
-// stay AIR in the snapshot - the light field reads them from the chunk.
+// Fill the 15-voxel light halo from a capture of four sides and four
+// diagonals. Missing or unreadable neighbors contribute AIR: open columns
+// for skylight and no block-light emitters. Arrival and edit events dirty
+// meshes whose captures can change. Center cells are not written - the light
+// field reads them from the chunk.
 //
-// Performance note (issue #141 review round 2, P2): this runs on the main
-// thread inside the mesh-dispatch critical section, so both the source
-// reads and the halo writes walk contiguous rows (y outermost - the voxel
-// layout is y-major) and the emissive test is a table lookup. There is no
-// bulk reset: every ring cell is written exactly once below (neighbor
-// bytes or AIR), making a resetToAir() memset redundant.
+// Runs on the mesh/light worker (issue #599). There is no bulk reset: every
+// ring cell is written exactly once below (neighbor bytes or AIR), making a
+// resetToAir() memset redundant.
+void fillLightHalo(ChunkLightHalo &halo, const LightHaloSnapshot &snapshot)
+{
+  halo.emissives.clear();
+  // Copy one rectangle of the ring from `src`: halo columns
+  // [hxFrom, hxFrom+cols) x halo rows [hzFrom, hzFrom+rows) map to source
+  // coordinates starting at (sxFrom, szFrom). The copy walks each halo z row
+  // upward, so consecutive writes are one kExtent apart instead of a full
+  // z plane; `cols` is a compile-time constant so the 15/16-byte row moves
+  // inline. The source tests then run in (y, row, column) order, which fixes
+  // the emissive list order.
+  auto copyRegion = [&](const VoxelSnapshot &src, int hxFrom, int hzFrom, auto cols, int rows,
+                        uint32_t sxFrom, uint32_t szFrom)
+  {
+    constexpr size_t kCols = decltype(cols)::value;
+    constexpr int kSection = WorldChunk::kOccupancySectionSize;
+    static_assert(sizeof(Voxel) == 1);
+    const Voxel *data = src.data();
+    // The occupancy captured with the voxels skips reads and source tests for
+    // empty slices, but pooled ring bytes are always overwritten (AIR != 0).
+    const uint16_t occupied = src.occupiedSections();
+    const auto haloRow = [&](int y, int rr) {
+      return static_cast<size_t>(hxFrom) +
+             static_cast<size_t>(ChunkLightHalo::kExtent) *
+                 (static_cast<size_t>(y) + static_cast<size_t>(CHUNK_HEIGHT) * static_cast<size_t>(hzFrom + rr));
+    };
+    const auto sourceRow = [&](int y, int rr) {
+      return data + (static_cast<size_t>(y) * CHUNK_SIZE + szFrom + static_cast<size_t>(rr)) * CHUNK_SIZE + sxFrom;
+    };
+    for (int rr = 0; rr < rows; ++rr)
+      for (int section = 0; section < WorldChunk::kOccupancySections; ++section)
+      {
+        const int first = section * kSection;
+        uint8_t *out = halo.voxels.data() + haloRow(first, rr);
+        if ((occupied & (1u << section)) == 0)
+        {
+          for (int y = 0; y < kSection; ++y, out += ChunkLightHalo::kExtent)
+            std::memset(out, static_cast<uint8_t>(AIR), kCols);
+          continue;
+        }
+        const Voxel *in = sourceRow(first, rr);
+        for (int y = 0; y < kSection; ++y, out += ChunkLightHalo::kExtent, in += CHUNK_SIZE * CHUNK_SIZE)
+          std::memcpy(out, in, kCols);
+      }
+    for (int section = 0; section < WorldChunk::kOccupancySections; ++section)
+    {
+      if ((occupied & (1u << section)) == 0)
+        continue;
+      for (int y = section * kSection; y < (section + 1) * kSection; ++y)
+        for (int rr = 0; rr < rows; ++rr)
+        {
+          const Voxel *row = sourceRow(y, rr);
+          for (size_t c = 0; c < kCols; ++c)
+            if (lighting::kIsBlockLightSourceTable[row[c].type])
+              halo.emissives.push_back({static_cast<uint32_t>(haloRow(y, rr) + c),
+                                        lighting::blockLightEmissionRGB4(row[c].type)});
+        }
+    }
+  };
+  constexpr int kR = ChunkLightHalo::kRadius;
+  constexpr std::integral_constant<int, kR> kRing{};
+  constexpr std::integral_constant<int, CHUNK_SIZE> kFull{};
+  // Region table: raw halo column/row starts (hx = x+kR, hz = z+kR), sizes,
+  // and the source chunk coordinates the rectangle maps from.
+  //   sides: 15-deep slab x a full 16-wide chunk row/column
+  //   corners: 15x15 squares (the diagonal chunks' near corner)
+  copyRegion(snapshot.neighbors[0], 0, kR, kRing, CHUNK_SIZE, 1, 0);
+  copyRegion(snapshot.neighbors[1], kR + CHUNK_SIZE, kR, kRing, CHUNK_SIZE, 0, 0);
+  copyRegion(snapshot.neighbors[2], kR, 0, kFull, kR, 0, 1);
+  copyRegion(snapshot.neighbors[3], kR, kR + CHUNK_SIZE, kFull, kR, 0, 0);
+  copyRegion(snapshot.neighbors[4], 0, 0, kRing, kR, 1, 1);
+  copyRegion(snapshot.neighbors[5], kR + CHUNK_SIZE, 0, kRing, kR, 0, 1);
+  copyRegion(snapshot.neighbors[6], 0, kR + CHUNK_SIZE, kRing, kR, 1, 0);
+  copyRegion(snapshot.neighbors[7], kR + CHUNK_SIZE, kR + CHUNK_SIZE, kRing, kR, 0, 0);
+}
+
 void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
                                 const Chunk *west, const Chunk *east,
                                 const Chunk *south, const Chunk *north,
@@ -105,13 +176,6 @@ void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
                                 const Chunk *northWest, const Chunk *northEast)
 {
   (void)center;
-  halo.emissives.clear();
-  // Copy one rectangle of the ring from `src`: halo columns
-  // [hxFrom, hxFrom+cols) x halo rows [hzFrom, hzFrom+rows) map to source
-  // coordinates starting at (sxFrom, szFrom), row-major. Loop order is
-  // y -> row -> column so both the source reads and the halo writes walk
-  // contiguous bytes (both layouts are x-contiguous).
-  //
   // Readability is the voxel-backing contract ONLY (state != UNLOADED):
   // in-transit covers mesh jobs too, and a chunk being meshed has stable,
   // fully readable voxels (edits targeting it are deferred). Skipping it
@@ -119,73 +183,12 @@ void fillLightHaloFromNeighbors(ChunkLightHalo &halo, const Chunk *center,
   // batch - the second snapshot would treat the first as AIR and publish a
   // permanent seam no invalidation would ever catch (issue #141 review
   // round 3).
-  auto copyRegion = [&](const Chunk *src, int hxFrom, int hzFrom, int cols, int rows,
-                        uint32_t sxFrom, uint32_t szFrom)
-  {
-    // Resolve the neighbor's voxel backing ONCE per region (issue #219). The
-    // pre-split fill read Chunk::getVoxel() per ring cell; after the CPU/render
-    // split that forwards Chunk -> WorldChunk with a null check and a fresh
-    // y*256 + z*16 + x index on every call (~476K cells per dispatch). Hoisting
-    // the row base pointer removes that per-cell handle indirection and index
-    // recompute from the main-thread dispatch critical section while producing
-    // a byte-identical snapshot: a readable neighbor contributes its stored
-    // voxels, a missing/unreadable one (or one whose backing is not allocated)
-    // contributes AIR, exactly as the per-cell accessor did.
-    const WorldChunk *record = src ? src->worldChunk() : nullptr;
-    const VoxelStorage *storage =
-        (record && src->isVoxelBackingReadable()) ? record->voxelStorage() : nullptr;
-    const Voxel *data = storage ? storage->data() : nullptr;
-    for (uint32_t y = 0; y < CHUNK_HEIGHT; ++y)
-    {
-      const size_t hy = static_cast<size_t>(y) * ChunkLightHalo::kExtent;
-      // Generation/replication recount these sections before publication;
-      // edits maintain them incrementally. Skip reads and source tests for
-      // empty slices, but always overwrite pooled ring bytes (AIR != 0).
-      if (!data || record->sectionNonAir()[y / WorldChunk::kOccupancySectionSize] == 0)
-      {
-        for (int rr = 0; rr < rows; ++rr)
-        {
-          const size_t h = static_cast<size_t>(hxFrom) + hy +
-                           static_cast<size_t>(CHUNK_HEIGHT * ChunkLightHalo::kExtent) *
-                               static_cast<size_t>(hzFrom + rr);
-          std::fill_n(halo.voxels.begin() + h, cols, static_cast<uint8_t>(AIR));
-        }
-        continue;
-      }
-      const size_t srcYBase = static_cast<size_t>(y) * CHUNK_SIZE * CHUNK_SIZE;
-      for (int rr = 0; rr < rows; ++rr)
-      {
-        size_t h = static_cast<size_t>(hxFrom) + hy +
-                   static_cast<size_t>(CHUNK_HEIGHT * ChunkLightHalo::kExtent) *
-                       static_cast<size_t>(hzFrom + rr);
-        // One row base per (y, neighbor row): the inner loop walks contiguous
-        // source bytes and contiguous halo bytes (both x-contiguous).
-        const Voxel *row =
-            data + srcYBase + static_cast<size_t>(szFrom + rr) * CHUNK_SIZE + sxFrom;
-        for (int c = 0; c < cols; ++c, ++h)
-        {
-          const uint8_t t = row[c].type;
-          halo.voxels[h] = t;
-          if (lighting::kIsBlockLightSourceTable[t])
-            halo.emissives.push_back(
-                {static_cast<uint32_t>(h), lighting::blockLightEmissionRGB4(t)});
-        }
-      }
-    }
-  };
-  constexpr int kR = ChunkLightHalo::kRadius;
-  // Region table: raw halo column/row starts (hx = x+kR, hz = z+kR), sizes,
-  // and the source chunk coordinates the rectangle maps from.
-  //   sides: 15-deep slab x a full 16-wide chunk row/column
-  //   corners: 15x15 squares (the diagonal chunks' near corner)
-  copyRegion(west, 0, kR, kR, CHUNK_SIZE, 1, 0);
-  copyRegion(east, kR + CHUNK_SIZE, kR, kR, CHUNK_SIZE, 0, 0);
-  copyRegion(south, kR, 0, CHUNK_SIZE, kR, 0, 1);
-  copyRegion(north, kR, kR + CHUNK_SIZE, CHUNK_SIZE, kR, 0, 0);
-  copyRegion(southWest, 0, 0, kR, kR, 1, 1);
-  copyRegion(southEast, kR + CHUNK_SIZE, 0, kR, kR, 0, 1);
-  copyRegion(northWest, 0, kR + CHUNK_SIZE, kR, kR, 1, 0);
-  copyRegion(northEast, kR + CHUNK_SIZE, kR + CHUNK_SIZE, kR, kR, 0, 0);
+  const Chunk *neighbors[] = {west, east, south, north, southWest, southEast, northWest, northEast};
+  LightHaloSnapshot snapshot;
+  for (size_t i = 0; i < snapshot.neighbors.size(); ++i)
+    if (const WorldChunk *record = neighbors[i] ? neighbors[i]->worldChunk() : nullptr)
+      snapshot.neighbors[i] = record->snapshotVoxels();
+  fillLightHalo(halo, snapshot);
 }
 
 void Chunk::computeLightField(telemetry::MeshSample &meshSample)

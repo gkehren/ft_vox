@@ -46,6 +46,10 @@ struct VoxelView : std::span<const Voxel>
 // contract. Issue #206: the authoritative seams live on VoxelWorld.
 struct RenderBridgeProbe
 {
+	static LightHaloSnapshot captureLightHalo(RenderWorldBridge &m, const glm::ivec3 &coord)
+	{
+		return m.captureLightHalo(coord);
+	}
 	static size_t pendingEdits(const RenderWorldBridge &m) { return m.world().m_pendingEdits.size(); }
 	static TextureType effective(const RenderWorldBridge &m, const Chunk *chunk, int x, int y, int z)
 	{
@@ -171,7 +175,8 @@ struct ChunkStateProbe
 	static Voxel *voxelsMut(Chunk &c)
 	{
 		WorldChunk *r = c.worldChunk();
-		return (r && r->voxelStorage()) ? r->voxelStorage()->voxels.data() : nullptr;
+		VoxelStorage *storage = r ? r->voxelStorageForOverwrite() : nullptr;
+		return storage ? storage->voxels.data() : nullptr;
 	}
 	static const ChunkNeighborBorders *borders(const Chunk &c)
 	{
@@ -4596,8 +4601,8 @@ int main(int argc, char **argv)
 		}
 
 		// (B) Real scheduler batch: ONE meshPendingChunks call dispatches
-		// both adjacent chunks (budget 2). Halos are filled synchronously at
-		// dispatch on the calling thread, so the post-dispatch halo
+		// both adjacent chunks (budget 2). Neighbor voxels are captured
+		// synchronously at dispatch on the calling thread, so the capture
 		// inspection below is deterministic; the worker builds then run
 		// concurrently. The scene is rebuilt twice with reversed dispatch
 		// orders (camera nearer A, then nearer B) and the PUBLISHED worker
@@ -4681,11 +4686,15 @@ int main(int argc, char **argv)
 						  prefix + ": both jobs dispatched in one batch");
 					CHECK(w.a->isInTransit() && w.b->isInTransit(),
 						  prefix + ": batch dispatch flagged both chunks in transit");
-					ChunkLightHalo *ha = w.a->lightHalo();
-					ChunkLightHalo *hb = w.b->lightHalo();
-					CHECK(ha != nullptr && hb != nullptr,
-						  prefix + ": dispatch attached a halo to each chunk");
-					if (ha && hb)
+					// The jobs carry captures, not filled halos (issue #599):
+					// repeat the dispatch capture while both chunks are in
+					// transit and inspect what a worker fills from it.
+					CHECK(w.a->lightHalo() == nullptr && w.b->lightHalo() == nullptr,
+						  prefix + ": dispatch leaves the halo fill to the worker");
+					auto ha = std::make_unique<ChunkLightHalo>();
+					auto hb = std::make_unique<ChunkLightHalo>();
+					fillLightHalo(*ha, RenderBridgeProbe::captureLightHalo(w.manager, {0, 0, 0}));
+					fillLightHalo(*hb, RenderBridgeProbe::captureLightHalo(w.manager, {1, 0, 0}));
 					{
 						// Each halo saw its neighbor: B carries A's LAVA
 						// column + emissives across the seam (x = -2), A

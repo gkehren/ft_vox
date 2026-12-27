@@ -14,6 +14,7 @@
 // test_mesh_upload and the visual harness against a real device).
 #include <Renderer/RenderWorldBridge.hpp>
 #include <Renderer/BiomeFog.hpp>
+#include <Renderer/Lighting.hpp>
 #include <Chunk/Chunk.hpp>
 #include <Chunk/ChunkPool.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
@@ -24,11 +25,16 @@
 #include <Engine/Profiler.hpp>
 #include <Core/ThreadPool.hpp>
 
-#include <chrono>
-#include <cstdio>
-#include <iostream>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <iostream>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <thread>
 #include <vector>
@@ -79,6 +85,13 @@ struct RenderBridgeProbe
 	{
 		return b.m_lightHaloPool.activeCount();
 	}
+	static size_t haloCapacity(const RenderWorldBridge &b) { return b.m_lightHaloPool.capacity(); }
+	static LightHaloSnapshot captureLightHalo(RenderWorldBridge &b, const glm::ivec3 &coord)
+	{
+		return b.captureLightHalo(coord);
+	}
+	static const MeshBuildResult *pendingResult(const Chunk *c) { return c->m_pendingResult; }
+	static size_t retire(VoxelWorld &w, const glm::ivec3 &coord) { return w.retireChunks(std::span{&coord, 1}); }
 };
 
 // Drain async gen/mesh/light jobs to completion, mirroring the engine's
@@ -131,8 +144,317 @@ static void meshAll(RenderWorldBridge &b, const glm::vec3 &center)
 	drainBridge(b);
 }
 
+// Independent oracle for the light halo: the per-cell definition of the ring
+// (issue #141), read through getVoxel() on the calling thread. Same region,
+// y, row, column order as the production fill, so the emissive list must
+// match element for element.
+static void referenceHalo(VoxelWorld &world, const glm::ivec3 &center, ChunkLightHalo &out)
+{
+	constexpr int R = ChunkLightHalo::kRadius, S = CHUNK_SIZE;
+	constexpr int regions[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+	out.voxels.fill(static_cast<uint8_t>(AIR));
+	out.emissives.clear();
+	for (const auto &r : regions)
+	{
+		const WorldChunk *record = world.getChunk(center + glm::ivec3(r[0], 0, r[1]));
+		if (!record || !record->isVoxelBackingReadable())
+			continue;
+		const int x0 = r[0] < 0 ? -R : (r[0] > 0 ? S : 0), x1 = r[0] < 0 ? 0 : (r[0] > 0 ? S + R : S);
+		const int z0 = r[1] < 0 ? -R : (r[1] > 0 ? S : 0), z1 = r[1] < 0 ? 0 : (r[1] > 0 ? S + R : S);
+		for (int y = 0; y < CHUNK_HEIGHT; ++y)
+			for (int z = z0; z < z1; ++z)
+				for (int x = x0; x < x1; ++x)
+				{
+					const uint8_t t = record->getVoxel(x - r[0] * S, y, z - r[1] * S).type;
+					const size_t h = ChunkLightHalo::hidx(x, y, z);
+					out.voxels[h] = t;
+					if (lighting::isBlockLightSource(t))
+						out.emissives.push_back({static_cast<uint32_t>(h), lighting::blockLightEmissionRGB4(t)});
+				}
+	}
+}
+
+// Ring bytes + emissive list; center cells are unspecified by contract.
+static bool sameHalo(const ChunkLightHalo &a, const ChunkLightHalo &b)
+{
+	constexpr int R = ChunkLightHalo::kRadius, S = CHUNK_SIZE;
+	for (int z = -R; z < S + R; ++z)
+		for (int y = 0; y < CHUNK_HEIGHT; ++y)
+			for (int x = -R; x < S + R; ++x)
+				if (a.voxelAt(x, y, z) != b.voxelAt(x, y, z))
+					return false;
+	return std::ranges::equal(a.emissives, b.emissives, [](const auto &l, const auto &r)
+							  { return l.hidx == r.hidx && l.emRGB4 == r.emRGB4; });
+}
+
+// Blocks every worker of a pool until opened, so main-thread mutations are
+// guaranteed to land between a dispatch and the start of its job.
+struct WorkerGate
+{
+	std::atomic<bool> open{false};
+	std::atomic<size_t> held{0};
+	explicit WorkerGate(ThreadPool &pool)
+	{
+		for (size_t i = 0; i < pool.workerCount(); ++i)
+			pool.submit(TaskPriority::High, [this]
+			{
+				held.fetch_add(1);
+				open.wait(false);
+				held.fetch_sub(1);
+			});
+		while (held.load() < pool.workerCount())
+			std::this_thread::yield();
+	}
+	void release()
+	{
+		open.store(true);
+		open.notify_all();
+	}
+	~WorkerGate()
+	{
+		release();
+		while (held.load() > 0)
+			std::this_thread::yield();
+	}
+};
+
+// Worker-side halo fill (issue #599).
+static void testWorkerLightHalo()
+{
+	const glm::vec3 center(0.f, 100.f, 0.f);
+	auto actual = std::make_unique<ChunkLightHalo>();
+	auto expected = std::make_unique<ChunkLightHalo>();
+
+	// (a) A capture fills the exact ring the per-cell definition gives, and
+	// stays frozen while its neighbors are edited, unloaded and recycled.
+	{
+		TerrainGenerator gen(599);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		populate(bridge, center);
+		for (int i = 0; i < 40; ++i)
+			world.placeVoxel({float(-15 + (i * 7) % 46) + 0.5f, float(20 + (i * 37) % 220) + 0.5f,
+							  float(-15 + (i * 13) % 46) + 0.5f}, i % 2 ? LAVA : MAGMA);
+		bridge.processFinishedJobs();
+		referenceHalo(world, {0, 0, 0}, *expected);
+		CHECK(expected->emissives.size() > 4, "599: scene has ring emitters");
+
+		LightHaloSnapshot frozen = RenderBridgeProbe::captureLightHalo(bridge, {0, 0, 0});
+		const WorldChunk *west = world.getChunk({-1, 0, 0});
+		const VoxelStorage *before = west->voxelStorage();
+		const uint64_t revision = west->revision();
+		CHECK(world.placeVoxel({-3.5f, 250.5f, 4.5f}, STONE).accepted, "599: edit accepted while captured");
+		CHECK(west->revision() == revision + 1, "599: copy-on-write keeps one revision bump per edit");
+		CHECK(west->voxelStorage() != before, "599: editing a captured chunk writes a private copy");
+		CHECK(world.isVoxelActive({-3.5f, 250.5f, 4.5f}), "599: the edit is visible to the world");
+		const VoxelStorage *owned = west->voxelStorage();
+		world.placeVoxel({-3.5f, 249.5f, 4.5f}, STONE);
+		CHECK(west->voxelStorage() == owned, "599: an unshared chunk is edited in place");
+		CHECK(RenderBridgeProbe::retire(world, {1, 0, 1}) == 1 && RenderBridgeProbe::retire(world, {0, 0, 1}) == 1,
+			  "599: captured neighbors unload");
+		bridge.processFinishedJobs();
+		// Reload other coordinates and the same ones into recycled records.
+		populate(bridge, {400.f, 100.f, 400.f});
+		populate(bridge, center);
+		fillLightHalo(*actual, frozen);
+		CHECK(sameHalo(*actual, *expected), "599: a capture is immune to edits, unloads and recycling");
+		frozen = {};
+
+		referenceHalo(world, {0, 0, 0}, *expected);
+		fillLightHalo(*actual, RenderBridgeProbe::captureLightHalo(bridge, {0, 0, 0}));
+		CHECK(sameHalo(*actual, *expected), "599: a new capture sees current content");
+	}
+
+	// (b) A generation worker sets GENERATED before it applies saved
+	// overrides: its record must not be captured until it is published.
+	{
+		TerrainGenerator gen(599);
+		ThreadPool tp(1);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		bridge.updateStreaming(Camera(center), streamSettings());
+		bridge.processChunkLoading(64);
+		WorldChunk *west = world.getChunk({-1, 0, 0});
+		CHECK(west && west->prepareVoxelStorageForGeneration(), "599: neighbor prepared");
+		if (west)
+		{
+			west->setInTransit(true);
+			west->generateTerrain(gen);
+			CHECK(!RenderBridgeProbe::captureLightHalo(bridge, {0, 0, 0}).neighbors[0],
+				  "599: an unpublished generation is not captured");
+			west->setInTransit(false);
+			CHECK(bool(RenderBridgeProbe::captureLightHalo(bridge, {0, 0, 0}).neighbors[0]),
+				  "599: a readable neighbor is captured");
+		}
+	}
+
+	// (c) Scheduler: mutations between dispatch and job start neither leak
+	// into the published mesh nor lose the re-arm, and queued jobs hold no
+	// halo memory.
+	{
+		TerrainGenerator gen(599);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		populate(bridge, center);
+		for (const int x : {-2, 17})
+			world.placeVoxel({float(x) + 0.5f, 210.5f, 8.5f}, MAGMA);
+		world.placeVoxel({1.5f, 209.5f, 8.5f}, STONE);
+		bridge.processFinishedJobs();
+		Chunk *chunk = bridge.getChunk({0, 0, 0});
+		CHECK(chunk != nullptr, "599: center bound");
+		if (!chunk)
+			return;
+		world.ensureShellPopulated(chunk->mutableWorldChunk());
+		referenceHalo(world, {0, 0, 0}, *expected);
+		MeshResultPool references;
+		MeshBuildResult *reference = references.acquire();
+		chunk->setLightHalo(expected.get());
+		chunk->buildMesh(*reference, chunk->meshGeneration(), chunk->meshRevision());
+		chunk->setLightHalo(nullptr);
+		references.finishBuild(reference);
+		{
+			WorkerGate gate(tp);
+			bridge.meshPendingChunks(Camera(center), streamSettings(), 64);
+			CHECK(bridge.pendingMeshJobs() > 8, "599: a full batch is queued");
+			CHECK(RenderBridgeProbe::haloCapacity(bridge) == 0, "599: queued jobs hold no halo block");
+			CHECK(chunk->isInTransit(), "599: center dispatched");
+			// In-transit neighbors defer edits; write the records directly, the
+			// way an edit lands on a neighbor whose own job already finished.
+			world.getChunk({-1, 0, 0})->setVoxel(14, 210, 8, AIR);
+			world.getChunk({1, 0, 0})->setVoxel(1, 210, 8, STONE);
+			world.placeVoxel({-3.5f, 230.5f, 8.5f}, MAGMA);
+		}
+		drainBridge(bridge);
+		const MeshBuildResult *published = RenderBridgeProbe::pendingResult(chunk);
+		CHECK(published && published->sections == reference->sections,
+			  "599: the published mesh is byte-identical to a dispatch-time halo build");
+		CHECK(chunk->dirtySections() != 0 && chunk->getState() == ChunkState::GENERATED,
+			  "599: a neighbor light edit after dispatch still re-arms the chunk");
+		references.release(reference);
+		CHECK(RenderBridgeProbe::activeHaloCount(bridge) == 0 &&
+			  RenderBridgeProbe::haloCapacity(bridge) <= tp.workerCount(),
+			  "599: halo memory is bounded by the worker count");
+	}
+
+	// (d) Workers fill from captures while the owner thread edits, retires,
+	// recycles and overwrites the same records (run under FT_VOX_TSAN).
+	{
+		TerrainGenerator gen(599);
+		VoxelPool voxels;
+		BorderPool borders;
+		constexpr int kRecords = 3, kWorkers = 3, kRounds = 240;
+		std::vector<std::unique_ptr<WorldChunk>> records;
+		for (int i = 0; i < kRecords; ++i)
+			records.push_back(std::make_unique<WorldChunk>(glm::vec3(i * 16.f, 0.f, 0.f), &voxels, &borders));
+		struct Job
+		{
+			LightHaloSnapshot snapshot;
+			uint64_t expected;
+		};
+		std::mutex mutex;
+		std::condition_variable ready;
+		std::deque<Job> jobs;
+		bool done = false;
+		std::atomic<int> mismatches{0}, filled{0};
+		auto digest = [](const VoxelSnapshot &s)
+		{
+			uint64_t h = 1469598103934665603ull;
+			for (int i = 0; s && i < CHUNK_VOLUME; ++i)
+				h = (h ^ s.data()[i].type) * 1099511628211ull;
+			return h;
+		};
+		std::vector<std::thread> workers;
+		for (int w = 0; w < kWorkers; ++w)
+			workers.emplace_back([&]
+			{
+				auto halo = std::make_unique<ChunkLightHalo>();
+				for (;;)
+				{
+					std::unique_lock lock(mutex);
+					ready.wait(lock, [&] { return done || !jobs.empty(); });
+					if (jobs.empty())
+						return;
+					Job job = std::move(jobs.front());
+					jobs.pop_front();
+					lock.unlock();
+					fillLightHalo(*halo, job.snapshot);
+					uint64_t h = 0;
+					for (const VoxelSnapshot &s : job.snapshot.neighbors)
+						h = h * 31 + digest(s);
+					mismatches += h != job.expected;
+					++filled;
+				}
+			});
+		for (int round = 0; round < kRounds; ++round)
+		{
+			WorldChunk &record = *records[round % kRecords];
+			switch (round % 8)
+			{
+			case 0: // recycle in place: retained storage is overwritten by generation
+			case 1:
+			case 2:
+				record.reset(record.getPosition(), round % 16 < 8 ? WorldChunk::ResetMode::ForGeneration
+																  : WorldChunk::ResetMode::Full);
+				CHECK(record.prepareVoxelStorageForGeneration(), "599: stress prepare");
+				record.generateTerrain(gen);
+				break;
+			case 3: // replica image replacement
+				std::ranges::fill(record.voxelStorageForOverwrite()->voxels, Voxel{uint8_t(round % 5)});
+				record.recountOccupancy();
+				break;
+			default:
+				for (int i = 0; i < 16; ++i)
+					record.setVoxel((round + i) & 15, (round * 7 + i) & 255, i, i & 1 ? LAVA : AIR);
+			}
+			Job job;
+			job.expected = 0;
+			for (size_t i = 0; i < job.snapshot.neighbors.size(); ++i)
+			{
+				job.snapshot.neighbors[i] = records[i % kRecords]->snapshotVoxels();
+				job.expected = job.expected * 31 + digest(job.snapshot.neighbors[i]);
+			}
+			{
+				std::lock_guard lock(mutex);
+				jobs.push_back(std::move(job));
+			}
+			ready.notify_one();
+		}
+		{
+			std::lock_guard lock(mutex);
+			done = true;
+		}
+		ready.notify_all();
+		for (auto &w : workers)
+			w.join();
+		CHECK(filled.load() == kRounds && mismatches.load() == 0,
+			  "599: concurrent edits and recycling never reach a captured voxel");
+		records.clear();
+		CHECK(voxels.activeCount() == 0 && voxels.freeCount() == voxels.capacity(),
+			  "599: every pinned block returned to the pool");
+	}
+
+	// (e) A burst beyond the retention cap returns its memory.
+	{
+		LightHaloPool pool(2);
+		std::vector<ChunkLightHalo *> burst;
+		for (int i = 0; i < 6; ++i)
+			burst.push_back(pool.acquire());
+		CHECK(pool.capacity() == 6 && pool.activeCount() == 6, "599: burst allocates on demand");
+		for (ChunkLightHalo *halo : burst)
+			pool.release(halo);
+		CHECK(pool.capacity() == 2 && pool.activeCount() == 0, "599: idle halo blocks are capped");
+	}
+}
+
 int main()
 {
+	testWorkerLightHalo();
+
 	// --- 1. Headless world, NO bridge registered -----------------------------
 	{
 		TerrainGenerator gen(42);

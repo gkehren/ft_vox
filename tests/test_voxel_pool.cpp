@@ -114,6 +114,36 @@ int main()
 		CHECK(pool.capacity() == pool.freeCount(), "concurrent stress keeps free list consistent");
 	}
 
+	// 5b) Snapshots keep a retired block out of circulation (issue #599).
+	{
+		VoxelPool pool;
+		VoxelStorage *s = pool.acquire();
+		s->voxels[7].type = 3;
+		std::atomic<uint32_t> &pins = pool.pinCount(s);
+		VoxelSnapshot first = pool.snapshot(s, pins, 0x5);
+		VoxelSnapshot second = pool.snapshot(s, pins, 0x5);
+		CHECK(pins.load() == 2, "each snapshot pins the block");
+		VoxelSnapshot moved = std::move(first);
+		CHECK(!first && moved && moved.data() == s->data() && moved.occupiedSections() == 0x5,
+			  "a move transfers the pin");
+		CHECK(pins.load() == 2, "a move does not change the pin count");
+		pool.release(s);
+		CHECK(pool.freeCount() == 0 && pool.activeCount() == 1, "a pinned block is not reusable after release");
+		VoxelStorage *other = pool.acquire();
+		CHECK(other != s, "the pool never hands out a pinned block");
+		moved.reset();
+		moved.reset();
+		CHECK(pool.freeCount() == 0, "the remaining snapshot still holds the block");
+		CHECK(second.data()[7].type == 3, "pinned bytes stay readable after release");
+		second = VoxelSnapshot{};
+		CHECK(pool.freeCount() == 1 && pool.activeCount() == 1, "the last snapshot recycles a retired block");
+		VoxelSnapshot leased = pool.snapshot(other, pool.pinCount(other), 0);
+		leased.reset();
+		CHECK(pool.freeCount() == 1 && pool.activeCount() == 1, "unpinning a leased block does not free it");
+		pool.release(other);
+		CHECK(pool.freeCount() == 2 && pool.activeCount() == 0, "all blocks returned");
+	}
+
 	// 6) Growth events: growth beyond the free list is observable, reuse is
 	// not counted as growth.
 	{

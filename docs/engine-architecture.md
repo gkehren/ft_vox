@@ -595,6 +595,8 @@ thread-local capacity that depends on the scene.
   blocks) the records borrow from; both are CPU-only and live in `ft_vox_core`.
   Border blocks are kept after generation only while a render consumer is
   attached (`setRenderConsumer`, issue #602).
+  Voxel blocks support pinned `VoxelSnapshot` readers with copy-on-write
+  (contract: `docs/simulation-render-contracts.md` §10, "Voxel snapshots").
 
 ### `ThreadPool` (`Core/ThreadPool.hpp`, relocated from `Engine/` in #206)
 
@@ -863,7 +865,8 @@ from the mesh path:
 updateEntityLightCaches
   -> LightCacheQueue        (queue-wait worker sample)
   -> LightCache worker      (job execution worker sample)
-  -> lightCache.skylight / lightCache.blocklight / lightCache.haloFill
+  -> lightCache.haloCapture / lightCache.haloFill
+  -> lightCache.skylight / lightCache.blocklight
   -> lightCache.build(sample-sum)
 ```
 

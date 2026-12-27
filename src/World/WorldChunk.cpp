@@ -37,13 +37,13 @@ bool WorldChunk::prepareVoxelStorageForGeneration()
 	// stay allocation-free and generation writes into the record's border
 	// block. Ownership ONLY (issue #115): a freshly acquired voxel block keeps
 	// its previous incarnation's bytes until generateTerrain() overwrites them.
-	if (m_storage && m_borders)
-		return true;
 	try
 	{
+		// A worker is about to overwrite retained storage in place.
+		detachFromSnapshots(false);
 		if (!m_storage)
 		{
-			m_storage = m_voxelPool->acquire();
+			attachVoxelStorage(m_voxelPool->acquire());
 			// Logical occupancy is empty until generation initializes the backing.
 			m_sectionNonAir.fill(0);
 			publishCpuTelemetry();
@@ -71,17 +71,52 @@ void WorldChunk::releaseVoxelStorageOnRetire()
 		return;
 	VoxelStorage *st = m_storage;
 	m_storage = nullptr;
+	m_storagePins = nullptr;
 	m_voxelPool->release(st);
 	// Invariant: no storage => empty occupancy metadata (issue #105).
 	m_sectionNonAir.fill(0);
 	publishCpuTelemetry();
 }
 
+void WorldChunk::attachVoxelStorage(VoxelStorage *storage)
+{
+	m_storage = storage;
+	m_storagePins = &m_voxelPool->pinCount(storage);
+}
+
+void WorldChunk::detachFromSnapshots(bool preserveContent)
+{
+	// Only this thread adds pins, so a zero count cannot rise before the write
+	// that follows. A non-zero count may drop meanwhile: the copy is then
+	// merely unnecessary.
+	if (!m_storage || m_storagePins->load(std::memory_order_acquire) == 0)
+		return;
+	VoxelStorage *shared = m_storage;
+	VoxelStorage *own = m_voxelPool->acquire();
+	if (preserveContent)
+		own->voxels = shared->voxels;
+	attachVoxelStorage(own);
+	m_voxelPool->release(shared);
+}
+
+VoxelStorage *WorldChunk::voxelStorageForOverwrite()
+{
+	detachFromSnapshots(false);
+	return m_storage;
+}
+
+VoxelSnapshot WorldChunk::snapshotVoxels() const
+{
+	if (!m_storage || !isVoxelBackingReadable())
+		return {};
+	return m_voxelPool->snapshot(m_storage, *m_storagePins, occupiedSectionMask());
+}
+
 void WorldChunk::ensureVoxelStorageForEdit()
 {
 	if (!m_storage)
 	{
-		m_storage = m_voxelPool->acquire();
+		attachVoxelStorage(m_voxelPool->acquire());
 		std::fill(m_storage->voxels.begin(), m_storage->voxels.end(), Voxel{static_cast<uint8_t>(AIR)});
 		// Fresh storage is all-air: pin the occupancy metadata to it.
 		m_sectionNonAir.fill(0);
@@ -99,15 +134,14 @@ TextureType WorldChunk::setVoxel(int x, int y, int z, TextureType type)
 			m_storage ? static_cast<TextureType>(m_storage->voxels[idx].type) : AIR;
 		const bool wasAir = !m_storage ||
 							m_storage->voxels[idx].type == static_cast<uint8_t>(AIR);
+		// A non-air write needs storage; a real change needs storage no
+		// snapshot reader can observe (issue #599).
 		if (type != AIR)
-		{
 			ensureVoxelStorageForEdit();
-			m_storage->voxels[idx].type = static_cast<uint8_t>(type);
-		}
-		else
+		if (previousType != type)
 		{
-			if (m_storage)
-				m_storage->voxels[idx].type = static_cast<uint8_t>(AIR);
+			detachFromSnapshots(true);
+			m_storage->voxels[idx].type = static_cast<uint8_t>(type);
 		}
 		// Persistent-edit capture (issue #180): only authoritative in-chunk
 		// writes that actually change the voxel are recorded; border-shell

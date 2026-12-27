@@ -87,11 +87,12 @@ publishes into another's gauges:
 
 - `mesh.*` — real full-quality and LOD mesh builds only:
   `mesh.skylight`, `mesh.blocklight`, `mesh.occupancy`, `mesh.facesGreedyAO`,
-  `mesh.LOD`, `mesh.haloFill` and the per-build `mesh.build(sample-sum)` total.
+  `mesh.LOD`, `mesh.haloFill` (worker-side neighbor-ring copy, also inside
+  `MeshBuild`), `mesh.haloCapture` (main-thread neighbor capture) and the per-build `mesh.build(sample-sum)` total.
 - `lightCache.*` — entity light-cache-only builds (issue #172), which compute
   the light field without producing geometry: `lightCache.skylight`,
-  `lightCache.blocklight`, `lightCache.haloFill` (dispatch-side neighbor-ring
-  snapshot) and `lightCache.build(sample-sum)`.
+  `lightCache.blocklight`, `lightCache.haloFill` (worker-side neighbor-ring
+  copy), `lightCache.haloCapture` (dispatch-side capture) and `lightCache.build(sample-sum)`.
 
 The worker-side queues are separated the same way: `MeshQueue` waits belong to
 real mesh jobs, `LightCacheQueue` waits to light-cache jobs, with execution
