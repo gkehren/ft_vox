@@ -10,6 +10,8 @@
 //   - an emptied section keeps its reservation on a partial upload and a
 //     full repack re-allocates compactly;
 //   - indirect draw command collection groups by arena page pair.
+//   - the synchronous bootstrap batches its copies into bounded submits and
+//     rolls back cleanly on arena or submit failure (issue #604).
 // Skips quietly when no Vulkan loader/device is available (CI containers).
 #include <Chunk/Chunk.hpp>
 #include <Renderer/RenderWorldBridge.hpp>
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <numeric>
 
 
 #include "TestMain.hpp"
@@ -279,6 +282,299 @@ size_t totalOpaqueIndices(const MeshBuildResult &r)
 	for (const SectionMeshPayload &p : r.sections)
 		n += p.opaqueIndices.size();
 	return n;
+}
+
+// vkQueueSubmit interposer (volk entry points are plain function pointers):
+// counts submits and can make the Nth one fail without reaching the device.
+struct SubmitProbe
+{
+	static inline PFN_vkQueueSubmit real = nullptr;
+	static inline int count = 0;
+	static inline int failAt = 0; // 1-based; 0 = never
+
+	static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t n, const VkSubmitInfo *info,
+	                                             VkFence fence)
+	{
+		if (++count == failAt)
+			return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+		return real(queue, n, info, fence);
+	}
+	explicit SubmitProbe(int fail = 0)
+	{
+		real = vkQueueSubmit;
+		count = 0;
+		failAt = fail;
+		vkQueueSubmit = &SubmitProbe::submit;
+	}
+	~SubmitProbe() { vkQueueSubmit = real; }
+	SubmitProbe(const SubmitProbe &) = delete;
+	SubmitProbe &operator=(const SubmitProbe &) = delete;
+};
+
+bool gpuRangeEquals(HeadlessDevice &vk, const MeshArena &arena, uint32_t page, uint32_t offset,
+                    const void *expected, VkDeviceSize size)
+{
+	AllocatedBuffer host = createBuffer(
+	    vk.allocator.handle(), size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+	    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+	VkBufferCopy c{};
+	c.srcOffset = offset;
+	c.size = size;
+	vkCmdCopyBuffer(vk.cmd, arena.pageBuffer(page), host.buffer, 1, &c);
+	bool same = vk.flush();
+	vmaInvalidateAllocation(vk.allocator.handle(), host.allocation, 0, VK_WHOLE_SIZE);
+	same = same && std::memcmp(host.info.pMappedData, expected, static_cast<size_t>(size)) == 0;
+	destroyBuffer(vk.allocator.handle(), host);
+	return same;
+}
+
+uint64_t liveArenaBytes(const MeshArenas &a)
+{
+	return a.opaqueVertex.liveBytes() + a.opaqueIndex.liveBytes() + a.waterVertex.liveBytes() +
+	       a.waterIndex.liveBytes();
+}
+
+// Batched bootstrap upload (issue #604): submits are bounded by staging
+// size, never by buffer count; contents are exact across batches; arena and
+// submit failures leak nothing and stay retryable.
+void testBatchedBootstrap(HeadlessDevice &vk, ImmediateCommands &imm)
+{
+	const VmaAllocator allocator = vk.allocator.handle();
+	GpuResourceRetire retire;
+	retire.init(allocator, 2);
+	retire.beginFrame(0);
+	MeshArenas arenas;
+	arenas.init(allocator, retire, sizeof(Vertex), 2);
+
+	// Bridge teardown and submit failures retire ranges frame-aware: elapse
+	// the retire delay before asserting on live bytes.
+	uint64_t frame = 0;
+	const auto elapseRetireDelay = [&]
+	{
+		for (int i = 0; i < 4; ++i)
+			arenas.beginFrame(++frame);
+	};
+
+	// Both bridge entry points of the bootstrap path: startup / reload
+	// (generateInitialArea) and solo open / resume (meshResidentArea).
+	{
+		TerrainGenerator gen(42);
+		VoxelWorld world(&gen, nullptr);
+		{
+			ChunkPool pool(64);
+			RenderWorldBridge bridge(&world, nullptr, &pool);
+			SubmitProbe probe;
+			bridge.generateInitialArea(glm::vec3(0.0f), 2, allocator, imm, arenas);
+			CHECK(probe.count == 1, "batch: generateInitialArea uploads 25 chunks in one submit");
+			CHECK(liveArenaBytes(arenas) > 0, "batch: generateInitialArea published geometry");
+		}
+		{
+			ChunkPool pool(64);
+			RenderWorldBridge bridge(&world, nullptr, &pool);
+			SubmitProbe probe;
+			bridge.meshResidentArea(glm::vec3(0.0f), 2, allocator, imm, arenas);
+			CHECK(probe.count == 1, "batch: meshResidentArea uploads 25 chunks in one submit");
+			size_t drawn = 0;
+			for (Chunk *chunk : bridge.getActiveChunks())
+				if (chunk && chunk->getOpaqueIndexCount() > 0 && !chunk->needsGPUUpload())
+					++drawn;
+			CHECK(drawn == 25, "batch: every resident chunk is drawable");
+		}
+	}
+
+	// Real multi-section terrain: every range of every chunk, both streams.
+	{
+		TerrainGenerator gen(42);
+		VoxelWorld world(&gen, nullptr);
+		world.generateInitialAreaVoxels(glm::vec3(0.0f), 1);
+		ChunkPool pool(64);
+		RenderWorldBridge bridge(&world, nullptr, &pool);
+		bridge.meshResidentArea(glm::vec3(0.0f), 1, allocator, imm, arenas);
+		std::vector<Chunk *> chunks;
+		std::vector<std::vector<SectionMeshPayload>> cpu;
+		for (Chunk *chunk : bridge.getActiveChunks())
+		{
+			chunk->setState(ChunkState::GENERATED);
+			CHECK(chunk->generateMesh(), "batch content: remesh");
+			MeshBuildResult *r = ChunkStateProbe::pending(*chunk);
+			CHECK(r != nullptr, "batch content: pending attached");
+			if (!r)
+				return;
+			chunks.push_back(chunk);
+			cpu.emplace_back(r->sections.begin(), r->sections.end());
+		}
+		CHECK(chunks.size() == 9, "batch content: nine chunks");
+		Chunk::uploadBatchToGPU(chunks, allocator, imm, arenas);
+		int bad = 0;
+		int ranges = 0;
+		for (size_t i = 0; i < chunks.size(); ++i)
+			for (int s = 0; s < 16; ++s)
+			{
+				const Chunk &c = *chunks[i];
+				const SectionMeshPayload &p = cpu[i][static_cast<size_t>(s)];
+				const auto check = [&](const MeshArena &arena, uint32_t page, uint32_t off,
+				                       const void *data, size_t bytes)
+				{
+					if (bytes == 0)
+						return;
+					++ranges;
+					if (page == MeshArena::kNoPage || !gpuRangeEquals(vk, arena, page, off, data, bytes))
+						++bad;
+				};
+				check(arenas.opaqueVertex, ChunkStateProbe::slotVPage(c, s), ChunkStateProbe::slotVOff(c, s),
+				      p.opaqueVertices.data(), p.opaqueVertices.size() * sizeof(Vertex));
+				check(arenas.opaqueIndex, ChunkStateProbe::slotIPage(c, s), ChunkStateProbe::slotIOff(c, s),
+				      p.opaqueIndices.data(), p.opaqueIndices.size() * sizeof(uint32_t));
+				check(arenas.waterVertex, ChunkStateProbe::slotWVPage(c, s), ChunkStateProbe::slotWVOff(c, s),
+				      p.waterVertices.data(), p.waterVertices.size() * sizeof(Vertex));
+				check(arenas.waterIndex, ChunkStateProbe::slotWIPage(c, s), ChunkStateProbe::slotWIOff(c, s),
+				      p.waterIndices.data(), p.waterIndices.size() * sizeof(uint32_t));
+			}
+		CHECK(ranges > 18 && bad == 0, "batch content: every section range matches its CPU payload");
+	}
+	elapseRetireDelay();
+	CHECK(liveArenaBytes(arenas) == 0, "batch: bridge teardown returns every range");
+
+	// Bounded staging + failure atomicity on synthetic ~7 MiB meshes: two
+	// fit under the 16 MiB bound, the third needs a second submit.
+	{
+		TerrainGenerator gen(42);
+		VoxelWorld world(&gen, nullptr);
+		world.generateInitialAreaVoxels(glm::vec3(0.0f), 1);
+		ChunkPool pool(64);
+		RenderWorldBridge bridge(&world, nullptr, &pool);
+		bridge.meshResidentArea(glm::vec3(0.0f), 1, allocator, imm, arenas);
+		std::vector<Chunk *> chunks = bridge.getActiveChunks();
+		CHECK(chunks.size() == 9, "batch bound: chunks resident");
+		if (chunks.size() < 3)
+			return;
+		// Only the three chunks under test hold ranges.
+		for (Chunk *chunk : chunks)
+			chunk->releaseGPU();
+		chunks.resize(3);
+
+		constexpr size_t kVertices = 7u * 1024u * 1024u / sizeof(Vertex);
+		constexpr size_t kIndices = 6u * 1024u;
+		const auto attach = [&](size_t vertexCount)
+		{
+			for (size_t i = 0; i < chunks.size(); ++i)
+			{
+				chunks[i]->setState(ChunkState::GENERATED);
+				MeshBuildResult *lod = chunks[i]->getMeshResultPool()->acquire();
+				lod->isLOD = true;
+				lod->owner = chunks[i];
+				lod->identity = chunks[i]->chunkIdentity();
+				lod->opaqueVertices.resize(vertexCount);
+				for (size_t v = 0; v < vertexCount; ++v)
+				{
+					lod->opaqueVertices[v] = Vertex{};
+					lod->opaqueVertices[v].packedPos = static_cast<uint32_t>(v * 3 + i);
+				}
+				lod->opaqueIndices.resize(kIndices);
+				std::iota(lod->opaqueIndices.begin(), lod->opaqueIndices.end(),
+				          static_cast<uint32_t>(i * 1000000));
+				// Water only on the second chunk: lets an arena failure hit
+				// after the first chunk was fully prepared.
+				lod->waterVertices.assign(i == 1 ? 64 : 0, Vertex{});
+				lod->waterIndices.assign(i == 1 ? 96 : 0, 7u);
+				chunks[i]->getMeshResultPool()->finishBuild(lod);
+				CHECK(chunks[i]->publishMeshResult(lod), "batch bound: LOD result attached");
+			}
+		};
+		const auto throws = [&]
+		{
+			try
+			{
+				Chunk::uploadBatchToGPU(chunks, allocator, imm, arenas);
+			}
+			catch (const std::runtime_error &)
+			{
+				return true;
+			}
+			return false;
+		};
+		const auto contentOk = [&](size_t i, size_t vertexCount)
+		{
+			std::vector<Vertex> v(vertexCount);
+			for (size_t k = 0; k < vertexCount; ++k)
+				v[k].packedPos = static_cast<uint32_t>(k * 3 + i);
+			std::vector<uint32_t> idx(kIndices);
+			std::iota(idx.begin(), idx.end(), static_cast<uint32_t>(i * 1000000));
+			const auto rv = ChunkStateProbe::lodOpaqueV(*chunks[i]);
+			const auto ri = ChunkStateProbe::lodOpaqueI(*chunks[i]);
+			return !rv.empty() && !ri.empty() &&
+			       gpuRangeEquals(vk, arenas.opaqueVertex, rv.page, rv.offset, v.data(),
+			                      v.size() * sizeof(Vertex)) &&
+			       gpuRangeEquals(vk, arenas.opaqueIndex, ri.page, ri.offset, idx.data(),
+			                      idx.size() * sizeof(uint32_t));
+		};
+		const auto unpublished = [&](size_t i)
+		{
+			return ChunkStateProbe::pending(*chunks[i]) != nullptr && chunks[i]->needsGPUUpload() &&
+			       chunks[i]->getOpaqueIndexCount() == 0 && chunks[i]->getWaterIndexCount() == 0 &&
+			       ChunkStateProbe::lodOpaqueV(*chunks[i]).empty();
+		};
+
+		// Arena OOM on the second chunk: no submit, nothing published.
+		attach(kVertices);
+		CHECK(liveArenaBytes(arenas) == 0, "batch bound: arenas start empty");
+		arenas.waterVertex.setFailNextAllocations(1);
+		{
+			SubmitProbe probe;
+			CHECK(throws(), "batch oom: arena failure throws");
+			CHECK(probe.count == 0, "batch oom: nothing submitted");
+		}
+		CHECK(unpublished(0) && unpublished(1) && unpublished(2), "batch oom: all results retained");
+		CHECK(liveArenaBytes(arenas) == 0, "batch oom: every fresh range freed");
+
+		// Second submit fails: the first batch stays, the third rolls back.
+		{
+			SubmitProbe probe(2);
+			CHECK(throws(), "batch submit: failure throws");
+			CHECK(probe.count == 2, "batch submit: staging bound splits the area in two submits");
+		}
+		CHECK(contentOk(0, kVertices) && contentOk(1, kVertices),
+		      "batch submit: completed batch stays published and intact");
+		CHECK(unpublished(2), "batch submit: failed batch retained for retry");
+		elapseRetireDelay();
+		CHECK(liveArenaBytes(arenas) == ChunkStateProbe::lodOpaqueV(*chunks[0]).bytes +
+		          ChunkStateProbe::lodOpaqueI(*chunks[0]).bytes +
+		          ChunkStateProbe::lodOpaqueV(*chunks[1]).bytes +
+		          ChunkStateProbe::lodOpaqueI(*chunks[1]).bytes +
+		          ChunkStateProbe::lodWaterV(*chunks[1]).bytes +
+		          ChunkStateProbe::lodWaterI(*chunks[1]).bytes,
+		      "batch submit: rolled-back ranges return after the retire delay");
+
+		// Retry of the retained result alone.
+		chunks[2]->uploadToGPU(allocator, imm, arenas);
+		CHECK(contentOk(2, kVertices), "batch submit: retry uploads the retained result");
+
+		// Clean multi-submit run, replacing the published ranges.
+		attach(kVertices);
+		{
+			SubmitProbe probe;
+			CHECK(!throws(), "batch split: succeeds");
+			CHECK(probe.count == 2, "batch split: two bounded submits");
+		}
+		CHECK(contentOk(0, kVertices) && contentOk(1, kVertices) && contentOk(2, kVertices),
+		      "batch split: staging reuse never corrupts an earlier batch");
+
+		// A chunk above the bound still uploads, one submit each.
+		constexpr size_t kHuge = 17u * 1024u * 1024u / sizeof(Vertex);
+		attach(kHuge);
+		{
+			SubmitProbe probe;
+			CHECK(!throws(), "batch huge: chunk above the bound uploads");
+			CHECK(probe.count == 3, "batch huge: one submit per oversize chunk");
+		}
+		CHECK(contentOk(0, kHuge) && contentOk(2, kHuge), "batch huge: contents intact");
+		for (Chunk *chunk : chunks)
+			chunk->releaseGPU();
+		CHECK(liveArenaBytes(arenas) == 0, "batch bound: no arena range leaked");
+	}
+
+	arenas.shutdown();
+	retire.shutdown();
 }
 
 } // namespace
@@ -2762,6 +3058,8 @@ int main()
 		localArenas.shutdown();
 		localRetire.shutdown();
 	}
+
+	testBatchedBootstrap(vk, imm);
 
 	arenas.shutdown();
 	imm.shutdown();
