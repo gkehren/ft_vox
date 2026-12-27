@@ -35,8 +35,6 @@
 
 namespace
 {
-constexpr int kDeferredReleaseFrames = 3; // >= frames-in-flight
-
 constexpr std::array<glm::ivec3, 8> kLightNeighbors = {{
     {-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1},
     {-1, 0, -1}, {1, 0, -1}, {-1, 0, 1}, {1, 0, 1},
@@ -180,12 +178,10 @@ RenderWorldBridge::~RenderWorldBridge()
 	m_chunks.clear();
 	m_activeChunks.clear();
 
-	for (Chunk *c : m_deferredRelease)
-	{
-		if (c && m_chunkPool)
+	m_deferredRelease.drainAll([this](Chunk *c) {
+		if (m_chunkPool)
 			m_chunkPool->release(c);
-	}
-	m_deferredRelease.clear();
+	});
 	// The world is host-owned and outlives the bridge: restore it to its
 	// render-free state (no profiling seam, no border retention) so it can
 	// keep running headless.
@@ -230,8 +226,7 @@ Chunk *RenderWorldBridge::bindRecord(const glm::ivec3 &coord, WorldChunk *record
 			}
 			removeChunkFromCommitGroups(existing);
 			existing->unbindWorldChunk();
-			m_deferredRelease.push_back(existing);
-			m_deferredReleaseAge = 0;
+			m_deferredRelease.push(existing);
 		}
 		m_chunks.erase(it);
 	}
@@ -351,8 +346,7 @@ void RenderWorldBridge::rebuildProjectionFromWorld()
 				continue;
 			chunkPtr->setActiveIndex(SIZE_MAX);
 			chunkPtr->unbindWorldChunk();
-			m_deferredRelease.push_back(chunkPtr);
-			m_deferredReleaseAge = 0;
+			m_deferredRelease.push(chunkPtr);
 		}
 		m_chunks.clear();
 		m_activeChunks.clear();
@@ -526,10 +520,7 @@ void RenderWorldBridge::onWorldUnloaded(const WorldEvent &e)
 			markLightSectionsDirty(coord, kAllSectionMask);
 	}
 	if (!e.external)
-	{
-		m_deferredRelease.push_back(chunk);
-		m_deferredReleaseAge = 0; // reset age so new unloads wait full delay
-	}
+		m_deferredRelease.push(chunk);
 	// External (test-registered) handles are owned by the test: drop the
 	// reference only.
 }
@@ -1309,30 +1300,16 @@ void RenderWorldBridge::processDeferredReleases()
 		m_chunkPool->lightPool().trim(kMaxRetainedLightBlocks);
 	}
 
-	if (m_deferredRelease.empty())
-	{
-		m_deferredReleaseAge = 0;
-		return;
-	}
-
-	++m_deferredReleaseAge;
-	if (m_deferredReleaseAge < kDeferredReleaseFrames)
-		return;
-
 	// No device idle: hand GPU buffers to the retire queue, then recycle the
 	// render handle. The authoritative edits were captured by the world at
-	// unload (issue #206); the record is already recycled.
-	for (Chunk *c : m_deferredRelease)
-	{
-		if (!c)
-			continue;
+	// unload (issue #206); the record is already recycled. Each handle ages on
+	// its own, so continuous unloading cannot starve the drain (issue #603).
+	m_deferredRelease.tick([this](Chunk *c) {
 		recordChunkEvent(c, "unload");
 		c->releaseGPUDeferred();
 		if (m_chunkPool)
 			m_chunkPool->release(c);
-	}
-	m_deferredRelease.clear();
-	m_deferredReleaseAge = 0;
+	});
 }
 
 // ---------------------------------------------------------------------------

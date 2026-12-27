@@ -69,6 +69,7 @@
 #include <Core/ThreadPool.hpp>
 #include <Core/WorkloadTelemetry.hpp>
 #include <Chunk/LightSample.hpp>
+#include <Renderer/DeferredReleaseQueue.hpp>
 #include <World/VoxelWorld.hpp>
 #include <utils.hpp>
 
@@ -244,7 +245,8 @@ public:
 							GpuResourceRetire &retire, MeshArenas &arenas, const Camera &camera, int budget,
 							bool *outCopiesRecorded = nullptr);
 
-	/// After frames-in-flight delay, retire arena ranges and return chunks to the pool.
+	/// Call once per frame: retire arena ranges and return chunks to the pool
+	/// once each has waited its own frames-in-flight delay (bounded batch).
 	void processDeferredReleases();
 
 	/// Join finished worker jobs and clear in-transit flags (world generation
@@ -479,8 +481,9 @@ private:
 	/// budget + worker count and grows on demand.
 	LightHaloPool m_lightHaloPool{4};
 
-	std::vector<Chunk *> m_deferredRelease;
-	int m_deferredReleaseAge{0};
+	/// Unbound handles waiting out the frames-in-flight delay. The world never
+	/// retires an in-transit record, so no worker job references them.
+	DeferredReleaseQueue<Chunk *> m_deferredRelease;
 
 	// Chunk lifecycle event trace (issue #179). Main-thread only.
 	bool m_chunkTraceEnabled{false};

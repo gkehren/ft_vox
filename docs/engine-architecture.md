@@ -632,7 +632,7 @@ CPU work in `Engine::tickStreaming` (runs after swapchain acquire in `Engine::ru
 
 ```text
 processFinishedJobs          (world gen publish → render mesh/light publish → deferred edits)
-processDeferredReleases      (retire GPU → render pool recycle)
+processDeferredReleases      (per-handle delay → retire GPU → render pool recycle)
 updateStreaming              → world: enqueue loads / mark unload; bridge: bind/unbind handles
 processChunkLoading          (world record acquire + render handle bind)
 generatePendingVoxels        (world: async terrain jobs)
@@ -640,6 +640,8 @@ meshPendingChunks            (render: async mesh; shell filled via world on main
 updateEntityLightCaches      (render: async light-cache-only jobs; issue #172)
 updateVisibility + collectDrawList / collectShadowList
 ```
+
+Each unloaded render handle waits its own 3 release passes (`DeferredReleaseQueue`), so continuous unloading never delays older handles. A pass releases at most 64 mature handles, or 1/8 of the mature backlog if that is larger, to spread out mass unloads.
 
 GPU mesh upload is **not** in `tickStreaming`. It runs later inside `WorldRenderer::recordFrame` **preRecord** via `uploadPendingMeshes` (after acquire, same command buffer as draws).
 

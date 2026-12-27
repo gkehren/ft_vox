@@ -2,9 +2,11 @@
 #include <Chunk/StreamHelpers.hpp>
 #include <Chunk/TerrainGenerator.hpp>
 #include <Engine/EngineDefs.hpp>
+#include <Renderer/DeferredReleaseQueue.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -903,8 +905,71 @@ static void testMatchingStreamingPreset()
 		  "restored preset is detected again");
 }
 
+// Issue #603: one shared age, reset by every unload, starved the whole queue.
+static void testDeferredReleaseQueue()
+{
+	// Every entry waits exactly the full delay, whatever is pushed after it.
+	for (const int perTick : {1, 5, 200})
+	{
+		DeferredReleaseQueue<int> queue;
+		std::vector<int> pushedAt;
+		size_t peak = 0, released = 0;
+		bool early = false, ordered = true;
+		int now = 0;
+		const auto tick = [&] {
+			++now;
+			queue.tick([&](int id) {
+				early |= now - pushedAt[static_cast<size_t>(id)] < static_cast<int>(kDeferredReleaseFrames);
+				ordered &= static_cast<size_t>(id) == released;
+				++released;
+			});
+		};
+		for (int frame = 0; frame < 400; ++frame)
+		{
+			tick();
+			for (int i = 0; i < perTick; ++i)
+			{
+				queue.push(static_cast<int>(pushedAt.size()));
+				pushedAt.push_back(now);
+			}
+			peak = std::max(peak, queue.size());
+		}
+		CHECK(!early, "603: no entry is released before its own delay");
+		CHECK(ordered, "603: entries are released once each, oldest first");
+		const size_t rate = static_cast<size_t>(perTick);
+		const size_t bound = rate <= kDeferredReleaseMinBatch
+								 ? kDeferredReleaseFrames * rate
+								 : (kDeferredReleaseBacklogDivisor + kDeferredReleaseFrames + 1) * rate;
+		CHECK(peak <= bound, "603: sustained pushes keep the queue bounded");
+		for (int i = 0; i < 100; ++i)
+			tick();
+		CHECK(queue.size() == 0 && released == pushedAt.size(), "603: the queue drains completely");
+	}
+
+	// A mass unload matures together but is released over several ticks.
+	DeferredReleaseQueue<int> burst;
+	for (int i = 0; i < 4000; ++i)
+		burst.push(i);
+	const auto ignore = [](int) {};
+	CHECK(burst.tick(ignore) == 0 && burst.tick(ignore) == 0, "603: burst waits the full delay");
+	CHECK(burst.tick(ignore) == 4000 / kDeferredReleaseBacklogDivisor, "603: burst batch is limited");
+	int ticks = 1;
+	while (burst.size() > 0 && ticks < 100)
+	{
+		burst.tick(ignore);
+		++ticks;
+	}
+	CHECK(burst.size() == 0 && ticks <= 30, "603: burst backlog drains quickly");
+
+	burst.push(1);
+	size_t drained = 0;
+	burst.drainAll([&](int) { ++drained; });
+	CHECK(drained == 1 && burst.size() == 0, "603: teardown ignores the delay");
+}
+
 int main()
 {
+	testDeferredReleaseQueue();
 	testLoadPriorityNearestFirst();
 	testPruneFarLoads();
 	testFrontBiasedLoadDistance();
