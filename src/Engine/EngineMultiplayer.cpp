@@ -569,9 +569,9 @@ sim::VoxelTargetTrace Engine::remoteTarget() const
 	const auto aim = cameraAim(camera);
 	const auto direction = wire::aimDirection(aim[0], aim[1]);
 	const WorldCollisionView world(*viewWorld());
-	// Trace from the predicted camera eye so highlight and break/place actions
+	// Trace from the predicted eye, without bob or landing dip, so highlight and break/place actions
 	// match what the player sees during movement and latency.
-	return sim::GameSimulation::traceVoxelTarget(world, glm::dvec3(camera.getPosition()),
+	return sim::GameSimulation::traceVoxelTarget(world, glm::dvec3(aimOrigin()),
 		{direction[0], direction[1], direction[2]});
 }
 

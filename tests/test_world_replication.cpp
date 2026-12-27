@@ -1496,6 +1496,71 @@ void testPredictionResets()
 	require(prediction.feet().y > 1.1, "prediction lost an acknowledged buffered jump");
 }
 
+void testCrouchPrediction()
+{
+	// Restores at any snapshot phase and input lead keep the eye transition smooth.
+	FlatCollision world;
+	constexpr physics::PlayerSettings settings;
+	const double tickStep = (settings.eyeHeight - settings.crouchEyeHeight) / settings.crouchTransitionTime /
+		wire::kTickRate;
+	for (uint64_t lead = 1; lead <= 9; ++lead)
+		for (uint64_t phase = 0; phase < 3; ++phase)
+		{
+			udp::ClientPrediction prediction;
+			physics::PlayerController authority;
+			authority.reset({0.5, 1.001, 0.5});
+			wire::PlayerSnapshot sample{.tick = 100, .count = 1};
+			auto &local = sample.players[0];
+			local = {{2}, {0.5, 1.001, 0.5}, {}, wire::PlayerState::grounded, 1};
+			const Time start{1s};
+			prediction.observe(sample, local, start, world);
+			const auto inputAt = [](uint64_t i) {
+				return wire::Input{100 + i, 0.f, 0.f, i >= 20 && i < 50 ? wire::Input::crouch : uint8_t{0}};
+			};
+			uint64_t served = 0;
+			double previous = prediction.eyeHeight();
+			for (uint64_t i = 1; i <= 80; ++i)
+			{
+				const auto now = start + i * 16667us;
+				while (served + lead < i)
+					authority.advance(1.0 / wire::kTickRate, net::playerInput(inputAt(++served)), world);
+				if (served && i % 3 == phase)
+				{
+					sample.tick = 100 + served;
+					sample.lastProcessedInput = served;
+					const auto &body = authority.body;
+					const auto timers = authority.timers();
+					local.feet = {body.position.x, body.position.y, body.position.z};
+					local.flags = (body.grounded ? wire::PlayerState::grounded : 0) |
+						(authority.crouching ? wire::PlayerState::crouching : 0);
+					sample.localTimers = {timers.bufferedJump, timers.coyote, timers.swimJump, timers.autoJumpCooldown};
+					prediction.observe(sample, local, now, world);
+				}
+				prediction.record(i, inputAt(i), now, world);
+				require(std::abs(prediction.eyeHeight() - previous) <= tickStep + 1e-6,
+					"snapshot restore skipped the crouch eye transition");
+				previous = prediction.eyeHeight();
+				if (i == 45)
+					require(std::abs(previous - settings.crouchEyeHeight) < 1e-6, "predicted crouch did not settle");
+			}
+			require(std::abs(previous - settings.eyeHeight) < 1e-6, "predicted stand-up did not settle");
+		}
+
+	// A gap in the inputs keeps the crouch, like the server.
+	udp::ClientPrediction prediction;
+	wire::PlayerSnapshot sample{.tick = 100, .count = 1};
+	sample.players[0] = {{2}, {0.5, 1.001, 0.5}, {}, wire::PlayerState::grounded, 1};
+	prediction.observe(sample, sample.players[0], Time{1s}, world);
+	prediction.record(1, {101, 0.f, 0.f, wire::Input::crouch}, Time{1s}, world);
+	physics::PlayerController expected;
+	expected.reset({0.5, 1.001, 0.5});
+	for (int i = 0; i < 4; ++i)
+		expected.advance(1.0 / wire::kTickRate, {.crouch = true}, world);
+	prediction.record(2, {104, 0.f, 0.f, wire::Input::crouch}, Time{1s}, world);
+	require(prediction.crouching() && std::abs(prediction.eyeHeight() - expected.currentEyeHeight()) < 1e-9,
+		"input gap stood the predicted player up");
+}
+
 void testLocalPresentationCadence()
 {
 	FlatCollision world;
@@ -2880,6 +2945,7 @@ int main(int argc, char **argv)
 			testInputAdmissionAfterShortRtt();
 			testClientTimingSamples();
 			testPredictionResets();
+			testCrouchPrediction();
 			testLocalPresentationCadence();
 			testReplicaCameraHold(false);
 			testReplicaCameraHold(true);

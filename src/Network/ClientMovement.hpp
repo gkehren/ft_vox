@@ -94,6 +94,16 @@ private:
 	bool m_waitForSnapshot{}, m_waitForTerrain{};
 	glm::dvec3 m_offset{};
 	Clock::time_point m_smoothedAt{};
+	// Eye height per predicted tick. Snapshots do not carry it, so a restore
+	// resumes a crouch transition from the height predicted for its tick.
+	struct EyeSample
+	{
+		uint64_t tick;
+		double height;
+	};
+	std::array<std::optional<EyeSample>, kMaxTicks + 1> m_eyeHeights;
+	// Crouch state for ticks without an input, matching ServerHost.
+	bool m_heldCrouch{};
 	static constexpr size_t kPoseHistory = 5;
 	std::array<std::optional<Pose>, kPoseHistory> m_poses;
 	std::optional<Playback> m_playback;

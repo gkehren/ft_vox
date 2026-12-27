@@ -283,6 +283,12 @@ void Engine::resetCameraFeel()
 	m_lastSprinting = false;
 	camera.setRollDegrees(0.f);
 	camera.setFovYDegrees(m_cameraFeel.settings.baseFovDegrees);
+	camera.setShadowFovYDegrees(m_cameraFeel.settings.baseFovDegrees);
+}
+
+bool Engine::crouchKeyHeld() const
+{
+	return m_movementAllowed && m_inputRouter.gameplayKey(size_t(SDL_SCANCODE_LCTRL));
 }
 
 void Engine::applyCameraFeel(glm::dvec3 baseEye, double dt, const CameraFeelInput &feelIn)
@@ -305,6 +311,9 @@ void Engine::applyCameraFeel(glm::dvec3 baseEye, double dt, const CameraFeelInpu
 	camera.setPosition(glm::vec3(baseEye) + m_cameraFeelWorldOffset);
 	camera.setRollDegrees(out.rollDegrees);
 	camera.setFovYDegrees(m_cameraFeel.settings.baseFovDegrees + out.fovOffsetDegrees);
+	// Fit the shadow cascades to the widest sprint FOV. Following the animated
+	// value would resize their texels every frame and make shadow edges crawl.
+	camera.setShadowFovYDegrees(m_cameraFeel.settings.baseFovDegrees + m_cameraFeel.settings.sprintFovBoostDegrees);
 }
 
 void Engine::resetWorldProjection()
@@ -1029,7 +1038,7 @@ bool Engine::raycastVoxel(glm::vec3 &outBlock, glm::vec3 &outPrevious)
 		outPrevious = glm::vec3(focus.adjacent);
 		return focus.terrain;
 	}
-	const sim::RaycastHit hit = sim->raycastVoxel(camera.getPosition(), camera.getFront(),
+	const sim::RaycastHit hit = sim->raycastVoxel(aimOrigin(), camera.getFront(),
 												  static_cast<float>(renderSettings.raycastDistance));
 	if (!hit.hit)
 		return false;
@@ -1143,12 +1152,12 @@ void Engine::handleEvents()
 			// Workspace visibility (issue #303 F04). GLOBAL by policy, so it also
 			// fires while a developer text field owns the keyboard; the whole
 			// workspace goes away and the dockspace identity survives (F01).
-			if (isWorkspaceToggle(static_cast<int>(key), event.key.mod))
+			if (isWorkspaceToggle(static_cast<int>(key), event.key.mod, crouchKeyHeld()))
 			{
 				setDeveloperWorkspaceVisible(!m_showDeveloperUi);
 				break;
 			}
-			const KeyRoute keyRoute = classifyKeyRoute(static_cast<int>(key), event.key.mod);
+			const KeyRoute keyRoute = classifyKeyRoute(static_cast<int>(key), event.key.mod, crouchKeyHeld());
 
 			// Input routing policy (issue #76): F-key panel/VSync shortcuts
 			// are intentional globals (non-text keys); gameplay keys must

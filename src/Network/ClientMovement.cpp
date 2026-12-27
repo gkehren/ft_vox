@@ -41,8 +41,12 @@ glm::dvec3 playerFeet(const wire::PlayerState &player)
 void ClientPrediction::restore()
 {
 	const bool isCrouching = (m_anchor->flags & wire::PlayerState::crouching) != 0;
-	m_controller.restoreTick(m_anchor->body, m_anchor->timers, isCrouching);
 	m_tick = m_anchor->tick;
+	auto &eye = m_eyeHeights[m_tick % m_eyeHeights.size()];
+	m_controller.restoreTick(m_anchor->body, m_anchor->timers, isCrouching,
+		eye && eye->tick == m_tick ? std::optional(eye->height) : std::nullopt);
+	eye = EyeSample{m_tick, m_controller.currentEyeHeight()};
+	m_heldCrouch = isCrouching;
 	auto &pose = m_poses[m_tick % m_poses.size()];
 	const auto feet = m_controller.body.position;
 	if (!pose || pose->tick != m_tick || pose->end != feet)
@@ -94,14 +98,16 @@ void ClientPrediction::expire(Clock::time_point now)
 void ClientPrediction::stepTo(const wire::Input &input, const physics::VoxelCollisionWorld &world)
 {
 	while (m_tick + 1 < input.intendedTick)
-		step({}, world);
+		step({.crouch = m_heldCrouch}, world);
 	step(net::playerInput(input), world);
 }
 
 void ClientPrediction::step(const physics::PlayerInput &input, const physics::VoxelCollisionWorld &world)
 {
 	m_controller.advance(kTickSeconds, input, world);
+	m_heldCrouch = input.crouch;
 	++m_tick;
+	m_eyeHeights[m_tick % m_eyeHeights.size()] = EyeSample{m_tick, m_controller.currentEyeHeight()};
 	m_poses[m_tick % m_poses.size()] = Pose{m_tick, m_controller.previousFeet(), m_controller.body.position};
 }
 
@@ -183,7 +189,10 @@ void ClientPrediction::observe(const wire::PlayerSnapshot &snapshot, const wire:
 	const bool hadAnchor = m_anchor.has_value();
 	const bool teleport = m_anchor && m_anchor->motionReset != local.motionReset;
 	if (teleport)
+	{
 		m_presentation = {};
+		m_eyeHeights = {};
+	}
 	bool awaitingPublication = false;
 	if (replica)
 	{

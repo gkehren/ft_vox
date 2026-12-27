@@ -13,16 +13,17 @@ enum class KeyRoute
 };
 
 /// F1 and the legacy Ctrl+Shift+D chord show and hide the developer workspace.
-/// Plain D is untouched, so text fields keep typing normally.
-inline bool isWorkspaceToggle(int sdlKeycode, SDL_Keymod mods)
+/// Plain D is untouched, so text fields keep typing normally. While Left Ctrl
+/// is held to crouch, D is a movement key and the chord is ignored; F1 still works.
+inline bool isWorkspaceToggle(int sdlKeycode, SDL_Keymod mods, bool crouchHeld = false)
 {
-	const bool chord = (mods & SDL_KMOD_CTRL) != 0 && (mods & SDL_KMOD_SHIFT) != 0;
+	const bool chord = !crouchHeld && (mods & SDL_KMOD_CTRL) != 0 && (mods & SDL_KMOD_SHIFT) != 0;
 	return sdlKeycode == SDLK_F1 || (chord && sdlKeycode == SDLK_D);
 }
 
-inline KeyRoute classifyKeyRoute(int sdlKeycode, SDL_Keymod mods = SDL_KMOD_NONE)
+inline KeyRoute classifyKeyRoute(int sdlKeycode, SDL_Keymod mods = SDL_KMOD_NONE, bool crouchHeld = false)
 {
-	if (isWorkspaceToggle(sdlKeycode, mods))
+	if (isWorkspaceToggle(sdlKeycode, mods, crouchHeld))
 		return KeyRoute::GlobalShortcut;
 	switch (sdlKeycode)
 	{

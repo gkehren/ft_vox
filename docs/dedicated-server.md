@@ -489,7 +489,8 @@ cannot advance the fresh receive cursor.
 
 The owner consumes one sample at its intended tick and feeds its command
 to the walking controller for that tick. Missing samples use neutral
-controls, so normal gravity, braking, and collision still apply. Jump
+controls but keep the last crouch state, so ledge protection survives a lost
+packet and normal gravity, braking, and collision still apply. Jump
 edges enter the controller once and use its normal jump buffer. A dropped
 sample costs one tick of input, and the next available sample uses its own
 scheduled tick. Disconnect and timeout discard the old input queues and
@@ -518,7 +519,7 @@ It runs the shared walking controller for two 120 Hz substeps per input
 tick. On a snapshot it restores the server body and the owner's jump
 timers. It drops inputs acknowledged by the server or whose intended tick
 has already completed. It replays the remaining commands in intended tick
-order and uses neutral controls for gaps, as the server does.
+order and uses the same neutral controls and held crouch for gaps as the server.
 
 The client retains at most 32 timestamped input records and simulates at
 most 32 ticks beyond a snapshot. A frame sends at most three scheduled

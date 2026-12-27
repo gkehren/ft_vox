@@ -1,6 +1,7 @@
 #pragma once
 #include "VoxelCollision.hpp"
 #include <utils.hpp>
+#include <optional>
 
 namespace physics
 {
@@ -65,13 +66,17 @@ public:
         submerged = {};
     }
     Timers timers() const { return {bufferedJump, coyote, swimJump, autoJumpCooldown}; }
-    void restoreTick(const Body &state, Timers timers, bool isCrouching = false)
+    // The wire carries no eye height. A caller that remembers the height it
+    // had at this tick passes it, so a restore does not skip the transition.
+    void restoreTick(const Body &state, Timers timers, bool isCrouching = false,
+                     std::optional<double> eyeHeight = std::nullopt)
     {
         reset(state.position);
         body = state;
         crouching = isCrouching;
         body.size.y = crouching ? settings.crouchHeight : settings.standingHeight;
-        eyeOffset = previousEyeOffset = crouching ? settings.crouchEyeHeight : settings.eyeHeight;
+        eyeOffset = previousEyeOffset =
+            eyeHeight.value_or(crouching ? settings.crouchEyeHeight : settings.eyeHeight);
         bufferedJump = timers.bufferedJump;
         coyote = timers.coyote;
         swimJump = timers.swimJump;
@@ -226,7 +231,18 @@ private:
         const double wet = std::clamp(submerged.water + submerged.lava, 0.0, 1.0);
 
         // Crouch state and stand-up clearance check.
-        const bool wantsCrouch = input.crouch && wet < 0.5;
+        // Measure the liquid limit on the standing body: a crouched body has a
+        // larger immersed fraction, so its own value would undo the crouch and
+        // flip the stance every tick at the edge of shallow water.
+        double standingWet = wet;
+        if (input.crouch && crouching && wet > 0.0)
+        {
+            Body standing = body;
+            standing.size.y = settings.standingHeight;
+            const Immersion upright = immersion(world, standing.bounds(), metrics.queries);
+            standingWet = upright.water + upright.lava;
+        }
+        const bool wantsCrouch = input.crouch && standingWet < 0.5;
         if (wantsCrouch)
         {
             crouching = true;
@@ -249,8 +265,12 @@ private:
 
         const double liquidSpeed = settings.swimSpeed * (submerged.lava > 0 ? 0.5 : 1.0);
         glm::dvec2 direction = input.move;
-        const double len = glm::length(direction);
-        if (len > 1.0) direction /= len;
+        double len = glm::length(direction);
+        if (len > 1.0)
+        {
+            direction /= len;
+            len = 1.0; // later divisions by len must keep a unit direction
+        }
         const bool effectiveSprint = input.sprint && !crouching;
         const double drySpeed = crouching ? settings.crouchSpeed
                                           : (effectiveSprint ? settings.sprintSpeed : settings.walkSpeed);
@@ -366,7 +386,8 @@ private:
                     body.velocity.z = h.y;
                 }
             }
-            else if (surfaceJump)
+            // Also when the jump starts from the bottom of shallow water.
+            if (surfaceJump)
             {
                 swimJump = swimJumpDuration;
             }

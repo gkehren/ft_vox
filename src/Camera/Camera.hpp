@@ -37,6 +37,10 @@ public:
 	void setMouseSensitivity(float s) { mouseSensitivity = std::max(0.01f, s); }
 	float getFovYDegrees() const { return fovYDegrees; }
 	void setFovYDegrees(float fov) { fovYDegrees = std::clamp(fov, 50.0f, 110.0f); }
+	/// Vertical FOV the shadow cascades must cover. Stays constant while the
+	/// view FOV animates, and never falls below it.
+	float getShadowFovYDegrees() const { return std::max(shadowFovYDegrees, fovYDegrees); }
+	void setShadowFovYDegrees(float fov) { shadowFovYDegrees = std::clamp(fov, 50.0f, 110.0f); }
 	float getRollDegrees() const { return rollDegrees; }
 	void setRollDegrees(float roll) { rollDegrees = std::clamp(roll, -15.0f, 15.0f); }
 
@@ -65,6 +69,7 @@ private:
 	float movementSpeed;
 	float mouseSensitivity;
 	float fovYDegrees{80.0f};
+	float shadowFovYDegrees{80.0f};
 	float rollDegrees{0.0f};
 
 	// Isometric presentation constants (review §4.9 — named instead of

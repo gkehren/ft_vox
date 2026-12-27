@@ -371,6 +371,61 @@ static void water()
         highest = std::max(highest, p.body.position.y);
     }
     CHECK_EXPR(highest > 5);
+
+    // Jumping from the bottom of one-block-deep water also suspends the drag.
+    w = World{}; w.waterY = 1;
+    p.reset({0.5, skin, 0.5}); ticks(p, w, 30);
+    CHECK_EXPR(p.body.grounded && p.submerged.water > 0.5);
+    input = {}; input.jumpPressed = input.swimUp = true;
+    highest = 0;
+    for (int i = 0; i < 90; ++i)
+    {
+        ticks(p, w, 1, input); input.jumpPressed = false;
+        highest = std::max(highest, p.body.position.y);
+    }
+    CHECK_EXPR(highest > 1.45);
+
+    // Crouching across a shoreline settles instead of flipping every tick.
+    class Shore final : public VoxelCollisionWorld
+    {
+    public:
+        Cell sample(glm::ivec3 c) const override
+        {
+            if (c.y < 0) return {true, true};
+            return {true, false, c.y == 0 && c.x >= 0 ? Medium::Water : Medium::Air};
+        }
+    } shore;
+    for (int step = 0; step <= 30; ++step)
+    {
+        p.reset({-0.3 + step * 0.02, skin, 0.5});
+        int flips = 0;
+        for (int i = 0; i < 120; ++i)
+        {
+            const bool before = p.crouching;
+            ticks(p, shore, 1, {.crouch = true});
+            flips += before != p.crouching;
+        }
+        CHECK_EXPR(flips <= 1);
+    }
+}
+static void diagonalSprintJump()
+{
+    // Hosts may pass an unnormalized W+D vector. It must behave like a unit one.
+    World w;
+    glm::dvec3 velocity[2];
+    const glm::dvec2 moves[] = {{1, 1}, glm::normalize(glm::dvec2(1, 1))};
+    for (int k = 0; k < 2; ++k)
+    {
+        PlayerController p; p.reset({0, skin, 0});
+        PlayerInput input; input.move = moves[k]; input.sprint = true;
+        ticks(p, w, 60, input);
+        input.jumpPressed = true; ticks(p, w, 1, input);
+        CHECK_EXPR(std::abs(glm::length(glm::dvec2(p.body.velocity.x, p.body.velocity.z)) -
+                            (p.settings.sprintSpeed + p.settings.sprintJumpBoost)) < 1e-6);
+        input.jumpPressed = false; ticks(p, w, 20, input);
+        velocity[k] = p.body.velocity;
+    }
+    CHECK_EXPR(glm::length(velocity[0] - velocity[1]) < 1e-9);
 }
 static void cadence()
 {
@@ -546,7 +601,7 @@ static void zeroAndHugeDtBoundaries()
 int main(int argc, char **argv)
 {
     detailCollisionPolicy();
-    collisions(); movement(); crouchAndEdgeClamping(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
+    collisions(); movement(); crouchAndEdgeClamping(); diagonalSprintJump(); streamingAndRecovery(); water(); cadence(); moveRecoveredSavings();
     zeroAndHugeDtBoundaries();
     if (argc > 1 && std::string_view(argv[1]) == "--profile") profile();
     if (!testmain::fails) std::cout << "PASS: voxel physics and player controller\n";

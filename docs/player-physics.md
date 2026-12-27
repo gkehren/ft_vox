@@ -53,7 +53,8 @@ surface — still not a physics or volumetric system.
 Derived presentation camera feel (`src/Engine/CameraFeel.*`, host-side only,
 never in `ft_vox_core`) adds a critically damped landing dip proportional to
 impact speed, subtle ground head-bobbing, and a smooth sprint FOV kick
-(`80° → 86°`, synced with shadow cascades and frustum culling). It is disabled
+(`80° → 86°`, synced with frustum culling; shadow cascades stay fitted to 86° so
+their texel grid is stable). Block targeting ignores these offsets. It is disabled
 automatically in flight, isometric, inspection and benchmark modes, and can be
 toggled off in the Developer UI (`Player / Gameplay` panel).
 

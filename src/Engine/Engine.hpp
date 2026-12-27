@@ -406,6 +406,11 @@ private:
 	/// the still-live old world) — this barrier clears the CPU-side derived
 	/// state that outlives the bridge handles.
 	void resetCameraFeel();
+	/// Player eye without the cosmetic camera motion. Targeting starts here so
+	/// it matches the authoritative eye.
+	glm::vec3 aimOrigin() const { return camera.getPosition() - m_cameraFeelWorldOffset; }
+	/// Left Ctrl is held as the crouch control rather than as a modifier.
+	bool crouchKeyHeld() const;
 	void applyCameraFeel(glm::dvec3 baseEye, double dt, const CameraFeelInput &feelIn);
 	void resetWorldProjection();
 	void cleanup();

@@ -289,7 +289,7 @@ bool Engine::routeUiEvent(const SDL_Event &event)
 		const auto key = event.key.key;
 		const bool back = key == SDLK_ESCAPE || (key == SDLK_P && !m_remote && m_playerUi &&
 			m_playerUi->screens().top() == gameui::Screen::Pause);
-		const bool global = classifyKeyRoute(static_cast<int>(key), event.key.mod) == KeyRoute::GlobalShortcut;
+		const bool global = classifyKeyRoute(static_cast<int>(key), event.key.mod, crouchKeyHeld()) == KeyRoute::GlobalShortcut;
 		const bool inventoryShortcut = key == SDLK_E;
 		// C is the cursor-release shortcut, and the HUD's multiplayer recovery line
 		// depends on it: the policy keeps it with gameplay during a session
@@ -305,7 +305,7 @@ bool Engine::routeUiEvent(const SDL_Event &event)
 		// (PlayerUiInteraction) keeps the modal and text-input priorities.
 		// The workspace toggle changes the requested visibility even under a
 		// native modal. The modal keeps input and suppresses the workspace.
-		const auto candidate = policy.interactive && isWorkspaceToggle(key, event.key.mod)
+		const auto candidate = policy.interactive && isWorkspaceToggle(key, event.key.mod, crouchKeyHeld())
 			? Global : policy.choose(InputKind::Key, global, back, inventoryShortcut, captureShortcut);
 		auto scan = event.key.scancode;
 		if (scan == SDL_SCANCODE_UNKNOWN)

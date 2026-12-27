@@ -720,7 +720,10 @@ std::optional<udp::WorldUpdate> ServerHost::nextWorldUpdate(sim::PlayerId player
 void ServerHost::suspendPlayerInput()
 {
 	for (auto &[id, remote] : m_remotePlayers)
+	{
 		remote.inputs = {};
+		remote.heldCrouch = false;
+	}
 	m_sim->advancePlayers(0, true);
 	invalidateSnapshotCache();
 }
@@ -734,10 +737,13 @@ void ServerHost::advancePlayers()
 		if (!m_sim->playerPositioned(id))
 			continue;
 		auto &slot = remote.inputs[tick % udp::kInputLeadTicks];
-		sim::PlayerCommand command{};
+		// A lost sample stops movement but keeps the stance. Standing up for
+		// one tick would drop the ledge protection of a sneaking player.
+		sim::PlayerCommand command{.crouch = remote.heldCrouch};
 		if (slot.sequence != 0 && slot.input.intendedTick == tick)
 		{
 			command = net::playerInput(slot.input);
+			remote.heldCrouch = command.crouch;
 			remote.lastProcessedInput = slot.sequence;
 			slot = {};
 		}
