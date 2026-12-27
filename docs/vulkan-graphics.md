@@ -573,9 +573,14 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
   and leaves every slot, LOD handle and draw count untouched), records the
   copies, atomically swaps in the replacement slot table, and only then
   retires the replaced ranges frame-aware. A rebuilt empty section becomes
-  slotless. The synchronous bootstrap surfaces an allocation failure by
-  throwing instead of pretending the upload happened; the pending CPU
-  result stays attached for a retry.
+  slotless. The synchronous bootstrap (`Chunk::uploadBatchToGPU`) runs the
+  same phases over a transient staging buffer capped at 16 MiB (or the
+  largest single chunk): all ranges are allocated first, then each batch is
+  one blocking submit ending in a transfer -> vertex-input barrier, and a
+  chunk is published only after its batch completed. An arena, staging or
+  submit failure throws instead of pretending the upload happened: fresh
+  ranges return to the arenas and the pending CPU results stay attached for
+  a retry.
 - Draw submission: each pass collects `Chunk::IndirectDraw` commands - one
   per live section, never merged (section-local indices are rebased by the
   command's `vertexOffset`) - groups them by arena page pair, binds each

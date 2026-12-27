@@ -1956,8 +1956,11 @@ void RenderWorldBridge::buildBootstrapMeshes(const glm::vec3 &center,
 	}
 
 	// One-time sync upload before the first frame (nothing in flight yet).
+	std::vector<Chunk *> uploads;
+	uploads.reserve(bound.size());
 	for (const auto &p : bound)
-		p.second->uploadToGPU(allocator, imm, arenas);
+		uploads.push_back(p.second);
+	Chunk::uploadBatchToGPU(uploads, allocator, imm, arenas);
 
 	std::cout << "Bootstrap: " << bound.size() << " chunks around spawn\n";
 }
