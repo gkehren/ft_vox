@@ -302,7 +302,7 @@ durability barrier are unchanged and cover the new files.
 gameplay state is committed as ONE generation-based checkpoint
 (`saves/<world>/checkpoints/generation-<N>/` + an atomic `manifest`), per
 [`adr/gameplay-persistence-transactions.md`](adr/gameplay-persistence-transactions.md)
-(which owns the full commit/recovery protocol, guarantee boundary and
+(which owns the packed chunk snapshot format, the full commit/recovery protocol, guarantee boundary and
 durability model). `savePlayerState` runs the flush durability barrier FIRST
 and reports success only when the manifest committed; on open, recovery
 selects the most recent fully valid generation (never mixing generations).

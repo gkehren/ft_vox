@@ -6,9 +6,9 @@
 //
 // The issue #180 per-file atomic writes and the SaveService desired/durable
 // state machine stay in force. This layer adds a MULTI-FILE transactional
-// commit on top: an immutable generation directory (gameplay payloads +
-// byte copies of the live chunk override files) published by a single atomic
-// manifest rename. Recovery selects the most recent fully valid generation;
+// commit on top: an immutable generation directory (gameplay payloads + one
+// packed snapshot of the live chunk override files) published by a single
+// atomic manifest rename. Recovery selects the most recent fully valid generation;
 // a crash never yields a mixture of generations.
 //
 // Layout (under <world>/checkpoints/):
@@ -19,7 +19,9 @@
 //     inventory.state
 //     items.state
 //     players.state     (v2 dedicated roster)
-//     chunks/<cx>_<cz>.chunk
+//     chunks.snapshot   every chunk override file, packed (manifest v3/v4)
+//     chunks/<cx>_<cz>.chunk   the older one-file-per-chunk layout (manifest
+//                       v1/v2): still recovered, never written
 //
 // Contract:
 //   * commit() runs on the MAIN thread AFTER the caller's flush barrier
@@ -29,8 +31,9 @@
 //   * The previous committed checkpoint is untouched until the new manifest
 //     rename succeeds. Any failure before that point is retryable and leaves
 //     an orphaned staging directory that recovery ignores and cleanup removes.
-//   * recover() validates a generation AS A WHOLE (payload codecs + every
-//     referenced chunk checksum + no unreferenced chunk files). It never
+//   * recover() validates a generation AS A WHOLE (payload codecs + the
+//     chunk snapshot checksum, or for the older layout every referenced chunk
+//     checksum + no unreferenced chunk files). It never
 //     combines generations. Unrecoverable corruption is reported explicitly
 //     (the caller refuses the open) — never silently mixed with live data.
 //   * Process-crash consistency is guaranteed by atomic renames; power-loss
@@ -52,7 +55,18 @@
 namespace worldsave
 {
 	inline constexpr char kCheckpointManifestMagic[4] = {'F', 'T', 'V', 'M'};
-	inline constexpr uint32_t kCheckpointManifestVersion = 2;
+	/// The version names the chunk layout and the owner of the save, so a build
+	/// that does not know a layout refuses the open (UnsupportedVersion)
+	/// instead of misreading it: 1 solo / 2 dedicated reference one file per
+	/// chunk, 3 solo / 4 dedicated reference one packed snapshot.
+	inline constexpr uint32_t kManifestSoloChunkFiles = 1;
+	inline constexpr uint32_t kManifestDedicatedChunkFiles = 2;
+	inline constexpr uint32_t kManifestSoloPacked = 3;
+	inline constexpr uint32_t kManifestDedicatedPacked = 4;
+
+	inline constexpr char kChunkSnapshotFile[] = "chunks.snapshot";
+	inline constexpr char kChunkSnapshotMagic[4] = {'F', 'T', 'V', 'K'};
+	inline constexpr uint32_t kChunkSnapshotVersion = 1;
 
 	/// One referenced chunk override file: coordinate + FNV-1a 64 of the
 	/// whole file bytes (the chunk codec additionally validates magic,
@@ -61,6 +75,15 @@ namespace worldsave
 	{
 		int32_t chunkX{0};
 		int32_t chunkZ{0};
+		uint64_t checksum{0};
+	};
+
+	/// The packed chunk snapshot a v3/v4 manifest references. `checksum` is the
+	/// snapshot's own trailing checksum.
+	struct ChunkSnapshotRef
+	{
+		uint32_t chunkCount{0};
+		uint64_t byteCount{0};
 		uint64_t checksum{0};
 	};
 
@@ -74,13 +97,32 @@ namespace worldsave
 		uint64_t playerChecksum{0}; // FNV-1a 64 of player.state bytes (0 when absent)
 		uint64_t inventoryChecksum{0};
 		uint64_t itemsChecksum{0};
-		std::vector<CheckpointChunkRef> chunks; // sorted by (x, z)
-		uint64_t worldId{0}; // v2 only; v1 (solo) has no roster
+		std::vector<CheckpointChunkRef> chunks;   // v1/v2 only, sorted by (x, z)
+		std::optional<ChunkSnapshotRef> snapshot; // v3/v4 only
+		uint64_t worldId{0}; // dedicated (v2/v4) only; solo has no roster
 		uint64_t rosterChecksum{0};
 	};
 
 	std::vector<uint8_t> encodeCheckpointManifest(const CheckpointManifest &manifest);
 	SaveStatus decodeCheckpointManifest(const uint8_t *data, size_t size, CheckpointManifest &out);
+
+	/// One chunk of a generation: the exact chunk-file bytes and their decoded
+	/// edits (ascending localIndex).
+	struct CheckpointChunk
+	{
+		int32_t chunkX{0};
+		int32_t chunkZ{0};
+		std::vector<uint8_t> bytes;
+		std::vector<ChunkEdit> edits;
+	};
+
+	/// Packed snapshot codec. `chunks` must be in strictly ascending (x, z)
+	/// order. An empty result means the snapshot exceeds the format limits.
+	/// The decoder trusts no count or size in `data`: it returns Ok only for a
+	/// snapshot whose checksum, exact size, order and every chunk payload are
+	/// valid.
+	std::vector<uint8_t> encodeChunkSnapshot(const std::vector<CheckpointChunk> &chunks);
+	SaveStatus decodeChunkSnapshot(const uint8_t *data, size_t size, std::vector<CheckpointChunk> &out);
 
 	/// Gameplay payloads for one commit, already ENCODED in the sibling
 	/// formats (the caller captures + encodes at the snapshot boundary).
@@ -108,7 +150,7 @@ namespace worldsave
 		AfterPlayerStaged,        // 2
 		AfterInventoryStaged,     // 3
 		AfterItemsStaged,         // 4
-		DuringChunkCopy,          // 5
+		DuringChunkCopy,          // 5 (live chunks partly read, no snapshot staged)
 		AfterStagingBeforePublish,// 7 (6 is the SaveService write seam)
 		DuringManifestPublish,    // 8 (tmp written, rename not done)
 		AfterManifestPublish,     // 9 (commit succeeded)
@@ -148,13 +190,21 @@ namespace worldsave
 		/// state; failures are reported for the next retry.
 		void cleanup(std::string &outError);
 
+		/// The chunks recover() read and validated, handed over once so the
+		/// caller does not read the generation again.
+		std::vector<CheckpointChunk> takeRecoveredChunks() { return std::move(m_recoveredChunks); }
+
+		/// True when the manifest on disk is still byte for byte the one this
+		/// store recovered or published last.
+		bool activeManifestOnDisk() const;
+
 		uint64_t activeGeneration() const { return m_activeGeneration; }
 		bool activePlayerPresent() const { return m_activePlayerPresent; }
 		uint64_t activeWorldId() const { return m_activeWorldId; }
 		/// The last recover() could not use the current manifest and selected
 		/// manifest.prev. A newer committed generation may still be on disk.
 		bool recoveredFromPrevious() const { return m_recoveredFromPrevious; }
-		/// The published v2 manifest can still require the registry when recovery
+		/// The published dedicated manifest can still require the registry when recovery
 		/// selects a v1 fallback. A present zero means its identity is unreadable.
 		std::optional<uint64_t> publishedMultiplayerWorldId() const { return m_publishedMultiplayerWorldId; }
 		/// The winning generation directory (empty when legacy/inactive).
@@ -166,7 +216,7 @@ namespace worldsave
 
 	private:
 		bool validateGeneration(uint64_t generation, const CheckpointManifest &manifest,
-								std::string &outError) const;
+								std::vector<CheckpointChunk> &outChunks, std::string &outError) const;
 		SaveStatus tryRecoverManifest(const std::filesystem::path &manifestPath, uint64_t &namedGeneration,
 									  std::string &outError);
 		SaveStatus readPublishedManifest(const std::filesystem::path &path, CheckpointManifest &manifest,
@@ -184,6 +234,7 @@ namespace worldsave
 		bool m_recoveredFromPrevious{false};
 		std::optional<uint64_t> m_publishedMultiplayerWorldId;
 		std::vector<uint8_t> m_activeManifest;
+		std::vector<CheckpointChunk> m_recoveredChunks;
 		uint64_t m_nextGeneration{1};
 		CheckpointFaultPoint m_fault{CheckpointFaultPoint::None};
 	};

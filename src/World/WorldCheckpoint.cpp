@@ -32,6 +32,11 @@ namespace
 	namespace fs = std::filesystem;
 
 	constexpr uint64_t kMaxManifestChunks = 1u << 20; // bounded decode
+	// Bounds a hostile or damaged snapshot before it is read into memory.
+	constexpr uint64_t kMaxSnapshotBytes = UINT32_MAX;
+	constexpr size_t kSnapshotHeaderBytes = 4 + 4 + 4;		// magic, version, chunk count
+	constexpr size_t kSnapshotRecordHeaderBytes = 4 + 4 + 4; // x, z, payload size
+	constexpr size_t kSnapshotChecksumBytes = 8;
 	constexpr size_t kMaxManifestBytes = 77 + 16 * kMaxManifestChunks;
 	constexpr char kIdentityMagic[4] = {'F', 'T', 'V', 'A'};
 	constexpr uint32_t kIdentityVersion = 1;
@@ -68,11 +73,93 @@ namespace
 	}
 
 	// Sorted (x, z) order for deterministic manifests and set comparison.
-	bool chunkRefLess(const CheckpointChunkRef &a, const CheckpointChunkRef &b)
-	{
+	constexpr auto chunkLess = [](const auto &a, const auto &b) {
 		if (a.chunkX != b.chunkX)
 			return a.chunkX < b.chunkX;
 		return a.chunkZ < b.chunkZ;
+	};
+
+	// v1/v2 generation: EXACTLY the referenced files (no unreferenced
+	// leftovers — an incomplete staging must not validate), each codec-valid
+	// and checksum-matching. Each file is read once.
+	bool loadChunkFiles(const fs::path &chunksDir, const std::vector<CheckpointChunkRef> &refs,
+						std::vector<CheckpointChunk> &out, std::string &outError)
+	{
+		out.clear();
+		const ScanResult scan = scanChunkFiles(chunksDir);
+		if (scan.status != SaveStatus::Ok)
+		{
+			outError = "chunk directory scan failed";
+			return false;
+		}
+		if (scan.files.size() != refs.size())
+		{
+			outError = "chunk file count differs from the manifest";
+			return false;
+		}
+		out.reserve(scan.files.size());
+		for (const fs::path &file : scan.files)
+		{
+			CheckpointChunk chunk;
+			if (!parseChunkFileName(file.filename().string(), chunk.chunkX, chunk.chunkZ))
+			{
+				outError = "unparseable chunk file name";
+				return false;
+			}
+			if (readFileInto(file, chunk.bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
+			{
+				outError = "chunk file unreadable";
+				return false;
+			}
+			if (decodeChunkFileBytes(chunk.bytes.data(), chunk.bytes.size(), chunk.chunkX, chunk.chunkZ,
+									 chunk.edits) != SaveStatus::Ok)
+			{
+				outError = "chunk file failed codec validation";
+				return false;
+			}
+			out.push_back(std::move(chunk));
+		}
+		std::sort(out.begin(), out.end(), chunkLess);
+		for (size_t i = 0; i < out.size(); ++i)
+			if (out[i].chunkX != refs[i].chunkX || out[i].chunkZ != refs[i].chunkZ ||
+				fnv1a64(out[i].bytes.data(), out[i].bytes.size()) != refs[i].checksum)
+			{
+				outError = "chunk reference mismatch (coordinate or checksum)";
+				return false;
+			}
+		return true;
+	}
+
+	uint64_t snapshotChecksum(const std::vector<uint8_t> &bytes)
+	{
+		ByteReader r(bytes.data() + bytes.size() - kSnapshotChecksumBytes, kSnapshotChecksumBytes);
+		return r.u64();
+	}
+
+	// v3/v4 generation: the one packed file the manifest binds by size, chunk
+	// count and checksum.
+	bool loadPackedChunks(const fs::path &path, const ChunkSnapshotRef &ref, std::vector<CheckpointChunk> &out,
+						  std::string &outError)
+	{
+		out.clear();
+		std::vector<uint8_t> bytes;
+		if (readFileInto(path, bytes, static_cast<size_t>(ref.byteCount)) != SaveStatus::Ok ||
+			bytes.size() != ref.byteCount)
+		{
+			outError = "chunk snapshot missing, unreadable or of the wrong size";
+			return false;
+		}
+		if (decodeChunkSnapshot(bytes.data(), bytes.size(), out) != SaveStatus::Ok)
+		{
+			outError = "chunk snapshot failed codec validation";
+			return false;
+		}
+		if (out.size() != ref.chunkCount || snapshotChecksum(bytes) != ref.checksum)
+		{
+			outError = "chunk snapshot does not match the manifest";
+			return false;
+		}
+		return true;
 	}
 
 	bool writeBytesExact(const fs::path &path, const std::vector<uint8_t> &bytes)
@@ -96,7 +183,10 @@ std::vector<uint8_t> encodeCheckpointManifest(const CheckpointManifest &manifest
 {
 	ByteWriter w;
 	w.raw(kCheckpointManifestMagic, sizeof(kCheckpointManifestMagic));
-	w.u32(manifest.worldId ? kCheckpointManifestVersion : 1);
+	if (manifest.snapshot)
+		w.u32(manifest.worldId ? kManifestDedicatedPacked : kManifestSoloPacked);
+	else
+		w.u32(manifest.worldId ? kManifestDedicatedChunkFiles : kManifestSoloChunkFiles);
 	w.u64(manifest.committedGeneration);
 	w.u64(manifest.fallbackGeneration);
 	w.u64(manifest.worldEditRevision);
@@ -104,19 +194,36 @@ std::vector<uint8_t> encodeCheckpointManifest(const CheckpointManifest &manifest
 	w.u64(manifest.playerChecksum);
 	w.u64(manifest.inventoryChecksum);
 	w.u64(manifest.itemsChecksum);
-	w.u32(static_cast<uint32_t>(manifest.chunks.size()));
-	for (const CheckpointChunkRef &ref : manifest.chunks)
+	if (manifest.snapshot)
 	{
-		w.i32(ref.chunkX);
-		w.i32(ref.chunkZ);
-		w.u64(ref.checksum);
+		w.u32(manifest.snapshot->chunkCount);
+		w.u64(manifest.snapshot->byteCount);
+		w.u64(manifest.snapshot->checksum);
+	}
+	else
+	{
+		w.u32(static_cast<uint32_t>(manifest.chunks.size()));
+		for (const CheckpointChunkRef &ref : manifest.chunks)
+		{
+			w.i32(ref.chunkX);
+			w.i32(ref.chunkZ);
+			w.u64(ref.checksum);
+		}
 	}
 	if (manifest.worldId)
 	{
 		w.u64(manifest.worldId);
 		w.u64(manifest.rosterChecksum);
 	}
-	return w.take();
+	std::vector<uint8_t> bytes = w.take();
+	if (manifest.snapshot)
+	{
+		ByteWriter checksum;
+		checksum.u64(fnv1a64(bytes.data(), bytes.size()));
+		const std::vector<uint8_t> tail = checksum.take();
+		bytes.insert(bytes.end(), tail.begin(), tail.end());
+	}
+	return bytes;
 }
 
 SaveStatus decodeCheckpointManifest(const uint8_t *data, size_t size, CheckpointManifest &out)
@@ -131,8 +238,10 @@ SaveStatus decodeCheckpointManifest(const uint8_t *data, size_t size, Checkpoint
 	const uint32_t version = r.u32();
 	if (std::memcmp(magic, kCheckpointManifestMagic, sizeof(magic)) != 0)
 		return SaveStatus::BadMagic;
-	if (version != 1 && version != kCheckpointManifestVersion)
+	if (version < kManifestSoloChunkFiles || version > kManifestDedicatedPacked)
 		return SaveStatus::UnsupportedVersion;
+	const bool packed = version == kManifestSoloPacked || version == kManifestDedicatedPacked;
+	const bool dedicated = version == kManifestDedicatedChunkFiles || version == kManifestDedicatedPacked;
 	CheckpointManifest m;
 	m.committedGeneration = r.u64();
 	m.fallbackGeneration = r.u64();
@@ -146,19 +255,38 @@ SaveStatus decodeCheckpointManifest(const uint8_t *data, size_t size, Checkpoint
 	if (m.committedGeneration == 0 || m.committedGeneration == UINT64_MAX ||
 		m.fallbackGeneration >= m.committedGeneration || count > kMaxManifestChunks || playerPresent > 1)
 		return SaveStatus::Corrupt;
-	// Each chunk ref is i32 x + i32 z + u64 checksum = 16 bytes.
-	if (size != kHeaderBytes + static_cast<size_t>(count) * 16 + (version == 1 ? 0 : 16))
+	// Each chunk ref is i32 x + i32 z + u64 checksum = 16 bytes. The packed
+	// layout has the snapshot size + checksum and a manifest checksum instead.
+	if (size != kHeaderBytes + (packed ? 24 : static_cast<size_t>(count) * 16) + (dedicated ? 16 : 0))
 		return SaveStatus::Corrupt; // exact-size format
-	m.chunks.reserve(count);
-	for (uint32_t i = 0; i < count; ++i)
+	if (packed)
 	{
-		CheckpointChunkRef ref;
-		ref.chunkX = r.i32();
-		ref.chunkZ = r.i32();
+		ByteReader tail(data + size - 8, 8);
+		if (tail.u64() != fnv1a64(data, size - 8))
+			return SaveStatus::Corrupt;
+		ChunkSnapshotRef ref;
+		ref.chunkCount = count;
+		ref.byteCount = r.u64();
 		ref.checksum = r.u64();
-		m.chunks.push_back(ref);
+		if (ref.byteCount > kMaxSnapshotBytes ||
+			ref.byteCount > kSnapshotHeaderBytes + kSnapshotChecksumBytes +
+								uint64_t{count} * (kSnapshotRecordHeaderBytes + kMaxChunkFileBytes))
+			return SaveStatus::Corrupt;
+		m.snapshot = ref;
 	}
-	if (version == kCheckpointManifestVersion)
+	else
+	{
+		m.chunks.reserve(count);
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			CheckpointChunkRef ref;
+			ref.chunkX = r.i32();
+			ref.chunkZ = r.i32();
+			ref.checksum = r.u64();
+			m.chunks.push_back(ref);
+		}
+	}
+	if (dedicated)
 	{
 		m.worldId = r.u64();
 		m.rosterChecksum = r.u64();
@@ -167,8 +295,90 @@ SaveStatus decodeCheckpointManifest(const uint8_t *data, size_t size, Checkpoint
 	}
 	if (r.failed())
 		return SaveStatus::Corrupt;
-	std::sort(m.chunks.begin(), m.chunks.end(), chunkRefLess);
+	std::sort(m.chunks.begin(), m.chunks.end(), chunkLess);
 	out = std::move(m);
+	return SaveStatus::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// Packed chunk snapshot codec: header, then per chunk (x, z, size, the exact
+// chunk-file bytes) in ascending (x, z) order, then FNV-1a 64 of all of it.
+// Records are contiguous, so there is no offset table to validate.
+// ---------------------------------------------------------------------------
+
+std::vector<uint8_t> encodeChunkSnapshot(const std::vector<CheckpointChunk> &chunks)
+{
+	uint64_t total = kSnapshotHeaderBytes + kSnapshotChecksumBytes;
+	for (const CheckpointChunk &chunk : chunks)
+		total += kSnapshotRecordHeaderBytes + chunk.bytes.size();
+	if (chunks.size() > kMaxManifestChunks || total > kMaxSnapshotBytes)
+		return {};
+	ByteWriter w;
+	w.raw(kChunkSnapshotMagic, sizeof(kChunkSnapshotMagic));
+	w.u32(kChunkSnapshotVersion);
+	w.u32(static_cast<uint32_t>(chunks.size()));
+	for (const CheckpointChunk &chunk : chunks)
+	{
+		w.i32(chunk.chunkX);
+		w.i32(chunk.chunkZ);
+		w.u32(static_cast<uint32_t>(chunk.bytes.size()));
+		w.raw(chunk.bytes.data(), chunk.bytes.size());
+	}
+	std::vector<uint8_t> bytes = w.take();
+	ByteWriter checksum;
+	checksum.u64(fnv1a64(bytes.data(), bytes.size()));
+	const std::vector<uint8_t> tail = checksum.take();
+	bytes.insert(bytes.end(), tail.begin(), tail.end());
+	return bytes;
+}
+
+SaveStatus decodeChunkSnapshot(const uint8_t *data, size_t size, std::vector<CheckpointChunk> &out)
+{
+	out.clear();
+	if (size < kSnapshotHeaderBytes + kSnapshotChecksumBytes || size > kMaxSnapshotBytes)
+		return SaveStatus::Corrupt;
+	ByteReader header(data, kSnapshotHeaderBytes);
+	char magic[sizeof(kChunkSnapshotMagic)];
+	header.raw(magic, sizeof(magic));
+	if (std::memcmp(magic, kChunkSnapshotMagic, sizeof(magic)) != 0)
+		return SaveStatus::BadMagic;
+	if (header.u32() != kChunkSnapshotVersion)
+		return SaveStatus::UnsupportedVersion;
+	const uint32_t count = header.u32();
+	const size_t end = size - kSnapshotChecksumBytes;
+	ByteReader checksum(data + end, kSnapshotChecksumBytes);
+	if (checksum.u64() != fnv1a64(data, end))
+		return SaveStatus::Corrupt;
+	// The checksum is not a signature: every count and size is still bounded
+	// by the bytes that are really there.
+	size_t pos = kSnapshotHeaderBytes;
+	if (count > (end - pos) / (kSnapshotRecordHeaderBytes + kChunkHeaderBytes + kChunkRecordBytes))
+		return SaveStatus::Corrupt;
+	std::vector<CheckpointChunk> chunks;
+	chunks.reserve(count);
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		if (end - pos < kSnapshotRecordHeaderBytes)
+			return SaveStatus::Corrupt;
+		ByteReader record(data + pos, kSnapshotRecordHeaderBytes);
+		pos += kSnapshotRecordHeaderBytes;
+		CheckpointChunk chunk;
+		chunk.chunkX = record.i32();
+		chunk.chunkZ = record.i32();
+		const uint32_t bytes = record.u32();
+		if (bytes > end - pos || bytes > kMaxChunkFileBytes ||
+			(!chunks.empty() && !chunkLess(chunks.back(), chunk)))
+			return SaveStatus::Corrupt;
+		if (const SaveStatus status = decodeChunkFileBytes(data + pos, bytes, chunk.chunkX, chunk.chunkZ, chunk.edits);
+			status != SaveStatus::Ok)
+			return status;
+		chunk.bytes.assign(data + pos, data + pos + bytes);
+		pos += bytes;
+		chunks.push_back(std::move(chunk));
+	}
+	if (pos != end)
+		return SaveStatus::Corrupt;
+	out = std::move(chunks);
 	return SaveStatus::Ok;
 }
 
@@ -406,8 +616,16 @@ bool CheckpointStore::failAt(CheckpointFaultPoint point, std::string &outError) 
 	return true;
 }
 
+bool CheckpointStore::activeManifestOnDisk() const
+{
+	std::vector<uint8_t> bytes;
+	return !m_activeManifest.empty() &&
+		   readFileInto(checkpointManifestPath(m_worldDir), bytes, m_activeManifest.size()) == SaveStatus::Ok &&
+		   bytes == m_activeManifest;
+}
+
 bool CheckpointStore::validateGeneration(uint64_t generation, const CheckpointManifest &manifest,
-										 std::string &outError) const
+										 std::vector<CheckpointChunk> &outChunks, std::string &outError) const
 {
 	const fs::path dir = checkpointGenerationDir(m_worldDir, generation);
 	std::error_code ec;
@@ -468,57 +686,8 @@ bool CheckpointStore::validateGeneration(uint64_t generation, const CheckpointMa
 		}
 	}
 
-	// Chunk set: EXACTLY the referenced files (no unreferenced leftovers —
-	// an incomplete staging must not validate), each codec-valid and
-	// checksum-matching.
-	const fs::path chunksDir = dir / "chunks";
-	const ScanResult scan = scanChunkFiles(chunksDir);
-	if (scan.status != SaveStatus::Ok)
-	{
-		outError = "chunk directory scan failed";
-		return false;
-	}
-	if (scan.files.size() != manifest.chunks.size())
-	{
-		outError = "chunk file count differs from the manifest";
-		return false;
-	}
-	std::vector<CheckpointChunkRef> actual;
-	actual.reserve(scan.files.size());
-	for (const fs::path &file : scan.files)
-	{
-		int32_t x = 0, z = 0;
-		if (!parseChunkFileName(file.filename().string(), x, z))
-		{
-			outError = "unparseable chunk file name";
-			return false;
-		}
-		std::vector<uint8_t> bytes;
-		if (readFileInto(file, bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
-		{
-			outError = "chunk file unreadable";
-			return false;
-		}
-		std::vector<ChunkEdit> edits;
-		if (readChunkFile(file, x, z, edits) != SaveStatus::Ok)
-		{
-			outError = "chunk file failed codec validation";
-			return false;
-		}
-		actual.push_back({x, z, fnv1a64(bytes.data(), bytes.size())});
-	}
-	std::sort(actual.begin(), actual.end(), chunkRefLess);
-	for (size_t i = 0; i < actual.size(); ++i)
-	{
-		if (actual[i].chunkX != manifest.chunks[i].chunkX ||
-			actual[i].chunkZ != manifest.chunks[i].chunkZ ||
-			actual[i].checksum != manifest.chunks[i].checksum)
-		{
-			outError = "chunk reference mismatch (coordinate or checksum)";
-			return false;
-		}
-	}
-	return true;
+	return manifest.snapshot ? loadPackedChunks(dir / kChunkSnapshotFile, *manifest.snapshot, outChunks, outError)
+							 : loadChunkFiles(dir / "chunks", manifest.chunks, outChunks, outError);
 }
 
 SaveStatus CheckpointStore::readPublishedManifest(const fs::path &path, CheckpointManifest &manifest,
@@ -528,14 +697,15 @@ SaveStatus CheckpointStore::readPublishedManifest(const fs::path &path, Checkpoi
 	if (status != SaveStatus::Ok)
 		return status;
 
-	// Only inspect publication paths. A staged v2 manifest or generation
+	// Only inspect publication paths. A staged dedicated manifest or generation
 	// cannot restrict access to the prior solo save.
 	ByteReader header(bytes.data(), bytes.size());
 	char magic[sizeof(kCheckpointManifestMagic)];
 	header.raw(magic, sizeof(magic));
 	const auto version = header.u32();
 	if (!header.failed() && std::memcmp(magic, kCheckpointManifestMagic, sizeof(magic)) == 0 &&
-		version == kCheckpointManifestVersion && !m_publishedMultiplayerWorldId)
+		(version == kManifestDedicatedChunkFiles || version == kManifestDedicatedPacked) &&
+		!m_publishedMultiplayerWorldId)
 		m_publishedMultiplayerWorldId = 0;
 
 	const auto decoded = decodeCheckpointManifest(bytes.data(), bytes.size(), manifest);
@@ -563,7 +733,8 @@ SaveStatus CheckpointStore::tryRecoverManifest(const fs::path &manifestPath, uin
 	}
 	namedGeneration = manifest.committedGeneration;
 	std::string validationError;
-	if (!validateGeneration(manifest.committedGeneration, manifest, validationError))
+	std::vector<CheckpointChunk> chunks;
+	if (!validateGeneration(manifest.committedGeneration, manifest, chunks, validationError))
 	{
 		outError = "committed generation invalid: " + validationError;
 		return SaveStatus::Corrupt;
@@ -573,6 +744,7 @@ SaveStatus CheckpointStore::tryRecoverManifest(const fs::path &manifestPath, uin
 	m_activePlayerPresent = manifest.playerPresent;
 	m_activeWorldId = manifest.worldId;
 	m_activeManifest = std::move(bytes);
+	m_recoveredChunks = std::move(chunks);
 	m_nextGeneration = manifest.committedGeneration + 1;
 	return SaveStatus::Ok;
 }
@@ -587,6 +759,7 @@ CheckpointStore::RecoveryStatus CheckpointStore::recover(std::string &outError)
 	m_recoveredFromPrevious = false;
 	m_publishedMultiplayerWorldId.reset();
 	m_activeManifest.clear();
+	m_recoveredChunks.clear();
 
 	const fs::path cpDir = checkpointsDir(m_worldDir);
 	std::error_code ec;
@@ -852,7 +1025,7 @@ bool CheckpointStore::commit(const fs::path &liveChunksDir, const CheckpointPayl
 	// or a crashed publication). Committed generations are NEVER touched:
 	// m_nextGeneration is always ahead of every committed number.
 	fs::remove_all(genDir, ec);
-	fs::create_directories(genDir / "chunks", ec);
+	fs::create_directories(genDir, ec);
 	if (ec)
 	{
 		outError = "failed to create staging directory: " + ec.message();
@@ -875,8 +1048,8 @@ bool CheckpointStore::commit(const fs::path &liveChunksDir, const CheckpointPayl
 						   failAt(CheckpointFaultPoint::AfterRosterStaged, outError)))
 		return false;
 
-	// Copy-on-write chunk snapshot: byte copies of the LIVE override files
-	// (small sparse files — no terrain regeneration, no full-world
+	// Chunk snapshot: the bytes of every LIVE override file, packed into one
+	// file (small sparse payloads — no terrain regeneration, no full-world
 	// serialization). The caller's flush barrier guarantees the live set is
 	// stable (worker drained, captures are main-thread).
 	CheckpointManifest manifest;
@@ -902,47 +1075,48 @@ bool CheckpointStore::commit(const fs::path &liveChunksDir, const CheckpointPayl
 		outError = "live chunk count exceeds the checkpoint format limit";
 		return false;
 	}
-	bool firstChunk = true;
+	std::vector<CheckpointChunk> chunks;
+	chunks.reserve(live.files.size());
 	for (const fs::path &file : live.files)
 	{
-		if (!firstChunk && failAt(CheckpointFaultPoint::DuringChunkCopy, outError))
+		if (!chunks.empty() && failAt(CheckpointFaultPoint::DuringChunkCopy, outError))
 			return false;
-		firstChunk = false;
-		int32_t x = 0, z = 0;
-		if (!parseChunkFileName(file.filename().string(), x, z))
+		CheckpointChunk chunk;
+		if (!parseChunkFileName(file.filename().string(), chunk.chunkX, chunk.chunkZ))
 		{
 			outError = "unparseable live chunk file name";
 			return false;
 		}
-		std::vector<uint8_t> bytes;
-		if (readFileInto(file, bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
+		if (readFileInto(file, chunk.bytes, kMaxChunkFileBytes) != SaveStatus::Ok)
 		{
 			outError = "live chunk file unreadable";
 			return false;
 		}
-		if (!writeFileAtomic(genDir / "chunks" / file.filename(), bytes))
-		{
-			outError = "failed to copy chunk file into staging";
-			return false;
-		}
-		if (!syncFileForCheckpoint(genDir / "chunks" / file.filename()))
-		{
-			outError = "failed to sync staged chunk file";
-			return false;
-		}
-		manifest.chunks.push_back({x, z, fnv1a64(bytes.data(), bytes.size())});
+		chunks.push_back(std::move(chunk));
 	}
-	std::sort(manifest.chunks.begin(), manifest.chunks.end(), chunkRefLess);
+	std::sort(chunks.begin(), chunks.end(), chunkLess);
+	{
+		const std::vector<uint8_t> snapshot = encodeChunkSnapshot(chunks);
+		if (snapshot.empty())
+		{
+			outError = "live chunk edits exceed the checkpoint snapshot size limit";
+			return false;
+		}
+		if (!stagePayload(genDir / kChunkSnapshotFile, snapshot, outError))
+			return false;
+		manifest.snapshot = ChunkSnapshotRef{static_cast<uint32_t>(chunks.size()), snapshot.size(),
+											 snapshotChecksum(snapshot)};
+	}
 
 	// Validate the staged generation AS A WHOLE before publication (payload
-	// re-read + every chunk codec/checksum + exact file set).
+	// re-read + the snapshot checksum and every chunk codec in it).
 	std::string validationError;
-	if (!validateGeneration(generation, manifest, validationError))
+	if (!validateGeneration(generation, manifest, chunks, validationError))
 	{
 		outError = "staged generation failed validation: " + validationError;
 		return false;
 	}
-	if (!syncDirForCheckpoint(genDir / "chunks") || !syncDirForCheckpoint(genDir) ||
+	if (!syncDirForCheckpoint(genDir) ||
 		!syncDirForCheckpoint(checkpointsDir(m_worldDir)))
 	{
 		outError = "staged checkpoint directory sync failed";

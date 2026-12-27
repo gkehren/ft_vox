@@ -148,6 +148,69 @@ void makeLiveChunks(const fs::path &worldDir)
 	CHECK(worldsave::writeChunkFile(chunks, -1, 2, b) == SaveStatus::Ok, "live chunk -1_2 written");
 }
 
+// The bytes of one chunk inside a generation's packed snapshot (empty when
+// the chunk or the snapshot is absent or invalid).
+std::vector<uint8_t> packedChunk(const fs::path &generationDir, int32_t x, int32_t z)
+{
+	const auto bytes = readBytes(generationDir / worldsave::kChunkSnapshotFile);
+	std::vector<worldsave::CheckpointChunk> chunks;
+	if (worldsave::decodeChunkSnapshot(bytes.data(), bytes.size(), chunks) != SaveStatus::Ok)
+		return {};
+	for (const auto &chunk : chunks)
+		if (chunk.chunkX == x && chunk.chunkZ == z)
+			return chunk.bytes;
+	return {};
+}
+
+// Publish one generation in the layout builds before the packed snapshot
+// wrote: a file per chunk and a v1 (solo) or v2 (dedicated) manifest. The
+// manifest is serialized here by hand so the fixture does not depend on the
+// encoder under test.
+void publishChunkFileGeneration(const fs::path &world, uint64_t generation, uint64_t fallback,
+								const CheckpointPayloads &payloads, uint64_t worldId = 0)
+{
+	const fs::path dir = worldsave::checkpointGenerationDir(world, generation);
+	fs::create_directories(dir / "chunks");
+	const auto hash = [](const std::vector<uint8_t> &b) { return worldsave::fnv1a64(b.data(), b.size()); };
+	writeBytes(dir / "inventory.state", payloads.inventory);
+	writeBytes(dir / "items.state", payloads.items);
+	if (payloads.playerPresent)
+		writeBytes(dir / "player.state", payloads.player);
+	if (worldId)
+		writeBytes(dir / worldsave::kRosterFile, payloads.roster);
+	const auto live = worldsave::scanChunkFiles(world / "chunks").files;
+	worldsave::ByteWriter w;
+	w.raw("FTVM", 4);
+	w.u32(worldId ? 2 : 1);
+	w.u64(generation);
+	w.u64(fallback);
+	w.u64(payloads.worldEditRevision);
+	w.u8(payloads.playerPresent ? 1 : 0);
+	w.u64(payloads.playerPresent ? hash(payloads.player) : 0);
+	w.u64(hash(payloads.inventory));
+	w.u64(hash(payloads.items));
+	w.u32(static_cast<uint32_t>(live.size()));
+	for (const fs::path &file : live)
+	{
+		int32_t x = 0, z = 0;
+		CHECK(worldsave::parseChunkFileName(file.filename().string(), x, z), "fixture chunk name");
+		const auto bytes = readBytes(file);
+		writeBytes(dir / "chunks" / file.filename(), bytes);
+		w.i32(x);
+		w.i32(z);
+		w.u64(hash(bytes));
+	}
+	if (worldId)
+	{
+		w.u64(worldId);
+		w.u64(hash(payloads.roster));
+	}
+	const fs::path manifest = worldsave::checkpointManifestPath(world);
+	if (fs::exists(manifest))
+		fs::copy_file(manifest, worldsave::checkpointManifestPrevPath(world), fs::copy_options::overwrite_existing);
+	writeBytes(manifest, w.take());
+}
+
 size_t countGenerationDirs(const fs::path &worldDir)
 {
 	size_t n = 0;
@@ -276,8 +339,11 @@ void testCommitRecoverBasics()
 	CHECK(store.activeGeneration() == 1, "first generation is 1");
 	CHECK(store.activePlayerPresent(), "explicit player payload present");
 	CHECK(fs::exists(worldsave::checkpointManifestPath(world)), "manifest published");
-	CHECK(fs::exists(store.activeDir() / "chunks" / "0_0.chunk"), "chunk copied into generation");
-	CHECK(fs::exists(store.activeDir() / "chunks" / "-1_2.chunk"), "negative-coord chunk copied");
+	CHECK(packedChunk(store.activeDir(), 0, 0) == readBytes(world / "chunks" / "0_0.chunk"),
+		  "chunk packed into generation");
+	CHECK(packedChunk(store.activeDir(), -1, 2) == readBytes(world / "chunks" / "-1_2.chunk"),
+		  "negative-coord chunk packed");
+	CHECK(!fs::exists(store.activeDir() / "chunks"), "no per-chunk files in a new generation");
 
 	// A fresh store (simulated restart) recovers generation 1.
 	CheckpointStore re(world);
@@ -287,13 +353,14 @@ void testCommitRecoverBasics()
 	// Second commit: generation 2, fallback 1; the committed gen-1 payloads
 	// are IMMUTABLE (byte-compare before/after).
 	const auto gen1Inventory = readBytes(worldsave::checkpointGenerationDir(world, 1) / "inventory.state");
-	const auto gen1Chunk = readBytes(worldsave::checkpointGenerationDir(world, 1) / "chunks" / "0_0.chunk");
+	const auto gen1Chunk = readBytes(worldsave::checkpointGenerationDir(world, 1) / worldsave::kChunkSnapshotFile);
+	CHECK(!gen1Chunk.empty(), "gen-1 snapshot readable");
 	CHECK(store.commit(world / "chunks", makePayloads(true, 5, 9), error), "second commit succeeds");
 	CHECK(store.activeGeneration() == 2, "second generation is 2");
 	CHECK(readBytes(worldsave::checkpointGenerationDir(world, 1) / "inventory.state") == gen1Inventory,
 		  "committed gen-1 inventory untouched by gen-2 commit");
-	CHECK(readBytes(worldsave::checkpointGenerationDir(world, 1) / "chunks" / "0_0.chunk") == gen1Chunk,
-		  "committed gen-1 chunk untouched by gen-2 commit");
+	CHECK(readBytes(worldsave::checkpointGenerationDir(world, 1) / worldsave::kChunkSnapshotFile) == gen1Chunk,
+		  "committed gen-1 chunks untouched by gen-2 commit");
 	CHECK(fs::exists(worldsave::checkpointManifestPrevPath(world)), "previous manifest rotated");
 
 	// Recovery selects the LATEST valid generation.
@@ -509,6 +576,17 @@ void testRecoveryValidation()
 		return s;
 	};
 
+	// The same pair in the older one-file-per-chunk layout.
+	auto freshChunkFilePair = [&](const fs::path &w) {
+		fs::create_directories(w);
+		makeLiveChunks(w);
+		publishChunkFileGeneration(w, 1, 0, makePayloads(true, 2, 3));
+		publishChunkFileGeneration(w, 2, 1, makePayloads(true, 5, 9));
+		CheckpointStore s(w);
+		std::string e;
+		CHECK(s.recover(e) == CheckpointStore::RecoveryStatus::Recovered && s.activeGeneration() == 2, e);
+	};
+
 	// (b) Corrupt gen-2 items.state -> whole generation invalid -> gen 1.
 	{
 		const fs::path w = root.path / "case-b";
@@ -522,7 +600,7 @@ void testRecoveryValidation()
 	// (c) Corrupt a gen-2 chunk file (checksum) -> gen 1.
 	{
 		const fs::path w = root.path / "case-c";
-		freshPair(w);
+		freshChunkFilePair(w);
 		corruptByte(worldsave::checkpointGenerationDir(w, 2) / "chunks" / "0_0.chunk", 30);
 		CheckpointStore re(w);
 		CHECK(re.recover(error) == CheckpointStore::RecoveryStatus::Recovered &&
@@ -532,7 +610,7 @@ void testRecoveryValidation()
 	// (d) Delete a referenced gen-2 chunk -> file-set mismatch -> gen 1.
 	{
 		const fs::path w = root.path / "case-d";
-		freshPair(w);
+		freshChunkFilePair(w);
 		fs::remove(worldsave::checkpointGenerationDir(w, 2) / "chunks" / "-1_2.chunk");
 		CheckpointStore re(w);
 		CHECK(re.recover(error) == CheckpointStore::RecoveryStatus::Recovered &&
@@ -542,7 +620,7 @@ void testRecoveryValidation()
 	// (e) Add an UNREFERENCED chunk to gen 2 -> incomplete staging -> gen 1.
 	{
 		const fs::path w = root.path / "case-e";
-		freshPair(w);
+		freshChunkFilePair(w);
 		std::vector<worldsave::ChunkEdit> extra{{5, static_cast<uint8_t>(STONE)}};
 		CHECK(worldsave::writeChunkFile(worldsave::checkpointGenerationDir(w, 2) / "chunks", 9, 9,
 										extra) == SaveStatus::Ok,
@@ -668,7 +746,7 @@ void testChunkSetEvolution()
 	CHECK(store.commit(world / "chunks", makePayloads(true), error), "second commit with chunks");
 	CheckpointStore re2(world);
 	CHECK(re2.recover(error) == CheckpointStore::RecoveryStatus::Recovered &&
-			  fs::exists(re2.activeDir() / "chunks" / "0_0.chunk"),
+			  !packedChunk(re2.activeDir(), 0, 0).empty(),
 		  "evolved live set snapshotted");
 
 	// An edit reverts (live file removed): the next generation drops it.
@@ -676,8 +754,7 @@ void testChunkSetEvolution()
 	CHECK(store.commit(world / "chunks", makePayloads(true), error), "revert commit");
 	CheckpointStore re3(world);
 	CHECK(re3.recover(error) == CheckpointStore::RecoveryStatus::Recovered &&
-			  !fs::exists(re3.activeDir() / "chunks" / "0_0.chunk") &&
-			  fs::exists(re3.activeDir() / "chunks" / "-1_2.chunk"),
+			  packedChunk(re3.activeDir(), 0, 0).empty() && !packedChunk(re3.activeDir(), -1, 2).empty(),
 		  "reverted chunk absent from the new generation (copy-on-write semantics)");
 }
 
@@ -750,10 +827,8 @@ void testLiveReseedIsolation()
 	CHECK(re.commitCheckpoint(payloads), "post-recovery commit");
 	CHECK(re.checkpointGeneration() == 2, "generation advanced");
 	std::vector<worldsave::ChunkEdit> gen2;
-	CHECK(worldsave::readChunkFile(re.checkpointGeneration() == 2
-									   ? saves / "reseed" / "checkpoints" / "generation-2" / "chunks" / "0_0.chunk"
-									   : fs::path(),
-								   0, 0, gen2) == SaveStatus::Ok,
+	const auto packed = packedChunk(saves / "reseed" / "checkpoints" / "generation-2", 0, 0);
+	CHECK(worldsave::decodeChunkFileBytes(packed.data(), packed.size(), 0, 0, gen2) == SaveStatus::Ok,
 		  "generation 2 chunk readable");
 	CHECK(gen2.size() == 1 && gen2[0].localIndex == idx1, "generation 2 carries only the recovered E1");
 }
@@ -879,7 +954,8 @@ void testMultiplayerGeneration()
 	CheckpointStore store(temp.path);
 	CHECK(store.commit(live, prior, error), error);
 	const auto priorDir = store.activeDir();
-	const auto originalChunk = readBytes(priorDir / "chunks" / "0_0.chunk");
+	const auto originalChunk = packedChunk(priorDir, 0, 0);
+	CHECK(!originalChunk.empty(), "prior chunk packed");
 
 	// Simulate a pickup into one actor, a selection change on the other,
 	// and a chunk edit at the same capture boundary.
@@ -895,7 +971,7 @@ void testMultiplayerGeneration()
 		CHECK_EXPR(recovered.activeWorldId() == worldId && recovered.activeDir() == priorDir);
 		CHECK_EXPR(readBytes(recovered.activeDir() / worldsave::kRosterFile) == priorRoster);
 		CHECK_EXPR(readBytes(recovered.activeDir() / "items.state") == prior.items);
-		CHECK_EXPR(readBytes(recovered.activeDir() / "chunks" / "0_0.chunk") == originalChunk);
+		CHECK_EXPR(packedChunk(recovered.activeDir(), 0, 0) == originalChunk);
 	};
 	for (const auto fault : {CheckpointFaultPoint::AfterItemsStaged, CheckpointFaultPoint::AfterRosterStaged,
 							 CheckpointFaultPoint::DuringChunkCopy, CheckpointFaultPoint::DuringManifestPublish})
@@ -910,7 +986,7 @@ void testMultiplayerGeneration()
 	CHECK(recovered.recover(error) == CheckpointStore::RecoveryStatus::Recovered, error);
 	CHECK_EXPR(readBytes(recovered.activeDir() / worldsave::kRosterFile) == update.roster);
 	CHECK_EXPR(readBytes(recovered.activeDir() / "items.state") == update.items);
-	CHECK_EXPR(readBytes(recovered.activeDir() / "chunks" / "0_0.chunk") != originalChunk);
+	CHECK_EXPR(packedChunk(recovered.activeDir(), 0, 0) != originalChunk);
 
 	corruptByte(recovered.activeDir() / worldsave::kRosterFile, 25);
 	verifyPrior();
@@ -1019,12 +1095,401 @@ static void testHardeningRegressions479()
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Packed snapshot (issue #597): codec, hostile input, the older layout, and
+// the commits and rewrites that are no longer needed.
+// ---------------------------------------------------------------------------
+
+// Replace the trailing checksum so a test reaches the checks behind it.
+void reseal(std::vector<uint8_t> &bytes)
+{
+	const uint64_t sum = worldsave::fnv1a64(bytes.data(), bytes.size() - 8);
+	for (size_t i = 0; i < 8; ++i)
+		bytes[bytes.size() - 8 + i] = static_cast<uint8_t>(sum >> (8 * i));
+}
+
+void putU32(std::vector<uint8_t> &bytes, size_t offset, uint32_t value)
+{
+	for (size_t i = 0; i < 4; ++i)
+		bytes[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+}
+
+std::vector<uint8_t> chunkBytes(const fs::path &scratch, int32_t x, int32_t z)
+{
+	CHECK(worldsave::writeChunkFile(scratch, x, z, {{7, static_cast<uint8_t>(STONE)}}) == SaveStatus::Ok,
+		  "scratch chunk written");
+	return readBytes(scratch / worldsave::chunkFileName(x, z));
+}
+
+void testPackedManifestCodec()
+{
+	CheckpointManifest m;
+	m.committedGeneration = 7;
+	m.fallbackGeneration = 6;
+	m.snapshot = worldsave::ChunkSnapshotRef{3, 200, 99};
+	for (const uint64_t worldId : {uint64_t{0}, uint64_t{51}})
+	{
+		m.worldId = worldId;
+		m.rosterChecksum = worldId ? 77 : 0;
+		const auto bytes = worldsave::encodeCheckpointManifest(m);
+		// Builds before the packed layout accept 1 and 2 only and refuse the
+		// open on any other version, so these numbers must never be reused.
+		CHECK(bytes[4] == (worldId ? 4 : 3), "packed manifests carry a version older builds refuse");
+		CheckpointManifest back;
+		CHECK(worldsave::decodeCheckpointManifest(bytes.data(), bytes.size(), back) == SaveStatus::Ok,
+			  "packed manifest round-trip");
+		CHECK(back.snapshot && back.snapshot->chunkCount == 3 && back.snapshot->byteCount == 200 &&
+				  back.snapshot->checksum == 99 && back.worldId == worldId && back.rosterChecksum == m.rosterChecksum,
+			  "packed manifest fields round-trip");
+		bool allRejected = true;
+		for (size_t i = 0; i < bytes.size(); ++i)
+		{
+			auto bad = bytes;
+			bad[i] ^= 0x01;
+			allRejected &= worldsave::decodeCheckpointManifest(bad.data(), bad.size(), back) != SaveStatus::Ok;
+			allRejected &= worldsave::decodeCheckpointManifest(bytes.data(), i, back) != SaveStatus::Ok;
+		}
+		CHECK(allRejected, "every flipped byte and every truncation of a packed manifest is rejected");
+		auto huge = bytes;
+		for (size_t i = 61; i < 69; ++i)
+			huge[i] = 0xFF; // byteCount
+		reseal(huge);
+		CHECK(worldsave::decodeCheckpointManifest(huge.data(), huge.size(), back) == SaveStatus::Corrupt,
+			  "absurd snapshot size rejected before any read");
+	}
+}
+
+void testSnapshotCodec()
+{
+	TempRoot root("snapshot");
+	std::vector<worldsave::CheckpointChunk> in;
+	for (const auto &[x, z] : {std::pair{-1, 2}, std::pair{0, 0}, std::pair{0, 5}})
+		in.push_back({x, z, chunkBytes(root.path, x, z), {}});
+	const auto bytes = worldsave::encodeChunkSnapshot(in);
+	std::vector<worldsave::CheckpointChunk> out;
+	CHECK(worldsave::decodeChunkSnapshot(bytes.data(), bytes.size(), out) == SaveStatus::Ok && out.size() == 3 &&
+			  out[0].chunkX == -1 && out[0].bytes == in[0].bytes && out[2].edits.size() == 1 &&
+			  out[2].edits[0].localIndex == 7,
+		  "snapshot round-trip");
+	const auto empty = worldsave::encodeChunkSnapshot({});
+	CHECK(worldsave::decodeChunkSnapshot(empty.data(), empty.size(), out) == SaveStatus::Ok && out.empty(),
+		  "empty snapshot round-trip");
+
+	bool allRejected = true;
+	for (size_t i = 0; i < bytes.size(); ++i)
+	{
+		auto bad = bytes;
+		bad[i] ^= 0x01;
+		allRejected &= worldsave::decodeChunkSnapshot(bad.data(), bad.size(), out) != SaveStatus::Ok;
+		// An exact-length copy, so a sanitizer build sees any read past the end.
+		const std::vector<uint8_t> cut(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(i));
+		allRejected &= worldsave::decodeChunkSnapshot(cut.data(), cut.size(), out) != SaveStatus::Ok;
+	}
+	CHECK(allRejected && out.empty(), "every flipped byte and every truncation of a snapshot is rejected");
+
+	// Hostile values behind a VALID checksum.
+	const auto rejects = [&](std::vector<uint8_t> bad, const char *what) {
+		reseal(bad);
+		CHECK(worldsave::decodeChunkSnapshot(bad.data(), bad.size(), out) != SaveStatus::Ok, what);
+	};
+	constexpr size_t countAt = 8, firstRecord = 12, sizeAt = firstRecord + 8;
+	const size_t recordBytes = 12 + in[0].bytes.size();
+	for (const uint32_t value : {0u, 2u, 4u, 0x7FFFFFFFu, 0xFFFFFFFFu})
+	{
+		auto bad = bytes;
+		putU32(bad, countAt, value);
+		rejects(bad, "wrong chunk count rejected");
+	}
+	for (const uint32_t value : {0u, 1u, static_cast<uint32_t>(in[0].bytes.size()) + 1, 0x7FFFFFFFu, 0xFFFFFFFFu})
+	{
+		auto bad = bytes;
+		putU32(bad, sizeAt, value);
+		rejects(bad, "wrong payload size rejected");
+		bad = bytes;
+		putU32(bad, sizeAt + 2 * recordBytes, value);
+		rejects(bad, "wrong last payload size rejected");
+	}
+	{
+		auto bad = bytes;
+		putU32(bad, firstRecord, 9);
+		rejects(bad, "index coordinate that contradicts the payload rejected");
+		bad = bytes;
+		putU32(bad, sizeAt + 4 + 16, 0xFFFFFFFFu); // the chunk payload's own edit count
+		rejects(bad, "hostile edit count rejected");
+		bad = bytes;
+		bad.insert(bad.end() - 8, 3, 0);
+		rejects(bad, "trailing bytes rejected");
+	}
+	const auto unsorted = worldsave::encodeChunkSnapshot({in[1], in[0]});
+	const auto duplicate = worldsave::encodeChunkSnapshot({in[1], in[1]});
+	CHECK(worldsave::decodeChunkSnapshot(unsorted.data(), unsorted.size(), out) == SaveStatus::Corrupt &&
+			  worldsave::decodeChunkSnapshot(duplicate.data(), duplicate.size(), out) == SaveStatus::Corrupt,
+		  "unsorted and duplicate chunks rejected");
+}
+
+void testDamagedSnapshotFallsBack()
+{
+	TempRoot root("snapshot-damage");
+	int index = 0;
+	const auto check = [&](const char *what, auto damage) {
+		const fs::path world = root.path / std::to_string(index++);
+		fs::create_directories(world);
+		makeLiveChunks(world);
+		std::string error;
+		CheckpointStore store(world);
+		CHECK(store.commit(world / "chunks", makePayloads(true, 2, 3), error), "gen 1");
+		CHECK(store.commit(world / "chunks", makePayloads(true, 5, 9), error), "gen 2");
+		const auto snapshot = [&](uint64_t gen) {
+			return worldsave::checkpointGenerationDir(world, gen) / worldsave::kChunkSnapshotFile;
+		};
+		damage(snapshot(2));
+		CheckpointStore re(world);
+		CHECK(re.recover(error) == CheckpointStore::RecoveryStatus::Recovered && re.activeGeneration() == 1, what);
+		CHECK(re.takeRecoveredChunks().size() == 2, "the fallback carries its own chunks");
+		damage(snapshot(1));
+		CheckpointStore none(world);
+		CHECK(none.recover(error) == CheckpointStore::RecoveryStatus::Unrecoverable &&
+				  none.takeRecoveredChunks().empty(),
+			  "no valid generation left refuses the open");
+	};
+	check("missing snapshot", [](const fs::path &p) { fs::remove(p); });
+	check("empty snapshot", [](const fs::path &p) { fs::resize_file(p, 0); });
+	check("truncated snapshot", [](const fs::path &p) { fs::resize_file(p, fs::file_size(p) - 5); });
+	check("grown snapshot", [](const fs::path &p) { fs::resize_file(p, fs::file_size(p) + 4096); });
+	check("flipped byte", [](const fs::path &p) { corruptByte(p, 40); });
+	check("directory in its place", [](const fs::path &p) {
+		fs::remove(p);
+		fs::create_directory(p);
+	});
+	// A valid snapshot that is not the one the manifest names.
+	check("foreign snapshot of the same size", [&](const fs::path &p) {
+		const auto bytes = readBytes(p);
+		std::vector<worldsave::CheckpointChunk> chunks;
+		CHECK(worldsave::decodeChunkSnapshot(bytes.data(), bytes.size(), chunks) == SaveStatus::Ok, "decode");
+		const fs::path scratch = root.path / "scratch";
+		CHECK(worldsave::writeChunkFile(scratch, 0, 0, {{3, static_cast<uint8_t>(DIRT)}}) == SaveStatus::Ok, "chunk");
+		chunks[1].bytes = readBytes(scratch / "0_0.chunk");
+		const auto foreign = worldsave::encodeChunkSnapshot(chunks);
+		CHECK(foreign.size() == bytes.size(), "same size");
+		writeBytes(p, foreign);
+	});
+}
+
+CheckpointPayloads freshPayloads()
+{
+	CheckpointPayloads p = makePayloads(true);
+	p.worldEditRevision = 1;
+	return p;
+}
+
+// Worlds saved by older builds: open, migrate on the first commit, and keep
+// the older generation as the fallback until the second.
+void testChunkFileLayoutMigration()
+{
+	for (const uint64_t worldId : {uint64_t{0}, uint64_t{51}})
+	{
+		TempRoot root("migration");
+		const fs::path world = root.path / "old";
+		CheckpointPayloads payloads = freshPayloads();
+		if (worldId)
+			payloads.roster = worldsave::encodePlayerRoster({worldId, {{{2}, samplePlayer(), sampleInventory(3), {0, 0, 0}}}});
+		{
+			WorldPersistence wp;
+			CHECK(wp.openOrCreate(root.path, "old", 42, 1, worldId != 0).ok, "create world");
+			wp.shutdown();
+		}
+		makeLiveChunks(world);
+		publishChunkFileGeneration(world, 1, 0, payloads, worldId);
+		publishChunkFileGeneration(world, 2, 1, payloads, worldId);
+		const auto oldManifest = readBytes(worldsave::checkpointManifestPath(world));
+		const fs::path oldGeneration = worldsave::checkpointGenerationDir(world, 2);
+
+		const auto open = [&](WorldPersistence &wp, uint64_t generation) {
+			const auto info = wp.openOrCreate(root.path, "old", 42, 1, worldId != 0);
+			CHECK(info.ok, info.error);
+			CHECK(wp.checkpointGeneration() == generation && wp.checkpointWorldId() == worldId, "expected generation");
+			const auto a = wp.overridesSnapshot(0, 0);
+			const auto b = wp.overridesSnapshot(-1, 2);
+			CHECK(a.size() == 1 && a[0].blockType == static_cast<uint8_t>(STONE) && b.size() == 1 &&
+					  b[0].blockType == static_cast<uint8_t>(DIRT),
+				  "older chunks load");
+			worldsave::InventoryPersistState inventory;
+			CHECK(wp.readInventoryState(inventory) && inventory.selectedSlot == 2, "older inventory loads");
+			worldsave::PlayerRoster roster;
+			CHECK(!worldId || (wp.readPlayerRoster(roster) == SaveStatus::Ok && roster.players.size() == 1),
+				  "older roster loads");
+		};
+		// Interrupted migration: the older save is still the recovery point.
+		for (const auto fault : {CheckpointFaultPoint::DuringChunkCopy, CheckpointFaultPoint::AfterStagingBeforePublish,
+								 CheckpointFaultPoint::DuringManifestPublish})
+		{
+			WorldPersistence wp;
+			open(wp, 2);
+			wp.setCheckpointFaultForTests(fault);
+			CHECK(!wp.commitCheckpoint(payloads), "interrupted migration fails");
+			CHECK(readBytes(worldsave::checkpointManifestPath(world)) == oldManifest &&
+					  fs::exists(oldGeneration / "chunks" / "0_0.chunk"),
+				  "interrupted migration leaves the older save in place");
+		}
+		{
+			WorldPersistence wp;
+			open(wp, 2);
+			CHECK(wp.commitCheckpoint(payloads), "migrating commit");
+			CHECK(readBytes(worldsave::checkpointManifestPath(world))[4] == (worldId ? 4 : 3), "packed manifest version");
+			CHECK(readBytes(worldsave::checkpointManifestPrevPath(world)) == oldManifest &&
+					  fs::exists(oldGeneration / "chunks" / "0_0.chunk"),
+				  "the older generation stays as the fallback");
+		}
+		// The migrated generation is damaged: fall back to the older layout.
+		const uint64_t migrated = 3;
+		const fs::path snapshot = worldsave::checkpointGenerationDir(world, migrated) / worldsave::kChunkSnapshotFile;
+		const auto intact = readBytes(snapshot);
+		corruptByte(snapshot, 20);
+		{
+			WorldPersistence wp;
+			open(wp, 2);
+		}
+		writeBytes(snapshot, intact);
+		{
+			WorldPersistence wp;
+			open(wp, migrated);
+			CHECK(wp.commitCheckpoint(payloads) && !fs::exists(oldGeneration),
+				  "the older generation goes once two packed ones exist");
+		}
+	}
+}
+
+// A damaged packed dedicated manifest still marks the save as dedicated.
+void testDamagedDedicatedManifestStaysDedicated()
+{
+	TempRoot root("dedicated");
+	const fs::path world = root.path / "w";
+	CheckpointPayloads solo = freshPayloads();
+	{
+		WorldPersistence wp;
+		CHECK(wp.openOrCreate(root.path, "w", 42, 1).ok && wp.commitCheckpoint(solo), "solo generation");
+		CheckpointPayloads dedicated = solo;
+		dedicated.roster = worldsave::encodePlayerRoster({51, {}});
+		CHECK(wp.commitCheckpoint(dedicated), "dedicated generation");
+	}
+	corruptByte(worldsave::checkpointManifestPath(world), 30);
+	WorldPersistence wp;
+	const auto info = wp.openOrCreate(root.path, "w", 42, 1);
+	CHECK(!info.ok && info.error.find("dedicated") != std::string::npos, "solo refuses the damaged dedicated save");
+}
+
+// Recovery rewrites only the live files that differ from the generation.
+void testReseedKeepsUnchangedFiles()
+{
+	TempRoot root("reseed-unchanged");
+	const fs::path chunks = root.path / "w" / "chunks";
+	{
+		WorldPersistence wp;
+		CHECK(wp.openOrCreate(root.path, "w", 42, 1).ok, "create");
+		makeLiveChunks(root.path / "w");
+		CHECK(wp.commitCheckpoint(freshPayloads()), "commit");
+	}
+	const auto committed = readBytes(chunks / "-1_2.chunk");
+	const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
+	CHECK(worldsave::writeChunkFile(chunks, -1, 2, {{9, static_cast<uint8_t>(STONE)}}) == SaveStatus::Ok, "diverge");
+	CHECK(worldsave::writeChunkFile(chunks, 4, 4, {{9, static_cast<uint8_t>(STONE)}}) == SaveStatus::Ok, "leftover");
+	for (const char *name : {"0_0.chunk", "-1_2.chunk"})
+		fs::last_write_time(chunks / name, old);
+	const auto stamp = fs::last_write_time(chunks / "0_0.chunk");
+	const auto divergedStamp = fs::last_write_time(chunks / "-1_2.chunk");
+	WorldPersistence wp;
+	CHECK(wp.openOrCreate(root.path, "w", 42, 1).ok, "reopen");
+	CHECK(fs::last_write_time(chunks / "0_0.chunk") == stamp, "identical live chunk is not rewritten");
+	CHECK(fs::last_write_time(chunks / "-1_2.chunk") != divergedStamp &&
+			  readBytes(chunks / "-1_2.chunk") == committed,
+		  "diverged live chunk is restored");
+	CHECK(!fs::exists(chunks / "4_4.chunk"), "uncommitted live chunk is removed");
+}
+
+// The close seam commits again unless nothing changed since a commit of this
+// session that fully succeeded.
+void testUnchangedCloseSkipsCommit()
+{
+	TempRoot root("skip");
+	const fs::path world = root.path / "w";
+	const CheckpointPayloads base = freshPayloads();
+	WorldPersistence wp;
+	CHECK(wp.openOrCreate(root.path, "w", 42, 1).ok, "create");
+	const auto expect = [&](bool commits, const CheckpointPayloads *payloads, uint64_t revision, const char *what) {
+		const uint64_t before = wp.checkpointGeneration();
+		CHECK(wp.flush() && wp.commitCheckpointIfChanged(payloads, revision), what);
+		CHECK(wp.checkpointGeneration() == before + (commits ? 1 : 0), what);
+	};
+	const auto save = [&] { CHECK(wp.flush() && wp.commitCheckpoint(base), "explicit save"); };
+
+	expect(true, &base, 1, "nothing committed yet: commit");
+	expect(false, &base, 1, "same state: skip");
+	expect(false, nullptr, 1, "carry-forward of the same state: skip");
+	CheckpointPayloads carried = base;
+	carried.playerPresent = false;
+	carried.player.clear();
+	expect(false, &carried, 1, "carried player: skip");
+	const uint64_t explicitBefore = wp.checkpointGeneration();
+	save();
+	CHECK(wp.checkpointGeneration() == explicitBefore + 1, "an explicit save always commits");
+
+	CheckpointPayloads changed = base;
+	changed.player = worldsave::encodePlayerState(samplePlayer(90));
+	expect(true, &changed, 1, "player change");
+	save();
+	changed = base;
+	changed.inventory = worldsave::encodeInventoryState(sampleInventory(7));
+	expect(true, &changed, 1, "inventory change");
+	save();
+	changed = base;
+	changed.items = worldsave::encodeItemsState(sampleItems(8));
+	expect(true, &changed, 1, "item change");
+	save();
+	changed = base;
+	changed.worldEditRevision = 2;
+	expect(true, &changed, 2, "edit revision change");
+	save();
+	expect(true, nullptr, 2, "edit revision change on a carry-forward");
+	save();
+	wp.captureChunkEdits(3, 3, {{5, static_cast<uint8_t>(STONE)}});
+	expect(true, &base, 1, "chunk change");
+
+	save();
+	fs::remove(worldsave::checkpointManifestPath(world));
+	expect(true, &base, 1, "manifest gone from disk");
+
+	// A failed commit, or one that left cleanup behind, is never trusted.
+	save();
+	wp.setCheckpointFaultForTests(CheckpointFaultPoint::DuringManifestPublish);
+	CHECK(!wp.commitCheckpoint(base), "failed save");
+	CHECK(wp.commitCheckpointIfChanged(&base, 1) == false, "the close retries after a failure and reports it");
+	wp.setCheckpointFaultForTests(CheckpointFaultPoint::None);
+	expect(true, &base, 1, "retry after a failed save");
+	wp.setCheckpointFaultForTests(CheckpointFaultPoint::DuringCleanup);
+	save();
+	wp.setCheckpointFaultForTests(CheckpointFaultPoint::None);
+	expect(true, &base, 1, "commit that left a warning");
+	expect(false, &base, 1, "clean again: skip");
+
+	// A new session never relies on an earlier one's commit.
+	wp.shutdown();
+	CHECK(wp.openOrCreate(root.path, "w", 42, 1).ok, "reopen");
+	expect(true, &base, 1, "first close of a new session");
+}
+
 } // namespace
 
 int main()
 {
 	std::printf("test_world_checkpoint: CPU-only checkpoint format/recovery acceptance (no GPU)\n");
 	testManifestCodec();
+	testPackedManifestCodec();
+	testSnapshotCodec();
+	testDamagedSnapshotFallsBack();
+	testChunkFileLayoutMigration();
+	testDamagedDedicatedManifestStaysDedicated();
+	testReseedKeepsUnchangedFiles();
+	testUnchangedCloseSkipsCommit();
 	testPlayerCodec();
 	testCommitRecoverBasics();
 	testPrePublicationFaults();

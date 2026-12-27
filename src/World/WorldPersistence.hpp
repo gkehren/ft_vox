@@ -443,6 +443,14 @@ public:
 	/// fresh, corrupt = refuse). Same precondition/return contract as above.
 	bool commitCarryForwardCheckpoint(uint64_t worldEditRevision = 0);
 
+	/// Close seam: commit `gameplay` (null = carry-forward), unless this
+	/// session's last commit fully succeeded and already holds exactly this
+	/// state: same gameplay payloads, same edit revision, no chunk captured
+	/// since, manifest still on disk. Returns true when the state is
+	/// committed either way. Explicit saves use commitCheckpoint() and always
+	/// publish a generation.
+	bool commitCheckpointIfChanged(const worldsave::CheckpointPayloads *gameplay, uint64_t worldEditRevision);
+
 	/// Test seam passthrough to the checkpoint store (deterministic fault
 	/// injection, ADR §3). No-op when no world is open.
 	void setCheckpointFaultForTests(worldsave::CheckpointFaultPoint point);
@@ -535,8 +543,11 @@ private:
 	/// leftovers (ADR §2.4/§2.6). Chunk re-seed failure refuses the open;
 	/// root-shim re-seed is best-effort (loud), the generation stays
 	/// authoritative.
-	bool reseedLiveFromCheckpoint(const std::filesystem::path &worldDir,
+	/// Files that already hold the recovered bytes are not rewritten.
+	bool reseedLiveFromCheckpoint(const std::vector<worldsave::CheckpointChunk> &chunks,
+								  const std::filesystem::path &worldDir,
 								  const std::filesystem::path &chunksDir, std::string &outError);
+	bool lastCommitHolds(const worldsave::CheckpointPayloads *gameplay, uint64_t worldEditRevision) const;
 
 	mutable std::mutex m_indexMutex;
 	StateMap m_states;              // guarded by m_indexMutex
@@ -551,4 +562,13 @@ private:
 	// Gameplay checkpoint store (stabilization PR5b): created at open; the
 	// active generation (when any) is the authoritative recovery source.
 	std::unique_ptr<worldsave::CheckpointStore> m_checkpoints;
+	/// What this session's last fully successful commit captured. Empty before
+	/// the first one, after a failure, and when the commit left a cleanup or
+	/// sync warning, so the close then commits again.
+	struct LastCommit
+	{
+		worldsave::CheckpointPayloads payloads;
+		uint64_t nextCaptureRevision{0};
+	};
+	std::optional<LastCommit> m_lastCommit;
 };

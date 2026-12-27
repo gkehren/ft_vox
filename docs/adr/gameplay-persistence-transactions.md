@@ -65,7 +65,7 @@ saves/<world>/
       player.state               (optional — presence flagged in manifest)
       inventory.state
       items.state
-      chunks/<cx>_<cz>.chunk     byte copies of the live override files
+      chunks.snapshot            every live override file, packed (§2.2.1)
 ```
 
 `generation-<N>` directories are **immutable after commit**: nothing ever
@@ -74,15 +74,33 @@ the only place the async worker mutates files, and it is *not* referenced by
 any manifest — a background write can therefore never alter a committed
 checkpoint's content.
 
+Generations written before the packed snapshot (issue #597) hold
+`chunks/<cx>_<cz>.chunk`, one byte copy per live override file, instead of
+`chunks.snapshot`. They are still recovered, and never written.
+
 ### 2.2 Manifest format
 
 Binary, little-endian, the existing `ByteWriter`/`ByteReader` discipline
-(no raw struct dumps), magic `FTVM`, format version 1:
+(no raw struct dumps), magic `FTVM`. The version names the chunk layout and
+the owner of the save:
+
+| version | owner | chunks |
+|---|---|---|
+| 1 | solo | one file per chunk (read only) |
+| 2 | dedicated server | one file per chunk (read only) |
+| 3 | solo | packed snapshot |
+| 4 | dedicated server | packed snapshot |
+
+A build that does not know a version refuses the open and changes nothing.
+Builds from before the packed layout accept only 1 and 2, so they refuse a
+save that a newer build has written. The version numbers are never reused.
+
+Every version starts with the same fields:
 
 | field | type | meaning |
 |---|---|---|
 | magic | 4 bytes | `FTVM` |
-| formatVersion | u32 | 1 |
+| formatVersion | u32 | 1 to 4 |
 | committedGeneration | u64 | N — the authoritative generation |
 | fallbackGeneration | u64 | N-1 retained for recovery (0 = none) |
 | worldEditRevision | u64 | `VoxelWorld::nextEditId()` at the boundary (diagnostic) |
@@ -90,16 +108,46 @@ Binary, little-endian, the existing `ByteWriter`/`ByteReader` discipline
 | playerChecksum | u64 | FNV-1a 64 of `player.state` bytes (0 when absent) |
 | inventoryChecksum | u64 | FNV-1a 64 of `inventory.state` bytes |
 | itemsChecksum | u64 | FNV-1a 64 of `items.state` bytes |
-| chunkCount | u32 | number of referenced chunk files |
-| per chunk | i32 x, i32 z, u64 checksum (16 bytes) | FNV-1a 64 of the whole chunk file |
+| chunkCount | u32 | number of chunks in the generation |
 
-Total manifest size: 61 + 16 × chunkCount bytes (exact-size validation).
+Then, for v3/v4:
+
+| field | type | meaning |
+|---|---|---|
+| snapshotBytes | u64 | exact size of `chunks.snapshot` |
+| snapshotChecksum | u64 | the snapshot's own trailing checksum |
+| worldId, rosterChecksum | u64, u64 | v4 only, see the multiplayer ADR |
+| manifestChecksum | u64 | FNV-1a 64 of every preceding manifest byte |
+
+For v1/v2 the manifest instead lists `i32 x, i32 z, u64 checksum` per chunk
+(FNV-1a 64 of the whole chunk file), then the two v2 fields. The size is
+validated exactly in every version: 85 bytes for v3, 101 for v4, 61 + 16 ×
+chunkCount for v1, 16 more for v2.
 
 The manifest references a **consistent collection**: the gameplay payloads
 and every chunk override file carry checksums, and the chunk set is exactly
 the durable live set at the flush barrier. A generation whose referenced
 payload is missing or checksum-mismatched is **invalid as a whole** — we
 never combine a valid payload from one generation with a chunk from another.
+
+#### 2.2.1 Packed chunk snapshot
+
+`chunks.snapshot` replaces the N chunk files of a generation. One file per
+chunk cost one create, sync and rename per edited chunk on every commit, and
+one unlink per chunk at retention.
+
+| field | type | meaning |
+|---|---|---|
+| magic, version | 4 bytes, u32 | `FTVK`, 1 |
+| chunkCount | u32 | number of records |
+| per chunk | i32 x, i32 z, u32 size, `size` bytes | the exact bytes of the live chunk file, in strictly ascending (x, z) order |
+| checksum | u64 | FNV-1a 64 of every preceding byte |
+
+Records are contiguous, so there is no offset table. The reader bounds the
+count and each size by the bytes present before it allocates or reads,
+requires the exact total size, and runs the chunk-file codec on every
+record. A snapshot is limited to 4 GiB; a commit over that limit fails and
+keeps the previous checkpoint.
 
 ### 2.3 Commit protocol (main thread, at a durability boundary)
 
@@ -124,14 +172,13 @@ filesystem work (the boundary capture already happened under it).
 3. **Stage** into a fresh `checkpoints/generation-<N>/` (any orphaned
    staging directory for N is removed first):
    - write the gameplay payloads (atomic write helper),
-   - copy every live `chunks/*.chunk` file byte-for-byte into
-     `generation-<N>/chunks/` (copy-on-write: only the small sparse override
-     files are copied — **no terrain regeneration, no full-world
-     serialization**; unchanged chunks cost one file copy each),
-   - record checksums while copying.
+   - read every live `chunks/*.chunk` file and write the bytes to one
+     `chunks.snapshot` (only the small sparse override files are packed —
+     **no terrain regeneration, no full-world serialization**; an unchanged
+     chunk costs one file read).
 4. **Validate** the staged payloads: re-read + strict-decode each gameplay
-   file; `readChunkFile` every staged chunk (magic/version/checksum/
-   coordinate validation). Any failure aborts the commit.
+   file and the snapshot, including the chunk codec of every record (magic/
+   version/checksum/coordinate validation). Any failure aborts the commit.
 5. **Rotate** `manifest` → `manifest.prev` (byte copy; the old committed
    manifest stays valid until the new one is published).
 6. **Publish**: write `manifest.tmp`, sync it, atomically rename over
@@ -158,13 +205,15 @@ attempt or at open.
    b. `manifest.prev` → its `committedGeneration` (carrying the prior
       generation's own checksums for manifest-level fault tolerance so a crash
       during rotation/publish never loses both copies).
-   Each candidate is validated as a whole (payload codecs + every referenced
-   chunk checksum). The first fully valid candidate wins.
-4. The winning generation's `chunks/` becomes the **durable baseline** of
+   Each candidate is validated as a whole (payload codecs + the snapshot, or
+   every referenced chunk file). The first fully valid candidate wins.
+4. The winning generation's chunks, as read once by that validation, become
+   the **durable baseline** of
    the per-coordinate state machine (instead of the live scan), and
    `readPlayerState/readInventoryState/readItemsState` route to it. The live
    working set is re-seeded from it (the SaveService keeps writing live
-   files; the next checkpoint copies them again).
+   files; the next checkpoint packs them again). A live file that already
+   holds the recovered bytes is left alone.
 5. **Never combine generations.** If no candidate validates and generation
    directories exist, the open is **refused with an explicit unrecoverable-
    corruption error** — falling back to the live working set would mix
@@ -191,6 +240,13 @@ legacy-mode saves, which have no manifest to validate against.)
 | `VoxelWorld::closeWorld()` | drain → capture → flush (unchanged, retryable) → **carry-forward checkpoint** so chunk edits accepted after the last gameplay save are committed at close. A refused close commits nothing. |
 | `VoxelWorld::forceCloseWorldForShutdown()` | resolve → drain → capture → flush → shutdown (unchanged) → carry-forward checkpoint on success. |
 | `VoxelWorld::flushWorld()` / `WorldPersistence::flush()` | **unchanged meaning**: an intermediate chunk-durability barrier only. It does NOT commit a gameplay checkpoint (documented explicitly: the recovery point stays the last committed checkpoint until the next full capture). |
+
+The two close seams publish nothing when this session's last commit already
+holds exactly the state to save: that commit succeeded without a cleanup or
+sync warning, no chunk capture and no accepted edit happened since, the
+gameplay payloads are byte-identical, and its manifest is still on disk. A
+save-and-quit therefore commits once. An explicit `savePlayerState` always
+commits, and so does the first close of a session.
 
 Carry-forward = re-stage the payload bytes currently authoritative for
 recovery (active generation, else legacy root files). A world that never
@@ -238,8 +294,14 @@ by the worker. Therefore:
   live `chunks/` + root state files, which the new code **continues to
   maintain** as a compatibility shim. At most the last uncommitted
   checkpoint is lost on rollback — the same exposure as a legacy crash.
+  This covers binaries from before checkpoints. A binary that knows
+  checkpoints but not the packed layout refuses the save (§2.2).
 - New binaries reading a legacy save migrate lazily at the first commit;
   there is no bulk conversion step.
+- **v1/v2 generations** migrate the same way: the first commit publishes a
+  packed generation and keeps the older one as the fallback, with its own
+  manifest in `manifest.prev`. Retention removes it at the next commit, once
+  two packed generations exist.
 
 ### 2.8 Retention, disk-space amplification, memory
 
@@ -252,8 +314,8 @@ by the worker. Therefore:
   header); a heavily edited world with E total override bytes amplifies to
   ~3E + staging, **independent of world size** (no terrain is ever
   serialized). Measured in the fault-injection/benchmark tests.
-- Memory: staging holds one payload set + one file-copy buffer (bounded by
-  the largest chunk file); no per-voxel world copy. The capture itself is
+- Memory: staging holds one payload set + the packed override bytes while
+  they are written and validated; no per-voxel world copy. The capture itself is
   the existing bounded value copy (36 stacks + ≤ 1024 item records).
 
 ### 2.9 Durability: process crash vs power loss
@@ -297,7 +359,7 @@ mixture:
 2. after the first gameplay payload (player) is staged;
 3. after inventory staging;
 4. after item-entity staging;
-5. during chunk serialization/copy;
+5. while the live chunks are being read, before the snapshot is staged;
 6. during asynchronous chunk I/O (SaveService write seam → flush fails);
 7. after all payloads staged, before manifest publication;
 8. during manifest publication (tmp written, rename not done);

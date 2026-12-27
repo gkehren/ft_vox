@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import os
 import shlex
-import shutil
 import subprocess
 import tempfile
 from itertools import zip_longest
@@ -120,8 +119,8 @@ def main() -> None:
                 require_match(reopened_baseline, reopened)
 
         # Exit immediately after the verified save with a deliberate assertion
-        # failure. Shutdown writes one newer checkpoint. Recover the exact
-        # explicit-save generation via its retained manifest in this temp world.
+        # failure. Nothing changes after that save, so shutdown publishes no
+        # newer checkpoint and the world reopens from the explicit save itself.
         prefix, marker, _ = source.partition("\nexpect pending on\nwait 1\n")
         require(bool(marker), "missing boundary after the deferred-save assertion")
         barrier_script = write_script(work / "barrier.txt",
@@ -132,7 +131,9 @@ def main() -> None:
         require("expected 0 live item entities, got 1" in interrupted.stderr,
                 "intended stop did not occur after the explicit save")
         checkpoints = barrier_root / "shared" / "checkpoints"
-        shutil.copyfile(checkpoints / "manifest.prev", checkpoints / "manifest")
+        require([path.name for path in checkpoints.glob("generation-*")] == ["generation-1"] and
+                not (checkpoints / "manifest.prev").exists(),
+                "shutdown committed an unchanged world a second time")
         verified = json_summary(run(reopen, 3, 0, *barrier_args, *remote_area))
         require(verified["save"] == "ok" and verified["item_ids"] == [1, 2],
                 "the explicit barrier failed to capture the deferred edit and gameplay state")

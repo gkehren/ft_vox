@@ -2711,6 +2711,29 @@ void testCheckpointRecoveryIntegration(ThreadPool &pool)
 		}
 	}
 
+	// (d2) Save-and-quit with nothing changed since the save publishes ONE
+	// generation (issue #597), through closeWorld and through shutdown.
+	for (const bool explicitClose : {true, false})
+	{
+		TempRoot root("cp-once");
+		{
+			sim::GameSimulation sim(&pool);
+			sim::GameSimulation::Config cfg;
+			cfg.seed = 42;
+			cfg.worldName = "once";
+			cfg.savesRoot = root.path;
+			sim.bootstrapTerrain(sim.initialize(cfg, center));
+			sim.grantItems(ItemId::Stone, 5);
+			CHECK(sim.placeVoxel({8.5f, 200.5f, 8.5f}, STONE).accepted, "edit before the save");
+			CHECK(sim.savePlayerState(0.f, 0.f), "save");
+			if (explicitClose)
+				CHECK(sim.world()->closeWorld(), "close after the save");
+			sim.shutdown();
+		}
+		const auto gens = generationDirs(root.path / "once");
+		CHECK(gens.size() == 1 && gens[0].first == 1, "save-and-quit commits exactly once");
+	}
+
 	// (e) Close carry-forward: an edit accepted AFTER the last savePlayerState
 	// is committed by the shutdown close (no second explicit save).
 	{
