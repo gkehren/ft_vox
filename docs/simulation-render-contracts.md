@@ -498,7 +498,18 @@ and increments the drop counter (logged without automatic full projection
 resync). Headless consumers may ignore the stream entirely. Because the world does
 not re-emit `Loaded` for already-resident records, the bridge's constructor
 also projects the current residency (`attachToWorld`) — the seam the graphical
-host uses to attach to a running `GameSimulation`. `takeEvents()` also has a
+host uses to attach to a running `GameSimulation`.
+
+**Border shells follow the render consumer (issue #602).** Only meshing reads
+`ChunkNeighborBorders`, so `VoxelWorld::setRenderConsumer()` decides whether
+they outlive generation. The bridge sets it for its lifetime. Without a consumer
+(headless runner, dedicated server) each shell returns to the `BorderPool` when
+its terrain is published, and an edge edit emits its mirror event without
+building a shell on the neighbor. A bridge attached later gets shells rebuilt
+from resident neighbors by `ensureShellPopulated()` at mesh dispatch; such a
+rebuild reads AIR for missing neighbors and diagonal corners, unlike a generated
+shell. A graphical host that generates terrain before creating its bridge (the
+local-world menu) therefore sets the consumer first. `takeEvents()` also has a
 buffer-reuse overload (`takeEvents(std::vector<WorldEvent>&)`) that **appends**
 into the caller-owned vector (identical events and order to the return-by-value
 drain); the bridge uses it with one persistent drain buffer. The per-call

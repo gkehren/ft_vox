@@ -151,6 +151,29 @@ int main()
 		CHECK(accepted, "headless edit accepted with no bridge");
 		CHECK(world.isVoxelActive({8.5f, 200.5f, 8.5f}), "headless edit applied with no bridge");
 		CHECK(!world.hasPendingLogicalEdits(), "no stranded edits in headless world");
+
+		// Late attach (issue #602): the headless world kept no border shells,
+		// so mesh dispatch must rebuild them, edge edits included.
+		CHECK(world.placeVoxel({0.5f, 200.5f, 8.5f}, STONE).accepted, "headless edge edit accepted");
+		CHECK(world.borderPool().activeCount() == 0, "headless world retains no border shell");
+		{
+			ChunkPool pool(256);
+			RenderWorldBridge bridge(&world, &tp, &pool);
+			CHECK(world.hasRenderConsumer(), "an attached bridge is the render consumer");
+			meshAll(bridge, {0.f, 100.f, 0.f});
+			const WorldChunk *center = world.getChunk({0, 0, 0});
+			const WorldChunk *west = world.getChunk({-1, 0, 0});
+			const Chunk *handle = bridge.getChunk({-1, 0, 0});
+			CHECK(center && west && handle && handle->hasPendingMeshResult(), "late attach meshes the resident area");
+			bool matches = west && west->hasBorderStorage();
+			for (int y = 0; matches && y < CHUNK_HEIGHT; ++y)
+				for (int z = 0; z < CHUNK_SIZE; ++z)
+					matches &= west->sampleForMeshing(CHUNK_SIZE, y, z) ==
+							   static_cast<TextureType>(center->getVoxel(0, y, z).type);
+			CHECK(matches && west->sampleForMeshing(CHUNK_SIZE, 200, 8) == STONE,
+				  "late attach meshes against the neighbor's current face");
+		}
+		CHECK(!world.hasRenderConsumer(), "detaching ends border retention");
 	}
 
 	// A submerged mouth overwrites a previous reach, not neighboring samples.

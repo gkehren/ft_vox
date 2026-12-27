@@ -834,6 +834,8 @@ void VoxelWorld::publishTerrainBacking(WorldChunk *chunk)
 {
 	if (m_playerStreaming)
 		applyTransientPlayerEdits(chunk);
+	if (!m_renderConsumer)
+		chunk->releaseNeighborBorders();
 	chunk->m_terrainPublished = true;
 }
 
@@ -1047,6 +1049,16 @@ void VoxelWorld::queueOrApplyEdit(WorldChunk *chunk, const glm::ivec3 &chunkPos,
 	// Apply path: the backing is readable and nothing owns the record.
 	assert(!chunk->isInTransit() && chunk->isVoxelBackingReadable() &&
 		   "edit reached the apply path on unreadable backing");
+	if (borderNeighbor && !m_renderConsumer && chunk->isShellEmpty())
+	{
+		// Nothing meshes this world and there is no shell to keep coherent
+		// (issue #602). Building one here would pin it until the record
+		// unloads, and it would go stale as neighbors stream in. A later
+		// mesher rebuilds it from the neighbors, which hold the new value.
+		chunk->m_revision.fetch_add(1, std::memory_order_relaxed);
+		emitEditApplied(chunk, x, y, z, type, type, true);
+		return;
+	}
 	if (borderNeighbor)
 		ensureShellPopulatedLocked(chunk);
 	// Authoritative write; the render adapter consumes the EditApplied

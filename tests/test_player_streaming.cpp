@@ -310,6 +310,7 @@ void strandedBorderEdit(const GameSimulation::Config &config)
 	observe(sim, local, origin);
 	observe(sim, peer, neighbor);
 	auto &world = *sim.world();
+	world.setRenderConsumer(true); // observe the mirror through its border shell
 	CHECK_EXPR(sim.advancePlayerStreaming({2, 0, 0}));
 	CHECK_EXPR(!WorldCollisionView(world).sample({15, 250, 8}).available);
 	const auto edit = world.placeVoxel(borderVoxel, STONE);

@@ -365,6 +365,17 @@ public:
 	/// Worker profiling seam (null = no profiling). Install before dispatch.
 	void setWorkerObserver(WorldWorkerObserver *observer) { m_workerObserver = observer; }
 
+	/// Render-consumer seam (issue #602). Only meshing reads neighbor border
+	/// shells, so a world without a consumer returns each shell to the pool as
+	/// soon as its terrain is published and never builds one for edit mirrors.
+	/// RenderWorldBridge sets this for its lifetime; a host that generates
+	/// terrain for a bridge it attaches later must set it before generating.
+	/// Attaching needs no fix-up: ensureShellPopulated() rebuilds missing
+	/// shells at mesh dispatch. Detaching stops new retention only; shells
+	/// already held stay coherent with edits and leave with their record.
+	void setRenderConsumer(bool attached) { m_renderConsumer = attached; }
+	bool hasRenderConsumer() const { return m_renderConsumer; }
+
 	// Testing hooks (issue #114 review seams, re-pointed at the world).
 	friend struct RenderBridgeProbe;
 	friend struct RenderBridgeStreamProbe;
@@ -551,6 +562,7 @@ private:
 	std::vector<CompletedGenJob> m_completedGenerationChunks;
 	std::atomic<size_t> m_pendingGenJobsCount{0};
 	WorldWorkerObserver *m_workerObserver{nullptr};
+	bool m_renderConsumer{false}; // owner thread only; workers never read it
 
 	// --- Events -----------------------------------------------------------------------
 	std::deque<WorldEvent> m_events;

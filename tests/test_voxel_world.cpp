@@ -175,6 +175,8 @@ static void testPerSeedByteIdentity()
 {
 	TerrainGenerator genA(42), genB(42);
 	VoxelWorld a(&genA, nullptr), b(&genB, nullptr);
+	a.setRenderConsumer(true); // keep the generated border shells comparable
+	b.setRenderConsumer(true);
 	a.generateInitialAreaVoxels(glm::vec3(8.f, 100.f, 8.f), 1);
 	b.generateInitialAreaVoxels(glm::vec3(8.f, 100.f, 8.f), 1);
 	for (int cx = -1; cx <= 1; ++cx)
@@ -205,6 +207,7 @@ static void testEditSemantics()
 {
 	TerrainGenerator gen(2468);
 	VoxelWorld world(&gen, nullptr);
+	world.setRenderConsumer(true); // mirrors are observable in border shells
 	world.generateInitialAreaVoxels(glm::vec3(8.f, 100.f, 8.f), 1);
 	WorldChunk *origin = world.getChunk({0, 0, 0});
 	WorldChunk *east = world.getChunk({1, 0, 0});
@@ -845,6 +848,81 @@ static void testOpenWorldRejectsActiveAsyncWork()
 	std::filesystem::remove_all(dir, ec);
 }
 
+// Border shells exist for meshing only (issue #602): a world without a render
+// consumer must not retain them after generation or edge edits, and a consumer
+// attached later must still get shells that match the neighbors.
+static void testBordersFollowRenderConsumer()
+{
+	const glm::vec3 center(8.f, 100.f, 8.f);
+	WorldStreamSettings settings;
+	settings.maxRenderDistance = 48;
+	settings.minRenderDistance = 16;
+
+	TerrainGenerator gen(42);
+	ThreadPool pool(2);
+	VoxelWorld world(&gen, &pool);
+	const BorderPool &borders = world.borderPool();
+
+	world.generateInitialAreaVoxels(center, 1);
+	CHECK(world.chunkCount() == 9 && borders.activeCount() == 0, "bootstrap returns every border shell");
+	CHECK(borders.capacity() == 1, "bootstrap reuses one border block");
+
+	world.updateStreaming(center, {0.f, 1.f}, settings);
+	world.processChunkLoading(64);
+	const size_t resident = world.chunkCount();
+	CHECK(world.generatePendingVoxelsSync(center, 4) == 4 && borders.activeCount() == 0,
+		  "synchronous generation returns every border shell");
+	world.generatePendingVoxels(center, 96.f * 96.f, 64);
+	pumpUntilIdle(world);
+	CHECK(resident > 13 && borders.activeCount() == 0, "async generation returns every border shell");
+
+	// Edge edits reach both sides without pinning a shell on the neighbor.
+	WorldChunk *origin = world.getChunk({0, 0, 0});
+	WorldChunk *west = world.getChunk({-1, 0, 0});
+	CHECK(origin && west, "render-free fixture resident");
+	world.takeEvents();
+	const uint64_t revision = west->revision();
+	CHECK(world.placeVoxel({0.5f, 250.5f, 8.5f}, STONE).accepted, "render-free edge edit accepted");
+	CHECK(world.placeVoxel({0.5f, 251.5f, 8.5f}, STONE).accepted, "second edge edit accepted");
+	CHECK(world.deleteVoxel({0.5f, 251.5f, 8.5f}).accepted, "edge delete accepted");
+	CHECK(borders.activeCount() == 0, "edge edits do not re-acquire border shells");
+	CHECK(west->revision() > revision, "edge edit still invalidates the neighbor");
+	int mirrors = 0;
+	for (const WorldEvent &e : world.takeEvents())
+		if (e.kind == WorldEventKind::EditApplied && e.borderNeighbor && e.coord == glm::ivec3(-1, 0, 0))
+			++mirrors;
+	CHECK(mirrors == 3, "edge edits still publish their mirror events");
+
+	// A consumer attaching to the populated world rebuilds on demand.
+	world.setRenderConsumer(true);
+	world.ensureShellPopulated(west);
+	bool matches = true;
+	for (int y = 0; y < CHUNK_HEIGHT; ++y)
+		for (int z = 0; z < CHUNK_SIZE; ++z)
+			matches &= west->sampleForMeshing(CHUNK_SIZE, y, z) ==
+					   static_cast<TextureType>(origin->getVoxel(0, y, z).type);
+	CHECK(matches && west->sampleForMeshing(CHUNK_SIZE, 250, 8) == STONE,
+		  "late consumer sees the neighbor's current face");
+	CHECK(world.placeVoxel({0.5f, 252.5f, 8.5f}, STONE).accepted &&
+			  west->sampleForMeshing(CHUNK_SIZE, 252, 8) == STONE,
+		  "mirrors are written once a consumer is attached");
+
+	// A shell still held at detach stays coherent and leaves with its record.
+	world.setRenderConsumer(false);
+	CHECK(world.deleteVoxel({0.5f, 252.5f, 8.5f}).accepted &&
+			  west->sampleForMeshing(CHUNK_SIZE, 252, 8) == AIR,
+		  "held shell follows edits after detach");
+	world.updateStreaming(glm::vec3(100000.f, 100.f, 100000.f), {0.f, 1.f}, settings);
+	CHECK(world.chunkCount() == 0 && borders.activeCount() == 0, "unload returns the held shells");
+
+	// With a consumer from the start, generated shells stay for the mesher.
+	TerrainGenerator renderGen(42);
+	VoxelWorld rendered(&renderGen, nullptr);
+	rendered.setRenderConsumer(true);
+	rendered.generateInitialAreaVoxels(center, 1);
+	CHECK(rendered.borderPool().activeCount() == 9, "a render consumer keeps the generated shells");
+}
+
 int main()
 {
 	std::cout.setf(std::ios::unitbuf);
@@ -862,6 +940,7 @@ int main()
 	testDeferredEditUnloadCapture();
 	testSoloAsyncPublicationGate();
 	testOpenWorldRejectsActiveAsyncWork();
+	testBordersFollowRenderConsumer();
 
 	if (testmain::fails == 0)
 	{
