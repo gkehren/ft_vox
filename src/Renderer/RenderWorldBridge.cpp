@@ -100,6 +100,8 @@ RenderWorldBridge::RenderWorldBridge(VoxelWorld *world, ThreadPool *threadPool, 
 	// Render-side worker profiling seam: the world itself is profiler-free
 	// and headless worlds run without an observer.
 	m_world->setWorkerObserver(&g_profilerWorkerObserver);
+	// Meshing reads the neighbor border shells: keep them from now on.
+	m_world->setRenderConsumer(true);
 	// Project the world's current state: bind handles to already-resident
 	// records and drain queued change events (issue #207).
 	attachToWorld();
@@ -185,10 +187,12 @@ RenderWorldBridge::~RenderWorldBridge()
 	}
 	m_deferredRelease.clear();
 	// The world is host-owned and outlives the bridge: restore it to its
-	// render-free state (no profiling seam) so it can keep running headless.
+	// render-free state (no profiling seam, no border retention) so it can
+	// keep running headless.
 	// Its records return their backing to the world pools on ITS destruction,
 	// after every render handle is gone.
 	m_world->setWorkerObserver(nullptr);
+	m_world->setRenderConsumer(false);
 }
 
 glm::ivec3 RenderWorldBridge::worldToChunkCoord(const glm::vec3 &worldPos)

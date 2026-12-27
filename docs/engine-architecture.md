@@ -593,6 +593,8 @@ thread-local capacity that depends on the scene.
   `updateStreaming`, so a headless consumer needs no external growth.
 - Owns the `VoxelPool` (64 KiB voxel blocks) and `BorderPool` (17 KiB border
   blocks) the records borrow from; both are CPU-only and live in `ft_vox_core`.
+  Border blocks are kept after generation only while a render consumer is
+  attached (`setRenderConsumer`, issue #602).
 
 ### `ThreadPool` (`Core/ThreadPool.hpp`, relocated from `Engine/` in #206)
 

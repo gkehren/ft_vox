@@ -495,6 +495,9 @@ Engine::SoloWorkResult Engine::prepareLocalWorld(const fs::path &root, const std
 		const auto center = world->initialize(config, {0., 100., 0.});
 		if (!world->isWorldOpen())
 			return failed(world->openWorldError());
+		// The frame owner attaches a bridge to this terrain next: keep the
+		// generated border shells for its first meshes (issue #602).
+		world->world()->setRenderConsumer(true);
 		world->bootstrapTerrain(center);
 		return {std::move(world), center, {}};
 	}
