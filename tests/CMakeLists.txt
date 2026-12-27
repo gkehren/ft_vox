@@ -31,6 +31,13 @@ target_include_directories(test_physics PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_physics PRIVATE glm)
 add_test(NAME PlayerPhysics COMMAND test_physics)
 
+# Presentation-only camera feel (landing dip, head-bobbing, sprint FOV); CPU-only.
+add_executable(test_camera_feel test_camera_feel.cpp
+    ${CMAKE_SOURCE_DIR}/src/Engine/CameraFeel.cpp)
+target_include_directories(test_camera_feel PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_camera_feel PRIVATE glm)
+add_test(NAME CameraFeel COMMAND test_camera_feel)
+
 # Only the conservative light-space geometry; no graphics device required.
 add_executable(test_far_cascade_receivers test_far_cascade_receivers.cpp)
 target_include_directories(test_far_cascade_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)

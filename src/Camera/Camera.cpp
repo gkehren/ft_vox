@@ -32,7 +32,13 @@ glm::mat4 Camera::getViewMatrix() const
 {
 	if (mode == CameraMode::ISOMETRIC)
 		return glm::lookAt(renderEye(), position, glm::vec3(0.f, 1.f, 0.f));
-	return glm::lookAt(position, position + front, up);
+	glm::vec3 viewUp = up;
+	if (std::abs(rollDegrees) > 1e-4f)
+	{
+		const float r = glm::radians(rollDegrees);
+		viewUp = up * std::cos(r) + right * std::sin(r);
+	}
+	return glm::lookAt(position, position + front, viewUp);
 }
 
 glm::mat4 Camera::getProjectionMatrix(float screenWidth, float screenHeight, float farPlane) const
@@ -52,7 +58,7 @@ glm::mat4 Camera::getProjectionMatrix(float screenWidth, float screenHeight, flo
 		const float arm = halfH * kIsometricEyeArmFactor;
 		return glm::ortho(-halfW, halfW, -halfH, halfH, arm - farPlane, arm + farPlane);
 	}
-	return glm::perspective(glm::radians(80.0f), aspect, 0.1f, farPlane);
+	return glm::perspective(glm::radians(fovYDegrees), aspect, 0.1f, farPlane);
 }
 
 glm::vec3 Camera::getPosition() const

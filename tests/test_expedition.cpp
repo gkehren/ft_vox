@@ -157,7 +157,7 @@ void loop(ThreadPool &pool)
     run(game, 190, {.move = {1, 0}, .sprint = true, .jumpPressed = true});
     std::cout << "landing=" << game.expedition().last << " best=" << game.expedition().best << "\n";
     CHECK(game.expedition().best >= 8.0 && game.playerSnapshot().grounded, "cross eight metres and land");
-    CHECK(game.playerSettings().jumpSpeed == physics::constants::jumpSpeed, "base settings preserved");
+    CHECK(game.playerSettings().jumpSpeed == physics::PlayerSettings{}.jumpSpeed, "base settings preserved");
     CHECK(game.reload(42) && game.expedition().best == 0 && game.expedition().page == Recipe::Brick,
           "fresh run clears score and recipe");
 }
@@ -179,7 +179,7 @@ void traversal(ThreadPool &pool)
     game.selectHotbarSlot(1);
     run(game, 15, {.swimUp = true});
     CHECK(!game.expedition().gliding && game.playerSnapshot().velocity.y < -5, "unequipping ends glide");
-    CHECK(game.playerSettings().terminalSpeed == 50, "glider leaves no persistent physics override");
+    CHECK(game.playerSettings().terminalSpeed == physics::PlayerSettings{}.terminalSpeed, "glider leaves no persistent physics override");
 }
 
 void checkpoint(ThreadPool &pool)
@@ -241,7 +241,8 @@ void isolation(ThreadPool &pool)
     game.setPlayerPosition({7.5, 226.001, 8.5});
     run(game, 5);
     run(game, 1, {.jumpPressed = true});
-    CHECK(game.playerSnapshot().velocity.y > 8 && game.playerSnapshot().velocity.y < 8.5,
+    CHECK(game.playerSnapshot().velocity.y > 8.0 &&
+          game.playerSnapshot().velocity.y < physics::PlayerSettings{}.jumpSpeed,
           "ordinary jump even on bamboo");
     deck(game);
     game.grantItems(ItemId::Bricks, 1);

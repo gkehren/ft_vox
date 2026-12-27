@@ -15,6 +15,7 @@
 //   wait <frames>                     advance N host frames (1..1000000)
 //   move <x> <z>                      set the world-XZ movement direction
 //   sprint on|off                     sprint toggle
+//   crouch on|off                     crouch/sneak toggle
 //   jump                              one-frame jump press (next frame)
 //   swim up|down|off                  vertical swim input
 //   flight on|off                     flight toggle at the current feet
@@ -70,6 +71,7 @@ enum class ScriptOp
 	Wait,
 	Move,
 	Sprint,
+	Crouch,
 	Jump,
 	Swim,
 	Flight,

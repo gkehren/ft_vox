@@ -173,6 +173,7 @@ struct DeveloperUiFrame
 	OverlayHighlight *highlight{nullptr};
 
 	bool *mouseCaptured{nullptr};
+	bool *cameraEffectsEnabled{nullptr};
 	bool *showChunkBorders{nullptr};
 	bool *showDemoPlayers{nullptr};
 	/// Passive-mob toggle: read-only value + command (review M6, the

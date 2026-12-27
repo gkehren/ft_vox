@@ -184,6 +184,10 @@ static void checkShortcutMetadata()
 			classifyKeyRoute(SDLK_D, SDL_KMOD_CTRL) == KeyRoute::NotGameUIShortcut &&
 			classifyKeyRoute(SDLK_D, SDL_KMOD_SHIFT) == KeyRoute::NotGameUIShortcut,
 		"plain D and a single modifier stay ordinary text keys");
+	CHECK(!isWorkspaceToggle(SDLK_D, workspaceMods, true) &&
+			classifyKeyRoute(SDLK_D, workspaceMods, true) == KeyRoute::NotGameUIShortcut &&
+			isWorkspaceToggle(SDLK_F1, workspaceMods, true),
+		"strafing with D while crouching and holding Shift is not the workspace chord");
 	const ui::ShortcutRef *workspace = ui::findShortcut(SDLK_D, workspaceMods);
 	CHECK(workspace && workspace->global && std::string(workspace->key) == "Ctrl+Shift+D" &&
 			ui::findShortcut(SDLK_D) == nullptr,

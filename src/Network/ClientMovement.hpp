@@ -38,6 +38,11 @@ public:
 	std::optional<glm::dvec3> present(Clock::time_point now, const physics::VoxelCollisionWorld &world);
 	bool waitingForTerrain() const { return m_waitForTerrain; }
 	glm::dvec3 feet() const { return m_controller.body.position; }
+	glm::dvec3 velocity() const { return m_controller.body.velocity; }
+	bool grounded() const { return m_controller.body.grounded; }
+	bool crouching() const { return m_controller.crouching; }
+	bool submerged() const { return m_controller.submerged.water + m_controller.submerged.lava > 0.0; }
+	double eyeHeight() const { return m_controller.currentEyeHeight(); }
 	size_t backlog() const { return m_count; }
 	const PredictionStats &stats() const { return m_stats; }
 
@@ -89,6 +94,16 @@ private:
 	bool m_waitForSnapshot{}, m_waitForTerrain{};
 	glm::dvec3 m_offset{};
 	Clock::time_point m_smoothedAt{};
+	// Eye height per predicted tick. Snapshots do not carry it, so a restore
+	// resumes a crouch transition from the height predicted for its tick.
+	struct EyeSample
+	{
+		uint64_t tick;
+		double height;
+	};
+	std::array<std::optional<EyeSample>, kMaxTicks + 1> m_eyeHeights;
+	// Crouch state for ticks without an input, matching ServerHost.
+	bool m_heldCrouch{};
 	static constexpr size_t kPoseHistory = 5;
 	std::array<std::optional<Pose>, kPoseHistory> m_poses;
 	std::optional<Playback> m_playback;

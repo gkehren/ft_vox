@@ -1,4 +1,4 @@
-# Authoritative wire protocol v5
+# Authoritative wire protocol v6
 
 Accepted for Epic #245 Phase B2 ([#251](https://github.com/gkehren/ft_vox/issues/251)).
 The `ft_vox_wire` library implements framing, payload validation, receive
@@ -22,7 +22,10 @@ Phase E1 (#259) moves the envelope to **4**, adds the player key to Hello
 and persists the world and player IDs. See the
 [multiplayer checkpoint ADR](multiplayer-checkpoints.md).
 Issue #275 moves the envelope to **5** and adds bounded run-length encoding
-to chunk baselines. Upgrade the server and graphical clients together.
+to chunk baselines. Walk-movement overhaul moves the envelope to **6**, adds
+`crouch` and `jumpHeld` bits to Input flags, adds `crouching` to PlayerState
+flags, and extends PlayerSnapshot `localTimers` with the fourth `autoJumpCooldown`
+timer (0–0.06 s). Upgrade the server and graphical clients together.
 
 ## Framing
 
@@ -35,7 +38,7 @@ dependency and no generic message fragmentation.
 | Offset | Type | Field |
 | --- | --- | --- |
 | 0 | 4 bytes | ASCII `FTVN` (`46 54 56 4e`) |
-| 4 | u16 | Envelope version, 5 |
+| 4 | u16 | Envelope version, 6 |
 | 6 | u8 | Message tag |
 | 7 | u8 | Flags, zero |
 | 8 | u16 | Payload length, 0–1,164, exactly the remaining bytes |
@@ -61,7 +64,7 @@ direction to the corresponding family. The byte maximum includes the header.
 | 2 | Welcome | S | Handshake | 98 | 2 | 2 |
 | 3 | Reject | S | Handshake | 49 | 2 | 2 |
 | 4 | Input | C | Fresh | 53 | 60 | 8 |
-| 5 | PlayerSnapshot | S | Fresh | 1,157 | 20 | 4 |
+| 5 | PlayerSnapshot | S | Fresh | 1,165 | 20 | 4 |
 | 6 | Action | C | Reliable | 80 | 16 | 8 |
 | 7 | ActionResult | S | Reliable | 70 | 16 | 8 |
 | 8 | Inventory | S | Reliable | 197 | 10 | 4 |
@@ -224,7 +227,8 @@ instead of dropping an edit from an apparently complete ordered stream.
 
 **Input** carries `intendedTick:u64, moveX:f32, moveZ:f32, flags:u8`.
 Movement is in world X/Z with squared length at most 1 as calculated in
-binary64. Flags bits 0–3 are sprint, jump edge, swim up and swim down.
+binary64. Flags bits 0–5 are sprint, jump edge, swim up, swim down, crouch and
+jump held.
 The scope selects the server-assigned player, so the payload carries no
 actor ID. If the last completed host tick is `t`, admissible intended ticks
 are `t+1` through `t+6` until their inbox closes at the owner drain.
@@ -237,14 +241,14 @@ late packets and packets beyond the lead window are dropped.
 **PlayerSnapshot** carries `tick:u64, lastProcessedInput:u64, count:u8`
 followed by 1–24 records. Each record is `playerId:u32, feetX:f64, feetY:f64,
 feetZ:f64, velocityX:f32, velocityY:f32, velocityZ:f32, flags:u8,
-motionReset:u32`. Three `f64` seconds values follow the records, starting
-with the owner's buffered jump (0–0.12), then coyote time (0–0.10) and
-swim-jump lockout (0–0.25). The motion reset serial changes when the host
+motionReset:u32`. Four `f64` seconds values follow the records, starting
+with the owner's buffered jump (0–0.12), then coyote time (0–0.11),
+swim-jump lockout (0–0.25) and auto-jump cooldown (0–0.06). The motion reset serial changes when the host
 resets a player's controller, including a spawn, teleport or mode change.
 IDs are strictly ascending. The server includes the owner and selects
 up to 23 interested remote players. Feet lie in `[-2^23,2^23)` and each
-velocity component lies in `[-1024,1024]`. Flag bits 0–2 are grounded,
-waiting for terrain and flight. `lastProcessedInput` is the owner's fresh
+velocity component lies in `[-1024,1024]`. Flag bits 0–3 are grounded,
+waiting for terrain, flight and crouching. `lastProcessedInput` is the owner's fresh
 Input sequence consumed by the simulation, with zero meaning none. It is
 independent of reliable ACKs. Heartbeats share the fresh lane but do not
 count as processed inputs. The client rejects regressive acknowledgments,

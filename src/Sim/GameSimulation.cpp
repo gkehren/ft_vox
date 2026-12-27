@@ -1678,6 +1678,8 @@ PlayerSnapshot GameSimulation::snapshotOf(const PlayerState &state)
     s.grounded = state.controller.body.grounded;
     s.waitingForTerrain = state.controller.body.waitingForTerrain;
     s.flight = state.flight;
+    s.crouching = state.controller.crouching;
+    s.eyeHeight = state.controller.currentEyeHeight();
     s.submerged = state.controller.submerged;
     s.metrics = state.controller.metrics;
     s.movementTimers = state.controller.timers();

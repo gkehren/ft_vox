@@ -130,6 +130,7 @@ private:
 	struct RemotePlayer
 	{
 		net::udp::InputQueue inputs{};
+		bool heldCrouch{}; // stance kept for ticks without an input
 		uint64_t lastQueuedSequence{}, lastQueuedTick{}, lastProcessedInput{};
 		uint64_t nextActionId{1};
 		net::wire::Inventory inventory;

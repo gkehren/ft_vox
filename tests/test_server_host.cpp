@@ -434,6 +434,38 @@ void testMovement(const fs::path &root)
 	CHECK(host.stop(error), error);
 }
 
+void testMissingInputKeepsCrouch(const fs::path &root)
+{
+	server::HostConfig config;
+	config.world = {.seed = 19, .worldName = "held_crouch", .savesRoot = root};
+	config.workers = 0;
+	server::ServerHost host(config);
+	std::string error;
+	CHECK(host.start(error), error);
+	auto &sim = server::ServerHostProbe::simulation(host);
+	for (int x = 0; x < 16; ++x)
+		for (int z = 6; z <= 10; ++z)
+			CHECK_EXPR(sim.placeVoxel({x + 0.5f, 230.5f, z + 0.5f}, STONE).accepted);
+	const auto player = host.joinRemote().player;
+	CHECK_EXPR(host.activateRemote(player));
+
+	// Tick 4 is lost, tick 6 releases the key, tick 7 is lost again.
+	uint64_t sequence = 0;
+	for (uint64_t tick = 1; tick <= 8; ++tick)
+	{
+		net::udp::SessionIntents intents;
+		if (tick != 4 && tick != 7)
+			intents.inputs[tick % net::udp::kInputLeadTicks] = {++sequence,
+				{tick, 0.f, 0.f, tick < 6 ? net::wire::Input::crouch : uint8_t{0}}};
+		host.receiveRemote(player, intents);
+		CHECK(host.step(server::TerrainTiming::QuiescePerTick, error), error);
+		sim::PlayerSnapshot actual;
+		CHECK_EXPR(sim.playerSnapshot(player, actual));
+		CHECK(actual.crouching == (tick < 6), "a lost input keeps the last crouch state");
+	}
+	CHECK(host.stop(error), error);
+}
+
 void testOceanAdmission(const fs::path &root)
 {
 	namespace udp = net::udp;
@@ -621,6 +653,7 @@ int main(int argc, char **argv)
 		testHost(temp);
 		testAnchorParticipation(temp);
 		testMovement(temp);
+		testMissingInputKeepsCrouch(temp);
 		testOceanAdmission(temp);
 		testInterleavedBaselinesAndSnapshotScaling(temp);
 	}

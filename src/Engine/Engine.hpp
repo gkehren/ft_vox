@@ -31,6 +31,7 @@
 #include <Engine/DeveloperUi.hpp>
 #include <Core/ThreadPool.hpp>
 #include <Engine/EngineDefs.hpp>
+#include <Engine/CameraFeel.hpp>
 #include <Engine/ExpeditionHud.hpp>
 #include <Engine/Benchmark.hpp>
 #include <Chunk/Chunk.hpp>
@@ -281,7 +282,7 @@ private:
 	bool switchingSession() const { return m_nextRemote || m_returnToSolo || m_leavingToMenu; }
 	void pollRemote();
 	void sendRemoteInput(const physics::PlayerInput &input);
-	void updateRemoteCamera();
+	void updateRemoteCamera(double frameDt = 0.0);
 	void traceRemoteMotion(double frameDt);
 	void updateRemoteEntities();
 	ui::RemoteSessionView remoteSessionView() const;
@@ -404,6 +405,13 @@ private:
 	/// owned by the bridge destructor (quiesces every in-flight job against
 	/// the still-live old world) — this barrier clears the CPU-side derived
 	/// state that outlives the bridge handles.
+	void resetCameraFeel();
+	/// Player eye without the cosmetic camera motion. Targeting starts here so
+	/// it matches the authoritative eye.
+	glm::vec3 aimOrigin() const { return camera.getPosition() - m_cameraFeelWorldOffset; }
+	/// Left Ctrl is held as the crouch control rather than as a modifier.
+	bool crouchKeyHeld() const;
+	void applyCameraFeel(glm::dvec3 baseEye, double dt, const CameraFeelInput &feelIn);
 	void resetWorldProjection();
 	void cleanup();
 
@@ -587,6 +595,10 @@ private:
 	std::vector<Chunk *> shadowList;
 	int uploadBudgetThisFrame{0};
 	Camera camera;
+	CameraFeel m_cameraFeel{};
+	bool m_cameraEffectsEnabled{true};
+	glm::vec3 m_cameraFeelWorldOffset{0.f};
+	bool m_lastSprinting{false};
 	bool windowFocused{true};
 	bool jumpPressed{false};
 	bool benchmarkOwnedCamera{false};
