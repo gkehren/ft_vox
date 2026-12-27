@@ -190,10 +190,10 @@ static void testPerSeedByteIdentity()
 			CHECK(std::memcmp(ra->voxelStorage()->voxels.data(),
 							  rb->voxelStorage()->voxels.data(), CHUNK_VOLUME) == 0,
 				  "same-seed voxel backing byte-identical");
-			CHECK(ra->biomeTypes == rb->biomeTypes, "same-seed biomes identical");
-			CHECK(ra->heightMap == rb->heightMap, "same-seed height map identical");
-			CHECK(ra->biomeGrassColors == rb->biomeGrassColors, "same-seed grass tints identical");
-			CHECK(ra->biomeFoliageColors == rb->biomeFoliageColors, "same-seed foliage tints identical");
+			CHECK(ra->biomeTypes() == rb->biomeTypes(), "same-seed biomes identical");
+			CHECK(ra->heightMap() == rb->heightMap(), "same-seed height map identical");
+			CHECK(ra->biomeGrassColors() == rb->biomeGrassColors(), "same-seed grass tints identical");
+			CHECK(ra->biomeFoliageColors() == rb->biomeFoliageColors(), "same-seed foliage tints identical");
 			CHECK(std::memcmp(ra->borders(), rb->borders(), sizeof(ChunkNeighborBorders)) == 0,
 				  "same-seed border shell byte-identical");
 		}
@@ -923,6 +923,50 @@ static void testBordersFollowRenderConsumer()
 	CHECK(rendered.borderPool().activeCount() == 9, "a render consumer keeps the generated shells");
 }
 
+// Per-column metadata is pooled lazily (issue #600): idle WorldChunk records
+// stay compact (~296 B) and hold no ColumnStorage until generated; unloading
+// returns column blocks to the pool and zeroes column.bytes telemetry.
+static void testLazyColumnPoolLifecycle()
+{
+	static_assert(sizeof(WorldChunk) < 512, "WorldChunk must stay compact (column arrays pooled)");
+	const glm::vec3 center(8.f, 100.f, 8.f);
+	WorldStreamSettings settings;
+	settings.maxRenderDistance = 256;
+	settings.minRenderDistance = 64;
+
+	auto &reg = telemetry::registry();
+
+	TerrainGenerator gen(600);
+	VoxelWorld world(&gen, nullptr);
+	const ColumnPool &columns = world.columnPool();
+
+	// Growing the record pool for vd=256 creates thousands of idle slots
+	// without allocating a single ColumnStorage block.
+	world.updateStreaming(center, {0.f, 1.f}, settings);
+	CHECK(world.recordCapacity() >= 128 && world.chunkCount() == 0, "600: idle record pool grown");
+	CHECK(columns.capacity() == 0 && columns.activeCount() == 0,
+		  "600: idle WorldChunk records allocate zero ColumnStorage blocks");
+
+	const uint64_t colBytesBefore = reg.snapshot().current[telemetry::ColumnBytes];
+	world.generateInitialAreaVoxels(center, 1);
+	CHECK(world.chunkCount() == 9 && columns.activeCount() == 9,
+		  "600: generated chunks acquire one ColumnStorage each");
+	if (reg.enabled)
+	{
+		const uint64_t colBytesActive = reg.snapshot().current[telemetry::ColumnBytes];
+		CHECK(colBytesActive == colBytesBefore + 9 * sizeof(ColumnStorage),
+			  "600: column.bytes telemetry counts active column blocks only");
+	}
+
+	// Unloading returns every column block to the pool and drops telemetry.
+	world.updateStreaming(glm::vec3(100000.f, 100.f, 100000.f), {0.f, 1.f}, settings);
+	CHECK(world.chunkCount() == 0 && columns.activeCount() == 0 && columns.freeCount() == columns.capacity(),
+		  "600: unloading returns every ColumnStorage block to the pool");
+	if (reg.enabled)
+		CHECK(reg.snapshot().current[telemetry::ColumnBytes] == colBytesBefore,
+			  "600: column.bytes returns to baseline after unload");
+}
+
 int main()
 {
 	std::cout.setf(std::ios::unitbuf);
@@ -941,6 +985,7 @@ int main()
 	testSoloAsyncPublicationGate();
 	testOpenWorldRejectsActiveAsyncWork();
 	testBordersFollowRenderConsumer();
+	testLazyColumnPoolLifecycle();
 
 	if (testmain::fails == 0)
 	{

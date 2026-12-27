@@ -534,9 +534,9 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
         switch (faceColorKindTable()[static_cast<size_t>(t)])
         {
         case kColorGrass:
-          return m_active->biomeGrassColors[ownerCoord[2] * CHUNK_SIZE + ownerCoord[0]];
+          return m_active->biomeGrassColors()[ownerCoord[2] * CHUNK_SIZE + ownerCoord[0]];
         case kColorFoliage:
-          return m_active->biomeFoliageColors[ownerCoord[2] * CHUNK_SIZE + ownerCoord[0]];
+          return m_active->biomeFoliageColors()[ownerCoord[2] * CHUNK_SIZE + ownerCoord[0]];
         case kColorWater:
           return WATER_COLOR;
         default:
@@ -1278,7 +1278,7 @@ void Chunk::buildSectionGreedy(MeshBuildResult &out, int section, int ownerMinY,
             v.texCoordU = static_cast<uint16_t>(uv[k].x);
             v.texCoordV = static_cast<uint16_t>(uv[k].y);
             v.packedData = packed;
-            v.packedBiomeColor = tint ? m_active->biomeGrassColors[z * CHUNK_SIZE + x] : 0u;
+            v.packedBiomeColor = tint ? m_active->biomeGrassColors()[z * CHUNK_SIZE + x] : 0u;
             vertices.push_back(v);
           }
           constexpr uint32_t winding[] = {0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0};
@@ -1604,9 +1604,9 @@ void Chunk::buildLODMeshRanged(MeshBuildResult &out, int scanTopY)
     if (type == WATER)
       color = WATER_COLOR;
     else if (type == GRASS_TOP || type == GRASS_SIDE)
-      color = m_active->biomeGrassColors[column];
+      color = m_active->biomeGrassColors()[column];
     else if (blockIsFoliage(type))
-      color = m_active->biomeFoliageColors[column];
+      color = m_active->biomeFoliageColors()[column];
     return (uint64_t(color) << 32) | (covered ? kCovered : 0u) | (uint64_t(type) + 1u);
   };
 

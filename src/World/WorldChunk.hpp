@@ -46,6 +46,7 @@
 #include <glm/glm.hpp>
 
 #include <Chunk/ChunkBorders.hpp>
+#include <Chunk/ColumnPool.hpp>
 #include <Chunk/TerrainGenerator.hpp>
 #include <Chunk/VoxelPool.hpp>
 #include <Core/SimContracts.hpp>
@@ -55,7 +56,8 @@
 class WorldChunk
 {
 public:
-	WorldChunk(const glm::vec3 &position, VoxelPool *voxelPool, BorderPool *borderPool);
+	WorldChunk(const glm::vec3 &position, VoxelPool *voxelPool, BorderPool *borderPool,
+			   ColumnPool *columnPool = nullptr);
 	~WorldChunk();
 
 	WorldChunk(const WorldChunk &) = delete;
@@ -225,14 +227,39 @@ public:
 	/// occupancy metadata + per-column generation state.
 	void reset(const glm::vec3 &newPosition, ResetMode mode = ResetMode::Full);
 
-	// --- Per-column generation state (filled by generateTerrain) --------------
-	// Public data members: the record is a plain CPU data carrier; the render
-	// mesher and the world's generation path read/write these directly.
-	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> biomeGrassColors{};
-	std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> biomeFoliageColors{};
-	std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> biomeTypes{};
-	DrainageSamples drainageSamples{};
-	std::array<int, CHUNK_SIZE * CHUNK_SIZE> heightMap{};
+	// --- Per-column generation state (pooled, issue #600) ---------------------
+	// Borrowed from m_columnPool on prepareVoxelStorageForGeneration() /
+	// ensureColumnStorage() and returned on full reset / retirement so idle
+	// pool records carry only lightweight metadata (~296 B instead of 4.3 KiB).
+	bool hasColumnStorage() const { return m_columns != nullptr; }
+	ColumnPool *getColumnPool() const { return m_columnPool; }
+	const ColumnStorage *columnStorage() const { return m_columns; }
+	/// Acquire and zero-initialize column storage on demand (no-op if already
+	/// attached). May throw std::bad_alloc.
+	ColumnStorage *ensureColumnStorage();
+	/// Return column storage to its pool (no-op if none attached).
+	void releaseColumnStorage();
+
+	const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &biomeGrassColors() const
+	{
+		return (m_columns ? *m_columns : emptyColumns()).biomeGrassColors;
+	}
+	const std::array<uint32_t, CHUNK_SIZE * CHUNK_SIZE> &biomeFoliageColors() const
+	{
+		return (m_columns ? *m_columns : emptyColumns()).biomeFoliageColors;
+	}
+	const std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE> &biomeTypes() const
+	{
+		return (m_columns ? *m_columns : emptyColumns()).biomeTypes;
+	}
+	const DrainageSamples &drainageSamples() const
+	{
+		return (m_columns ? *m_columns : emptyColumns()).drainageSamples;
+	}
+	const std::array<int, CHUNK_SIZE * CHUNK_SIZE> &heightMap() const
+	{
+		return (m_columns ? *m_columns : emptyColumns()).heightMap;
+	}
 
 	/// Canonical flat voxel index (y-major). Shared by every consumer so the
 	/// packed layout has exactly one definition.
@@ -249,6 +276,11 @@ private:
 	/// pins the current one. May throw std::bad_alloc, leaving it unchanged.
 	void detachFromSnapshots(bool preserveContent);
 	void publishCpuTelemetry();
+	static const ColumnStorage &emptyColumns()
+	{
+		static const ColumnStorage s_empty{};
+		return s_empty;
+	}
 
 	glm::vec3 position;
 	std::atomic<ChunkState> state{ChunkState::UNLOADED};
@@ -262,6 +294,8 @@ private:
 	std::atomic<uint32_t> *m_storagePins{nullptr}; // pool-owned, valid with m_storage
 	BorderPool *m_borderPool{nullptr};
 	ChunkNeighborBorders *m_borders{nullptr};
+	ColumnPool *m_columnPool{nullptr};
+	ColumnStorage *m_columns{nullptr};
 
 	std::array<uint16_t, kOccupancySections> m_sectionNonAir{};
 

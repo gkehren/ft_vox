@@ -23,6 +23,7 @@
 #include <Chunk/TerrainGenerator.hpp>
 #include <Chunk/VoxelPool.hpp>
 #include <Chunk/ChunkBorders.hpp>
+#include <Chunk/ChunkGpuSlotPool.hpp>
 #include <Chunk/ChunkLightHalo.hpp>
 #include <Chunk/ChunkLightPool.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
@@ -68,7 +69,8 @@ class Chunk
 public:
 	Chunk(const glm::vec3 &position, ChunkState state = ChunkState::UNLOADED,
 		  VoxelPool *voxelPool = nullptr, BorderPool *borderPool = nullptr,
-		  MeshResultPool *meshPool = nullptr, ChunkLightPool *lightPool = nullptr);
+		  MeshResultPool *meshPool = nullptr, ChunkLightPool *lightPool = nullptr,
+		  ColumnPool *columnPool = nullptr, ChunkGpuSlotPool *gpuSlotPool = nullptr);
 	Chunk(Chunk &&other) noexcept;
 	Chunk &operator=(Chunk &&other) noexcept;
 	~Chunk();
@@ -270,26 +272,10 @@ public:
 	uint16_t sampleLightRaw(int x, int y, int z) const;
 	lighting::LocalVoxelLight sampleLight(int x, int y, int z) const;
 
-	// Draw command collection (issue #109): the passes bind the shared mesh
-	// arenas once per page pair and submit one indirect draw per live
-	// section. Each collected entry carries the arena pages its range lives
-	// in so the pass can group contiguous commands under one bind.
-	struct IndirectDraw
-	{
-		VkDrawIndexedIndirectCommand cmd{};
-		uint32_t vertexPage{MeshArena::kNoPage};
-		uint32_t indexPage{MeshArena::kNoPage};
-		glm::ivec3 chunkOrigin{0};
-		// Y-band index for camera and shadow culling. The section count denotes a
-		// full-height LOD range. Water draws do not use this field.
-		uint32_t opaqueSection{kChunkSectionCount};
-		// Sub-range partition of [cmd.firstIndex, cmd.firstIndex + cmd.indexCount):
-		//   [0, solidIndexCount)                       -> solid opaque faces
-		//   [solidIndexCount, indexCount-detailCount)  -> cutout cube faces (leaves/glass)
-		//   [indexCount-detailCount, indexCount)       -> small detail plants
-		uint32_t solidIndexCount{0};
-		uint32_t detailIndexCount{0};
-	};
+	// Draw command collection (issue #109 / #600): type aliases keep the
+	// historical Chunk::IndirectDraw / Chunk::SectionGpuSlot API while the
+	// bulk tables live in ChunkGpuSlots (borrowed from ChunkGpuSlotPool).
+	using IndirectDraw = ChunkIndirectDraw;
 	/// Appends one IndirectDraw per live opaque section (or the single LOD
 	/// range). Returns the number appended. Stale-until-replaced (issue
 	/// #177): while a replacement upload is pending the committed draw
@@ -401,31 +387,10 @@ public:
 	bool uploadToGPUAsync(VmaAllocator allocator, StagingRing &staging, VkCommandBuffer cmd,
 	                      GpuResourceRetire &retire, MeshArenas &arenas);
 
-	/// Published per-section GPU ranges (issue #107/#109). Immutable once
-	/// published: a rebuilt section allocates fresh ranges and swaps the
-	/// replacement slot in atomically.
-	struct SectionGpuSlot
-	{
-		uint32_t vertexPage{MeshArena::kNoPage};
-		uint32_t vertexOffset{0}; // bytes within its arena page
-		uint32_t vertexSlotBytes{0};
-		uint32_t vertexUsedBytes{0};
-		uint32_t vertexBase{0}; // vertexOffset / sizeof(Vertex)
-		uint32_t indexPage{MeshArena::kNoPage};
-		uint32_t indexOffset{0}; // bytes within its arena page
-		uint32_t indexSlotBytes{0};
-		uint32_t indexUsedBytes{0};
-		uint32_t indexCount{0}; // live indices (0 = empty section)
-		uint32_t solidIndexCount{0};
-		uint32_t detailIndexCount{0};
-
-		bool empty() const
-		{
-			return vertexPage == MeshArena::kNoPage && indexPage == MeshArena::kNoPage;
-		}
-		bool hasVertexRange() const { return vertexPage != MeshArena::kNoPage; }
-		bool hasIndexRange() const { return indexPage != MeshArena::kNoPage; }
-	};
+	/// Published per-section GPU ranges (issue #107/#109/#600).
+	using SectionGpuSlot = ChunkSectionGpuSlot;
+	static_assert(ChunkGpuSlots::kSections == kOccupancySections,
+				  "ChunkGpuSlots section count must match kOccupancySections");
 
 	/// Prepared-but-unpublished GPU replacement for one chunk (PR #178
 	/// review round 4): fresh arena ranges are allocated once and survive
@@ -515,8 +480,16 @@ public:
 	uint32_t getWaterIndexCount() const { return waterIndexCount; }
 	uint32_t getCachedOpaqueDrawCount() const { return m_cachedOpaqueDrawCount; }
 	uint32_t getCachedWaterDrawCount() const { return m_cachedWaterDrawCount; }
-	const IndirectDraw *cachedOpaqueDraws() const { return m_cachedOpaqueDraws.data(); }
-	const IndirectDraw *cachedWaterDraws() const { return m_cachedWaterDraws.data(); }
+	const IndirectDraw *cachedOpaqueDraws() const
+	{
+		return m_gpuSlots ? m_gpuSlots->cachedOpaqueDraws.data() : nullptr;
+	}
+	const IndirectDraw *cachedWaterDraws() const
+	{
+		return m_gpuSlots ? m_gpuSlots->cachedWaterDraws.data() : nullptr;
+	}
+	bool hasGpuSlotStorage() const { return m_gpuSlots != nullptr; }
+	ChunkGpuSlotPool *getGpuSlotPool() const { return m_gpuSlotPool; }
 
 	/// Renderable-cache contract shared by every consuming pass (issue
 	/// #177): non-empty cache AND live indices, i.e. a committed GPU mesh
@@ -528,11 +501,11 @@ public:
 	/// and index counters remain zero until the first successful upload.
 	bool hasRenderableOpaqueDraws() const
 	{
-		return m_cachedOpaqueDrawCount > 0 && opaqueIndexCount > 0;
+		return m_gpuSlots != nullptr && m_cachedOpaqueDrawCount > 0 && opaqueIndexCount > 0;
 	}
 	bool hasRenderableWaterDraws() const
 	{
-		return m_cachedWaterDrawCount > 0 && waterIndexCount > 0;
+		return m_gpuSlots != nullptr && m_cachedWaterDrawCount > 0 && waterIndexCount > 0;
 	}
 
 	size_t getActiveIndex() const { return m_activeIndex; }
@@ -542,8 +515,10 @@ public:
 	/// (issue #179 chunk inspector). Main-thread read of published slots.
 	uint32_t liveGpuSections() const
 	{
+		if (!m_gpuSlots)
+			return 0;
 		uint32_t n = 0;
-		for (const SectionGpuSlot &s : m_sectionGpu)
+		for (const SectionGpuSlot &s : m_gpuSlots->sectionGpu)
 			if (!s.empty())
 				++n;
 		return n;
@@ -569,13 +544,14 @@ private:
 	glm::vec3 m_position{0.0f};
 	VoxelPool *m_voxelPool{nullptr};
 	BorderPool *m_borderPool{nullptr};
+	ColumnPool *m_columnPool{nullptr};
 
 	/// Lazily create the privately owned record at the current fallback
 	/// position (standalone use only; never called for a bound handle).
 	WorldChunk *ensureOwnedRecord()
 	{
 		if (!m_ownedWorld)
-			m_ownedWorld = std::make_unique<WorldChunk>(m_position, m_voxelPool, m_borderPool);
+			m_ownedWorld = std::make_unique<WorldChunk>(m_position, m_voxelPool, m_borderPool, m_columnPool);
 		return m_ownedWorld.get();
 	}
 	/// The record a write targets: the bound world record, or the lazily
@@ -621,16 +597,25 @@ private:
 	// VmaAllocator/m_allocator stays only as the bootstrap-path allocator
 	// handle for ImmediateCommands uploads.
 
-	// Section ranges inside the shared mesh arenas (issue #107/#109).
-	// Published ranges are immutable: any rebuilt non-empty section
-	// allocates fresh vertex/index ranges, uploads into them, atomically
-	// publishes the replacement slot, then retires the previous ranges
-	// frame-aware. A rebuilt empty section retires its old ranges and
-	// becomes slotless - no stale range is ever referenced. Index ranges
-	// need no gap-zeroing here: indirect draws reference live ranges only.
-	// (SectionGpuSlot itself is public: it appears in PreparedMeshUpload.)
-	std::array<SectionGpuSlot, kOccupancySections> m_sectionGpu{};
-	std::array<SectionGpuSlot, kOccupancySections> m_sectionGpuWater{};
+	// Pooled per-section GPU slots and indirect draw caches (issue #600):
+	// borrowed from m_gpuSlotPool during prepareGPUUpload() (ALLOCATE phase,
+	// so PUBLISH never allocates) and returned on releaseGPU() /
+	// releaseGPUDeferred() or when a chunk becomes slotless.
+	ChunkGpuSlotPool *m_gpuSlotPool{nullptr};
+	ChunkGpuSlots *m_gpuSlots{nullptr};
+	ChunkGpuSlots *ensureGpuSlots();
+	void releaseGpuSlots();
+	void releaseGpuSlotsIfIdle();
+	const SectionGpuSlot &sectionGpuSlot(int section) const
+	{
+		static constexpr SectionGpuSlot s_empty{};
+		return m_gpuSlots ? m_gpuSlots->sectionGpu[static_cast<size_t>(section)] : s_empty;
+	}
+	const SectionGpuSlot &sectionGpuWaterSlot(int section) const
+	{
+		static constexpr SectionGpuSlot s_empty{};
+		return m_gpuSlots ? m_gpuSlots->sectionGpuWater[static_cast<size_t>(section)] : s_empty;
+	}
 
 	// Whole-chunk LOD ranges (issue #109): the simplified LOD mesh lives in
 	// the same shared arenas as the sectioned meshes.
@@ -647,8 +632,6 @@ private:
 	void rebuildIndirectDrawCache();
 	uint32_t m_cachedOpaqueDrawCount{0};
 	uint32_t m_cachedWaterDrawCount{0};
-	std::array<IndirectDraw, kOccupancySections> m_cachedOpaqueDraws{};
-	std::array<IndirectDraw, kOccupancySections> m_cachedWaterDraws{};
 
 	// Section dirtying for one voxel edit (issue #107): own section,
 	// Y-boundary neighbors, a conservative light-dirty Y range for in-chunk
@@ -754,8 +737,8 @@ inline size_t Chunk::collectOpaqueDraws(std::vector<IndirectDraw> &out) const
 {
 	if (!hasRenderableOpaqueDraws())
 		return 0;
-	out.insert(out.end(), m_cachedOpaqueDraws.data(),
-	           m_cachedOpaqueDraws.data() + m_cachedOpaqueDrawCount);
+	out.insert(out.end(), m_gpuSlots->cachedOpaqueDraws.data(),
+	           m_gpuSlots->cachedOpaqueDraws.data() + m_cachedOpaqueDrawCount);
 	return m_cachedOpaqueDrawCount;
 }
 
@@ -763,7 +746,7 @@ inline size_t Chunk::collectWaterDraws(std::vector<IndirectDraw> &out) const
 {
 	if (!hasRenderableWaterDraws())
 		return 0;
-	out.insert(out.end(), m_cachedWaterDraws.data(),
-	           m_cachedWaterDraws.data() + m_cachedWaterDrawCount);
+	out.insert(out.end(), m_gpuSlots->cachedWaterDraws.data(),
+	           m_gpuSlots->cachedWaterDraws.data() + m_cachedWaterDrawCount);
 	return m_cachedWaterDrawCount;
 }

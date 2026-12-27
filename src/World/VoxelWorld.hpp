@@ -353,6 +353,8 @@ public:
 	const VoxelPool &voxelPool() const { return m_voxelPool; }
 	BorderPool &borderPool() { return m_borderPool; }
 	const BorderPool &borderPool() const { return m_borderPool; }
+	ColumnPool &columnPool() { return m_columnPool; }
+	const ColumnPool &columnPool() const { return m_columnPool; }
 	TerrainGenerator *terrainGenerator() const { return m_terrainGenerator; }
 	size_t recordCapacity() const;
 	size_t recordFreeCount() const;
@@ -574,9 +576,10 @@ private:
 
 	// --- Backing pools + record pool ------------------------------------------------------
 	// Declared before the record storage so they outlive every WorldChunk
-	// (records return their voxel/border backing on destruction).
+	// (records return their voxel/border/column backing on destruction).
 	VoxelPool m_voxelPool;
 	BorderPool m_borderPool;
+	ColumnPool m_columnPool;
 	std::vector<std::unique_ptr<WorldChunk>> m_recordStorage;
 	std::vector<WorldChunk *> m_recordFreeList;
 	std::unordered_set<WorldChunk *> m_externalRecords;

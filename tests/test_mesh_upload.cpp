@@ -39,25 +39,25 @@ struct ChunkStateProbe
 	static MeshBuildResult *pending(const Chunk &c) { return c.m_pendingResult; }
 	static uint64_t meshGeneration(const Chunk &c) { return c.worldChunk() ? c.worldChunk()->generation() : 0; }
 	// Section range layout (scalar getters only: SectionGpuSlot is private).
-	static uint32_t slotVPage(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].vertexPage; }
-	static uint32_t slotVOff(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].vertexOffset; }
-	static uint32_t slotVSz(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].vertexSlotBytes; }
-	static uint32_t slotVUsed(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].vertexUsedBytes; }
-	static uint32_t slotVBase(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].vertexBase; }
-	static uint32_t slotIPage(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].indexPage; }
-	static uint32_t slotIOff(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].indexOffset; }
-	static uint32_t slotISz(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].indexSlotBytes; }
-	static uint32_t slotIUsed(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].indexUsedBytes; }
-	static uint32_t slotICount(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].indexCount; }
-	static uint32_t slotWICount(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].indexCount; }
-	static uint32_t slotWVPage(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].vertexPage; }
-	static uint32_t slotWVOff(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].vertexOffset; }
-	static uint32_t slotWVSz(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].vertexSlotBytes; }
-	static uint32_t slotWIPage(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].indexPage; }
-	static uint32_t slotWIOff(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].indexOffset; }
-	static uint32_t slotWISz(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].indexSlotBytes; }
-	static bool slotEmpty(const Chunk &c, int s) { return c.m_sectionGpu[static_cast<size_t>(s)].empty(); }
-	static bool slotWaterEmpty(const Chunk &c, int s) { return c.m_sectionGpuWater[static_cast<size_t>(s)].empty(); }
+	static uint32_t slotVPage(const Chunk &c, int s) { return c.sectionGpuSlot(s).vertexPage; }
+	static uint32_t slotVOff(const Chunk &c, int s) { return c.sectionGpuSlot(s).vertexOffset; }
+	static uint32_t slotVSz(const Chunk &c, int s) { return c.sectionGpuSlot(s).vertexSlotBytes; }
+	static uint32_t slotVUsed(const Chunk &c, int s) { return c.sectionGpuSlot(s).vertexUsedBytes; }
+	static uint32_t slotVBase(const Chunk &c, int s) { return c.sectionGpuSlot(s).vertexBase; }
+	static uint32_t slotIPage(const Chunk &c, int s) { return c.sectionGpuSlot(s).indexPage; }
+	static uint32_t slotIOff(const Chunk &c, int s) { return c.sectionGpuSlot(s).indexOffset; }
+	static uint32_t slotISz(const Chunk &c, int s) { return c.sectionGpuSlot(s).indexSlotBytes; }
+	static uint32_t slotIUsed(const Chunk &c, int s) { return c.sectionGpuSlot(s).indexUsedBytes; }
+	static uint32_t slotICount(const Chunk &c, int s) { return c.sectionGpuSlot(s).indexCount; }
+	static uint32_t slotWICount(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).indexCount; }
+	static uint32_t slotWVPage(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).vertexPage; }
+	static uint32_t slotWVOff(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).vertexOffset; }
+	static uint32_t slotWVSz(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).vertexSlotBytes; }
+	static uint32_t slotWIPage(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).indexPage; }
+	static uint32_t slotWIOff(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).indexOffset; }
+	static uint32_t slotWISz(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).indexSlotBytes; }
+	static bool slotEmpty(const Chunk &c, int s) { return c.sectionGpuSlot(s).empty(); }
+	static bool slotWaterEmpty(const Chunk &c, int s) { return c.sectionGpuWaterSlot(s).empty(); }
 	static uint16_t sectionNonAir(const Chunk &c, int s) { return c.worldChunk() ? c.worldChunk()->sectionNonAir()[static_cast<size_t>(s)] : 0; }
 	static MeshArena::Range lodOpaqueV(const Chunk &c) { return c.m_lodOpaqueVertices; }
 	static MeshArena::Range lodOpaqueI(const Chunk &c) { return c.m_lodOpaqueIndices; }
@@ -3060,6 +3060,58 @@ int main()
 	}
 
 	testBatchedBootstrap(vk, imm);
+
+	// Issue #600: ChunkGpuSlotPool borrows on upload prepare and releases on
+	// unload, empty upload, or rollback without disturbing live geometry.
+	{
+		ChunkPool localPool(64);
+		CHECK(localPool.gpuSlotStorageActive() == 0 && localPool.gpuSlotStorageCapacity() == 0,
+			  "600 gpu: idle ChunkPool holds zero GPU-slot blocks");
+		TerrainGenerator gen(600);
+		Chunk *c = localPool.acquire(glm::vec3(0.f));
+		CHECK(c && !c->hasGpuSlotStorage(), "600 gpu: newly acquired chunk has no GPU-slot block");
+		c->generateTerrain(gen);
+		CHECK(c->generateMesh() && !c->hasGpuSlotStorage(),
+			  "600 gpu: CPU meshing does not acquire a GPU-slot block");
+
+		// Failed first prepare rolls back the freshly borrowed slot block.
+		arenas.opaqueVertex.setFailNextAllocations(1);
+		Chunk::GpuReplacement rep;
+		CHECK(!c->prepareGPUUpload(arenas, rep) && !c->hasGpuSlotStorage() &&
+				  localPool.gpuSlotStorageActive() == 0,
+			  "600 gpu: failed first prepare returns the GPU-slot block");
+
+		// Successful prepare + discard on an unpublished chunk returns it too.
+		CHECK(c->prepareGPUUpload(arenas, rep) && c->hasGpuSlotStorage() &&
+				  localPool.gpuSlotStorageActive() == 1,
+			  "600 gpu: prepare borrows one GPU-slot block");
+		c->discardGPUUpload(rep);
+		CHECK(!c->hasGpuSlotStorage() && localPool.gpuSlotStorageActive() == 0,
+			  "600 gpu: discard on unpublished chunk returns the GPU-slot block");
+
+		// Published upload keeps the slot block; failed replacement keeps live
+		// geometry and slot block intact; releaseGPUDeferred returns it.
+		c->uploadToGPU(vk.allocator.handle(), imm, arenas);
+		CHECK(c->hasGpuSlotStorage() && localPool.gpuSlotStorageActive() == 1 &&
+				  c->getCachedOpaqueDrawCount() > 0,
+			  "600 gpu: published chunk holds one GPU-slot block");
+
+		c->setState(ChunkState::GENERATED);
+		CHECK(c->generateMesh(), "600 gpu: remesh for failed replacement");
+		arenas.opaqueVertex.setFailNextAllocations(1);
+		CHECK(!c->prepareGPUUpload(arenas, rep) && c->hasGpuSlotStorage() &&
+				  localPool.gpuSlotStorageActive() == 1 && c->hasRenderableOpaqueDraws(),
+			  "600 gpu: failed replacement preserves live GPU-slot block and draws");
+
+		c->releaseGPUDeferred();
+		CHECK(!c->hasGpuSlotStorage() && localPool.gpuSlotStorageActive() == 0 &&
+				  c->cachedOpaqueDraws() == nullptr && c->getCachedOpaqueDrawCount() == 0,
+			  "600 gpu: releaseGPUDeferred returns the GPU-slot block");
+		localPool.release(c);
+		CHECK(localPool.gpuSlotStorageActive() == 0 &&
+				  localPool.gpuSlotStorageFree() == localPool.gpuSlotStorageCapacity(),
+			  "600 gpu: pool release leaves all GPU-slot blocks free");
+	}
 
 	arenas.shutdown();
 	imm.shutdown();

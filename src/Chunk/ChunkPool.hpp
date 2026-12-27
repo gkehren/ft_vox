@@ -15,6 +15,8 @@
 #include <glm/glm.hpp>
 #include <Chunk/VoxelPool.hpp>
 #include <Chunk/ChunkBorders.hpp>
+#include <Chunk/ColumnPool.hpp>
+#include <Chunk/ChunkGpuSlotPool.hpp>
 #include <Chunk/ChunkMeshResult.hpp>
 #include <Chunk/ChunkLightPool.hpp>
 
@@ -91,6 +93,16 @@ public:
 	size_t lightStorageFree() const { return m_lightPool.freeCount(); }
 	ChunkLightPool &lightPool() { return m_lightPool; }
 	const ChunkLightPool &lightPool() const { return m_lightPool; }
+	size_t columnStorageCapacity() const { return m_columnPool.capacity(); }
+	size_t columnStorageActive() const { return m_columnPool.activeCount(); }
+	size_t columnStorageFree() const { return m_columnPool.freeCount(); }
+	ColumnPool &columnPool() { return m_columnPool; }
+	const ColumnPool &columnPool() const { return m_columnPool; }
+	size_t gpuSlotStorageCapacity() const { return m_gpuSlotPool.capacity(); }
+	size_t gpuSlotStorageActive() const { return m_gpuSlotPool.activeCount(); }
+	size_t gpuSlotStorageFree() const { return m_gpuSlotPool.freeCount(); }
+	ChunkGpuSlotPool &gpuSlotPool() { return m_gpuSlotPool; }
+	const ChunkGpuSlotPool &gpuSlotPool() const { return m_gpuSlotPool; }
 
 private:
 	void publishTelemetry(); // caller holds m_mutex
@@ -103,6 +115,11 @@ private:
 	VoxelPool m_voxelPool;
 	// Must also outlive m_storage Chunk destructors (issue #103).
 	BorderPool m_borderPool;
+	// Pooled per-column metadata for standalone Chunks and pooled GPU slot /
+	// draw-cache tables (issue #600) — declared before m_storage so they
+	// outlive every Chunk destructor.
+	ColumnPool m_columnPool;
+	ChunkGpuSlotPool m_gpuSlotPool;
 	// Pooled chunk light storage (issue #128) - must outlive m_meshPool so that
 	// MeshBuildResult destructors can release lightStorage back to m_lightPool.
 	ChunkLightPool m_lightPool;

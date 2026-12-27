@@ -103,6 +103,7 @@ FORBIDDEN_DIRS = {
 CHUNK_CPU_ALLOWED = {
     "LightSample.hpp",
     "ChunkBorders.hpp",
+    "ColumnPool.hpp",
     "VoxelPool.hpp",
     "StreamHelpers.hpp",
     "BiomeRegionGrid.hpp",
@@ -121,6 +122,7 @@ CHUNK_CPU_ALLOWED = {
 # CPU seam is World/WorldMobView.hpp).
 CHUNK_RENDER_COUPLED = {
     "Chunk.hpp",               # Vulkan/VkBuffer, Vulkan/MeshArena, Camera, Engine, Renderer
+    "ChunkGpuSlotPool.hpp",    # Vulkan/MeshArena, VkDrawIndexedIndirectCommand
 }
 
 # Derived render payloads — CPU-only (std / glm / utils.hpp includes only) but

@@ -536,12 +536,13 @@ int main()
 		// A legacy column can contain a valid-looking biome ordinal and
 		// drainage bytes. Height zero must gate both consumers together.
 		auto *record = replica.getChunk({-1, 0, 0});
-		record->biomeTypes.fill(BIOME_FROZEN_OCEAN);
-		record->drainageSamples.fill({127, 0, true});
+		ColumnStorage *cols = record->ensureColumnStorage();
+		cols->biomeTypes.fill(BIOME_FROZEN_OCEAN);
+		cols->drainageSamples.fill({127, 0, true});
 		CHECK(bridge.sampleWaterGrid(eye) == RenderWorldBridge::WaterGrid{} &&
 			  glm::length(bridge.sampleEnvironment(eye) - neutral) < 0.0001f,
 			  "absent heights suppress stale ocean, ice, flow and basin metadata");
-		record->heightMap.fill(64);
+		cols->heightMap.fill(64);
 		CHECK(bridge.sampleWaterGrid(eye)[144] == glm::vec4(1, 0, -1, 1) &&
 			  glm::length(bridge.sampleEnvironment(eye) - atmosphere::environment(BIOME_FROZEN_OCEAN, 64)) < 0.0001f,
 			  "valid height activates both samples at the same negative coordinate");
@@ -563,8 +564,9 @@ int main()
 		{
 			auto *westChunk = world.getChunk({-1, 0, 0});
 			CHECK(westChunk, "negative water chunk loaded");
-			westChunk->drainageSamples[1] = {-127, 0, false};
-			westChunk->biomeTypes[8] = BIOME_FROZEN_RIVER;
+			ColumnStorage *westCols = westChunk->ensureColumnStorage();
+			westCols->drainageSamples[1] = {-127, 0, false};
+			westCols->biomeTypes[8] = BIOME_FROZEN_RIVER;
 			const auto left = bridge.sampleWaterGrid({-0.01f, 64.f, 0.f});
 			const auto right = bridge.sampleWaterGrid({0.01f, 64.f, 0.f});
 			CHECK(left[144] == glm::vec4(-1, 0, 0, 1) && left[144] == right[143],
@@ -575,12 +577,12 @@ int main()
 			handle->buildLODMesh(lod, identity.generation, identity.revision);
 			CHECK(lod.isLOD && bridge.sampleWaterGrid({-8, 64, 0})[144] == left[144],
 				  "surface-only mesh keeps published flow");
-			westChunk->drainageSamples[1] = {0, 0, true};
-			westChunk->biomeTypes[8] = BIOME_SWAMP;
+			westCols->drainageSamples[1] = {0, 0, true};
+			westCols->biomeTypes[8] = BIOME_SWAMP;
 			CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0, 0, -1, -1),
 				  "basin and marsh weights");
-			westChunk->drainageSamples[1] = {};
-			westChunk->biomeTypes[8] = BIOME_PLAINS;
+			westCols->drainageSamples[1] = {};
+			westCols->biomeTypes[8] = BIOME_PLAINS;
 			CHECK(bridge.sampleWaterGrid({-8, 64, 0})[144] == glm::vec4(0.f), "legacy water");
 		}
 		// Put a sharp climate boundary on the negative/positive chunk seam.
@@ -588,7 +590,7 @@ int main()
 		for (int z = -2; z <= 2; ++z)
 			for (int x = -2; x <= 2; ++x)
 				if (auto *chunk = world.getChunk({x, 0, z}))
-					chunk->biomeTypes.fill(x < 0 ? BIOME_GLACIER : BIOME_DESERT);
+					chunk->ensureColumnStorage()->biomeTypes.fill(x < 0 ? BIOME_GLACIER : BIOME_DESERT);
 		const auto west = bridge.sampleEnvironment({-0.01f, 100.f, 0.f});
 		const auto east = bridge.sampleEnvironment({0.01f, 100.f, 0.f});
 		CHECK(west.x < east.x && glm::length(glm::vec2(east - west)) < 0.005f && std::abs(east.z - west.z) < 0.1f,

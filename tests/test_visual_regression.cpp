@@ -3813,14 +3813,14 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
             std::vector<std::array<BiomeType, CHUNK_SIZE * CHUNK_SIZE>> savedBiomes;
             savedBiomes.reserve(chunks.size());
             for (Chunk *c : chunks)
-                savedBiomes.push_back(c->worldChunk()->biomeTypes);
+                savedBiomes.push_back(c->worldChunk()->biomeTypes());
 
             for (Chunk *c : chunks)
-                c->worldChunk()->biomeTypes.fill(BIOME_GLACIER);
+                c->worldChunk()->ensureColumnStorage()->biomeTypes.fill(BIOME_GLACIER);
             const auto coldFrame = harness.renderFrame(kTime, {});
 
             for (Chunk *c : chunks)
-                c->worldChunk()->biomeTypes.fill(BIOME_DESERT);
+                c->worldChunk()->ensureColumnStorage()->biomeTypes.fill(BIOME_DESERT);
             const auto warmFrame = harness.renderFrame(kTime, {});
 
             need(coldFrame.valid() && warmFrame.valid() && !harness.lastNonFiniteSamples(),
@@ -3840,7 +3840,7 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
             // must produce a smooth, seam-free frame-to-frame transition.
             const float seamX = float(int(std::floor(savedPos.x / 16.f)) * 16);
             for (Chunk *c : chunks)
-                c->worldChunk()->biomeTypes.fill(
+                c->worldChunk()->ensureColumnStorage()->biomeTypes.fill(
                     c->getPosition().x < seamX ? BIOME_GLACIER : BIOME_DESERT);
             RgbaImage prevFrame;
             double maxStepDiff = 0.0;
@@ -3862,7 +3862,7 @@ int runGodRayAlignmentCheck(VisualHarness &harness, const std::vector<SceneSpec>
                 prevFrame = f;
             }
             for (size_t i = 0; i < chunks.size(); ++i)
-                chunks[i]->worldChunk()->biomeTypes = savedBiomes[i];
+                chunks[i]->worldChunk()->ensureColumnStorage()->biomeTypes = savedBiomes[i];
             harness.camera().setPosition(savedPos);
             std::cout << "[atmosphere] biome/chunk-boundary continuity maxStepDiff=" << maxStepDiff << "/255" << std::endl;
             need(maxStepDiff < 6.0, errors, "fog discontinuity detected across biome/chunk boundary");
@@ -5404,8 +5404,9 @@ void captureWaterMotion(VisualHarness &h, const fs::path &out)
 		{
 			for (auto *chunk : h.chunks().activeChunksSnapshot())
 			{
-				chunk->worldChunk()->drainageSamples.fill(profile.sample);
-				chunk->worldChunk()->biomeTypes.fill(profile.biome);
+				ColumnStorage *cols = chunk->worldChunk()->ensureColumnStorage();
+				cols->drainageSamples.fill(profile.sample);
+				cols->biomeTypes.fill(profile.biome);
 			}
 			h.camera().setPosition({5.f, 108.f, 6.f});
 			h.camera().setYawPitch(196.f, -19.f);

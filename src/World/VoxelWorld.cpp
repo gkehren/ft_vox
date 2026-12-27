@@ -83,7 +83,7 @@ void VoxelWorld::growRecords(size_t addCount)
 	m_recordFreeList.reserve(m_recordFreeList.size() + canAdd);
 	for (size_t i = 0; i < canAdd; ++i)
 	{
-		auto record = std::make_unique<WorldChunk>(glm::vec3(0.0f), &m_voxelPool, &m_borderPool);
+		auto record = std::make_unique<WorldChunk>(glm::vec3(0.0f), &m_voxelPool, &m_borderPool, &m_columnPool);
 		WorldChunk *ptr = record.get();
 		m_recordStorage.push_back(std::move(record));
 		m_recordFreeList.push_back(ptr);
@@ -170,9 +170,10 @@ bool VoxelWorld::publishReplicaChunk(glm::ivec3 coord, std::span<const uint8_t, 
 		// The wire image carries materials only. Use a fixed biome tint for
 		// mesh presentation without generating or guessing any voxel content.
 		const auto &tint = TerrainGenerator::getBiomeConfig(BIOME_PLAINS);
-		record->biomeGrassColors.fill(TerrainGenerator::packColor(tint.grassColor));
-		record->biomeFoliageColors.fill(TerrainGenerator::packColor(tint.foliageColor));
-		record->biomeTypes.fill(BIOME_PLAINS);
+		ColumnStorage *cols = record->ensureColumnStorage();
+		cols->biomeGrassColors.fill(TerrainGenerator::packColor(tint.grassColor));
+		cols->biomeFoliageColors.fill(TerrainGenerator::packColor(tint.foliageColor));
+		cols->biomeTypes.fill(BIOME_PLAINS);
 		m_chunks.emplace(coord, record);
 		m_activeChunks.push_back(record);
 		emitEvent({WorldEventKind::Loaded, coord, record->generation(), record->revision()});
