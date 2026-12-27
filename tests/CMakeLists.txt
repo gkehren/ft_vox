@@ -129,6 +129,11 @@ add_executable(test_voxel_world test_voxel_world.cpp)
 target_link_libraries(test_voxel_world PRIVATE ft_vox_core)
 add_test(NAME VoxelWorld COMMAND test_voxel_world)
 
+# Load-queue dispatch order against the previous full-sort algorithm (issue #608).
+add_executable(test_load_queue test_load_queue.cpp)
+target_link_libraries(test_load_queue PRIVATE ft_vox_core)
+add_test(NAME LoadQueue COMMAND test_load_queue)
+
 # ---------------------------------------------------------------------------
 # ThreadPool concurrency hardening (issue #475): producer-vs-destructor
 # lifetime race, constructor rollback on worker-creation failure, and the
