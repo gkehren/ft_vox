@@ -679,10 +679,11 @@ path stays untouched. Emissive edit invalidation still keys on
 `blockLightEmission(type) > 0`.
 
 **Cross-chunk propagation (issue #141 review).** The block-light BFS runs on
-a **transient halo domain**: at mesh dispatch the RenderWorldBridge snapshots the
-15-voxel ring of neighbor voxels (4 sides + 4 diagonals — the Manhattan BFS
-cannot route light around them) into a pooled `ChunkLightHalo` — main-thread
-cost measured as the `mesh.haloFill` telemetry stage — and the BFS seeds
+a **transient halo domain**: at mesh dispatch the RenderWorldBridge pins the
+voxel blocks of the 8 neighbors (4 sides + 4 diagonals — the Manhattan BFS
+cannot route light around them) in a `LightHaloSnapshot` — main-thread cost
+measured as `mesh.haloCapture`. The worker copies their 15-voxel ring into a
+pooled `ChunkLightHalo` (`mesh.haloFill`, issue #599) and the BFS seeds
 center *and* ring sources; only the center (+ its 1-voxel face-sampling
 shell) is sampled, so border faces read the neighbor side's real propagated
 light and no colored-light seams appear at chunk borders.

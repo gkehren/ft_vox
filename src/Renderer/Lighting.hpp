@@ -217,7 +217,7 @@ inline uint8_t blockLightEmission(uint8_t blockType)
 
 /// Fast source-membership test for bulk scans (halo fill, neighbor-arrival
 /// band scans): true iff the block is a block-light source. Table-backed:
-/// these scans run per voxel on the mesh-dispatch critical path.
+/// these scans run per voxel, on the mesh worker or during arrival publication.
 inline const std::array<bool, 256> kIsBlockLightSourceTable = [] {
 	std::array<bool, 256> table{};
 	for (unsigned int i = 0; i < 256; ++i)

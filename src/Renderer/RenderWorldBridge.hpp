@@ -376,8 +376,10 @@ public:
 private:
 	void buildBootstrapMeshes(const glm::vec3 &center, const std::vector<glm::ivec3> &positions,
 		VmaAllocator allocator, ImmediateCommands &imm, MeshArenas &arenas);
-	void ensureLightHalo(Chunk *chunk, const glm::ivec3 &chunkIdx,
-						 telemetry::Family telemetryFamily = telemetry::MeshFamily);
+	/// Pin the 8 neighbors' voxels for a worker-side halo fill (issue #599).
+	/// Main thread, O(1) per neighbor. Caller holds m_mutex.
+	LightHaloSnapshot captureLightHalo(const glm::ivec3 &chunkIdx,
+									   telemetry::Family telemetryFamily = telemetry::MeshFamily);
 	void markLightSectionsDirty(const glm::ivec3 &coord, uint16_t mask);
 	/// Light-aware cross-chunk invalidation (issue #141 review fix): when a
 	/// light-relevant edit lands within the 15-voxel halo radius of a border,
@@ -476,10 +478,10 @@ private:
 
 	ThreadPool *m_threadPool{nullptr};
 	ChunkPool *m_chunkPool{nullptr};
-	/// Pooled halo blocks lent to in-flight mesh jobs (issue #141 review
-	/// fix); one block is ~530 KiB, so a small pool serves the dispatch
-	/// budget + worker count and grows on demand.
-	LightHaloPool m_lightHaloPool{4};
+	/// Halo blocks (~544 KiB each) borrowed by running mesh/light jobs (issue
+	/// #141 review fix): bounded by the worker count, not by queued jobs
+	/// (issue #599).
+	LightHaloPool m_lightHaloPool;
 
 	/// Unbound handles waiting out the frames-in-flight delay. The world never
 	/// retires an in-transit record, so no worker job references them.

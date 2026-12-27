@@ -532,6 +532,33 @@ only references. On attach, `bindRecord` also **re-arms a stale `MESHED` claim**
 to `GENERATED`: a projected record's geometry lived on the previous bridge's
 handles, so a fresh handle must rebuild it.
 
+### Voxel snapshots (issue #599)
+
+`WorldChunk::snapshotVoxels()` returns a `VoxelSnapshot`: an O(1) pin on the
+record's pooled `VoxelStorage` plus the occupied-section mask at that moment.
+Mesh and light-cache dispatch capture the 8 neighbors this way
+(`LightHaloSnapshot`), and the worker does the strided halo copy.
+
+- **Immutable while pinned.** Every in-place write goes through the record. If
+  its block is pinned, the record first moves to a private block: `setVoxel()`
+  copies the content, a full replacement (generation, replica image) does not.
+  A released block returns to the pool's free list only after its last snapshot.
+- **Threads.** Only the record's owner thread pins, writes and releases the
+  lease, so a pin count it reads as zero cannot rise before its write. Any
+  thread may release a snapshot; that release synchronizes with the owner's
+  next check.
+- **Unpublished generation is never captured.** The generation worker sets
+  `GENERATED` before it applies saved overrides. Until the owner publishes the
+  record (`isTerrainPublished()`), it contributes AIR, and its arrival dirties
+  the neighbors.
+- **Staleness is unchanged.** A capture holds dispatch-time content.
+  Generation/revision stamps and dirty masks still decide whether a result is
+  published or rebuilt; a copy-on-write does not bump the revision.
+- **Lifetime.** Snapshots must be released before the `VoxelPool` dies. Jobs
+  drop theirs before decrementing the pending counter that teardown waits on.
+- **Halo memory.** A worker borrows a `ChunkLightHalo` only while its job runs,
+  so `LightHaloPool` is bounded by the worker count, not by queued jobs.
+
 ### Locks
 
 The world `shared_mutex` guards authoritative state; the bridge render
