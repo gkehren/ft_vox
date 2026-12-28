@@ -660,7 +660,7 @@ GPU mesh upload is **not** in `tickStreaming`. It runs later inside `WorldRender
 
 - **`minRenderDistance`** (blocks, default 192) — near band: full mesh  
 - **`maxRenderDistance`** (blocks, default 512) — stream/unload radius; far band may use **LOD mesh**  
-- **LOD mesh** (issue #572) — starts at twice `minRenderDistance`. Publishing one clears the chunk's dirty sections, because it covers the whole chunk; otherwise the chunk would return to the mesh queue forever. Each column is split into runs of blocks, from the top:
+- **LOD mesh** (issue #572) — starts at twice `minRenderDistance`. Dispatch consumes the chunk's dirty sections (the build covers the whole chunk; left set, the chunk would return to the mesh queue forever), and marks that land while the build is in flight survive to re-arm the chunk at completion. Each column is split into runs of blocks, from the top:
   - A run that ends above air or water, with at most 8 blocks other than foliage, is *floating* (canopy, bridge, thin ledge). It keeps its real blocks, with sides and an underside.
   - The first other run is the *ground*. It is filled down to the bottom of the world, so the terrain has no holes. Caves and thicker overhangs become solid.
   - Water keeps its surface and its bed. Small plants are dropped.
