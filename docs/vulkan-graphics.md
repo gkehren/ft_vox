@@ -239,6 +239,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
+- `PostStack::recordClouds` first traces the clouds at half size into bloom level 0, which bloom overwrites later in the frame. `skybox_half_clouds.frag.spv` (`skybox.frag.glsl` with `-DFT_VOX_HALF_CLOUDS=1`) interpolates them and traces outlines at full size. `halfSizeClouds = false` binds `skybox.frag.spv`, one ray per pixel. See [Half-size clouds](rendering-weather.md#half-size-clouds-611).
 - HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file. This full-size RGBA16F image exists only while the comparison is enabled (issue #576).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
@@ -734,6 +735,7 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |
+| `cloud_half.frag.glsl` | FS | `PostStack::recordClouds`, timed in Sky |
 | `overlay.vert.glsl` / `overlay.frag.glsl` | VS/FS | OverlayRenderer |
 | `mob.vert.glsl` / `mob.frag.glsl` | VS/FS | MobRenderer (lit pass) |
 | `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (depth prepass and shadow cascades, alpha cut) |
