@@ -1825,7 +1825,7 @@ void VoxelWorld::captureChunkEditsForUnload(WorldChunk *chunk)
 	std::vector<worldsave::ChunkEdit> values;
 	values.reserve(edits.size());
 	for (const auto &[localIndex, type] : edits)
-		values.push_back({localIndex, type});
+		values.push_back({localIndex, type, chunk->recordedBase(localIndex)});
 	std::sort(values.begin(), values.end(),
 			  [](const worldsave::ChunkEdit &a, const worldsave::ChunkEdit &b)
 			  { return a.localIndex < b.localIndex; });

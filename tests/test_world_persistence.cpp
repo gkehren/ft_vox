@@ -363,8 +363,8 @@ static void testSaveServiceOrdering()
 	// Two different chunks: both files exist with correct coordinates and no
 	// cross-contamination.
 	{
-		const std::vector<Voxel> baseE = gen.generateChunk(2, -1).voxels;
-		const std::vector<Voxel> baseF = gen.generateChunk(-3, 4).voxels;
+		const std::vector<Voxel> baseE = gen.generateChunk(2 * CHUNK_SIZE, -1 * CHUNK_SIZE).voxels;
+		const std::vector<Voxel> baseF = gen.generateChunk(-3 * CHUNK_SIZE, 4 * CHUNK_SIZE).voxels;
 		const std::vector<worldsave::ChunkEdit> valuesE = {{idxOf(0, 30, 0), va}};
 		const std::vector<worldsave::ChunkEdit> valuesF = {{idxOf(15, 45, 15), vb}};
 
@@ -469,8 +469,8 @@ static void testBarrierOrderingIndependentOfRevisions()
 	const auto chunks = root / "w" / "chunks";
 	std::filesystem::create_directories(chunks);
 	const std::vector<Voxel> baseX = gen.generateChunk(0, 0).voxels;
-	const std::vector<Voxel> baseB = gen.generateChunk(1, 0).voxels;
-	const std::vector<Voxel> baseC = gen.generateChunk(2, 0).voxels;
+	const std::vector<Voxel> baseB = gen.generateChunk(CHUNK_SIZE, 0).voxels;
+	const std::vector<Voxel> baseC = gen.generateChunk(2 * CHUNK_SIZE, 0).voxels;
 
 	const uint32_t ix = idxOf(3, 50, 3);
 	const uint32_t ib = idxOf(2, 60, 4);
@@ -765,7 +765,7 @@ static void testRecycledChunkIsolation()
 	CHECK(recycled == chunk, "pool actually recycled the same chunk object");
 	recycled->setTrackPersistentEdits(true);
 	const uint32_t j1 = idxOf(0, 220, 1);
-	const uint8_t w1 = pickNonBase(gen.generateChunk(3, 2).voxels[j1].type);
+	const uint8_t w1 = pickNonBase(gen.generateChunk(3 * CHUNK_SIZE, 2 * CHUNK_SIZE).voxels[j1].type);
 	recycled->setVoxel(0, 220, 1, static_cast<TextureType>(w1));
 
 	CHECK(wp.flush(), "flush while the source object is already recycled");
@@ -787,7 +787,7 @@ static void testRecycledChunkIsolation()
 	CHECK(readChunk(chunks, 0, 0, disk1), "first file still readable");
 	CHECK(readChunk(chunks, 3, 2, disk2), "second file written");
 	CHECK(sameEdits(disk1, diffAgainstBase(base, payload1)), "first file untouched");
-	const std::vector<Voxel> base32 = gen.generateChunk(3, 2).voxels;
+	const std::vector<Voxel> base32 = gen.generateChunk(3 * CHUNK_SIZE, 2 * CHUNK_SIZE).voxels;
 	CHECK(sameEdits(disk2, diffAgainstBase(base32, payload2)), "second file has its own payload");
 
 	wp.shutdown();
@@ -1335,7 +1335,7 @@ static void testCloseWorldDrainsPendingEdits()
 	CHECK(info.ok && !info.created, "world reopens after close");
 
 	const int cx = target.x, cz = target.z;
-	const std::vector<Voxel> base = gen.generateChunk(cx, cz).voxels;
+	const std::vector<Voxel> base = gen.generateChunk(cx * CHUNK_SIZE, cz * CHUNK_SIZE).voxels;
 	const uint32_t editIdx = idxOf(5, 140, 5);
 	std::vector<worldsave::ChunkEdit> saved = verify.overridesSnapshot(cx, cz);
 	CHECK(!saved.empty(), "deferred edit was captured by closeWorld");

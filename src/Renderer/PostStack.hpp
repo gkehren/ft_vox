@@ -57,11 +57,19 @@ public:
 	void recordSsao(VkCommandBuffer cmd, const PostProcessSettings &settings, const glm::mat4 &projection,
 					VkGpuProfiler *profiler = nullptr);
 
+	/// Before SkyPass::record: trace the sky clouds at half size into the first
+	/// bloom level, which nothing reads until recordPost() overwrites it.
+	void recordClouds(VkCommandBuffer cmd, VkDescriptorSet frameSet0);
+	/// One image: the result of recordClouds(). Stable set, rewritten by resize().
+	VkDescriptorSetLayout cloudSetLayout() const { return m_postSetLayout; }
+	VkDescriptorSet cloudSet() const { return m_setBlur[0]; }
+
 	/// Fullscreen post: exposure metering → bloom →
 	/// depth-aware god rays → composite → FXAA 3.11 spatial AA (issue #143,
 	/// when enabled: composite writes the LDR AA-source target, the FXAA pass
 	/// renders the swapchain). frameDt drives the auto-exposure adaptation;
 	/// profiler (optional) times the Exposure/Composite/SpatialAA sub-passes.
+	/// foregroundClouds: the camera is high enough for clouds in front of terrain.
 	void recordPost(VkCommandBuffer cmd,
 					VkImage swapchainImage,
 					VkImageView swapchainView,
@@ -75,7 +83,8 @@ public:
 					const glm::mat4 &projection,
 					float frameDt = 1.f / 60.f,
 					VkGpuProfiler *profiler = nullptr,
-					bool linearUiTarget = false);
+					bool linearUiTarget = false,
+					bool foregroundClouds = true);
 
 	/// Start the next automatic frame from manual EV after a world change.
 	void resetExposure() { m_forceSeed = true; }
@@ -237,19 +246,21 @@ private:
 	VkPipelineLayout m_compositeLayout{VK_NULL_HANDLE};
 	VkPipelineLayout m_exposureLayout{VK_NULL_HANDLE};
 
+	VkPipeline m_cloudPipe{VK_NULL_HANDLE};
 	VkPipeline m_extractPipe{VK_NULL_HANDLE};
 	VkPipeline m_blurPipe{VK_NULL_HANDLE};
 	VkPipeline m_bloomUpPipe{VK_NULL_HANDLE};
 	VkPipeline m_godRaysPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoPipe{VK_NULL_HANDLE};
 	VkPipeline m_ssaoUpPipe{VK_NULL_HANDLE};
-	VkPipeline m_compositePipe{VK_NULL_HANDLE};
+	/// The composite pipelines are indexed by foregroundClouds (issue #611).
+	std::array<VkPipeline, 2> m_compositePipe{};
 	/// Same composite shader, but targeting the UNORM LDR AA-source target
 	/// (issue #143) — the pipeline's color format must match the attachment.
-	VkPipeline m_compositeLdrPipe{VK_NULL_HANDLE};
+	std::array<VkPipeline, 2> m_compositeLdrPipe{};
 	VkPipeline m_fxaaPipe{VK_NULL_HANDLE};
 	VkPipeline m_upscalePipe{VK_NULL_HANDLE};
-	VkPipeline m_compositeUiPipe{VK_NULL_HANDLE};
+	std::array<VkPipeline, 2> m_compositeUiPipe{};
 	VkPipeline m_fxaaUiPipe{VK_NULL_HANDLE};
 	VkPipeline m_upscaleUiPipe{VK_NULL_HANDLE};
 	VkPipeline m_downsamplePipe{VK_NULL_HANDLE};

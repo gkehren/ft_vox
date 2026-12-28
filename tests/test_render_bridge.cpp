@@ -960,6 +960,137 @@ int main()
 		CHECK(bridge.deferredReleaseCount() == 0, "603: queue drains once unloading stops");
 	}
 
+	// --- LOD meshes settle: a chunk generated beyond the LOD distance is built
+	//     once, then leaves the mesh queue. Rebuilding it forever would keep the
+	//     dispatch budget from every farther chunk.
+	{
+		TerrainGenerator gen(612);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		const glm::vec3 center(0.f, 100.f, 0.f);
+		populate(bridge, center);
+		const Camera cam(center);
+		RenderSettings lodSettings = streamSettings();
+		lodSettings.minRenderDistance = 16; // LOD beyond 32 blocks
+
+		const auto records = world.activeChunksSnapshot();
+		// A small budget, as in the game: chunks that never settle would use it up.
+		constexpr int kBudget = 4;
+		for (size_t frame = 0; frame < records.size() / kBudget + 2; ++frame)
+		{
+			bridge.meshPendingChunks(cam, lodSettings, kBudget);
+			drainBridge(bridge);
+		}
+		size_t meshed = 0, lod = 0;
+		for (const WorldChunk *record : records)
+		{
+			Chunk *chunk = bridge.getChunk(record->coord());
+			if (!chunk || chunk->getState() != ChunkState::MESHED)
+				continue;
+			++meshed;
+			lod += chunk->isLODMesh();
+		}
+		CHECK(lod > size_t(kBudget) && lod < records.size(), "lod settle: near and LOD chunks are both present");
+		CHECK(meshed == records.size(), "lod settle: every resident chunk is meshed");
+
+		const uint64_t dispatched = bridge.meshJobsDispatched();
+		bridge.meshPendingChunks(cam, lodSettings, 64);
+		drainBridge(bridge);
+		CHECK(bridge.meshJobsDispatched() == dispatched, "lod settle: a still camera dispatches no more mesh jobs");
+
+		// Once inside the LOD distance, here by raising it to 64 blocks, the
+		// whole chunk is rebuilt at full quality.
+		Chunk *promoted = bridge.getChunk({3, 0, 0});
+		CHECK(promoted && promoted->isLODMesh(), "lod settle: chunk starts as LOD");
+		meshAll(bridge, center);
+		CHECK(promoted && promoted->getState() == ChunkState::MESHED && !promoted->isLODMesh() &&
+				  RenderBridgeProbe::pendingSectionsBuilt(promoted) == kAllSectionMask,
+			  "lod settle: promotion rebuilds every section");
+	}
+
+	// --- LOD in-flight invalidation survives publication: a light mark that
+	//     lands while a LOD build owns the chunk must still re-arm it at
+	//     completion (the mask survives an in-flight build), never be wiped
+	//     at publish. Regression for the PR #630 review P2.
+	{
+		TerrainGenerator gen(613);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		const glm::vec3 center(0.f, 100.f, 0.f);
+		populate(bridge, center);
+		const Camera cam(center);
+		RenderSettings lodSettings = streamSettings();
+		lodSettings.minRenderDistance = 16; // LOD beyond 32 blocks
+
+		// Settle every resident chunk first: all MESHED, far ones LOD, every
+		// dirty mask consumed at dispatch.
+		const auto records = world.activeChunksSnapshot();
+		for (size_t frame = 0; frame < records.size() / 64 + 4; ++frame)
+		{
+			bridge.meshPendingChunks(cam, lodSettings, 64);
+			drainBridge(bridge);
+		}
+		Chunk *far = bridge.getChunk({3, 0, 0});
+		CHECK(far && far->getState() == ChunkState::MESHED && far->isLODMesh() &&
+				  far->dirtySections() == 0,
+			  "lod inflight: far chunk settled as a clean LOD mesh");
+		CHECK(bridge.getChunk({2, 0, 0}) != nullptr,
+			  "lod inflight: west neighbor resident");
+
+		// Re-queue the far chunk (any prior invalidation does this through
+		// markLightSectionsDirty; poked directly here to keep the test
+		// focused) and dispatch its LOD rebuild.
+		far->markSectionsDirty(kAllSectionMask);
+		far->setState(ChunkState::GENERATED);
+		const uint64_t dispatched = bridge.meshJobsDispatched();
+		bridge.meshPendingChunks(cam, lodSettings, 64);
+		CHECK(bridge.meshJobsDispatched() == dispatched + 1,
+			  "lod inflight: exactly the re-queued chunk dispatches");
+		CHECK(far->isInTransit() && far->dirtySections() == 0,
+			  "lod inflight: LOD dispatch consumed the dirty mask");
+
+		// The P2 scenario: a neighbor unload lands while the LOD build is in
+		// flight. onWorldUnloaded marks every resident neighbor
+		// kAllSectionMask, and markLightSectionsDirty only marks the mask of
+		// an in-transit chunk (no state change). publishReplicaChanges drains
+		// the Unloaded event without running processFinishedJobs, so the mark
+		// deterministically lands before publication.
+		CHECK(RenderBridgeProbe::unloadOne(bridge, {2, 0, 0}) == 1,
+			  "lod inflight: neighbor unloaded");
+		bridge.publishReplicaChanges();
+		CHECK(far->isInTransit() && far->dirtySections() == kAllSectionMask,
+			  "lod inflight: in-flight invalidation marked the mask");
+
+		// Publication must not wipe the mark: the completion re-arm puts the
+		// chunk back in the mesh queue.
+		drainBridge(bridge);
+		CHECK(far->getState() == ChunkState::GENERATED &&
+				  far->dirtySections() == kAllSectionMask,
+			  "lod inflight: completion re-armed the invalidated chunk");
+
+		// The re-armed chunk (and the other neighbors the unload invalidated)
+		// rebuild once and settle: no requeue loop, no budget famine.
+		for (size_t frame = 0; frame < records.size() + 4; ++frame)
+		{
+			const uint64_t before = bridge.meshJobsDispatched();
+			bridge.meshPendingChunks(cam, lodSettings, 64);
+			drainBridge(bridge);
+			if (bridge.meshJobsDispatched() == before)
+				break;
+		}
+		CHECK(far->getState() == ChunkState::MESHED && far->dirtySections() == 0,
+			  "lod inflight: re-armed chunk rebuilt and settled");
+		const uint64_t settled = bridge.meshJobsDispatched();
+		bridge.meshPendingChunks(cam, lodSettings, 64);
+		drainBridge(bridge);
+		CHECK(bridge.meshJobsDispatched() == settled,
+			  "lod inflight: a still camera dispatches no more mesh jobs");
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed (" << testmain::checks << " run)\n";

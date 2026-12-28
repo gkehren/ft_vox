@@ -21,6 +21,35 @@ layout(location = 0) in vec3 TexCoords;
 #define sunsetFactor frame.skyParams.z
 #define nightFactor frame.skyParams.w
 
+#ifdef FT_VOX_HALF_CLOUDS
+layout(set = 1, binding = 0) uniform sampler2D halfClouds; // cloud_half.frag
+
+// The inside of a bank and the gaps between banks are smooth, so four half-size
+// rays that agree can be interpolated. Any outline makes them differ, and those
+// pixels trace their own ray: no edge is ever blurred or blocky.
+CloudVolume cloudsAt(vec3 ray)
+{
+    vec2 at = gl_FragCoord.xy * 0.5 - 0.5;
+    ivec2 base = ivec2(floor(at));
+    if (all(greaterThanEqual(base, ivec2(0))) && all(lessThan(base + 1, textureSize(halfClouds, 0))))
+    {
+        vec4 a = texelFetch(halfClouds, base, 0);
+        vec4 b = texelFetch(halfClouds, base + ivec2(1, 0), 0);
+        vec4 c = texelFetch(halfClouds, base + ivec2(0, 1), 0);
+        vec4 d = texelFetch(halfClouds, base + ivec2(1, 1), 0);
+        vec4 high = max(max(a, b), max(c, d));
+        // Relative, so faint night clouds keep their outlines too.
+        if (all(lessThan(high - min(min(a, b), min(c, d)), 0.05 * high + 0.0002)))
+        {
+            vec2 f = at - vec2(base);
+            vec4 smoothed = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+            return CloudVolume(smoothed.rgb, smoothed.a);
+        }
+    }
+    return traceCloudVolume(cameraPos, ray, cloudRange);
+}
+#endif
+
 float hash2(vec2 p) {
     p = fract(p * vec2(443.8975, 441.4235));
     p += dot(p, p.yx + 19.19);
@@ -166,7 +195,11 @@ void main()
 
     // Celestial bodies are part of the sky so clouds can occlude them.
     vec3 background = skyColor + starsColor + sunComposite + moonComposite;
+#ifdef FT_VOX_HALF_CLOUDS
+    CloudVolume clouds = cloudsAt(V);
+#else
     CloudVolume clouds = traceCloudVolume(cameraPos, V, cloudRange);
+#endif
     vec3 baseSky = clouds.radiance + clouds.transmission * background;
     float sunTransmission = clouds.transmission;
 

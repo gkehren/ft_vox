@@ -122,6 +122,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -184,9 +185,17 @@ namespace worldsave
 	// value for that voxel, not an operation log.
 	struct ChunkEdit
 	{
+		static constexpr int16_t kUnknownBase = -1;
+
 		uint32_t localIndex{0};
 		uint8_t blockType{0};
+		// In memory only, never written: the block that terrain generation
+		// puts here, or kUnknownBase. A value read from a save file is an
+		// override, so its base stays unknown until the chunk is generated
+		// again. It uses padding: the struct is 8 bytes with or without it.
+		int16_t baseType{kUnknownBase};
 	};
+	static_assert(sizeof(ChunkEdit) == 8);
 
 	// ------------------------------------------------------------------
 	// Gameplay persistence payloads (issue #228, Epic #223 Phase E).
@@ -483,6 +492,11 @@ namespace worldsave
 	// `currentValues` (the CURRENT value per edited voxel, not operations -
 	// callers must have collapsed repeated writes), keep exactly the entries
 	// whose value differs from baseVoxels[localIndex]. Output is ascending by
-	// localIndex. Out-of-range indices are skipped.
+	// localIndex and carries the base values. Out-of-range indices are skipped.
 	std::vector<ChunkEdit> diffEditsAgainstBase(const uint8_t *baseVoxels, const std::vector<ChunkEdit> &currentValues);
+
+	// Same result from the base values carried by the edits, without the
+	// generated chunk. Empty optional when any in-range edit has an unknown
+	// base: the caller must then use diffEditsAgainstBase.
+	std::optional<std::vector<ChunkEdit>> diffEditsAgainstKnownBases(const std::vector<ChunkEdit> &currentValues);
 } // namespace worldsave

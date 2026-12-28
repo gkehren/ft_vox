@@ -400,6 +400,50 @@ int main()
 		retire.flush();
 	}
 
+	// Issue #601: water streams have their own, much smaller page sizes.
+	{
+		// Worst section: a 3D checkerboard of water, 2048 cells with 6 open
+		// faces each. One section is one allocation per stream.
+		constexpr uint32_t kSectionQuads = 16 * 16 * 16 / 2 * 6;
+		constexpr uint32_t kSectionVertexBytes = kSectionQuads * 4 * sizeof(Vertex);
+		constexpr uint32_t kSectionIndexBytes = kSectionQuads * 6 * sizeof(uint32_t);
+		static_assert(kSectionVertexBytes <= MeshArenas::kWaterVertexPageSize);
+		static_assert(kSectionIndexBytes <= MeshArenas::kWaterIndexPageSize);
+
+		MeshArenas arenas;
+		arenas.init(vk.allocator.handle(), retire, sizeof(Vertex), 2);
+		MeshArena::Range ov, oi, wv, wi;
+		CHECK(arenas.opaqueVertex.allocate(1024, ov) && arenas.opaqueIndex.allocate(1024, oi),
+		      "default pages: opaque allocations");
+		CHECK(arenas.waterVertex.allocate(kSectionVertexBytes, wv) &&
+		          arenas.waterIndex.allocate(kSectionIndexBytes, wi),
+		      "default pages: worst water section fits");
+		CHECK(arenas.opaqueVertex.pageSize(ov.page) == 128ull << 20, "opaque vertex page is 128 MiB");
+		CHECK(arenas.opaqueIndex.pageSize(oi.page) == 64ull << 20, "opaque index page is 64 MiB");
+		CHECK(arenas.waterVertex.pageSize(wv.page) == MeshArenas::kWaterVertexPageSize,
+		      "water vertex page uses the water size");
+		CHECK(arenas.waterIndex.pageSize(wi.page) == MeshArenas::kWaterIndexPageSize,
+		      "water index page uses the water size");
+		CHECK(arenas.waterVertex.pageSize(wv.page) + arenas.waterIndex.pageSize(wi.page) <= 16ull << 20,
+		      "a first water mesh reserves at most 16 MiB");
+
+		// A LOD mesh is one allocation for the whole chunk. Its bound, every
+		// face of 128 checkerboard columns without any merging, is just over
+		// one vertex page, so it must get an oversize page.
+		constexpr uint32_t kLodQuads = 128 * 256 * 4 + 128;
+		constexpr uint32_t kLodVertexBytes = kLodQuads * 4 * sizeof(Vertex);
+		constexpr uint32_t kLodIndexBytes = kLodQuads * 6 * sizeof(uint32_t);
+		MeshArena::Range lv, li;
+		CHECK(arenas.waterVertex.allocate(kLodVertexBytes, lv) &&
+		          arenas.waterIndex.allocate(kLodIndexBytes, li),
+		      "worst whole-chunk water LOD fits");
+		CHECK(lv.offset + lv.bytes <= arenas.waterVertex.pageSize(lv.page) &&
+		          li.offset + li.bytes <= arenas.waterIndex.pageSize(li.page),
+		      "worst water LOD stays inside its pages");
+		arenas.shutdown();
+		retire.flush();
+	}
+
 	// Issue #496: MeshArena::init rejects invalid parameters and allocate rejects uint32 overflow.
 	{
 		auto expectInvalid = [&](auto fn, const char *label) {

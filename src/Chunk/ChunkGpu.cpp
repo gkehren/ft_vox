@@ -89,6 +89,9 @@ bool Chunk::publishMeshResult(MeshBuildResult *result)
   // Single state commit point: the mesh becomes official here, on the main
   // thread, only after validation succeeded.
   m_isLODMesh = result->isLOD;
+  // Publication never clears the dirty mask: dispatch consumed it (full and
+  // LOD paths alike), and marks that landed while the build was in flight
+  // must survive so the completion re-arm rebuilds the chunk.
   m_active->setState(ChunkState::MESHED);
   meshNeedsUpdate.store(true);
   return true;
