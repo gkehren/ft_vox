@@ -111,6 +111,11 @@ in `mountains`, 0.949 to 0.907 in `plains` and 0.547 to 0.544 in
 `water_cave_lava`. CPU Record rises by 0.012 to 0.028 ms. Device-local memory
 rises by 3.6 MiB.
 
+All 576 images of the rendering baseline (16 scenes, four tiers, nine frames)
+are identical to `main`. The `hidden_sections` check of the visual harness
+compares culled and complete frames after sharp turns, teleports and an edit
+that opens a cave to the sky.
+
 ### Apple M1 Pro: no activation threshold (#612)
 
 The test stays on for every candidate count. Same method as above: a fixed
@@ -146,11 +151,6 @@ still gains at 512 blocks: 3.31 ms for ground, 1.57 for plains, 1.05 for cave.
 
 To measure a loaded world, give the benchmark a long warmup, for example
 `--benchmark 55 --benchmark-warmup 45`, and check the chunk peak in the report.
-
-All 576 images of the rendering baseline (16 scenes, four tiers, nine frames)
-are identical to `main`. The `hidden_sections` check of the visual harness
-compares culled and complete frames after sharp turns, teleports and an edit
-that opens a cave to the sky.
 
 ## Reproduce the comparison
 
