@@ -116,6 +116,42 @@ are identical to `main`. The `hidden_sections` check of the visual harness
 compares culled and complete frames after sharp turns, teleports and an edit
 that opens a cave to the sky.
 
+### Apple M1 Pro: no activation threshold (#612)
+
+The test stays on for every candidate count. Same method as above: a fixed
+camera alternates the culling every 30 frames, High preset, 3456×2104, MoltenVK,
+no VSync. Median change of the time between completed frames over three runs,
+in ms. Negative means that culling is faster.
+
+| View | Distance 64 | 128 | 256 | 512 |
+|---|---:|---:|---:|---:|
+| Plains | +0.14 | −0.01 | −2.24 | −2.23 |
+| Mountains | +0.07 | −0.49 | −3.73 | −3.63 |
+| Cave | +0.10 | +0.40 | −0.71 | −0.69 |
+| Ground, seed 42 | +0.16 | −0.14 | −3.73 | −3.67 |
+| Looking down, seed 42 | −0.11 | −0.68 | −3.57 | −3.59 |
+
+At render scale 0.5, plains and cave gain 1.8 to 2.6 ms from 256 blocks up and
+0.26 to 0.42 ms at 128, and lose 0.06 to 0.07 ms at 64.
+
+- **The candidate count does not predict the loss.** At native resolution the
+  test loses 0.40 ms in the cave with 599 candidates and gains 0.11 ms looking
+  down with 525. At half resolution the same cave view gains. A threshold would
+  save at most 0.4 ms, and only at view distances of 128 or less.
+- **The loss reported in #612 came from a world that was still loading.** A
+  5-second benchmark at 512 blocks reaches about 700 of 3,300 chunks. With 369
+  candidates the test costs 0.13 to 0.18 ms, close to the 0.09 to 0.13 ms
+  reported.
+- **Water does not slow down.** Its time changes by less than 0.1 ms in the
+  median of every view at 512 blocks.
+
+These runs drew terrain up to 384 blocks: with a still camera, chunks beyond the
+LOD distance were loaded but not meshed. One run each with those chunks drawn
+still gains at 512 blocks: 3.31 ms for ground, 1.57 for plains, 1.05 for cave.
+
+To measure a loaded world, give the benchmark a long warmup, for example
+`--benchmark 55 --benchmark-warmup 45`, and check the chunk peak in the report.
+
 ## Reproduce the comparison
 
 Build both revisions in Release. Keep each executable with its matching shader binaries and resource pack. Run the default seed-42 stream at 512 blocks, 1920×1080 with VSync off. Repeat using control/candidate, candidate/control, then control/candidate. Run the offscreen comparisons with the same alternation. Validation was run separately from timed captures.
