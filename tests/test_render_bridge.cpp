@@ -960,6 +960,56 @@ int main()
 		CHECK(bridge.deferredReleaseCount() == 0, "603: queue drains once unloading stops");
 	}
 
+	// --- LOD meshes settle: a chunk generated beyond the LOD distance is built
+	//     once, then leaves the mesh queue. Rebuilding it forever would keep the
+	//     dispatch budget from every farther chunk.
+	{
+		TerrainGenerator gen(612);
+		ThreadPool tp(2);
+		ChunkPool pool(256);
+		VoxelWorld world(&gen, &tp);
+		RenderWorldBridge bridge(&world, &tp, &pool);
+		const glm::vec3 center(0.f, 100.f, 0.f);
+		populate(bridge, center);
+		const Camera cam(center);
+		RenderSettings lodSettings = streamSettings();
+		lodSettings.minRenderDistance = 16; // LOD beyond 32 blocks
+
+		const auto records = world.activeChunksSnapshot();
+		// A small budget, as in the game: chunks that never settle would use it up.
+		constexpr int kBudget = 4;
+		for (size_t frame = 0; frame < records.size() / kBudget + 2; ++frame)
+		{
+			bridge.meshPendingChunks(cam, lodSettings, kBudget);
+			drainBridge(bridge);
+		}
+		size_t meshed = 0, lod = 0;
+		for (const WorldChunk *record : records)
+		{
+			Chunk *chunk = bridge.getChunk(record->coord());
+			if (!chunk || chunk->getState() != ChunkState::MESHED)
+				continue;
+			++meshed;
+			lod += chunk->isLODMesh();
+		}
+		CHECK(lod > size_t(kBudget) && lod < records.size(), "lod settle: near and LOD chunks are both present");
+		CHECK(meshed == records.size(), "lod settle: every resident chunk is meshed");
+
+		const uint64_t dispatched = bridge.meshJobsDispatched();
+		bridge.meshPendingChunks(cam, lodSettings, 64);
+		drainBridge(bridge);
+		CHECK(bridge.meshJobsDispatched() == dispatched, "lod settle: a still camera dispatches no more mesh jobs");
+
+		// Once inside the LOD distance, here by raising it to 64 blocks, the
+		// whole chunk is rebuilt at full quality.
+		Chunk *promoted = bridge.getChunk({3, 0, 0});
+		CHECK(promoted && promoted->isLODMesh(), "lod settle: chunk starts as LOD");
+		meshAll(bridge, center);
+		CHECK(promoted && promoted->getState() == ChunkState::MESHED && !promoted->isLODMesh() &&
+				  RenderBridgeProbe::pendingSectionsBuilt(promoted) == kAllSectionMask,
+			  "lod settle: promotion rebuilds every section");
+	}
+
 	if (testmain::fails != 0)
 	{
 		std::cerr << testmain::fails << " check(s) failed (" << testmain::checks << " run)\n";

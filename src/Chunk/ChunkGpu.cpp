@@ -89,6 +89,11 @@ bool Chunk::publishMeshResult(MeshBuildResult *result)
   // Single state commit point: the mesh becomes official here, on the main
   // thread, only after validation succeeded.
   m_isLODMesh = result->isLOD;
+  // A LOD mesh covers the whole chunk but dispatch does not consume the mask.
+  // Left set, it would queue the chunk again at once, and forever. Returning to
+  // full quality rebuilds every section whatever the mask.
+  if (m_isLODMesh)
+    m_dirtySections.store(0, std::memory_order_relaxed);
   m_active->setState(ChunkState::MESHED);
   meshNeedsUpdate.store(true);
   return true;
