@@ -53,8 +53,8 @@ struct ChunkIndirectDraw
 	uint32_t vertexPage{MeshArena::kNoPage};
 	uint32_t indexPage{MeshArena::kNoPage};
 	glm::ivec3 chunkOrigin{0};
-	// Y-band index for camera and shadow culling. The section count denotes a
-	// full-height LOD range. Water draws do not use this field.
+	// Y-band index for camera and shadow culling, set for opaque and water
+	// draws. The section count denotes a full-height LOD range.
 	uint32_t opaqueSection{kChunkSectionCount};
 	// Sub-range partition of [cmd.firstIndex, cmd.firstIndex + cmd.indexCount):
 	//   [0, solidIndexCount)                       -> solid opaque faces

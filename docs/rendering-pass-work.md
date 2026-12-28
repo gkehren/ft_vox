@@ -35,22 +35,34 @@ consecutive overview frames, repeated overview/perspective switches, output
 resize and shadow quality changes. Report CPU record and Shadow/frame GPU
 timing under Vulkan validation and compare captures before making it default.
 
-## Experimental far-cascade receiver footprint (#393)
+## Shadow receiver culling (#393, #610)
 
-`FT_VOX_CULL_FAR_SHADOW_RECEIVERS=1` adds a second test on terrain
-columns for cascade 2. It operates in light XY only, using the convex
-projection of the full receiver pyramid from the eye to the last split,
-expanded for PCF taps and moving foliage. This retains offscreen sunward
-casters and accounts for the preceding cascade blend and atmospheric air
-samples. Normal depth admission, mob casters, earlier cascades and map
-matrices are unchanged. Invalid/unsupported projections use the original
-admission. Revisit these bounds if a new receiver samples off screen
-or changes the far PCF radius.
+Shadow work follows what the frame can sample, in two steps
+([ShadowReceivers.hpp](../src/Renderer/ShadowReceivers.hpp)).
 
-Run matched on/off Release trials with identical camera paths, including
-low sun, forest, mountains, offscreen occluders and shaft-heavy views.
-Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
-frame percentiles before changing the default.
+1. `ReceiverSlices` finds, for each cascade, the range of view depth that holds
+   receivers: the sections of visible chunks (terrain and water), mobs, dropped
+   items, and the air up to 96 blocks when light shafts run. It includes the
+   12% blend band the shader samples from the previous cascade. A cascade
+   without receivers draws no caster. Its layer is still cleared to 1.0 and
+   moved to the shader-read layout, so it reads as lit.
+2. `ShadowReceiverCull` rejects the chunks and sections that cannot shadow the
+   remaining range. The accepted volume is that part of the view swept toward
+   the light, expanded for the normal offset, the filter disk and moving
+   foliage. A caster behind or beside the camera stays when it stands between
+   a receiver and the light.
+
+Both steps use the camera of the current frame only. Matrices, splits and the
+mob caster lists do not change, so an image with the culling matches one
+without it byte for byte and nothing pops when a cascade starts or stops being
+drawn. The `shadow_receivers` check of the visual harness compares both for
+forest, sky, ground and entity views from dawn to night. `ShadowReceivers`
+tests the geometry on the CPU.
+
+A new shader that samples the shadow map must register its receivers in
+`WorldRenderer::collectShadowReceivers`. Unsupported projections keep every
+cascade and caster. `FT_VOX_CULL_FAR_SHADOW_RECEIVERS=0` disables both steps
+for diagnostics.
 
 ## Experimental opaque camera culling (#387)
 

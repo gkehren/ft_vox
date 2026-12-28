@@ -272,6 +272,7 @@ void drawShadows(debugui::UiState &s, DeveloperUiFrame &frame)
 		ImGui::SliderFloat("Sunward caster reach", &rs.shadowDistance, 64.f, 320.f, "%.0f");
 		ui::helpMarker("Extra blocks toward the light beyond Cascade far. Only resident chunks cast shadows.");
 		ImGui::SliderFloat("Cascade far", &rs.shadowCascadeFar, 64.f, 512.f);
+		ui::helpMarker("Shadows never reach past the view distance.");
 	}
 }
 

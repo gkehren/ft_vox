@@ -99,6 +99,7 @@ public:
 	void setMobs(const std::vector<entities::MobRenderState> &states) { m_mobStates = states; }
 	uint32_t terrainShadowCommands() const { return m_shadow.lastCommands(); }
 	OpaquePass &opaquePass() { return m_opaque; }
+	ShadowPass &shadowPass() { return m_shadow; }
 	uint32_t mobShadowCommands(uint32_t frame) const
 	{
 		uint32_t draws = 0;
@@ -222,6 +223,9 @@ private:
 	std::vector<ItemRenderState> m_itemStates;
 	PostStack m_post;
 	ScenePipelineKey scenePipelineKey() const;
+	/// Depths of each shadow cascade the coming frame can sample.
+	std::array<shadow::ReceiverSlice, kCascadeCount> collectShadowReceivers(const std::vector<Chunk *> &chunks,
+																		   const FrameUBO &ubo) const;
 	std::optional<ScenePipelineKey> m_builtSceneKey;
 	uint64_t m_scenePipelineGeneration{0};
 	OverlayRenderer m_overlays;

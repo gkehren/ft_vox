@@ -130,11 +130,19 @@ struct RenderSettings
 	int lightCachePerSec{96};
 	// Extra horizontal caster reach toward the light beyond the receiver disk.
 	float shadowDistance{160.f};
-	/// Cascade far plane used for CSM split distances (view-space).
+	/// Requested cascade far plane. Use effectiveShadowCascadeFar() to read it.
 	float shadowCascadeFar{280.f};
 	/// Max CPU ms per frame for load + gen-dispatch + mesh-dispatch (0 = unlimited).
 	float maxStreamMs{6.0f};
 };
+
+/// Cascade far plane used for CSM split distances (view-space). Terrain is
+/// fully fogged at 95% of the view distance, so shadows never reach past it
+/// (issue #610). No effect at view distances above shadowCascadeFar.
+inline float effectiveShadowCascadeFar(const RenderSettings &rs)
+{
+	return std::min(rs.shadowCascadeFar, static_cast<float>(std::max(rs.maxRenderDistance, 0)));
+}
 
 /// Streaming tuning presets (issue #186). Values are documented and
 /// reproducible: Balanced is exactly the engine-default streaming
