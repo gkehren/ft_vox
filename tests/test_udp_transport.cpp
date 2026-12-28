@@ -315,7 +315,7 @@ void testAdmission()
 	require(result && result->sequence == 1 && result->scope == scope &&
 		std::get<wire::ActionResult>(result->payload).code == wire::ActionCode::Unavailable &&
 		loop.owner.players.at(player) == 1 && loop.owner.inputSequence == 9, "replay, gap or backpressure failure");
-	loop.step(200ms);
+	loop.step(udp::kInitialRetry); // The repeated Welcome gave no RTT sample.
 	require(receive(client, wire::Kind::ActionResult) == result, "unacknowledged result must retry unchanged");
 	send(client, address, {scope, 0, wire::Ack{2}}); // acknowledges unsent data
 	send(client, address, {scope, 2, secondAction});
@@ -412,7 +412,7 @@ void testMovementAdmission()
 		wire::CodecStatus::Ok, "could not encode malformed-input fixture");
 	std::array<uint8_t, 53> invalid;
 	std::ranges::copy(valid.view(), invalid.begin());
-	invalid.back() = 0x10; // No flight or admin flag.
+	invalid.back() = 0x40; // No flight or admin flag.
 	require(client.send(address, invalid), "send invalid flag");
 	invalid.back() = 0;
 	invalid[wire::kHeaderBytes + 8] = 0x7f;
@@ -598,8 +598,8 @@ void testTransactionalRateAndHeartbeat()
 	//    family and traffic buckets must remain completely intact.
 	udp::Rate peer;
 	udp::Traffic exhaustedGlobal, freshGlobal;
-	for (int i = 0; i < 256; ++i)
-		require(exhaustedGlobal.take(now, 0, true), "global frame bucket drain");
+	for (double i = 0; i < udp::kGlobalOutbound.frames.burst; ++i)
+		require(exhaustedGlobal.take(now, 0, udp::kGlobalOutbound), "global frame bucket drain");
 	udp::Sender blocked{senderSock, target, wire::Endpoint::Server, peer, exhaustedGlobal, nullptr};
 	require(!blocked.send(now, heartbeat), "send must fail when global bucket is exhausted");
 
@@ -625,18 +625,19 @@ void testTransactionalRateAndHeartbeat()
 	require(ackLink.nextHeartbeat == now + udp::kHeartbeatInterval,
 		"ACK-only flush must advance nextHeartbeat by kHeartbeatInterval");
 
-	// 3. Failed reliable send and failed heartbeat back off by kReliableRetry.
+	// 3. A reliable send without budget stays queued and goes out as soon as
+	//    budget returns. A failed heartbeat backs off.
 	udp::Link retryLink(scope, now);
 	retryLink.queue(wire::Endpoint::Server, wire::Resync{wire::ResyncReason::Baseline}, now);
 	retryLink.nextHeartbeat = now;
 	udp::Rate retryPeer;
 	udp::Sender failSender{senderSock, target, wire::Endpoint::Server, retryPeer, exhaustedGlobal, nullptr};
 	require(!retryLink.flush(failSender, now), "flush must fail when global bucket is exhausted");
-	require(retryLink.pending && !retryLink.pending->sent, "failed reliable send must stay unsent");
-	require(retryLink.pending->retry == now + udp::kReliableRetry,
-		"failed reliable send must back off by kReliableRetry");
-	require(retryLink.nextHeartbeat == now + udp::kReliableRetry,
-		"failed heartbeat send must back off by kReliableRetry");
+	require(retryLink.window.size() == 1 && retryLink.sent == 0, "failed reliable send must stay unsent");
+	require(retryLink.nextHeartbeat == now + udp::kHeartbeatRetry,
+		"failed heartbeat send must back off by kHeartbeatRetry");
+	udp::Sender retrySender{senderSock, target, wire::Endpoint::Server, retryPeer, freshGlobal, nullptr};
+	require(retryLink.flush(retrySender, now) && retryLink.sent == 1, "budgeted reliable send was delayed");
 }
 
 } // namespace

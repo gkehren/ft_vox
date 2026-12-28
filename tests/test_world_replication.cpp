@@ -327,7 +327,11 @@ void testReplication(const fs::path &root)
 	std::optional<uint64_t> editedAt;
 	bool teleported = false, returned = false;
 	const auto joinDeadline = now + 12s;
-	while ((!cleanTime.playable || !impairedTime.playable) && now < joinDeadline)
+	const auto editsLanded = [&] {
+		const auto found = second.chunks().find(spawn);
+		return found != second.chunks().end() && found->second.version.revision == 2;
+	};
+	while ((!cleanTime.playable || !impairedTime.playable || !editsLanded()) && now < joinDeadline)
 	{
 		pump(server::TerrainTiming::QuiescePerTick);
 		cleanTime.observe(first, clean, now);
@@ -355,7 +359,7 @@ void testReplication(const fs::path &root)
 	}
 	cleanTime.report("loopback");
 	impairedTime.report("loopback 10ms each way with loss and reordered duplicates");
-	require(editedAt && returned && impaired.oldEdit && impairedTime.traffic.retransmits >= 2,
+	require(editedAt && returned && impaired.oldEdit && impaired.traffic.retransmits >= 2,
 		"faults and teleport did not hit in-flight world updates");
 	require(matches(first, world, spawn) && matches(second, world, spawn), "overlapping spawn digests differ");
 	require(second.chunks().at(spawn).version.revision == 2 && second.chunks().at({-1, 0}).version.revision == 0,
@@ -474,15 +478,14 @@ void testReplication(const fs::path &root)
 	const auto last = std::prev(impaired.sequences.upper_bound({currentScope.sessionId, wire::kMaxSequence}));
 	require(last->first == currentScope.sessionId && version.generation > 1, "missing scoped version fixture");
 	const wire::WorldEdit gap{restarted.nextEditId(), {0, 8, 250}, {version.generation, version.revision + 1}, wire::kAirMaterial};
-	const wire::Packet gapPacket{currentScope, last->second + 2, gap};
-	impaired.send(gapPacket); // future reliable frame must not consume the gap
+	const wire::WorldEdit stale{gap.editId, gap.cell, {version.generation - 1, version.revision}, gap.material};
+	impaired.send({currentScope, last->second + 3, gap}); // future reliable frame must not consume the gap
 	second.poll(now);
 	require(matches(second, restarted, spawn), "future reliable frame changed projection");
-	impaired.send({currentScope, last->second + 1,
-		wire::WorldEdit{gap.editId, gap.cell, {version.generation - 1, version.revision}, gap.material}});
+	impaired.send({currentScope, last->second + 1, stale});
 	second.poll(now);
 	require(matches(second, restarted, spawn), "stale generation changed projection");
-	impaired.send(gapPacket);
+	impaired.send({currentScope, last->second + 2, stale}); // releases the held frame
 	second.poll(now);
 	require(second.status() == udp::ClientStatus::Resyncing && second.chunks().empty(), "revision gap did not invalidate scope");
 	until([&] { return second.scope() && second.scope() != currentScope && matches(second, restarted, spawn); }, 12s,
@@ -1283,18 +1286,18 @@ void testClientTimingSamples()
 		"action RTT did not use actual first send and matched ACK");
 	require(client.sendAction(select, start + 640ms) == 2, "queue second action");
 	client.poll(start + 650ms);
-	client.poll(start + 800ms); // Successfully retransmitted before ACK.
+	client.poll(start + 900ms); // Successfully retransmitted before ACK.
 	reply({scope, 0, wire::Ack{2}});
-	client.poll(start + 810ms);
+	client.poll(start + 910ms);
 	require(!client.takeRoundTripSample(), "retransmitted action provided an RTT sample");
 
 	wire::PlayerSnapshot snapshot{.tick = 50, .count = 1};
 	snapshot.players[0].player = player;
 	reply({scope, 1, snapshot});
-	client.poll(start + 830ms);
-	require(client.playerSnapshotReceivedAt() == start + 830ms, "snapshot receipt timestamp");
-	require(client.sendInput({53}, start + 830ms) && client.sendInput({100}, start + 1600ms) &&
-		client.inputAcknowledgmentStalled(start + 1600ms), "missing input acknowledgment diagnostic");
+	client.poll(start + 930ms);
+	require(client.playerSnapshotReceivedAt() == start + 930ms, "snapshot receipt timestamp");
+	require(client.sendInput({53}, start + 930ms) && client.sendInput({100}, start + 1700ms) &&
+		client.inputAcknowledgmentStalled(start + 1700ms), "missing input acknowledgment diagnostic");
 	auto impossible = snapshot;
 	impossible.tick = 99;
 	impossible.lastProcessedInput = 3; // Input 3 is due at tick 100.
@@ -1304,19 +1307,19 @@ void testClientTimingSamples()
 	snapshot.tick = 100;
 	snapshot.lastProcessedInput = 3; // Heartbeat then two inputs.
 	reply({scope, 2, snapshot});
-	client.poll(start + 1610ms);
-	require(!client.inputAcknowledgmentStalled(start + 1610ms), "input acknowledgment did not recover");
+	client.poll(start + 1710ms);
+	require(!client.inputAcknowledgmentStalled(start + 1710ms), "input acknowledgment did not recover");
 	require(client.latestPlayerSnapshot() == snapshot, "impossible acknowledgment poisoned the fresh sequence");
 	impossible.tick = 101;
 	impossible.lastProcessedInput = 2;
 	reply({scope, 101, impossible});
-	client.poll(start + 1615ms);
+	client.poll(start + 1715ms);
 	require(client.latestPlayerSnapshot() == snapshot, "regressive acknowledgment replaced authoritative movement");
 
-	client.disconnect(start + 1620ms);
-	client.poll(start + 1620ms);
+	client.disconnect(start + 1720ms);
+	client.poll(start + 1720ms);
 	reply({scope, 0, wire::Ack{3}});
-	client.poll(start + 1630ms);
+	client.poll(start + 1730ms);
 	require(client.status() == udp::ClientStatus::Disconnected && !client.playerSnapshotReceivedAt() &&
 		!client.takeRoundTripSample(), "timing state survived departure");
 	while (server.receive(frame)) {}
@@ -1400,7 +1403,7 @@ void testDelayedJoin(const fs::path &root)
 		client.poll(now);
 		if (client.chunks().contains(spawn) && client.inventory() && client.playerSnapshots().current)
 		{
-			require(now - start <= 2s && !relay.lastResync, "150 ms cold join missed its 2 s budget");
+			require(now - start <= 600ms && !relay.lastResync, "150 ms cold join missed its 600 ms budget");
 			std::cout << "150 ms cold join ready in " << (now - start) / 1ms << " ms\n";
 			transport.stop(host);
 			require(host.stop(error), error);
@@ -2366,7 +2369,8 @@ void measureChunkDelivery(const fs::path &root, std::chrono::milliseconds rtt, s
 	require(std::ranges::all_of(peers, [&](const auto &peer) {
 		return matches(peer->client, world, shifted) && !peer->relay.lastResync;
 	}), "shifted clients need a resync or differ from the authority");
-	require(peakTransfers > 0 && peakTransfers <= std::min(clientCount, udp::kMaxConcurrentChunkTransfers),
+	require(peakTransfers > 0 && peakTransfers <= std::min(clientCount * (udp::kMaxStagedWorldUpdates + 1),
+		udp::kMaxConcurrentChunkTransfers),
 		"cold chunk delivery exceeded its transfer slots");
 	require(total.resyncs == 0 && (!loss || (cold.retransmits > 0 && total.retransmits > cold.retransmits)),
 		"chunk delivery did not demonstrate retry recovery in both phases");
@@ -2378,7 +2382,7 @@ void measureChunkDelivery(const fs::path &root, std::chrono::milliseconds rtt, s
 	if (enforceBudget)
 	{
 		require(peakTransfers == udp::kMaxConcurrentChunkTransfers, "did not saturate the global transfer limit");
-		require(firstMax <= 4s && coldMs <= 12'000 && shiftMs <= 14'000,
+		require(firstMax <= 2s && coldMs <= 4'000 && shiftMs <= 5'000,
 			"contended chunk delivery missed its timing budget");
 		require(cold.bytes <= clientCount * 128 * 1024 && total.bytes - cold.bytes <= clientCount * 128 * 1024,
 			"contended chunk delivery missed its traffic budget");

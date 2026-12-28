@@ -24,8 +24,11 @@ struct SessionAdmission
 inline constexpr uint64_t kInputLeadTicks = wire::kInputLeadTicks;
 inline constexpr uint64_t kSnapshotIntervalTicks = wire::kPlayerSnapshotIntervalTicks;
 inline constexpr uint64_t kEntitySnapshotIntervalTicks = 6;
-// A peer reserves one fixed payload buffer until its last fragment is ACKed.
+// Fixed payload buffers in use, each until its last fragment enters the
+// reliable window. A peer holds at most kMaxStagedWorldUpdates + 1 of them.
 inline constexpr size_t kMaxConcurrentChunkTransfers = 16;
+// World updates the owner may stage for a peer ahead of the IO worker.
+inline constexpr size_t kMaxStagedWorldUpdates = 4;
 
 constexpr bool withinInputWindow(uint64_t intended, uint64_t completed)
 {
@@ -62,7 +65,7 @@ struct WorldTraffic
 
 struct WorldSendQueue
 {
-	size_t pending{}, baselines{};
+	size_t pending{}, baselines{}; // peers with unacknowledged work, payload buffers
 	uint64_t baselinesQueued{};
 };
 
@@ -84,7 +87,7 @@ public:
 	virtual wire::PlayerSnapshot snapshotRemote(sim::PlayerId player) const = 0;
 	virtual std::optional<wire::Inventory> inventoryRemote(sim::PlayerId) { return std::nullopt; }
 	virtual std::optional<EntitySnapshots> entitySnapshotsRemote(sim::PlayerId) const { return std::nullopt; }
-	// Called only when the peer's single world send slot is available.
+	// Called while the peer's bounded world send queue has room, in order.
 	virtual std::optional<WorldUpdate> nextWorldUpdate(sim::PlayerId, bool /*allowBaseline*/) { return std::nullopt; }
 };
 
@@ -97,7 +100,7 @@ public:
 	Address address() const;
 	WorldTraffic worldTraffic() const;
 	std::optional<WorldTraffic> worldTraffic(sim::PlayerId player) const;
-	// Logical world sends staged or in flight, excluding kernel socket buffers.
+	// World sends staged or in flight, excluding kernel socket buffers.
 	WorldSendQueue worldSendQueue() const;
 	// Opportunistic, metadata-only sample. Busy transport leaves this interval
 	// unsampled rather than holding up the simulation thread.

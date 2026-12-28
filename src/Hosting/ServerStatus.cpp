@@ -57,7 +57,9 @@ std::optional<Status> decode(const Frame &frame)
 	for (const auto field : kQueueFields)
 		transport.*field = reader.u16();
 	if (transport.capacity > kMaxPlayers || transport.count > transport.capacity ||
-		transport.worldSends > transport.count || transport.baselines > transport.worldSends ||
+		transport.worldSends > transport.count ||
+		// A sending player can hold several staged baselines.
+		(transport.baselines != 0 && transport.worldSends == 0) ||
 		status.offlineProfiles > status.registeredProfiles || status.uptimeMs > status.sampledMs)
 		return std::nullopt;
 	uint32_t previous = 1; // ID 1 is the simulation anchor.

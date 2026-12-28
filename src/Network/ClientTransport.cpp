@@ -36,6 +36,7 @@ struct ClientTransport::Impl
 	{
 		status = next;
 		link.reset();
+		reordered.clear();
 		welcome.reset();
 		helloSentAt.reset();
 		helloRetransmitted = false;
@@ -94,7 +95,7 @@ struct ClientTransport::Impl
 
 	void queueDeparture(Time now)
 	{
-		if (link->pending || link->reliableSent == wire::kMaxSequence)
+		if (!link->window.empty() || !link->canQueue())
 			return;
 		if (status == ClientStatus::Resyncing)
 			link->queue(wire::Endpoint::Client, wire::Resync{resyncReason}, now);
@@ -104,8 +105,8 @@ struct ClientTransport::Impl
 
 	std::optional<uint64_t> sendAction(wire::Action action, Time now)
 	{
-		if (status != ClientStatus::Connected || link->pending || pendingAction || actionResult ||
-		    link->reliableSent == wire::kMaxSequence)
+		if (status != ClientStatus::Connected || !link->window.empty() || !link->canQueue() ||
+		    pendingAction || actionResult)
 			return std::nullopt;
 		action.actionId = nextActionId;
 		if (!wire::validAction(action))
@@ -221,7 +222,7 @@ struct ClientTransport::Impl
 		if (frame.from != server)
 			return;
 		traffic.receivedBytes += frame.size;
-		if (!inbound.traffic.take(now, frame.size) || frame.size > wire::kDatagramBytes)
+		if (!inbound.takeTraffic(now, frame.size) || frame.size > wire::kDatagramBytes)
 			return;
 		wire::Packet packet;
 		if (wire::decode(wire::Endpoint::Server, {frame.bytes.data(), frame.size}, packet) != wire::CodecStatus::Ok ||
@@ -239,7 +240,10 @@ struct ClientTransport::Impl
 				}
 				link.emplace(packet.scope, now);
 				if (helloSentAt && !helloRetransmitted && now >= *helloSentAt)
+				{
 					roundTrip = now - *helloSentAt;
+					link->retry.sample(*roundTrip);
+				}
 				welcome = *reply;
 				status = ClientStatus::Connected;
 			}
@@ -255,10 +259,10 @@ struct ClientTransport::Impl
 			return;
 		if (const auto *ack = std::get_if<wire::Ack>(&packet.payload))
 		{
-			if (!link->pending)
+			if (link->window.empty())
 				return;
-			const auto kind = link->pending->kind;
-			if (!link->acknowledge(ack->through))
+			const auto kind = link->window.front().kind;
+			if (!link->acknowledge(ack->through, now))
 				return;
 			if (status == ClientStatus::Connected && kind == wire::Kind::Action && actionSentAt &&
 			    now >= *actionSentAt)
@@ -290,8 +294,28 @@ struct ClientTransport::Impl
 		const auto admitted = link->incoming.admit(packet);
 		if (lane == wire::Lane::Reliable)
 			link->ack = true; // includes replay/gap, so a lost ACK cannot deadlock the sender
+		if (admitted == wire::ReceiveStatus::Gap)
+			reordered.hold(packet, link->incoming.reliableThrough());
 		if (admitted != wire::ReceiveStatus::Accepted)
 			return;
+		deliver(packet, now);
+		// Delivery can retire the link or start another session.
+		while (lane == wire::Lane::Reliable && link && link->scope == packet.scope)
+		{
+			const auto next = reordered.take(link->incoming.reliableThrough() + 1);
+			if (!next || link->incoming.admit(*next) != wire::ReceiveStatus::Accepted)
+				return;
+			deliver(*next, now);
+		}
+	}
+
+	// The packet has passed admission in its lane.
+	void deliver(const wire::Packet &packet, Time now)
+	{
+		const auto kind = kindOf(packet);
+		const auto *players = std::get_if<wire::PlayerSnapshot>(&packet.payload);
+		const auto *items = std::get_if<wire::ItemSnapshot>(&packet.payload);
+		const auto *mobs = std::get_if<wire::MobSnapshot>(&packet.payload);
 		link->lastReceived = now;
 		if (players && status == ClientStatus::Connected)
 		{
@@ -354,7 +378,7 @@ struct ClientTransport::Impl
 		try
 		{
 			if (status == ClientStatus::Connecting && now >= nextHello &&
-			    sender().send(now, {{}, 0, wire::Hello{nonce, wire::kVersion, wire::kVersion,
+			    sender().send(now, {{}, 0, wire::Hello{nonce, wire::kVersion, wire::kPipelinedVersion,
 					wire::localCompatibility(), playerKey}}))
 			{
 				// Retries share the nonce. Neither attempt's send time can
@@ -370,8 +394,8 @@ struct ClientTransport::Impl
 			if (link)
 			{
 				queueDeparture(now);
-				const bool action = link->pending && link->pending->kind == wire::Kind::Action;
-				const bool retransmit = action && link->pending->sent;
+				const bool action = !link->window.empty() && link->window.front().kind == wire::Kind::Action;
+				const bool retransmit = action && link->sent != 0;
 				if (link->flush(sender(), now) && action)
 					actionSentAt = retransmit ? std::nullopt : std::optional{now};
 			}
@@ -412,6 +436,7 @@ struct ClientTransport::Impl
 	const wire::PlayerKey playerKey;
 	ClientStatus status{ClientStatus::Disconnected};
 	std::optional<Link> link;
+	ReorderBuffer reordered;
 	std::optional<wire::Welcome> welcome;
 	SnapshotHistory<wire::PlayerSnapshot> playerHistory;
 	std::optional<Time> playerReceivedAt, helloSentAt, actionSentAt, inputUnacknowledgedSince;
@@ -437,7 +462,7 @@ struct ClientTransport::Impl
 	wire::ChunkAssembler assembler;
 	uint64_t lastTransferId{}, lastEditId{};
 	bool assemblyOpen{};
-	Rate inbound, outbound;
+	Rate inbound{.pipelined = true, .headroom = kReceiveHeadroom, .traffic = {}, .families = {}}, outbound;
 	Traffic globalOut;
 	Time deadline{}, nextHello{};
 	uint64_t nonce{}, heartbeats{};

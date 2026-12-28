@@ -152,7 +152,7 @@ constexpr std::array kPolicies{
     Policy{Direction::ServerToClient, Lane::Reliable, 34, 16, 8},   // ActionResult
     Policy{Direction::ServerToClient, Lane::Reliable, 17 + 4 * items::kInventorySize, 10, 4},
     Policy{Direction::ServerToClient, Lane::Reliable, 34, 32, 16},  // WorldEdit
-    Policy{Direction::ServerToClient, Lane::Reliable, 51 + kFragmentBytes, 60, 16},
+    Policy{Direction::ServerToClient, Lane::Reliable, 51 + kFragmentBytes, 1024, 64},
     Policy{Direction::ServerToClient, Lane::Reliable, 16, 16, 8},   // ChunkRemove
     Policy{Direction::Both, Lane::Reliable, 1, 1, 1},              // Resync
     Policy{Direction::Both, Lane::Ack, 8, 60, 16},                  // Ack

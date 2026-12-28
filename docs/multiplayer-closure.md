@@ -52,10 +52,11 @@ with their default floating-point settings.
 | Persistence | The manifest selects one complete generation for terrain overrides, roster, inventories and shared items. A failed publish or abrupt process exit leaves the preceding committed generation. The persistent actor key resumes the actor through a freshly negotiated scope. See the [checkpoint ADR](adr/multiplayer-checkpoints.md). |
 
 IPv4 discovery has 256 fixed buckets, each pump reads up to 128 datagrams,
-and datagrams are capped at 1,200 bytes. The per-peer budget is 128 frames
-and 128 KiB per second. The process budget is 2,048 frames and 2 MiB per
-second. Family limits are narrower where appropriate. Each peer has a
-six-tick input window, one reliable frame in flight, one world send slot,
+and datagrams are capped at 1,200 bytes. The per-peer ingress budget is 128
+frames and 128 KiB per second, and the process ingress budget is 2,048 frames
+and 2 MiB per second. The [wire ADR](adr/authoritative-wire-protocol.md#message-headers-and-budgets)
+lists the outbound budgets. Family limits are narrower where appropriate. Each peer has a
+six-tick input window, up to 64 reliable frames in flight, four staged world updates,
 and at most 64 buffered edits before resync. A baseline uses up to 60
 fragments and one 64 KiB payload buffer, with at most 16 concurrent
 baseline allocations for the server. Wire v5 carries profile keys and
