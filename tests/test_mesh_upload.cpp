@@ -598,6 +598,7 @@ int main()
 	// Small pages: the spawn e2e block below then spans MULTIPLE pages per
 	// stream, exercising the page-pair grouping of the indirect path.
 	arenas.init(vk.allocator.handle(), retire, sizeof(Vertex), 2,
+	            2ull * 1024ull * 1024ull, 1ull * 1024ull * 1024ull,
 	            2ull * 1024ull * 1024ull, 1ull * 1024ull * 1024ull);
 	ImmediateCommands imm;
 	imm.init(vk.device, vk.queue, vk.queueFamily);
@@ -2735,6 +2736,7 @@ int main()
 			teardownRetire.init(vk.allocator.handle(), 2);
 			MeshArenas teardownArenas;
 			teardownArenas.init(vk.allocator.handle(), teardownRetire, sizeof(Vertex), 2,
+			                    2ull * 1024ull * 1024ull, 1ull * 1024ull * 1024ull,
 			                    2ull * 1024ull * 1024ull, 1ull * 1024ull * 1024ull);
 			StagingRing teardownStaging;
 			teardownStaging.init(vk.allocator.handle(), 2);
@@ -2916,7 +2918,7 @@ int main()
 		localRetire.init(vk.allocator.handle(), 2);
 		MeshArenas localArenas;
 		localArenas.init(vk.allocator.handle(), localRetire, sizeof(Vertex), 2,
-		                 512 * 1024, 256 * 1024);
+		                 512 * 1024, 256 * 1024, 512 * 1024, 256 * 1024);
 		StagingRing localStaging;
 		localStaging.init(vk.allocator.handle(), 2, 4 * 1024 * 1024);
 		TerrainGenerator localGen(485);

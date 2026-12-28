@@ -559,7 +559,9 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
 
 - Chunk meshes no longer own one VMA vertex/index allocation each. Four
   **device-local arena** instances (opaque/water x vertex/index) back every
-  uploaded mesh: 128 MiB vertex pages, 64 MiB index pages, created on demand.
+  uploaded mesh, with pages created on demand: 128 MiB vertex and 64 MiB index
+  pages for opaque, 8 MiB vertex and 4 MiB index pages for water (issue #601).
+  A request larger than a page gets its own page, doubled in size until it fits.
 - Each section suballocates an aligned range from its page's first-fit free
   list (vertex ranges align to `sizeof(Vertex)` so `vertexBase` is exact).
   Freeing is **frame-aware**: retired ranges return to the free list after
