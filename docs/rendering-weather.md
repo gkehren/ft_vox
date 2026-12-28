@@ -69,9 +69,31 @@ fill along their reflection ray. Water retains its cave visibility and
 SSR confidence gates. This approximation omits detailed cloud sides,
 discs and stars. It does not trace a second volume.
 
+### Half-size clouds (#611)
+
+On a Retina display the cloud ray was nearly all of the Sky pass.
+`cloud_half.frag` traces one ray per 2×2 pixels, and `skybox.frag` interpolates
+the four rays around a pixel when they agree within 5%. Outlines make them
+differ, so those pixels trace their own ray as before. The sky gradient, sun,
+moon and stars stay at full size. No history crosses a frame, and terrain
+silhouettes are not involved: the half-size image holds only clouds along view
+rays, and the depth test still runs at full size.
+
+Most changed pixels differ by one 8-bit step. The exception is a detail
+thinner than two pixels that falls between the rays. The `half_size_clouds`
+check of the visual harness compares both paths in clear, sunset, storm, night,
+silhouette, inside and above views. `PostProcessSettings::halfSizeClouds`
+(Post panel, on by default, not written by presets) selects one ray per pixel.
+The image reuses the first bloom level, so it adds no memory. The
+legacy ray comparison always traces every pixel.
+
+Composite has a second pipeline without the cloud walker for cameras below
+y=256, where no cloud can stand in front of terrain. The walker also hashes the
+density anchors once per lattice cell instead of once per step. Neither changes
+a pixel.
+
 All presets use the same field. Per-tier CSM, shaft and water budgets
-still apply. No extra render pass, allocation, descriptor, host upload
-or synchronization is required. A cached density texture would need
+still apply. A cached density texture would need
 a finite repeat interval or recentering and refresh. The measured sky
 cost below favored analytic reuse. Cache storage and refresh are both
 zero. No texture-cache implementation was benchmarked.

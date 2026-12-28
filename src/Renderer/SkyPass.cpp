@@ -14,17 +14,19 @@ auto endR() { return vkCmdEndRendering ? vkCmdEndRendering : vkCmdEndRenderingKH
 } // namespace
 
 void SkyPass::init(VkContext &context, ImmediateCommands &imm, VkDescriptorSetLayout frameSetLayout,
-				   VkFormat hdrFormat, VkFormat depthFormat)
+				   VkDescriptorSetLayout cloudSetLayout, VkFormat hdrFormat, VkFormat depthFormat)
 {
 	m_context = &context;
 	m_frameSetLayout = frameSetLayout;
+	m_cloudSetLayout = cloudSetLayout;
 	m_hdrFormat = hdrFormat;
 	m_depthFormat = depthFormat;
 	createGeometry(imm);
 
 	VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-	pl.setLayoutCount = 1;
-	pl.pSetLayouts = &m_frameSetLayout;
+	const VkDescriptorSetLayout sets[] = {m_frameSetLayout, m_cloudSetLayout};
+	pl.setLayoutCount = 2;
+	pl.pSetLayouts = sets;
 	if (vkCreatePipelineLayout(m_context->getDevice(), &pl, nullptr, &m_layout) != VK_SUCCESS)
 		throw std::runtime_error("SkyPass pipeline layout failed");
 
@@ -67,17 +69,19 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 	m_depthFormat = depthFormat;
 
 	const VkDevice device = m_context->getDevice();
-	VkShaderModule skyV = VK_NULL_HANDLE, skyF = VK_NULL_HANDLE, legacyF = VK_NULL_HANDLE;
+	VkShaderModule skyV = VK_NULL_HANDLE, skyF = VK_NULL_HANDLE, halfF = VK_NULL_HANDLE, legacyF = VK_NULL_HANDLE;
 	try
 	{
 		skyV = loadShaderModule(device, resolveSpvPath("skybox.vert.spv"));
 		skyF = loadShaderModule(device, resolveSpvPath("skybox.frag.spv"));
+		halfF = loadShaderModule(device, resolveSpvPath("skybox_half_clouds.frag.spv"));
 		legacyF = loadShaderModule(device, resolveSpvPath("skybox_legacy.frag.spv"));
 	}
 	catch (...)
 	{
 		destroyShaderModule(device, skyV);
 		destroyShaderModule(device, skyF);
+		destroyShaderModule(device, halfF);
 		throw;
 	}
 
@@ -140,13 +144,17 @@ void SkyPass::createPipeline(VkFormat hdrFormat, VkFormat depthFormat)
 	gi.pColorBlendState = &scb;
 	gi.pDynamicState = &dyn;
 	gi.layout = m_layout;
-	const VkResult mainResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_pipeline);
+	VkResult mainResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_pipeline);
+	stages[1].module = halfF;
+	if (mainResult == VK_SUCCESS)
+		mainResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_halfCloudPipeline);
 	ri.colorAttachmentCount = scb.attachmentCount = 2;
 	stages[1].module = legacyF;
 	const VkResult legacyResult = mainResult == VK_SUCCESS
 		? vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &m_legacyPipeline)
 		: mainResult;
 	destroyShaderModule(device, legacyF);
+	destroyShaderModule(device, halfF);
 	destroyShaderModule(device, skyV);
 	destroyShaderModule(device, skyF);
 	if (mainResult != VK_SUCCESS || legacyResult != VK_SUCCESS)
@@ -164,7 +172,9 @@ void SkyPass::destroyPipeline()
 		vkDestroyPipeline(m_context->getDevice(), m_pipeline, nullptr);
 	if (m_legacyPipeline != VK_NULL_HANDLE)
 		vkDestroyPipeline(m_context->getDevice(), m_legacyPipeline, nullptr);
-	m_pipeline = m_legacyPipeline = VK_NULL_HANDLE;
+	if (m_halfCloudPipeline != VK_NULL_HANDLE)
+		vkDestroyPipeline(m_context->getDevice(), m_halfCloudPipeline, nullptr);
+	m_pipeline = m_legacyPipeline = m_halfCloudPipeline = VK_NULL_HANDLE;
 }
 
 void SkyPass::recreatePipeline(VkFormat hdrFormat, VkFormat depthFormat)
@@ -173,7 +183,8 @@ void SkyPass::recreatePipeline(VkFormat hdrFormat, VkFormat depthFormat)
 }
 
 void SkyPass::record(VkCommandBuffer cmd, VkDescriptorSet frameSet0, VkExtent2D extent,
-					 AllocatedImage &hdr, const AllocatedImage *godSource, AllocatedImage &sceneDepth)
+					 AllocatedImage &hdr, const AllocatedImage *godSource, AllocatedImage &sceneDepth,
+					 VkDescriptorSet cloudSet)
 {
 	const auto beginRendering = beginR();
 	const auto endRendering = endR();
@@ -239,8 +250,10 @@ void SkyPass::record(VkCommandBuffer cmd, VkDescriptorSet frameSet0, VkExtent2D 
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
 	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, godSource ? m_legacyPipeline : m_pipeline);
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &frameSet0, 0, nullptr);
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, godSource ? m_legacyPipeline
+															 : cloudSet ? m_halfCloudPipeline : m_pipeline);
+	const VkDescriptorSet sets[] = {frameSet0, cloudSet};
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, cloudSet ? 2 : 1, sets, 0, nullptr);
 	VkDeviceSize off = 0;
 	vkCmdBindVertexBuffers(cmd, 0, 1, &m_vbo.buffer, &off);
 	vkCmdDraw(cmd, 36, 1, 0, 0);

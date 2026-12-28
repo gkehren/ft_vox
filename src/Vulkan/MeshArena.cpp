@@ -397,7 +397,8 @@ MeshArena::Metrics MeshArena::metrics() const
 
 void MeshArenas::init(VmaAllocator allocator, GpuResourceRetire &retire, uint32_t vertexAlignment,
 	                  uint32_t framesInFlight,
-	                  VkDeviceSize vertexPageSize, VkDeviceSize indexPageSize)
+	                  VkDeviceSize opaqueVertexPageSize, VkDeviceSize opaqueIndexPageSize,
+	                  VkDeviceSize waterVertexPageSize, VkDeviceSize waterIndexPageSize)
 {
 	// Pass framesInFlight through untouched: MeshArena::init derives the
 	// retirement margin (framesInFlight + 1) in exactly one place. Adding it
@@ -407,19 +408,19 @@ void MeshArenas::init(VmaAllocator allocator, GpuResourceRetire &retire, uint32_
 	// when a world sits just over 384 MiB (issue #609).
 	constexpr VkDeviceSize kMaxPageU32 = std::numeric_limits<uint32_t>::max();
 	const VkDeviceSize maxVertexPage =
-		vertexPageSize <= kMaxPageU32 / 2 ? vertexPageSize * 2 : kMaxPageU32;
+		opaqueVertexPageSize <= kMaxPageU32 / 2 ? opaqueVertexPageSize * 2 : kMaxPageU32;
 	const VkDeviceSize maxIndexPage =
-		indexPageSize <= kMaxPageU32 / 2 ? indexPageSize * 2 : kMaxPageU32;
-	opaqueVertex.init(allocator, retire, vertexPageSize,
+		opaqueIndexPageSize <= kMaxPageU32 / 2 ? opaqueIndexPageSize * 2 : kMaxPageU32;
+	opaqueVertex.init(allocator, retire, opaqueVertexPageSize,
 					  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexAlignment,
 					  telemetry::GpuOpaqueVertex, framesInFlight, maxVertexPage);
-	opaqueIndex.init(allocator, retire, indexPageSize,
+	opaqueIndex.init(allocator, retire, opaqueIndexPageSize,
 					 VK_BUFFER_USAGE_INDEX_BUFFER_BIT, sizeof(uint32_t),
 					 telemetry::GpuOpaqueIndex, framesInFlight, maxIndexPage);
-	waterVertex.init(allocator, retire, vertexPageSize,
+	waterVertex.init(allocator, retire, waterVertexPageSize,
 					 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertexAlignment,
 					 telemetry::GpuWaterVertex, framesInFlight);
-	waterIndex.init(allocator, retire, indexPageSize,
+	waterIndex.init(allocator, retire, waterIndexPageSize,
 					VK_BUFFER_USAGE_INDEX_BUFFER_BIT, sizeof(uint32_t),
 					telemetry::GpuWaterIndex, framesInFlight);
 }

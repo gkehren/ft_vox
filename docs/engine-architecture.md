@@ -599,7 +599,7 @@ thread-local capacity that depends on the scene.
 - Owns the `VoxelPool` (64 KiB voxel blocks), `BorderPool` (17 KiB border
   blocks) and `ColumnPool` (4.1 KiB per-column biome/height/drainage blocks,
   issue #600) the records borrow from; all three are CPU-only and live in
-  `ft_vox_core`. Idle `WorldChunk` records stay compact (~304 B) and acquire a
+  `ft_vox_core`. Idle `WorldChunk` records stay compact (~328 B) and acquire a
   `ColumnStorage` block only when generated/populated, returning it on unload
   (`ResetMode::Full`).
   Border blocks are kept after generation only while a render consumer is
@@ -981,10 +981,21 @@ untouched) do not require a bump.
 - **Write**: a dedicated `SaveService` `std::jthread` does all disk I/O (never
   the shared gen/mesh `ThreadPool` — disk stalls must not starve worldgen).
   Requests are superseded per chunk coordinate (the last enqueued request
-  wins; doomed older requests are dropped without I/O), the true minimal diff
-  is computed inside the worker by regenerating the chunk's deterministic base,
-  and every file is written tmp + rename (crash leaves the previous file or the
-  complete new one, never a mixture).
+  wins; doomed older requests are dropped without I/O), the worker keeps only
+  the edits that differ from the generated terrain, and every file is written
+  tmp + rename (crash leaves the previous file or the complete new one, never a
+  mixture).
+- **Base values** (issue #598): a `WorldChunk` records the generated block of
+  each voxel at its first change since `generateTerrain()`, and the capture
+  passes it along with the edit (`ChunkEdit::baseType`, in memory only). The
+  base of an edit is unknown when the chunk did not see that first change:
+  edits deferred on a chunk that is not generated, edits made while no world
+  was open, voxels past `WorldChunk::kMaxRecordedBases` (8192, or 32 KB per
+  chunk), or a saved override that already equals the terrain. The worker then
+  generates the chunk again for that save
+  (`WorldPersistence::Status::baseRegenerations` counts them); it never guesses.
+  Any code that writes voxels without `WorldChunk::setVoxel()` breaks this rule
+  for a world that can be saved.
 - **Close** (`closeWorld`): capture-all + flush + service shutdown; the
   world then behaves exactly like a never-opened one. `~VoxelWorld` runs
   the same path as a safety net (the bridge quiesces its render jobs first).
@@ -1026,7 +1037,9 @@ untouched) do not require a bump.
   teleports the player.
 
 Tests: `tests/test_world_save.cpp` (format layer), `tests/test_world_persistence.cpp`
-(service, facade, RenderWorldBridge integration, player state).
+(service, facade, RenderWorldBridge integration, player state),
+`tests/test_save_edit_bases.cpp` (saves compared byte for byte with saves that
+generate the chunk).
 
 ---
 

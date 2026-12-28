@@ -480,7 +480,7 @@ void WorldRenderer::initResources(VkContext &context, VkSwapchain &swapchain, Im
 	m_post.init(context, imm, m_setLayout0, swapchain.getImageFormat(), swapchain.getColorSpace(),
 				sceneExt.width, sceneExt.height, m_setLayout1, m_set1);
 	createPipelineLayouts();
-	m_sky.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
+	m_sky.init(context, imm, m_setLayout0, m_post.cloudSetLayout(), m_post.hdrFormat(), m_post.depthFormat());
 	m_overlays.init(context, imm, m_setLayout0, m_post.hdrFormat(), m_post.depthFormat());
 	m_mobs.init(context, imm, m_setLayout0, m_shadow.arrayView(),
 				m_shadow.sampler(), m_post.hdrFormat(), m_post.depthFormat(), *packs);
@@ -698,9 +698,14 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 	{
 		PROFILE_SCOPE("Sky");
 		if (gpu) gpu->beginPass(cmd, GpuPass::Sky);
+		// The parallel overview draws no clouds and the legacy mask needs its own ray.
+		const bool halfClouds = m_postSettings.halfSizeClouds && !m_postSettings.legacyRadialRays &&
+								ubo->projection[3][3] != 1.f;
+		if (halfClouds)
+			m_post.recordClouds(cmd, set0);
 		m_sky.record(cmd, set0, sceneExt, m_post.hdrColor(),
                      m_postSettings.legacyRadialRays ? &m_post.godSource() : nullptr,
-                     m_post.sceneDepth());
+                     m_post.sceneDepth(), halfClouds ? m_post.cloudSet() : VK_NULL_HANDLE);
 		if (gpu) gpu->endPass(cmd, GpuPass::Sky);
 	}
 	{
@@ -741,7 +746,8 @@ void WorldRenderer::recordSceneAndPost(VkCommandBuffer cmd, uint32_t frameIndex,
 		}
 		m_post.recordPost(cmd, targetImage, targetView, extent,
 						  frameIndex, set0, effectivePost, sunScreen,
-						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget);
+						  sunVisibility, m_time, ubo->projection, m_frameDt, gpu, linearUiTarget,
+						  ubo->viewPos.y >= lighting::kCloudLayerBottom);
 		if (gpu) gpu->endPass(cmd, GpuPass::Post);
 	}
 }

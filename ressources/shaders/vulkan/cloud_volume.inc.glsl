@@ -67,13 +67,22 @@ CloudVolume traceCloudVolume(vec3 origin, vec3 ray, float maxDistance) {
     // touch along the ray form one interval, even across a corner tie.
     float first = 0.0;
     float path = 0.0;
+    // About four cells share the same density anchors: hash them once.
+    ivec2 owner = ivec2(0);
+    vec4 anchors = vec4(-1.0);
     for (int i = 0; i < 48; ++i) {
         float end = min(leave, min(next.x, next.y));
         float hit = enter;
         float exitT = enter;
         float excess = 0.0;
         if (end > enter) {
-            float density = bankDensity(cell + 0.5);
+            vec2 p = bankLattice(cell + 0.5);
+            ivec2 lattice = ivec2(floor(p));
+            if (anchors.x < 0.0 || lattice != owner) {
+                owner = lattice;
+                anchors = bankAnchors(owner);
+            }
+            float density = bankBlend(anchors, p);
             excess = density - threshold;
             if (excess > 0.0) {
                 float core = smoothstep(0.51, 0.92, density);

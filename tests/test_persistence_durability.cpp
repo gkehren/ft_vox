@@ -378,10 +378,62 @@ void testPendingEditIndexingAndFlushCapture()
     world.forceCloseWorldForShutdown();
     removeDir(root);
 }
+
+// ---------------------------------------------------------------------------
+// The save must be diffed against the chunk's own terrain. It used to be
+// diffed against the terrain at block origin (chunkX, chunkZ), so away from
+// chunk (0,0) an edit that matched that unrelated terrain was not saved.
+// ---------------------------------------------------------------------------
+void testEditsAwayFromOriginSurviveReopen()
+{
+    std::cout << "== Edits away from the origin survive a reopen ==\n";
+    const fs::path root = makeTempDir("origin");
+    ThreadPool pool(2);
+    TerrainGenerator gen(42);
+    int world = 0;
+    for (const glm::ivec3 c : {glm::ivec3(0, 0, 0), glm::ivec3(5, 0, 3), glm::ivec3(-12, 0, 7),
+                               glm::ivec3(40, 0, -30)})
+    {
+        const std::string name = "w" + std::to_string(world++);
+        const auto base = gen.generateChunk(c.x * CHUNK_SIZE, c.z * CHUNK_SIZE).voxels;
+        const glm::vec3 center(c.x * CHUNK_SIZE + 8, 80, c.z * CHUNK_SIZE + 8);
+        std::string err;
+        size_t dug = 0;
+        {
+            VoxelWorld w(&gen, &pool);
+            CHECK(w.openWorld(root.string(), name, err), "open world");
+            w.generateInitialAreaVoxels(center, 0);
+            // A four-block pit in every column.
+            for (int z = 0; z < CHUNK_SIZE; ++z)
+                for (int x = 0; x < CHUNK_SIZE; ++x)
+                {
+                    int y = CHUNK_HEIGHT - 1;
+                    while (y > 4 && base[idxOf(x, y, z)].type == AIR)
+                        --y;
+                    for (int d = 0; d < 4; ++d)
+                    {
+                        const bool solid = base[idxOf(x, y - d, z)].type != AIR;
+                        const auto edit = w.deleteVoxel(glm::vec3(
+                            c.x * CHUNK_SIZE + x, y - d, c.z * CHUNK_SIZE + z));
+                        dug += solid && edit.accepted ? 1 : 0;
+                    }
+                }
+            CHECK(w.closeWorld(), "close world");
+        }
+        CHECK(dug >= 256, "the pits were dug");
+        VoxelWorld w(&gen, &pool);
+        CHECK(w.openWorld(root.string(), name, err), "reopen world");
+        CHECK(w.worldPersistence()->overridesSnapshot(c.x, c.z).size() == dug,
+              "every dug block is still saved");
+        CHECK(w.closeWorld(), "close reopened world");
+    }
+    removeDir(root);
+}
 } // namespace
 
 int main()
 {
+    testEditsAwayFromOriginSurviveReopen();
     testRejectedABACapturePersistsA();
     testReloadAndReinitializeCommitLiveGameplay();
     testDedicatedForceCloseDurabilityAndErrors();

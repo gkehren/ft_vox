@@ -153,10 +153,21 @@ struct MeshArenas
 	MeshArena waterVertex;
 	MeshArena waterIndex;
 
+	static constexpr VkDeviceSize kOpaqueVertexPageSize = 128ull * 1024ull * 1024ull;
+	static constexpr VkDeviceSize kOpaqueIndexPageSize = 64ull * 1024ull * 1024ull;
+	// Water needs far less (issue #601): the wettest view measured at distance
+	// 1024 held 5.1 MiB of vertices and 1.9 MiB of indices. One page pair
+	// covers that and keeps the water pass at one vertex/index bind. A quad
+	// takes 64 vertex and 24 index bytes, so the vertex page fills first.
+	static constexpr VkDeviceSize kWaterVertexPageSize = 8ull * 1024ull * 1024ull;
+	static constexpr VkDeviceSize kWaterIndexPageSize = 4ull * 1024ull * 1024ull;
+
 	void init(VmaAllocator allocator, GpuResourceRetire &retire, uint32_t vertexAlignment,
 	          uint32_t framesInFlight,
-	          VkDeviceSize vertexPageSize = 128ull * 1024ull * 1024ull,
-	          VkDeviceSize indexPageSize = 64ull * 1024ull * 1024ull);
+	          VkDeviceSize opaqueVertexPageSize = kOpaqueVertexPageSize,
+	          VkDeviceSize opaqueIndexPageSize = kOpaqueIndexPageSize,
+	          VkDeviceSize waterVertexPageSize = kWaterVertexPageSize,
+	          VkDeviceSize waterIndexPageSize = kWaterIndexPageSize);
 	void shutdown();
 	void beginFrame(uint64_t frameNumber);
 
