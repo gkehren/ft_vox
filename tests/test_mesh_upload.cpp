@@ -3070,6 +3070,7 @@ int main()
 		TerrainGenerator gen(600);
 		Chunk *c = localPool.acquire(glm::vec3(0.f));
 		CHECK(c && !c->hasGpuSlotStorage(), "600 gpu: newly acquired chunk has no GPU-slot block");
+		CHECK(c->prepareVoxelStorageForGeneration(), "600 gpu: chunk has voxel storage to generate into");
 		c->generateTerrain(gen);
 		CHECK(c->generateMesh() && !c->hasGpuSlotStorage(),
 			  "600 gpu: CPU meshing does not acquire a GPU-slot block");
