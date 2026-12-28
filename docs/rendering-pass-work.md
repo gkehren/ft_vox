@@ -35,22 +35,34 @@ consecutive overview frames, repeated overview/perspective switches, output
 resize and shadow quality changes. Report CPU record and Shadow/frame GPU
 timing under Vulkan validation and compare captures before making it default.
 
-## Experimental far-cascade receiver footprint (#393)
+## Shadow receiver culling (#393, #610)
 
-`FT_VOX_CULL_FAR_SHADOW_RECEIVERS=1` adds a second test on terrain
-columns for cascade 2. It operates in light XY only, using the convex
-projection of the full receiver pyramid from the eye to the last split,
-expanded for PCF taps and moving foliage. This retains offscreen sunward
-casters and accounts for the preceding cascade blend and atmospheric air
-samples. Normal depth admission, mob casters, earlier cascades and map
-matrices are unchanged. Invalid/unsupported projections use the original
-admission. Revisit these bounds if a new receiver samples off screen
-or changes the far PCF radius.
+Shadow work follows what the frame can sample, in two steps
+([ShadowReceivers.hpp](../src/Renderer/ShadowReceivers.hpp)).
 
-Run matched on/off Release trials with identical camera paths, including
-low sun, forest, mountains, offscreen occluders and shaft-heavy views.
-Compare receiver images, per-cascade command count, CPU Record, GPU Shadow and
-frame percentiles before changing the default.
+1. `ReceiverSlices` finds, for each cascade, the range of view depth that holds
+   receivers: the sections of visible chunks (terrain and water), mobs, dropped
+   items, and the air up to 96 blocks when light shafts run. It includes the
+   12% blend band the shader samples from the previous cascade. A cascade
+   without receivers draws no caster. Its layer is still cleared to 1.0 and
+   moved to the shader-read layout, so it reads as lit.
+2. `ShadowReceiverCull` rejects the chunks and sections that cannot shadow the
+   remaining range. The accepted volume is that part of the view swept toward
+   the light, expanded for the normal offset, the filter disk and moving
+   foliage. A caster behind or beside the camera stays when it stands between
+   a receiver and the light.
+
+Both steps use the camera of the current frame only. Matrices, splits and the
+mob caster lists do not change, so an image with the culling matches one
+without it byte for byte and nothing pops when a cascade starts or stops being
+drawn. The `shadow_receivers` check of the visual harness compares both for
+forest, sky, ground and entity views from dawn to night. `ShadowReceivers`
+tests the geometry on the CPU.
+
+A new shader that samples the shadow map must register its receivers in
+`WorldRenderer::collectShadowReceivers`. Unsupported projections keep every
+cascade and caster. `FT_VOX_CULL_FAR_SHADOW_RECEIVERS=0` disables both steps
+for diagnostics.
 
 ## Experimental opaque camera culling (#387)
 
@@ -115,6 +127,42 @@ All 576 images of the rendering baseline (16 scenes, four tiers, nine frames)
 are identical to `main`. The `hidden_sections` check of the visual harness
 compares culled and complete frames after sharp turns, teleports and an edit
 that opens a cave to the sky.
+
+### Apple M1 Pro: no activation threshold (#612)
+
+The test stays on for every candidate count. Same method as above: a fixed
+camera alternates the culling every 30 frames, High preset, 3456×2104, MoltenVK,
+no VSync. Median change of the time between completed frames over three runs,
+in ms. Negative means that culling is faster.
+
+| View | Distance 64 | 128 | 256 | 512 |
+|---|---:|---:|---:|---:|
+| Plains | +0.14 | −0.01 | −2.24 | −2.23 |
+| Mountains | +0.07 | −0.49 | −3.73 | −3.63 |
+| Cave | +0.10 | +0.40 | −0.71 | −0.69 |
+| Ground, seed 42 | +0.16 | −0.14 | −3.73 | −3.67 |
+| Looking down, seed 42 | −0.11 | −0.68 | −3.57 | −3.59 |
+
+At render scale 0.5, plains and cave gain 1.8 to 2.6 ms from 256 blocks up and
+0.26 to 0.42 ms at 128, and lose 0.06 to 0.07 ms at 64.
+
+- **The candidate count does not predict the loss.** At native resolution the
+  test loses 0.40 ms in the cave with 599 candidates and gains 0.11 ms looking
+  down with 525. At half resolution the same cave view gains. A threshold would
+  save at most 0.4 ms, and only at view distances of 128 or less.
+- **The loss reported in #612 came from a world that was still loading.** A
+  5-second benchmark at 512 blocks reaches about 700 of 3,300 chunks. With 369
+  candidates the test costs 0.13 to 0.18 ms, close to the 0.09 to 0.13 ms
+  reported.
+- **Water does not slow down.** Its time changes by less than 0.1 ms in the
+  median of every view at 512 blocks.
+
+These runs drew terrain up to 384 blocks: with a still camera, chunks beyond the
+LOD distance were loaded but not meshed. One run each with those chunks drawn
+still gains at 512 blocks: 3.31 ms for ground, 1.57 for plains, 1.05 for cave.
+
+To measure a loaded world, give the benchmark a long warmup, for example
+`--benchmark 55 --benchmark-warmup 45`, and check the chunk peak in the report.
 
 ## Reproduce the comparison
 

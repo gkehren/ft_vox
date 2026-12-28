@@ -39,11 +39,11 @@ target_link_libraries(test_camera_feel PRIVATE glm)
 add_test(NAME CameraFeel COMMAND test_camera_feel)
 
 # Only the conservative light-space geometry; no graphics device required.
-add_executable(test_far_cascade_receivers test_far_cascade_receivers.cpp)
-target_include_directories(test_far_cascade_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_definitions(test_far_cascade_receivers PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
-target_link_libraries(test_far_cascade_receivers PRIVATE glm)
-add_test(NAME FarCascadeReceivers COMMAND test_far_cascade_receivers)
+add_executable(test_shadow_receivers test_shadow_receivers.cpp)
+target_include_directories(test_shadow_receivers PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_shadow_receivers PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
+target_link_libraries(test_shadow_receivers PRIVATE glm)
+add_test(NAME ShadowReceivers COMMAND test_shadow_receivers)
 
 # Keep broad-phase foliage bounds conservative without a GPU dependency.
 add_executable(test_foliage_bounds test_foliage_bounds.cpp)
@@ -1861,6 +1861,14 @@ add_executable(test_persistence_durability
 target_link_libraries(test_persistence_durability PRIVATE ft_vox_core)
 add_test(NAME PersistenceDurability COMMAND test_persistence_durability)
 
+# Saves without chunk regeneration (issue #598): recorded base values and the
+# fallback, compared byte for byte with saves that always generate the chunk.
+add_executable(test_save_edit_bases
+    test_save_edit_bases.cpp
+)
+target_link_libraries(test_save_edit_bases PRIVATE ft_vox_core)
+add_test(NAME SaveEditBases COMMAND test_save_edit_bases)
+
 # ---------------------------------------------------------------------------
 # Public seam runtime validation regressions (issue #480): ItemEntitySystem,
 # ServerStatus, WorkloadTelemetry, BlockPhysics, MobSystem. CPU-only.
@@ -1923,10 +1931,10 @@ foreach(_cpu_test IN ITEMS
     test_visual_look test_auto_exposure test_graphics_settings test_stream_opt
     test_terrain test_worldgen_analyzer test_biome_map test_voxel_pool test_border_pool
     test_mesh_result_pool test_profiler test_workload_telemetry test_mobs
-    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_public_seam_validation test_server_host test_wire_protocol test_udp_transport test_reliable_link
+    test_frame_pacing test_world_save test_world_checkpoint test_persistence_durability test_save_edit_bases test_public_seam_validation test_server_host test_wire_protocol test_udp_transport test_reliable_link
     test_world_replication test_server_restart_client test_multiplayer_ui test_multiplayer_join test_multiplayer_intents test_server_supervisor test_server_roles
     test_game_ui_draw_list test_game_ui_interaction test_game_ui_components test_resource_root bench_gameplay_items
-    test_far_cascade_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
+    test_shadow_receivers test_foliage_bounds test_swapchain_image_fences test_opaque_section_cull test_game_ui_style)
     if(NOT TARGET ${_cpu_test})
         message(FATAL_ERROR
             "CPU-only dependency guard lists '${_cpu_test}' but no such target exists "

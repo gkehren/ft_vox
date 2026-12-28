@@ -193,8 +193,9 @@ Push constants carry cascade index / shadow time for the shadow path where neede
 - Terrain, mobs, dropped items and water share `sampleDirectionalShadow` in `csm.inc.glsl`. Performance, Low, Medium, High and Cinematic use 1, 4, 8, 12 and 12 comparisons per cascade (with Performance using a single hardware 2×2 PCF lookup and 2 active cascades capped at 96 m). A blend band samples two cascades with the same per-tier budget. An unset budget uses the original 12-tap filter. The Poisson disk still rotates using the world-stable light-grid texel, with the radius derived from the dimensions of the bound shadow map. The same bias and blend bands apply at every tier. The single-tap Performance path has no disk and offsets by one texel.
 - **Quality tier** (issue #137): `PostProcessSettings::shadowMapSize` (512 Performance, 1024 Low/Medium, 2048 High/Cinematic presets) recreates the shadow array deferred (`WorldRenderer::applyShadowMapSize` → device idle, rebuild, rewrite receiver descriptors incl. mob sets); CLI override `--shadow-size N`. Debug visualization modes (cascade index / blend bands / texel density / receiver depth) via `ShaderParameters::shadowDebug` → `FrameUBO::visualParams.w`, read by `terrain.frag.glsl`.
 - Pipelines: `shadow_solid.vert` (vertex-only depth fast-Z, no fragment shader) for solid block index ranges whenever `TextureManager::allSolidBlocksOpaque()` holds for the active resource pack, followed by `shadow.vert` / `shadow.frag` (alpha-tested) for cutout ranges (leaves, glass, cactus, small detail plants). Performance mode skips small detail plant casters and restricts shadows to 2 cascades.
-- Far-cascade receiver culling (`FT_VOX_CULL_FAR_SHADOW_RECEIVERS`, default on) and opaque section frustum culling (`FT_VOX_CULL_OPAQUE_SECTIONS`, default on) are enabled by default and can still be disabled with `=0` for diagnostics.
-- The last split limits both view depth and XZ range. Receivers fade over its last 10%. Each following cascade includes the previous 12% blend band. RenderWorldBridge selects resident chunks in a disk of radius shadowCascadeFar swept toward the light by shadowDistance (default 160 extra blocks, capped at 320), plus chunk and filter margins. ShadowPass then culls each cascade. Light-space Z expands toward the light by 424 blocks to cover the diagonal of 320 horizontal and 256 vertical blocks plus padding. Low-sun occluders beyond the sweep and unloaded chunks are intentionally outside the budget.
+- Shadow receiver culling (`FT_VOX_CULL_FAR_SHADOW_RECEIVERS`, default on) clears a cascade without drawing it when no visible receiver samples it, and drops the casters that cannot shadow the receivers of the others ([details](rendering-pass-work.md#shadow-receiver-culling-393-610)). Every shader that samples the shadow map needs its receivers in `WorldRenderer::collectShadowReceivers`.
+- Both this culling and opaque section frustum culling (`FT_VOX_CULL_OPAQUE_SECTIONS`, default on) can be disabled with `=0` for diagnostics.
+- The last split is `effectiveShadowCascadeFar()`: `RenderSettings::shadowCascadeFar` (280), never more than `maxRenderDistance`, with a floor of 64. Terrain is fogged out at 95% of the view distance, so a shorter view distance only packs the same map resolution into a shorter range. The split limits both view depth and XZ range. Receivers fade over its last 10%. Each following cascade includes the previous 12% blend band. RenderWorldBridge selects resident chunks in a disk of that radius swept toward the light by shadowDistance (default 160 extra blocks, capped at 320), plus chunk and filter margins. ShadowPass then culls each cascade. Light-space Z expands toward the light by 424 blocks to cover the diagonal of 320 horizontal and 256 vertical blocks plus padding. Low-sun occluders beyond the sweep and unloaded chunks are intentionally outside the budget.
 - After the chunk test, the shadow pass can reject a full-mesh draw whose padded 16-block section lies outside the cascade raster volume. Single-range LOD meshes retain the whole-chunk test. The candidate counter measures commands after the chunk test and before section culling.
 - See [Rendering V2 camera and depth checks](rendering-correctness.md) for the overview policy, evidence and cost measurements.
 
@@ -239,6 +240,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
+- `PostStack::recordClouds` first traces the clouds at half size into bloom level 0, which bloom overwrites later in the frame. `skybox_half_clouds.frag.spv` (`skybox.frag.glsl` with `-DFT_VOX_HALF_CLOUDS=1`) interpolates them and traces outlines at full size. `halfSizeClouds = false` binds `skybox.frag.spv`, one ray per pixel. See [Half-size clouds](rendering-weather.md#half-size-clouds-611).
 - HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file. This full-size RGBA16F image exists only while the comparison is enabled (issue #576).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
@@ -559,7 +561,9 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
 
 - Chunk meshes no longer own one VMA vertex/index allocation each. Four
   **device-local arena** instances (opaque/water x vertex/index) back every
-  uploaded mesh: 128 MiB vertex pages, 64 MiB index pages, created on demand.
+  uploaded mesh, with pages created on demand: 128 MiB vertex and 64 MiB index
+  pages for opaque, 8 MiB vertex and 4 MiB index pages for water (issue #601).
+  A request larger than a page gets its own page, doubled in size until it fits.
 - Each section suballocates an aligned range from its page's first-fit free
   list (vertex ranges align to `sizeof(Vertex)` so `vertexBase` is exact).
   Freeing is **frame-aware**: retired ranges return to the free list after
@@ -612,7 +616,7 @@ World shaders `#include "frame_ubo.inc.glsl"` (glslc `-I` includes the generated
 
 **Lane semantics (issue #161 audit):** every lane must have a production consumer or be commented `reserved` in `FrameUBO.hpp` (the generated GLSL inherits those comments). `lightParams.z` carries the atmospheric horizon distance and `visualParams.z` selects material diagnostics. The material-grade knobs (`lightParams.w` colorBoost, `visualParams.x/y` saturation/contrast) are consumed **only** by the terrain and mob lit-material shaders (water and the full-frame post grade are separate — `PostProcessSettings::postSaturation`/`postContrast`); `visualParams.w` is the terrain shadow-debug selector.
 
-CPU fill: `WorldRenderer::updateFrameUBO` from `Camera`, `ShaderParameters`, cascade far (`RenderSettings::shadowCascadeFar`), underwater flag (camera voxel sample; the local water-surface scan feeds the composite push constant instead).
+CPU fill: `WorldRenderer::updateFrameUBO` from `Camera`, `ShaderParameters`, cascade far (`effectiveShadowCascadeFar(RenderSettings)`), underwater flag (camera voxel sample; the local water-surface scan feeds the composite push constant instead).
 
 ---
 
@@ -732,6 +736,7 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |
+| `cloud_half.frag.glsl` | FS | `PostStack::recordClouds`, timed in Sky |
 | `overlay.vert.glsl` / `overlay.frag.glsl` | VS/FS | OverlayRenderer |
 | `mob.vert.glsl` / `mob.frag.glsl` | VS/FS | MobRenderer (lit pass) |
 | `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (depth prepass and shadow cascades, alpha cut) |

@@ -42,6 +42,10 @@ layout(push_constant) uniform PC {
     vec4 p6; // x=waterSurfaceY (1e9 = unknown), y=causticTier (0=off 1=submerged 2=both sides 3=finer), zw unused (issue #144)
 } pc;
 
+// False below the cloud layer, where no foreground cloud exists. The unused
+// walker alone costs time on every pixel, so it has a pipeline of its own.
+layout(constant_id = 0) const bool kForegroundClouds = true;
+
 // Tone mapping exposure: the GPU-adapted auto value, or the exact manual
 // setting when auto exposure is disabled (deterministic path).
 float resolveExposure()
@@ -216,7 +220,7 @@ void main()
     // the layer, admit cloud radiance over actual scene hits only, clipping
     // at the frontmost opaque/water depth. Ordinary below-cloud views,
     // underwater transport and the parallel overview keep their old path.
-    if (!underwater && frame.viewPos.y >= cloudLayerBottom && !orthographic(frame.projection))
+    if (kForegroundClouds && !underwater && frame.viewPos.y >= cloudLayerBottom && !orthographic(frame.projection))
     {
         float raw = depthLoaded ? rawDepth : texelFetch(sceneDepthBuffer, fragPixel, 0).r;
         if (!isSkyDepth(raw))

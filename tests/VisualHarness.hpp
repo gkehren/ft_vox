@@ -35,6 +35,7 @@
 #include <volk.h>
 
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <vector>
 
@@ -130,6 +131,8 @@ public:
 	const VkPhysicalDeviceProperties &deviceProperties() const { return m_context.getDeviceProperties(); }
 	VkFormat targetFormat() const { return m_targetFormat; }
 	ShaderParameters effectiveShader() const;
+	/// Replace the regional humidity, which sets the cloud cover: 0 clear, 1 storm.
+	void setCloudMoisture(std::optional<float> moisture) { m_cloudMoisture = moisture; }
 	/// Frame-in-flight slot (0/1) used by the next renderFrame calls. The
 	/// runtime alternates slots every frame; tests can drive the same
 	/// alternation to exercise per-slot state handling.
@@ -186,6 +189,7 @@ public:
 
 	Camera m_camera{glm::vec3(0.0f, 100.0f, 0.0f)};
 	ShaderParameters m_shader{};
+	std::optional<float> m_cloudMoisture{};
 	RenderSettings m_renderSettings{};
 	WorldRenderer m_renderer;
 	std::vector<Chunk *> m_drawList;

@@ -735,6 +735,14 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 			// content newer than this capture is rejected at publish.
 			const uint64_t meshGeneration = chunk->meshGeneration();
 			const uint64_t meshRevision = chunk->meshRevision();
+			// The LOD build covers the whole chunk, so dispatch consumes the
+			// dirty mask exactly like the full path below (issue #107): left
+			// set, the completion re-arm would queue the chunk again at once,
+			// and forever. Marks that land while the build is in flight survive
+			// on the atomic and re-arm the chunk at completion; every failure
+			// path below re-arms the consumed mask so a failed build never
+			// loses dirty state.
+			const uint16_t lodSectionMask = chunk->takeDirtySections();
 			// Fire-and-forget (review M4): results flow through
 			// m_completedMeshJobs, the future would be ignored.
 			try
@@ -744,7 +752,7 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					m_failNextSubmitForTest = false;
 					throw std::runtime_error("injected LOD submit failure");
 				}
-				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, wantsHalo, haloSnapshot = std::move(haloSnapshot), this, queuedAt, captureEpoch]() mutable noexcept {
+				m_threadPool->submit(prio, [chunk, meshGeneration, meshRevision, lodSectionMask, wantsHalo, haloSnapshot = std::move(haloSnapshot), this, queuedAt, captureEpoch]() mutable noexcept {
 					// Outermost RAII guard: decrement is strictly the final action
 					// touching `this`, guaranteeing teardown quiescence (issue #486).
 					struct PendingGuard
@@ -766,7 +774,13 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 						// Build into a pooled result block (issue #104): the mesh
 						// payload never lives on the Chunk itself.
 						result = chunk->getMeshResultPool()->acquire();
-						if (result)
+						if (!result)
+						{
+							// The mask was consumed at dispatch: re-arm it so the
+							// chunk is rebuilt on the retry (issue #107).
+							chunk->markSectionsDirty(lodSectionMask);
+						}
+						else
 						{
 							std::optional<ScopedLightHalo> halo;
 							if (wantsHalo)
@@ -794,6 +808,8 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					{
 						if (result && result->homePool)
 							result->homePool->release(result);
+						// The mask was consumed at dispatch: re-arm it for the retry.
+						chunk->markSectionsDirty(lodSectionMask);
 						result = nullptr;
 					}
 
@@ -806,15 +822,19 @@ void RenderWorldBridge::meshPendingChunks(const Camera &camera, const RenderSett
 					{
 						if (result && result->homePool)
 							result->homePool->release(result);
+						// The mask was consumed at dispatch: re-arm it for the retry.
+						chunk->markSectionsDirty(lodSectionMask);
 						chunk->setInTransit(false);
 					}
 				});
 			}
 			catch (...)
 			{
-				// Submission rollback (issue #486): restore lease and pending
-				// counter so a stopped/throwing pool never strands the chunk.
+				// Submission rollback (issue #486): restore lease, dirty mask,
+				// and pending counter so a stopped/throwing pool never strands
+				// the chunk.
 				m_pendingMeshJobsCount.fetch_sub(1, std::memory_order_release);
+				chunk->markSectionsDirty(lodSectionMask);
 				chunk->setInTransit(false);
 				break;
 			}
@@ -1526,7 +1546,7 @@ void RenderWorldBridge::collectShadowList(std::vector<Chunk *> &out, const Camer
 	out.clear();
 	if (camera.getMode() == CameraMode::ISOMETRIC)
 		return;
-	const shadow::CasterFootprint footprint(lightDir, settings.shadowCascadeFar, settings.shadowDistance, CHUNK_SIZE);
+	const shadow::CasterFootprint footprint(lightDir, effectiveShadowCascadeFar(settings), settings.shadowDistance, CHUNK_SIZE);
 	const glm::vec3 cam = camera.getPosition();
 	const float camOffsetX = cam.x - CHUNK_SIZE * 0.5f;
 	const float camOffsetZ = cam.z - CHUNK_SIZE * 0.5f;

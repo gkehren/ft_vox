@@ -516,6 +516,16 @@ int main()
 			}
 		}
 
+		{
+			std::ifstream in(std::filesystem::path(FT_VOX_SOURCE_DIR) / "ressources/shaders/vulkan/weather.inc.glsl");
+			const std::string weather{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+			const std::string prefix = "const float cloudLayerBottom = ";
+			const auto at = weather.find(prefix);
+			if (at == std::string::npos ||
+				std::strtof(weather.c_str() + at + prefix.size(), nullptr) != lighting::kCloudLayerBottom)
+				ok = fail("weather.inc.glsl out of sync with lighting::kCloudLayerBottom");
+		}
+
 		const float wFull = shadow::cascadeBlendWeight(10.f, 50.f, 0.1f, 0.12f);
 		const float wEdge = shadow::cascadeBlendWeight(48.f, 50.f, 0.1f, 0.12f);
 		const float wPast = shadow::cascadeBlendWeight(50.f, 50.f, 0.1f, 0.12f);

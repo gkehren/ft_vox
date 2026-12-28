@@ -272,6 +272,7 @@ void drawShadows(debugui::UiState &s, DeveloperUiFrame &frame)
 		ImGui::SliderFloat("Sunward caster reach", &rs.shadowDistance, 64.f, 320.f, "%.0f");
 		ui::helpMarker("Extra blocks toward the light beyond Cascade far. Only resident chunks cast shadows.");
 		ImGui::SliderFloat("Cascade far", &rs.shadowCascadeFar, 64.f, 512.f);
+		ui::helpMarker("Shadows never reach past the view distance.");
 	}
 }
 
@@ -388,6 +389,7 @@ void drawPost(debugui::UiState &s, DeveloperUiFrame &frame)
 	ImGui::SliderFloat("Vignette", &pp.vignette, 0.f, 1.f);
 
 	ImGui::Combo("Atmosphere debug", &pp.atmosphereDebug, "Off\0Opaque haze\0Shafts x4\0");
+	ImGui::Checkbox("Half-size clouds", &pp.halfSizeClouds);
 	ImGui::Checkbox("Light shafts", &pp.godRaysEnabled);
 	ImGui::Checkbox("Legacy radial comparison", &pp.legacyRadialRays);
 	if (pp.godRaysEnabled && !pp.legacyRadialRays)

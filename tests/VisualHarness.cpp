@@ -418,6 +418,8 @@ ShaderParameters VisualHarness::effectiveShader() const
 {
 	auto shader = m_shader;
 	atmosphere::applyEnvironment(shader, m_chunkManager->sampleEnvironment(m_camera.getPosition()));
+	if (m_cloudMoisture)
+		shader.cloudMoisture = *m_cloudMoisture;
 	return shader;
 }
 
@@ -537,7 +539,7 @@ visual::RgbaImage VisualHarness::renderFrame(float time, const std::vector<entit
 	const auto shader = effectiveShader();
 	m_renderer.updateFrameUBO(m_frameSlot, m_camera, static_cast<float>(m_extent.width),
 							  static_cast<float>(m_extent.height), farPlane, time, shader,
-							  m_renderSettings.shadowCascadeFar, underwater,
+							  effectiveShadowCascadeFar(m_renderSettings), underwater,
 							  m_chunkManager->sampleSmoothedLight(m_camera.getPosition()).skylight,
 							  float(std::min(2 * m_renderSettings.minRenderDistance, m_renderSettings.maxRenderDistance)),
 							m_waterGridEnabled ? m_chunkManager->sampleWaterGrid(m_camera.getPosition())

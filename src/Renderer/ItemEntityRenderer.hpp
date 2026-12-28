@@ -33,6 +33,8 @@ class ItemEntityRenderer
     /// Population-cap pin: mirrors items::ItemEntitySettings::capacity
     /// (static_assert in the .cpp keeps them aligned).
     static constexpr uint32_t kMaxItems = 1024;
+    /// Culling sphere of the mini-cube.
+    static constexpr float kBoundsRadius = 0.3f;
 
     ItemEntityRenderer() = default;
     ~ItemEntityRenderer() { shutdown(); }

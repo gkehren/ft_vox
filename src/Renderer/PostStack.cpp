@@ -498,6 +498,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 
 	auto load = [&](const char *n) { return loadScopedShaderModule(m_context->getDevice(), spvPath(n)); };
 	ScopedShaderModule fsVert = load("fullscreen.vert.spv");
+	ScopedShaderModule cloudF = load("cloud_half.frag.spv");
 	ScopedShaderModule extractF = load("bloomExtract.frag.spv");
 	ScopedShaderModule blurF = load("bloomBlur.frag.spv");
 	ScopedShaderModule shafts = m_shaftLayout ? load("shafts.frag.spv") : ScopedShaderModule{};
@@ -556,10 +557,11 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	dyn.dynamicStateCount = 2;
 	dyn.pDynamicStates = dynS.data();
 
-	auto makeFS = [&](VkShaderModule frag, VkPipelineLayout layout, VkFormat colorFmt, VkPipeline &out) {
+	auto makeFS = [&](VkShaderModule frag, VkPipelineLayout layout, VkFormat colorFmt, VkPipeline &out,
+					  const VkSpecializationInfo *constants = nullptr) {
 		VkPipelineShaderStageCreateInfo stages[2] = {
 			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, fsVert, "main", nullptr},
-			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr},
+			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", constants},
 		};
 		VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
 		ri.colorAttachmentCount = 1;
@@ -579,6 +581,16 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		gi.layout = layout;
 		if (vkCreateGraphicsPipelines(m_context->getDevice(), VK_NULL_HANDLE, 1, &gi, nullptr, &out) != VK_SUCCESS)
 			throw std::runtime_error("post pipeline failed");
+	};
+
+	const auto makeComposite = [&](VkFormat colorFmt, std::array<VkPipeline, 2> &out) {
+		for (uint32_t foregroundClouds = 0; foregroundClouds < 2; ++foregroundClouds)
+		{
+			const VkBool32 value = foregroundClouds;
+			const VkSpecializationMapEntry entry{0, 0, sizeof(value)};
+			const VkSpecializationInfo constants{1, &entry, sizeof(value), &value};
+			makeFS(compF, m_compositeLayout, colorFmt, out[foregroundClouds], &constants);
+		}
 	};
 
 	const VkFormat ssaoFmt = VK_FORMAT_R8G8B8A8_UNORM; // half-res AO+normals
@@ -604,6 +616,7 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		if (m_context->fragmentStoresAndAtomics())
 			requireLayout(m_exposureLayout, "exposure");
 
+		makeFS(cloudF, m_compositeLayout, m_hdrFormat, m_cloudPipe); // reads set 0 only
 		makeFS(extractF, m_postLayout1, m_hdrFormat, m_extractPipe);
 		makeFS(blurF, m_postLayout1, m_hdrFormat, m_blurPipe);
 		{
@@ -620,16 +633,16 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 		makeFS(godF, m_godLayout, m_hdrFormat, m_godRaysPipe);
 		makeFS(ssaoF, m_ssaoLayout, ssaoFmt, m_ssaoPipe);
 		makeFS(ssaoUpF, m_ssaoUpPipeLayout, ssaoUpFmt, m_ssaoUpPipe);
-		makeFS(compF, m_compositeLayout, swapchainFormat, m_compositePipe);
+		makeComposite(swapchainFormat, m_compositePipe);
 		// Issue #143: same composite shader aimed at the UNORM LDR AA-source
 		// target — a pipeline's rendering color format must match its
 		// attachment, so the AA-on path gets its own pipeline.
-		makeFS(compF, m_compositeLayout, kLdrFormat, m_compositeLdrPipe);
+		makeComposite(kLdrFormat, m_compositeLdrPipe);
 		makeFS(fxaaF, m_postLayout1, swapchainFormat, m_fxaaPipe);
 		makeFS(upscaleF, m_postLayout1, swapchainFormat, m_upscalePipe);
 		if (m_swapchainRequiresSrgbEncode)
 		{
-			makeFS(compF, m_compositeLayout, gameui::kLinearTargetFormat, m_compositeUiPipe);
+			makeComposite(gameui::kLinearTargetFormat, m_compositeUiPipe);
 			makeFS(fxaaF, m_postLayout1, gameui::kLinearTargetFormat, m_fxaaUiPipe);
 			makeFS(upscaleF, m_postLayout1, gameui::kLinearTargetFormat, m_upscaleUiPipe);
 		}
@@ -647,8 +660,9 @@ void PostStack::createPipelines(VkFormat swapchainFormat, VkColorSpaceKHR swapch
 	// Postcondition (issue #156): every enabled post pipeline was created.
 	// Layout non-nullness is already guaranteed by the precondition above,
 	// so this only verifies the vkCreateGraphicsPipelines results.
-	for (VkPipeline pipe : {m_extractPipe, m_blurPipe, m_bloomUpPipe, m_godRaysPipe, m_ssaoPipe,
-							m_ssaoUpPipe, m_compositePipe, m_compositeLdrPipe,
+	for (VkPipeline pipe : {m_cloudPipe, m_extractPipe, m_blurPipe, m_bloomUpPipe, m_godRaysPipe, m_ssaoPipe,
+							m_ssaoUpPipe, m_compositePipe[0], m_compositePipe[1],
+							m_compositeLdrPipe[0], m_compositeLdrPipe[1],
 							m_fxaaPipe, m_upscalePipe, m_downsamplePipe})
 	{
 		if (!pipe)
@@ -667,6 +681,7 @@ void PostStack::destroyPipelines()
 			vkDestroyPipeline(m_context->getDevice(), p, nullptr);
 		p = VK_NULL_HANDLE;
 	};
+	d(m_cloudPipe);
 	d(m_extractPipe);
 	d(m_blurPipe);
 	d(m_bloomUpPipe);
@@ -674,11 +689,11 @@ void PostStack::destroyPipelines()
 	d(m_godRaysPipe);
 	d(m_ssaoPipe);
 	d(m_ssaoUpPipe);
-	d(m_compositePipe);
-	d(m_compositeLdrPipe);
+	for (auto *pipes : {&m_compositePipe, &m_compositeLdrPipe, &m_compositeUiPipe})
+		for (VkPipeline &pipe : *pipes)
+			d(pipe);
 	d(m_fxaaPipe);
 	d(m_upscalePipe);
-	d(m_compositeUiPipe);
 	d(m_fxaaUiPipe);
 	d(m_upscaleUiPipe);
 	d(m_downsamplePipe);
@@ -866,12 +881,28 @@ void PostStack::recordSsao(VkCommandBuffer cmd, const PostProcessSettings &setti
 		profiler->endPass(cmd, GpuPass::Ssao);
 }
 
+void PostStack::recordClouds(VkCommandBuffer cmd, VkDescriptorSet frameSet0)
+{
+	const AllocatedImage &target = m_bloom[0];
+	// The previous frame's composite may still read the target.
+	vkbar::cmdTransitionColor(cmd, target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+							  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+							  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+	const glm::vec4 texel(1.f / static_cast<float>(m_width), 1.f / static_cast<float>(m_height), 0.f, 0.f);
+	fsDraw(cmd, m_cloudPipe, m_compositeLayout, frameSet0, target.view, {target.width, target.height}, &texel,
+		   sizeof(texel));
+	vkbar::cmdTransitionColor(cmd, target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+							  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+							  VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+							  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
 void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageView swapchainView,
 						   VkExtent2D extent, uint32_t frameIndex,
 						   VkDescriptorSet frameSet0,
 						   const PostProcessSettings &settings, const glm::vec2 &sunScreen,
 						   float sunVisibility, float time, const glm::mat4 &projection,
-						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget)
+						   float frameDt, VkGpuProfiler *profiler, bool linearUiTarget, bool foregroundClouds)
 {
 	// Scene/post internal targets live at sceneExt (may be scaled below the
 	// display outputExt when renderScale < 1). Composite always renders 1:1
@@ -1040,11 +1071,11 @@ void PostStack::recordPost(VkCommandBuffer cmd, VkImage swapchainImage, VkImageV
 	if (profiler)
 		profiler->beginPass(cmd, GpuPass::Composite);
 	if (useLdr)
-		fsDraw(cmd, m_compositeLdrPipe, m_compositeLayout,
+		fsDraw(cmd, m_compositeLdrPipe[foregroundClouds], m_compositeLayout,
 			   frameSet0, m_ldr.view, sceneExt,
 			   &cpc, sizeof(cpc), m_setComposite[frameIndex % kFramesInFlight]);
 	else
-		fsDraw(cmd, linearUiTarget ? m_compositeUiPipe : m_compositePipe, m_compositeLayout,
+		fsDraw(cmd, (linearUiTarget ? m_compositeUiPipe : m_compositePipe)[foregroundClouds], m_compositeLayout,
 			   frameSet0, swapchainView, outputExt,
 			   &cpc, sizeof(cpc), m_setComposite[frameIndex % kFramesInFlight]);
 	if (profiler)
