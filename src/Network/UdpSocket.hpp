@@ -50,6 +50,12 @@ private:
 // Blocks one IO thread until its socket is readable, another thread calls
 // notify(), or the timeout elapses. Built on a loopback datagram socket
 // connected to itself, which every platform can poll together with a socket.
+//
+// Callers of notify() must publish their work first, and the IO thread must
+// look for work after every wait(). Notifications coalesce: one that arrives
+// while wait() is draining sends no datagram and relies on the pump that
+// follows. Work published after its notify() can miss that pump, and then sits
+// until the next wakeup or the timeout.
 class Waker
 {
 public:

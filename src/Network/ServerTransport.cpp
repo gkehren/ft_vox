@@ -770,7 +770,9 @@ struct ServerTransport::Impl
 			if (box.closing || box.moderated || box.worldClosed || box.worldUpdates.size() >= kMaxStagedWorldUpdates)
 				return false;
 			player = box.admission->player;
-			// Peers without a transfer keep half of the buffers to themselves.
+			// A peer that already holds a buffer gets another only while fewer
+			// than half are in use server-wide. The rest stay available to
+			// peers that hold none.
 			allowBaseline = activeBaselines <
 				(box.baselines == 0 ? kMaxConcurrentChunkTransfers : kMaxConcurrentChunkTransfers / 2);
 		}

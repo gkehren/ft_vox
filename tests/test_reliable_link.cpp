@@ -250,6 +250,20 @@ void testWindowBounds()
 	}
 }
 
+void testTrafficBudgets()
+{
+	// A refusal by either bucket must leave the other one untouched.
+	constexpr udp::TrafficLimits limits{{1, 2}, {1, 100}};
+	const Time now{};
+	udp::Traffic traffic;
+	for (int i = 0; i < 5; ++i)
+		require(!traffic.take(now, 101, limits), "oversized frame passed the bandwidth budget");
+	require(traffic.take(now, 40, limits) && traffic.take(now, 40, limits),
+		"frames refused for bandwidth used up the frame budget");
+	require(!traffic.take(now, 20, limits), "frame budget is not bounded");
+	require(traffic.bandwidth.take(now, 20, limits.bandwidth), "frame refused by count used up bandwidth");
+}
+
 void testRetryTimer()
 {
 	Source source;
@@ -478,6 +492,7 @@ int main()
 		testCleanPaths();
 		testImpairedPaths();
 		testWindowBounds();
+		testTrafficBudgets();
 		testRetryTimer();
 		testFairSharing();
 		testWakeups();

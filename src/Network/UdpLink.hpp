@@ -90,10 +90,16 @@ inline constexpr double kBulkReserve = 0.25;
 
 struct Traffic
 {
+	// Charges both buckets or neither.
 	bool take(Time now, size_t bytes, const TrafficLimits &limits, double reserve = 0)
 	{
-		return frames.take(now, 1, limits.frames, reserve * limits.frames.burst) &&
-			bandwidth.take(now, static_cast<double>(bytes), limits.bandwidth, reserve * limits.bandwidth.burst);
+		const Bucket savedFrames = frames;
+		if (!frames.take(now, 1, limits.frames, reserve * limits.frames.burst))
+			return false;
+		if (bandwidth.take(now, static_cast<double>(bytes), limits.bandwidth, reserve * limits.bandwidth.burst))
+			return true;
+		frames = savedFrames;
+		return false;
 	}
 
 	Bucket frames, bandwidth;
@@ -231,7 +237,10 @@ struct Link
 		: scope(scope), incoming(scope), lastReceived(now), nextHeartbeat(now) {}
 
 	// False while an earlier frame waits to be sent, so that new controls can
-	// always go ahead of data that has not been queued yet.
+	// always go ahead of data that has not been queued yet. This includes a
+	// recovery, and costs controls no time there: the lane is ordered, so a
+	// control queued sooner would still follow every frame of the rewound
+	// window. Waiting lets a newer inventory replace an unsent one.
 	bool canQueue(bool bulk = false) const
 	{
 		return inFlight == window.size() && window.size() < (bulk ? kBulkWindow : wire::kReliableWindow) &&
