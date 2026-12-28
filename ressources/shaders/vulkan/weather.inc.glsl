@@ -18,19 +18,25 @@ vec2 cloudGrid(vec2 world) {
     return (world - prevailing * (3.4 * frame.skyParams.x)) / cloudCell;
 }
 
+vec2 bankLattice(vec2 grid) { return grid * 0.23 + vec2(6.7, -3.4); }
 // Four unsigned lattice hashes in parallel. Convert signed lattice indices
 // through ivec2 so interpolation also straddles zero and negative cells.
-float bankDensity(vec2 grid) {
-    vec2 p = grid * 0.23 + vec2(6.7, -3.4);
-    uvec2 cell = uvec2(ivec2(floor(p)));
+vec4 bankAnchors(ivec2 owner) {
+    uvec2 cell = uvec2(owner);
     const uint dx = 0x9e3779b9u, dz = 0x85ebca6bu;
     uvec4 h = cell.x * dx + cell.y * dz + uvec4(0u, dx, dz, dx + dz);
     h = (h ^ (h >> 16)) * 0x7feb352du;
     h = (h ^ (h >> 15)) * 0x846ca68bu;
-    vec4 v = vec4(h >> 8) * (1.0 / 16777216.0);
+    return vec4(h >> 8) * (1.0 / 16777216.0);
+}
+float bankBlend(vec4 v, vec2 p) {
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
+}
+float bankDensity(vec2 grid) {
+    vec2 p = bankLattice(grid);
+    return bankBlend(bankAnchors(ivec2(floor(p))), p);
 }
 float bankThreshold() { return mix(0.68, 0.51, frame.sunDir.w); }
 float cloudFade(float t) { return 1.0 - smoothstep(550.0, cloudRange, t); }

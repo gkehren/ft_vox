@@ -418,6 +418,8 @@ ShaderParameters VisualHarness::effectiveShader() const
 {
 	auto shader = m_shader;
 	atmosphere::applyEnvironment(shader, m_chunkManager->sampleEnvironment(m_camera.getPosition()));
+	if (m_cloudMoisture)
+		shader.cloudMoisture = *m_cloudMoisture;
 	return shader;
 }
 

@@ -7,9 +7,9 @@
 //   - SaveService: a dedicated async I/O worker that turns "capture the
 //     current value of every edited voxel" requests into minimal chunk files
 //     on disk. The worker never sees Chunk pointers: requests carry immutable
-//     payloads, and the deterministic terrain base is REGENERATED inside the
-//     worker (serialize time = base regen + diff), so a chunk can be recycled
-//     the instant its payload was copied out.
+//     payloads, so a chunk can be recycled the instant its payload was copied
+//     out. Edits normally carry the generated value of their voxel; when one
+//     does not, the worker generates the chunk again to get it (issue #598).
 //   - WorldPersistence: the facade owning the world directory + world.meta
 //     identity and the per-chunk persistence state machine.
 //
@@ -21,7 +21,7 @@
 //   callback, and the state machine ignores any completion whose revision is
 //   not the current desired one. A request captured while an older one is
 //   in flight therefore can never be overwritten in memory by the older
-//   completion, and a job that went stale during base regeneration performs
+//   completion, and a job that went stale while it was serialized performs
 //   no I/O at all (checked before any file is touched).
 //
 //   Per coordinate the facade keeps desired (what the game last captured)
@@ -67,7 +67,7 @@
 
 // One queued save unit. `currentValues` holds the CURRENT value of each
 // edited voxel (an override superset, NOT a diff and NOT an operation log);
-// the worker diffs it against the regenerated deterministic base. `revision`
+// the worker drops the entries equal to the generated base. `revision`
 // is assigned by WorldPersistence and must be > 0 and monotonically
 // increasing across every enqueue.
 struct ChunkSaveRequest
@@ -109,10 +109,10 @@ public:
 		const std::filesystem::path &chunksDir, int32_t chunkX, int32_t chunkZ,
 		const std::vector<worldsave::ChunkEdit> &overrides, std::filesystem::path &outTmpPath)>;
 
-	/// Test seam: replaces the "regenerate deterministic base + diff"
-	/// serialize step (a full chunk generation per request - far too slow
-	/// for queue-behavior tests). Null = real serialize. Invoked from the
-	/// worker thread before the write step.
+	/// Test seam: replaces the serialize step (diff against the base, which
+	/// may cost a full chunk generation - far too slow for queue-behavior
+	/// tests). Null = real serialize. Invoked from the worker thread before
+	/// the write step.
 	using SerializeFn = std::function<std::vector<worldsave::ChunkEdit>(
 		int32_t chunkX, int32_t chunkZ, const std::vector<worldsave::ChunkEdit> &currentValues)>;
 
@@ -132,6 +132,8 @@ public:
 		uint64_t failed{0};
 		uint64_t deleted{0}; // chunk files removed (all overrides reverted)
 		uint64_t bytesWritten{0};
+		// Saves that had to generate the chunk to find its base values.
+		uint64_t baseRegenerations{0};
 		size_t queueDepth{0}; // DISTINCT coordinates pending (coalesced)
 		// High-water mark of queueDepth since construction (issue #180
 		// review round 6): validates that save memory/queue growth stays
@@ -144,7 +146,7 @@ public:
 		// I/O becoming a bottleneck).
 		uint64_t rejectedBusyQueueFull{0};
 		uint64_t rejectedBusyCommitGate{0};
-		// Serialize = deterministic base regeneration + diff; write = the
+		// Serialize = diff against the generated base; write = the
 		// chunk file I/O. Averages are over processed (completed+deleted).
 		double avgSerializeMs{0.0};
 		double maxSerializeMs{0.0};
@@ -153,8 +155,8 @@ public:
 		std::string lastError;
 	};
 
-	// `seed` is the world seed: the worker regenerates each chunk's
-	// deterministic base through TerrainGenerator::getThreadLocal(seed).
+	// `seed` is the world seed: when an edit has no known base, the worker
+	// generates the chunk through TerrainGenerator::getThreadLocal(seed).
 	SaveService(std::filesystem::path chunksDir, int seed);
 	~SaveService();
 	SaveService(const SaveService &) = delete;
@@ -259,6 +261,7 @@ private:
 	uint64_t m_failed{0};
 	uint64_t m_deleted{0};
 	uint64_t m_bytesWritten{0};
+	uint64_t m_baseRegenerations{0};
 	double m_serializeTotalMs{0.0};
 	double m_serializeMaxMs{0.0};
 	double m_writeTotalMs{0.0};
@@ -317,7 +320,9 @@ public:
 		uint64_t failed{0};
 		uint64_t deleted{0};
 		uint64_t bytesWritten{0};
-		// Serialize = base regen + diff; write = chunk-file I/O (issue #180
+		// Saves that had to generate the chunk to find its base values.
+		uint64_t baseRegenerations{0};
+		// Serialize = diff against the base; write = chunk-file I/O (issue #180
 		// review round 6: surfaced for the persistence benchmark).
 		double avgSerializeMs{0.0};
 		double maxSerializeMs{0.0};
@@ -392,8 +397,9 @@ public:
 	/// flush` persists A+B.
 	///
 	/// Reverts are expressed by capturing the PROCEDURAL value of the voxel
-	/// (this layer does not know it); the save worker regenerates the base
-	/// and diffEditsAgainstBase drops the entry from the persisted file.
+	/// (this layer does not compare it); the save worker drops the entry
+	/// from the persisted file. An edit whose base value is unknown is
+	/// accepted, and costs one chunk generation in the worker.
 	/// An EMPTY delta changes nothing (it can never express "revert all").
 	///
 	/// Stamps a new desiredRevision and (re)enqueues unless the merge left

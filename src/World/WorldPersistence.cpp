@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -56,12 +57,23 @@ std::string statusName(worldsave::SaveStatus status)
 	return "unknown";
 }
 
+// World-block origin of a chunk coordinate. TerrainGenerator takes block
+// origins, save requests carry chunk coordinates. Saturates: the generator
+// clamps extreme origins itself.
+int chunkOriginBlock(int32_t chunkCoord)
+{
+	return static_cast<int>(std::clamp<int64_t>(int64_t{chunkCoord} * CHUNK_SIZE,
+	                                            std::numeric_limits<int>::min(),
+	                                            std::numeric_limits<int>::max()));
+}
+
 // Thrown by processJob when the revision check finds the job superseded
 // mid-flight; unwinds before any file system mutation happened.
 struct StaleJobException {};
 
 // ChunkEdit is a plain aggregate (no operator==); both vectors are kept in
 // ascending localIndex order by every producer, so a zip compare is exact.
+// Base values are not compared: they are not part of the saved content.
 bool sameEditList(const std::vector<worldsave::ChunkEdit> &a,
                   const std::vector<worldsave::ChunkEdit> &b)
 {
@@ -73,6 +85,24 @@ bool sameEditList(const std::vector<worldsave::ChunkEdit> &a,
 	return true;
 }
 
+// Last write wins for the block. A voxel's base never changes, so a known one
+// is kept; two known bases that disagree cannot both be right, so neither is
+// trusted and the save worker generates the chunk instead.
+void overlayEdit(std::unordered_map<uint32_t, worldsave::ChunkEdit> &edits,
+                 const worldsave::ChunkEdit &edit)
+{
+	constexpr int16_t kUnknown = worldsave::ChunkEdit::kUnknownBase;
+	const auto [it, added] = edits.try_emplace(edit.localIndex, edit);
+	if (added)
+		return;
+	worldsave::ChunkEdit &kept = it->second;
+	kept.blockType = edit.blockType;
+	if (kept.baseType == kUnknown)
+		kept.baseType = edit.baseType;
+	else if (edit.baseType != kUnknown && edit.baseType != kept.baseType)
+		kept.baseType = kUnknown;
+}
+
 // Merge a captured DELTA into the coordinate's desired state (issue #180
 // review round 5): base entries win first, delta entries overwrite, the
 // result is canonical (ascending localIndex, unique). Sizes are small (a
@@ -81,18 +111,16 @@ bool sameEditList(const std::vector<worldsave::ChunkEdit> &a,
 void mergeEdits(std::vector<worldsave::ChunkEdit> &base,
                 const std::vector<worldsave::ChunkEdit> &delta)
 {
-	if (delta.empty())
-		return;
-	std::unordered_map<uint32_t, uint8_t> merged;
+	std::unordered_map<uint32_t, worldsave::ChunkEdit> merged;
 	merged.reserve(base.size() + delta.size());
 	for (const worldsave::ChunkEdit &edit : base)
-		merged[edit.localIndex] = edit.blockType;
+		overlayEdit(merged, edit);
 	for (const worldsave::ChunkEdit &edit : delta)
-		merged[edit.localIndex] = edit.blockType;
+		overlayEdit(merged, edit);
 	base.clear();
 	base.reserve(merged.size());
-	for (const auto &[localIndex, blockType] : merged)
-		base.push_back({localIndex, blockType});
+	for (const auto &[localIndex, edit] : merged)
+		base.push_back(edit);
 	std::sort(base.begin(), base.end(),
 	          [](const worldsave::ChunkEdit &a, const worldsave::ChunkEdit &b)
 	          { return a.localIndex < b.localIndex; });
@@ -101,20 +129,11 @@ void mergeEdits(std::vector<worldsave::ChunkEdit> &base,
 // Canonical capture order: ascending localIndex with duplicates collapsing to
 // the LAST value (true last-write-wins, issue #180 review - a stable_sort
 // followed by keep-first would preserve a stale value).
-std::vector<worldsave::ChunkEdit> collapseAndSort(std::vector<worldsave::ChunkEdit> edits)
+std::vector<worldsave::ChunkEdit> collapseAndSort(const std::vector<worldsave::ChunkEdit> &edits)
 {
-	std::unordered_map<uint32_t, uint8_t> collapsed;
-	collapsed.reserve(edits.size());
-	for (const worldsave::ChunkEdit &edit : edits)
-		collapsed[edit.localIndex] = edit.blockType;
-	edits.clear();
-	edits.reserve(collapsed.size());
-	for (const auto &[localIndex, blockType] : collapsed)
-		edits.push_back({localIndex, blockType});
-	std::sort(edits.begin(), edits.end(),
-	          [](const worldsave::ChunkEdit &a, const worldsave::ChunkEdit &b)
-	          { return a.localIndex < b.localIndex; });
-	return edits;
+	std::vector<worldsave::ChunkEdit> collapsed;
+	mergeEdits(collapsed, edits);
+	return collapsed;
 }
 
 #ifdef _WIN32
@@ -345,6 +364,7 @@ SaveService::Stats SaveService::stats() const
 	s.failed = m_failed;
 	s.deleted = m_deleted;
 	s.bytesWritten = m_bytesWritten;
+	s.baseRegenerations = m_baseRegenerations;
 	s.queueDepth = m_pendingByCoord.size();
 	s.queueDepthPeak = m_queueDepthPeak;
 	s.rejectedBusyQueueFull = m_rejectedBusyQueueFull;
@@ -422,6 +442,7 @@ void SaveService::processJob(Job &job)
 	bool ok = false;
 	bool stale = false;
 	bool deleted = false;
+	bool regenerated = false;
 	std::string error;
 	std::vector<worldsave::ChunkEdit> overrides;
 	double serializeMs = 0.0;
@@ -441,17 +462,23 @@ void SaveService::processJob(Job &job)
 
 	try
 	{
-		// (1) Regenerate the deterministic base (serialize time = base regen
-		// + diff). The payload is immutable, so the source chunk was free to
+		// (1) Keep the edits that differ from the generated terrain. The
+		// chunk recorded the base value of most edits (issue #598); if one is
+		// unknown (edited before generation finished, or read from an older
+		// save and never re-applied), generate the chunk again rather than
+		// guess. The payload is immutable, so the source chunk was free to
 		// recycle the moment it was captured. The serialize step is
-		// injectable for tests (a full chunk generation per request is far
-		// too slow for queue-behavior coverage).
+		// injectable for tests.
 		const Clock::time_point t0 = Clock::now();
 		if (serialize)
 			overrides = serialize(chunkX, chunkZ, job.request.currentValues);
+		else if (auto known = worldsave::diffEditsAgainstKnownBases(job.request.currentValues))
+			overrides = std::move(*known);
 		else
 		{
-			auto base = TerrainGenerator::getThreadLocal(m_seed).generateChunk(chunkX, chunkZ);
+			regenerated = true;
+			auto base = TerrainGenerator::getThreadLocal(m_seed).generateChunk(
+				chunkOriginBlock(chunkX), chunkOriginBlock(chunkZ));
 			if (base.voxels.size() < static_cast<size_t>(CHUNK_VOLUME))
 				throw std::runtime_error("regenerated base has wrong voxel count");
 			static_assert(sizeof(Voxel) == 1, "diff walks the voxel bytes as u8");
@@ -582,6 +609,7 @@ void SaveService::processJob(Job &job)
 	CompletionCallback completion;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
+		m_baseRegenerations += regenerated ? 1 : 0;
 		if (stale)
 		{
 			++m_superseded;
@@ -1021,8 +1049,7 @@ WorldPersistence::OpenInfo WorldPersistence::openOrCreate(const std::filesystem:
 				return;
 			}
 			// Canonicalize desired to the true minimal override set: entries
-			// that reverted to procedural terrain are dropped here - the
-			// worker is the only layer that knows the regenerated base.
+			// that reverted to procedural terrain are dropped here.
 			state.desired = finalOverrides;
 			state.failed = false;
 		});
@@ -1054,7 +1081,7 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 	// Canonical capture payload: ascending localIndex, duplicates collapsed
 	// last-write-wins (defensive - captures from Chunk edit maps already
 	// hold unique indices).
-	currentValues = collapseAndSort(std::move(currentValues));
+	currentValues = collapseAndSort(currentValues);
 
 	if (!m_enabled || !m_service)
 	{
@@ -1080,7 +1107,8 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		// worker's diff drops them from the persisted file.
 		std::vector<worldsave::ChunkEdit> merged =
 			state.desiredRevision != 0 ? state.desired : state.durable;
-		mergeEdits(merged, currentValues);
+		if (!currentValues.empty())
+			mergeEdits(merged, currentValues);
 		state.desired = std::move(merged);
 
 		// Enqueue decision (issue #180 review): work is only needed when the
@@ -1091,7 +1119,12 @@ void WorldPersistence::captureChunkEdits(int32_t chunkX, int32_t chunkZ,
 		const bool clean = sameEditList(state.desired, state.durable) && !state.failed &&
 		                   !state.pending && state.desiredRevision <= state.durableRevision;
 		if (clean)
+		{
+			// Same content, but this capture may have brought the base values
+			// that a list read from disk lacks. Keep them for the next save.
+			state.durable = state.desired;
 			return;
+		}
 
 		// (Re)enqueue with a FRESH revision: the service's flush barrier
 		// tracks progress by revision, so a retry that reused the already
@@ -1676,6 +1709,7 @@ WorldPersistence::Status WorldPersistence::status() const
 		s.failed = st.failed;
 		s.deleted = st.deleted;
 		s.bytesWritten = st.bytesWritten;
+		s.baseRegenerations = st.baseRegenerations;
 		s.avgSerializeMs = st.avgSerializeMs;
 		s.maxSerializeMs = st.maxSerializeMs;
 		s.avgWriteMs = st.avgWriteMs;

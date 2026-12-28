@@ -512,7 +512,26 @@ namespace worldsave
 		{
 			if (edit.localIndex >= CHUNK_VOLUME)
 				continue; // cannot diff what is not in the chunk
-			if (baseVoxels[edit.localIndex] != edit.blockType)
+			const uint8_t base = baseVoxels[edit.localIndex];
+			if (base != edit.blockType)
+				out.push_back({edit.localIndex, edit.blockType, base});
+		}
+		std::stable_sort(out.begin(), out.end(), [](const ChunkEdit &a, const ChunkEdit &b)
+		                 { return a.localIndex < b.localIndex; });
+		return out;
+	}
+
+	std::optional<std::vector<ChunkEdit>> diffEditsAgainstKnownBases(const std::vector<ChunkEdit> &currentValues)
+	{
+		std::vector<ChunkEdit> out;
+		out.reserve(currentValues.size());
+		for (const ChunkEdit &edit : currentValues)
+		{
+			if (edit.localIndex >= CHUNK_VOLUME)
+				continue;
+			if (edit.baseType == ChunkEdit::kUnknownBase)
+				return std::nullopt;
+			if (edit.baseType != edit.blockType)
 				out.push_back(edit);
 		}
 		std::stable_sort(out.begin(), out.end(), [](const ChunkEdit &a, const ChunkEdit &b)

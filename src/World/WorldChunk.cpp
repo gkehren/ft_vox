@@ -6,6 +6,8 @@
 // writes, generation and recycle identity bumps.
 #include "WorldChunk.hpp"
 
+#include <World/WorldSave.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -106,6 +108,7 @@ void WorldChunk::releaseVoxelStorageOnRetire()
 	VoxelStorage *st = m_storage;
 	m_storage = nullptr;
 	m_storagePins = nullptr;
+	forgetEditBases();
 	m_voxelPool->release(st);
 	// Invariant: no storage => empty occupancy metadata (issue #105).
 	m_sectionNonAir.fill(0);
@@ -136,6 +139,7 @@ void WorldChunk::detachFromSnapshots(bool preserveContent)
 VoxelStorage *WorldChunk::voxelStorageForOverwrite()
 {
 	detachFromSnapshots(false);
+	forgetEditBases(); // the caller replaces the generated content
 	return m_storage;
 }
 
@@ -156,6 +160,34 @@ void WorldChunk::ensureVoxelStorageForEdit()
 		m_sectionNonAir.fill(0);
 		publishCpuTelemetry();
 	}
+}
+
+int16_t WorldChunk::recordedBase(uint32_t localIndex) const
+{
+	const auto it = std::lower_bound(m_editBases.begin(), m_editBases.end(), localIndex << 8);
+	return it != m_editBases.end() && *it >> 8 == localIndex ? static_cast<int16_t>(*it & 0xFFu)
+															 : worldsave::ChunkEdit::kUnknownBase;
+}
+
+void WorldChunk::recordEditBase(uint32_t localIndex, TextureType previousType)
+{
+	if (!m_unlistedVoxelsAreBase)
+		return;
+	const auto it = std::lower_bound(m_editBases.begin(), m_editBases.end(), localIndex << 8);
+	if (it != m_editBases.end() && *it >> 8 == localIndex)
+		return; // changed before: previousType is an edit, not the base
+	if (!m_trackPersistentEdits || m_editBases.size() >= kMaxRecordedBases)
+	{
+		m_unlistedVoxelsAreBase = false;
+		return;
+	}
+	m_editBases.insert(it, localIndex << 8 | static_cast<uint8_t>(previousType));
+}
+
+void WorldChunk::forgetEditBases()
+{
+	std::vector<uint32_t>().swap(m_editBases); // idle records keep no block
+	m_unlistedVoxelsAreBase = false;
 }
 
 TextureType WorldChunk::setVoxel(int x, int y, int z, TextureType type)
@@ -180,6 +212,8 @@ TextureType WorldChunk::setVoxel(int x, int y, int z, TextureType type)
 		// Persistent-edit capture (issue #180): only authoritative in-chunk
 		// writes that actually change the voxel are recorded; border-shell
 		// writes (the else branch below) and no-op rewrites never record.
+		if (previousType != type)
+			recordEditBase(static_cast<uint32_t>(idx), previousType);
 		if (m_trackPersistentEdits && previousType != type)
 			m_persistentEdits[static_cast<uint32_t>(idx)] = static_cast<uint8_t>(type);
 		// Incremental occupancy (issue #105): a cell moved in or out of its
@@ -443,7 +477,9 @@ bool WorldChunk::generateTerrain(TerrainGenerator &generator)
 		.grassColors = m_columns->biomeGrassColors,
 		.foliageColors = m_columns->biomeFoliageColors,
 		.drainageSamples = &m_columns->drainageSamples};
+	forgetEditBases();
 	generator.generateChunkInto(genX, genZ, target);
+	m_unlistedVoxelsAreBase = true;
 
 	// Compact occupancy metadata (issue #105): one canonical pass over the
 	// freshly written voxels fills the 16 per-section counters.
@@ -491,6 +527,7 @@ void WorldChunk::reset(const glm::vec3 &newPosition, ResetMode mode)
 	// re-acquires the same record while a world is open); the Full reset
 	// (retirement) disarms tracking entirely.
 	m_persistentEdits.clear();
+	forgetEditBases();
 	if (mode == ResetMode::Full)
 		m_trackPersistentEdits = false;
 

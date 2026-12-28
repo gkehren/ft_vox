@@ -239,6 +239,7 @@ the underwater composite.
 ### SkyPass (`Renderer/SkyPass.*`)
 
 - Standalone sky (not part of post).
+- `PostStack::recordClouds` first traces the clouds at half size into bloom level 0, which bloom overwrites later in the frame. `skybox_half_clouds.frag.spv` (`skybox.frag.glsl` with `-DFT_VOX_HALF_CLOUDS=1`) interpolates them and traces outlines at full size. `halfSizeClouds = false` binds `skybox.frag.spv`, one ray per pixel. See [Half-size clouds](rendering-weather.md#half-size-clouds-611).
 - HDR scene only by default. The legacy radial comparison adds a second **god-ray source** attachment via `skybox_legacy.frag.spv` — a build variant of `skybox.frag.glsl` compiled with `-DFT_VOX_LEGACY_RAYS=1` (CMakeLists.txt), not a separate source file. This full-size RGBA16F image exists only while the comparison is enabled (issue #576).
 - Shaders: `skybox.vert` / `skybox.frag`.
 
@@ -559,7 +560,9 @@ Draws the passive mobs (cow / pig / sheep / chicken — simulation in [`engine-a
 
 - Chunk meshes no longer own one VMA vertex/index allocation each. Four
   **device-local arena** instances (opaque/water x vertex/index) back every
-  uploaded mesh: 128 MiB vertex pages, 64 MiB index pages, created on demand.
+  uploaded mesh, with pages created on demand: 128 MiB vertex and 64 MiB index
+  pages for opaque, 8 MiB vertex and 4 MiB index pages for water (issue #601).
+  A request larger than a page gets its own page, doubled in size until it fits.
 - Each section suballocates an aligned range from its page's first-fit free
   list (vertex ranges align to `sizeof(Vertex)` so `vertexBase` is exact).
   Freeing is **frame-aware**: retired ranges return to the free list after
@@ -732,6 +735,7 @@ World and post shaders under `ressources/shaders/vulkan/` (GLSL compiled to SPIR
 | `shadow.vert.glsl` / `shadow.frag.glsl` | VS/FS | ShadowPass |
 | `water.vert.glsl` / `water.frag.glsl` | VS/FS | WaterPass |
 | `skybox.vert.glsl` / `skybox.frag.glsl` | VS/FS | SkyPass |
+| `cloud_half.frag.glsl` | FS | `PostStack::recordClouds`, timed in Sky |
 | `overlay.vert.glsl` / `overlay.frag.glsl` | VS/FS | OverlayRenderer |
 | `mob.vert.glsl` / `mob.frag.glsl` | VS/FS | MobRenderer (lit pass) |
 | `mob_shadow.frag.glsl` (+ `mob.vert.glsl`) | VS/FS | MobRenderer (depth prepass and shadow cascades, alpha cut) |

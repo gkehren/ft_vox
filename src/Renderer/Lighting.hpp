@@ -29,6 +29,10 @@ inline constexpr float kAtmosphereDesatMin = 0.72f;
 inline constexpr float kSsaoIntensityMax = 0.85f;
 inline constexpr float kSsaoIntensityDefault = 0.40f;
 
+/// Lowest camera height that can see a cloud in front of terrain: cloudLayerBottom
+/// in weather.inc.glsl.
+inline constexpr float kCloudLayerBottom = 256.f;
+
 /// Combined fog amount matching atmosphere_fog.inc.glsl (linear + density,
 /// capped). Ungated curve — gate via atmosphereFogAmount. Used by unit tests
 /// and documents the shipped outdoor fog curve.
